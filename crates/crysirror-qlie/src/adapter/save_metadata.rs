@@ -194,10 +194,12 @@ pub(super) fn read(
     let Some(info) = storage.metadata(Mount::Save, name)? else {
         return Ok(ReadResult::Missing);
     };
-    ensure!(
-        !info.is_directory && info.size.is_none_or(|size| size <= LIMIT),
-        "QLIE original save byte budget/type"
-    );
+    if info.is_directory {
+        return Ok(ReadResult::Missing);
+    }
+    if info.size.is_some_and(|size| size > LIMIT) {
+        return Ok(ReadResult::Invalid("save exceeds the read budget".into()));
+    }
     let reader = storage.open_read(&VfsPath::new(Mount::Save, name)?)?;
     let data = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
     cancel.check()?;
@@ -305,15 +307,7 @@ impl QlieVm {
         let name = crate::program::canonical(name)?;
         if self.save_query.is_none() {
             let storage = h.storage(self.client)?;
-            // Native5054F4 defaults CodeKey to81789, masks it to24 bits.
-            let key = self.game_settings()
-                .into_iter()
-                .flat_map(|s| s.lines())
-                .filter_map(|line| line.split_once('='))
-                .find(|(key, _)| key.trim().eq_ignore_ascii_case("CodeKey"))
-                .and_then(|(_, value)| crate::expression::parse_integer(value))
-                .unwrap_or(81789) as u32
-                & 0xffffff;
+            let key = self.native_save_key();
             let source = name.clone();
             self.save_query = Some((
                 name.clone(),
