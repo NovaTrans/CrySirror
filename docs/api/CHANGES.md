@@ -1,5 +1,15 @@
 # API change log
 
+## `61ea933cac9a7648` (2026-12-03) — Integrated CMVS/CVNS adapter configuration
+
+* Registered the `cmvs` integrated adapter configuration schema
+  (`crates/crysirror-cmvs-integrated/src/lib.rs`: `root`, `profile`,
+  `encoding`, `default_font`, `font_file`, `font_face_index`, `screen`,
+  `remote`) in the generated API reference.
+
+No existing engine API or other adapter configuration changed. The prior
+fingerprint was `7fd94ad2ac7009e1`.
+
 ## `7fd94ad2ac7009e1` (2026-12-02) — World lines, orthographic cameras, material effects, distance laws
 
 * `Geometry::lines` (`positions`, `colors`, `overlay`): unlit one-pixel line

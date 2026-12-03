@@ -33,9 +33,13 @@ crysirror-script-js.workspace = true
 [target.'cfg(any(target_os = "horizon", target_os = "vita"))'.dependencies]
 crysirror-siglus-integrated.workspace = true
 
+[target.'cfg(target_os = "horizon")'.dependencies]
+crysirror-cmvs-integrated = { workspace = true, features = ["switch-deko3d"] }
+
 [target.'cfg(target_os = "vita")'.dependencies]
 # BGI's retained original GXM driver presents its integrated frames on Vita.
 crysirror-bgi-integrated = { workspace = true, features = ["vita-gxm"] }
+crysirror-cmvs-integrated = { workspace = true, features = ["vita-gxm"] }
 # Adopted engines: the shared renderer over GXM.
 crysirror-wgpu-gxm.workspace = true
 

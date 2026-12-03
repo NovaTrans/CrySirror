@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `7fd94ad2ac7009e1`
+API fingerprint: `61ea933cac9a7648`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -8698,6 +8698,19 @@ Used by: UiEvent.widget client/local identity.
 | `script` | `String` | Native scene basename, relative to Advdata/MES (no generated bootstrap). |
 | `font` | `String` | Licensed project font alias; no fonts or user game files are embedded. |
 | `installation_policy` | `InstallationPolicy` | Portable installed-game hosts validate mounted resources instead of recreating the reviewed original Windows installation/licence dialog. |
+
+### `cmvs`
+
+| Field | Rust type | Description |
+|---|---|---|
+| `root` | `String` | Optional client-relative asset subdirectory inside `Mount::Asset`. |
+| `profile` | `Option<String>` | Optional explicit CMVS/CVNS build profile identifier (e.g. `cmvs-20160201`). When omitted, `crysirror_cmvs_native::profile::Registry::builtin()` identifies the build. |
+| `encoding` | `Option<String>` | Optional text encoding override (`"auto"`, `"shift-jis"`, `"gbk"`, `"utf-8"`). |
+| `default_font` | `Option<String>` | Optional asset-relative font path inside `Mount::Asset`. |
+| `font_file` | `Option<PathBuf>` | Host-bound absolute font path injected by `integrated_roots::bind` / `bind_network`. |
+| `font_face_index` | `u32` | Font face index within a TrueType/OpenType collection (`.ttc`). |
+| `screen` | `Option<[u32; 2]>` | Optional declared logical canvas size `[width, height]`. |
+| `remote` | `bool` | Set only by a host that mounted a remote (`nfs://` or `smb://`) asset capability. |
 
 ### `catsystem2`
 

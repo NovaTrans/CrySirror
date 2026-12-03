@@ -1,0 +1,12 @@
+{
+  "repository": "https://github.com/Shizuku-in/cmvs-rs",
+  "revision": "382c9016560bfbc4726ac1d8796e92f7afdefdf9",
+  "license": "MIT OR Apache-2.0",
+  "mode": "integrated",
+  "modules": "Maintained Rust CMVS/CVNS runtime (cmvs-core, cmvs-font, cmvs-audio pull-PCM mixer, cmvs-video Theora decoder, cmvs-wgpu offscreen GPU compositor, portable cmvs-host session layer, and portable cmvs-console GPU/input helpers). No OS windowing, event loop, or OS audio playback devices are included.",
+  "local_changes": [
+    "Combined cmvs-core, cmvs-font, cmvs-audio, cmvs-video, cmvs-wgpu, portable cmvs-host, and portable cmvs-console modules into one workspace crate (crysirror-cmvs-native) without external Git or *-upstream dependencies.",
+    "Removed OS audio device output (rodio playback feature) and desktop C FFI / OS font-directory scanning so CrySirror hosts own all windowing, fonts, storage capabilities, and audio output devices.",
+    "Extended cmvs_audio::NativeAudio with pull_with_fs(root, HostFs, rate, channels) and PcmOutput::fill_f32 so BGM/SE/voice and MGV movie audio read through CrySirror's scoped ClientStorage (supporting local, NFS, and SMB sources without OS paths)."
+  ]
+}

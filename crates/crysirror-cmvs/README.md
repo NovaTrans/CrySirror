@@ -3,6 +3,10 @@
 Onboarding mode is `adopt` under [ADR 0102](../../docs/adr/0102-engine-adoption-and-runtime-integration.md).
 The crate is distributed under [MPL-2.0](../../LICENSE).
 
+This capability-extraction crate is preserved in the workspace and inactive in the
+default player; `crysirror-launch` now registers `crysirror-cmvs-integrated` as `cmvs`
+(see [crysirror-cmvs-integrated/README.md](../crysirror-cmvs-integrated/README.md)).
+
 `Script::read` loads bounded PS2A and PSS0 scripts through a scoped `AssetReader`, including
 compressed and uncompressed payloads. The script exposes code, labels, initial
 mutable data and raw text. The VM profile owns the native text and value rules.

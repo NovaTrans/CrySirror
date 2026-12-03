@@ -1,0 +1,14 @@
+{
+  "repository": "https://github.com/Shizuku-in/cmvs-rs",
+  "revision": "382c9016560bfbc4726ac1d8796e92f7afdefdf9",
+  "license": "MPL-2.0",
+  "upstream_license": "MIT OR Apache-2.0",
+  "mode": "integrated",
+  "runtime_crate": "../crysirror-cmvs-native/SOURCE.json",
+  "console_drivers": [
+    "native/vita/gpu.c (adapted from platforms/psvita/runtime/gpu.c + window.c; MIT OR Apache-2.0)",
+    "native/vita/shaders/scene_{v,f}.{cg,gxp} (offline-compiled GXP binaries from platforms/psvita/shaders/)",
+    "native/switch/shaders/{scene,present}_{vsh,fsh}.glsl (compiled by platform/switch/runtime/Makefile into romfs/shaders/cmvs_*.dksh)",
+    "../../platform/switch/runtime/source/cmvs_gpu.c (adapted from platforms/switch/runtime/gpu.c to share CrySirror's Switch deko3d device/queue/swapchain)"
+  ]
+}

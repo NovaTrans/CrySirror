@@ -241,6 +241,51 @@
       ]
     },
     {
+      "adapter": "cmvs",
+      "config": [
+        {
+          "doc": "Optional client-relative asset subdirectory inside `Mount::Asset`.",
+          "name": "root",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Optional explicit CMVS/CVNS build profile identifier (e.g. `cmvs-20160201`). When omitted, `crysirror_cmvs_native::profile::Registry::builtin()` identifies the build.",
+          "name": "profile",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Optional text encoding override (`\"auto\"`, `\"shift-jis\"`, `\"gbk\"`, `\"utf-8\"`).",
+          "name": "encoding",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Optional asset-relative font path inside `Mount::Asset`.",
+          "name": "default_font",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Host-bound absolute font path injected by `integrated_roots::bind` / `bind_network`.",
+          "name": "font_file",
+          "rust_type": "Option<PathBuf>"
+        },
+        {
+          "doc": "Font face index within a TrueType/OpenType collection (`.ttc`).",
+          "name": "font_face_index",
+          "rust_type": "u32"
+        },
+        {
+          "doc": "Optional declared logical canvas size `[width, height]`.",
+          "name": "screen",
+          "rust_type": "Option<[u32; 2]>"
+        },
+        {
+          "doc": "Set only by a host that mounted a remote (`nfs://` or `smb://`) asset capability.",
+          "name": "remote",
+          "rust_type": "bool"
+        }
+      ]
+    },
+    {
       "adapter": "catsystem2",
       "config": [
         {
@@ -30914,7 +30959,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "7fd94ad2ac7009e1",
+  "fingerprint": "61ea933cac9a7648",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

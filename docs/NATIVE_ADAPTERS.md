@@ -4,7 +4,7 @@ CrySirror opens original game directories and reads their scripts and resources
 in place. Game detection, archive mounting and startup are automatic.
 
 Implementation details: [opcode and syscall lists](native-api/README.md).
-For Siglus, BGI, SoftPAL and RFVP, use the
+For Siglus, BGI, SoftPAL, RFVP and CMVS, use the
 [upstream versions and integration changes](INTEGRATED_ENGINES.md).
 
 ## Installed-game launch
@@ -32,6 +32,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [BGI / Ethornell](#bgi-and-softpal) | BP scenarios, ARC resources, CBG graphics, character composition, text, effects, audio and game saves. |
 | [SoftPAL](#bgi-and-softpal) | PAL resources and scripts, sprites, text, choices, animation, audio, movies and game saves. |
 | [RFVP / FAVORITE View Point](#rfvp) | HCB scenarios, BIN archives and loose resources, graphics, text, effects, audio, movies, custom cursors and game saves. |
+| [CMVS / CVNS](#cmvs--cvns) | PS2/PS3/PSS scenarios, CPZ1–CPZ7 archives, PB2/PB3/JBP1/JBPD/MSK graphics, text, effects, Ogg/WAV audio, MGV/CMV movies, custom cursors and native game saves across 26+ Purple Software build profiles. |
 | [minori](../crates/crysirror-minori/README.md) | Adopted ef first tale AA scenario VM and shared minori PAZ archive profiles. |
 | [NScripter](#nscripter) | Text scenarios, SAR/NSA archives, sprites, animation, ruby, choices, menus, backlog, skip/auto, audio and movies. |
 | [Circus](#circus) | Native ADV_TXT/MES profiles, PCK/DAT resources, CRXG graphics, XPCM audio, dialogue, menus, screen effects and native save slots. |
@@ -101,6 +102,16 @@ Runs original FAVORITE View Point HCB scenarios with BIN archives and loose
 resources. Features include native graphics and text composition, transitions,
 streaming audio, custom cursors and original game saves. Movies can be read from
 native archives as well as loose files.
+
+## CMVS / CVNS
+
+Runs Purple Software CMVS (`cmvs.cfg`, PS2/PS3, CPZ1–CPZ7) and CVNS (`cvns.cfg`,
+PSS) installations through the integrated `crysirror-cmvs-native` runtime.
+Profile detection selects the matching build automatically; features include
+offscreen GPU scene composition, OpenType text layout, transitions, pull-mode
+streaming audio, pure-Rust MGV1/Theora and CMV video playback, custom cursors,
+and native save slots (`system.dat`, `saveNNN.dat`, `cmvs.cfg` overlay). Use
+`--nls sjis|gbk|utf8` to override script text encoding when needed.
 
 ## NScripter
 
