@@ -68,6 +68,13 @@ pub(super) fn wave_level(
         .clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32)
 }
 
+/// FNV-1a mix of one value into a running digest.
+fn mix(hash: &mut u64, value: u64) {
+    for byte in value.to_le_bytes() {
+        *hash = (*hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+    }
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 struct TrackClock {
     time: i64,
@@ -77,12 +84,20 @@ struct TrackClock {
     /// Renderer enable byte (+3276) after `lv`; None keeps track+45.
     #[serde(default)]
     enabled: Option<bool>,
+    /// Native time of the track's last key, the point the clock stops at.
+    /// None until the first advance has read the motion's key table.
+    #[serde(default)]
+    end: Option<i64>,
 }
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub(super) struct Clock {
     input: u64,
     motion: usize,
     requested: usize,
+    /// Tracks the current motion actually declares; the slot table itself
+    /// stays at TRACK_SLOTS.
+    #[serde(default)]
+    active: usize,
     tracks: Vec<TrackClock>,
 }
 pub(super) struct Frame {
@@ -101,6 +116,7 @@ impl Clock {
     }
     fn reset(&mut self, motion: usize, count: usize) {
         self.motion = motion;
+        self.active = count;
         self.tracks = (0..count.max(TRACK_SLOTS))
             .map(|_| TrackClock::default())
             .collect();
@@ -164,6 +180,42 @@ impl Clock {
     pub(super) fn track_enabled(&self, slot: usize) -> Option<bool> {
         self.tracks.get(slot).and_then(|t| t.enabled)
     }
+    /// True while advancing the reader clock can still move a drawn value:
+    /// some track of the current motion has not reached its last key. A clock
+    /// that merely exists is not enough — a motion with one static key per
+    /// track (or one that already played out) leaves the frame idle.
+    pub(super) fn sampling(&self) -> bool {
+        self.active == 0
+            || self
+                .tracks
+                .iter()
+                .take(self.active)
+                .any(|track| track.end.is_none_or(|end| track.time < end))
+    }
+    /// Digest of the state this clock publishes into the frame: the sampled
+    /// motion, and each active track's local time, pending delay and `lv`
+    /// override. `lsk`, `lst`, `lv` and `skp` mutate these through the clock
+    /// without touching the property table, so the frame fingerprint must read
+    /// them or the last drawn frame would stay.
+    pub(super) fn digest(&self) -> i64 {
+        let mut hash = 0xcbf29ce484222325u64;
+        mix(&mut hash, self.motion as u64);
+        mix(&mut hash, self.requested as u64);
+        mix(&mut hash, self.active as u64);
+        for track in self.tracks.iter().take(self.active) {
+            mix(&mut hash, track.time as u64);
+            mix(&mut hash, track.delay as u64);
+            mix(
+                &mut hash,
+                match track.enabled {
+                    None => 2,
+                    Some(false) => 0,
+                    Some(true) => 1,
+                },
+            );
+        }
+        hash as i64
+    }
     pub(super) fn seek(&mut self, time: u64) {
         self.input = time;
         for track in &mut self.tracks {
@@ -201,6 +253,7 @@ impl Clock {
         // track before evaluating events, in native index order.
         for (clock, track) in self.tracks.iter_mut().zip(&motion.layers) {
             let end = track.frames.last().map_or(0, |key| i64::from(key[0]));
+            clock.end = Some(end);
             if clock.time >= end {
                 clock.time = end;
             } else if delta > 0 {

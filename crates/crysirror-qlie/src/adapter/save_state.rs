@@ -19,6 +19,46 @@ const BODY_LIMIT: usize = 48 * 1024 * 1024;
 /// Engine-wide singletons are not part of the game script instance.
 const GLOBAL_OBJECTS: &[&str] = &["cfg", "dat", "sdat", "mdat", "tdat", "dlgs", "misc", "math"];
 
+/// Frozen frame-thread budget the pacing logs escalate against. A save/load
+/// segment that overruns it is reported at `debug` beside its `info` line.
+pub(super) const SAVE_BLOCKING_BUDGET_MS: u64 = 50;
+/// Whether a measured segment overruns the frozen budget. Both pacing logs
+/// escalate over this same threshold, so the recorded line and the escalation
+/// can never disagree.
+fn pacing_budget_exceeded(ms: u64) -> bool {
+    ms > SAVE_BLOCKING_BUDGET_MS
+}
+/// Structured pacing line for a frame-thread segment: the frozen budget bounds
+/// the `qlie-save-blocking` phases only.
+pub(super) fn log_pacing_frame(phase: &str, started: std::time::Instant) {
+    let ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    log::info!(
+        target: "crysirror_qlie::pacing",
+        "qlie-save-blocking phase={phase} ms={ms} frame={}",
+        std::thread::current().name().unwrap_or("frame")
+    );
+    if pacing_budget_exceeded(ms) {
+        log::debug!(
+            target: "crysirror_qlie::pacing",
+            "qlie-save-blocking budget-exceeded phase={phase} ms={ms} budget={SAVE_BLOCKING_BUDGET_MS}"
+        );
+    }
+}
+/// Structured pacing line for a segment measured with its own clock, with the
+/// thread that ran it as evidence of where the work happened.
+pub(super) fn log_pacing_pool(phase: &str, ms: u64, thread: &str) {
+    log::info!(
+        target: "crysirror_qlie::pacing",
+        "qlie-save-pool phase={phase} ms={ms} thread={thread}"
+    );
+    if pacing_budget_exceeded(ms) {
+        log::debug!(
+            target: "crysirror_qlie::pacing",
+            "qlie-save-pool budget-exceeded phase={phase} ms={ms} budget={SAVE_BLOCKING_BUDGET_MS} thread={thread}"
+        );
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct SavedObject {
@@ -955,5 +995,18 @@ impl Object {
     fn created_before_restore(&self) -> bool {
         self.properties.contains_key("save/created")
             || self.properties.contains_key("save/message_created")
+    }
+}
+
+#[cfg(test)]
+mod pacing_instrumentation_tests {
+    use super::{pacing_budget_exceeded, SAVE_BLOCKING_BUDGET_MS};
+
+    #[test]
+    fn test_save_blocking_budget_frozen() {
+        // The frozen budget both pacing lines escalate against.
+        assert_eq!(SAVE_BLOCKING_BUDGET_MS, 50, "frozen frame-thread budget");
+        assert!(!pacing_budget_exceeded(SAVE_BLOCKING_BUDGET_MS));
+        assert!(pacing_budget_exceeded(SAVE_BLOCKING_BUDGET_MS + 1));
     }
 }

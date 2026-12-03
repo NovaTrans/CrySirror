@@ -177,6 +177,12 @@ pub struct QlieVm {
     system_root: bool,
     system_input_active: bool,
     game_pause_ms: Option<u64>,
+    /// Monotonic presentation tick. The frame fingerprint salts a pending
+    /// hit-mask job with it, so a frame waiting for that worker stays hot.
+    frame_tick: u64,
+    /// Last presented frame's input fingerprint: a matching sample skips the
+    /// object traversal, the collision pass and the bar republication.
+    frame_inputs: Option<u64>,
     paused_random: Option<animation_clock::RandomTable>,
     client: ClientId,
     config: Config,
@@ -300,6 +306,8 @@ impl QlieVm {
             system_root: false,
             system_input_active: false,
             game_pause_ms: None,
+            frame_tick: 0,
+            frame_inputs: None,
             paused_random: None,
             client,
             config,
