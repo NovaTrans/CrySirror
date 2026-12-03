@@ -360,11 +360,20 @@ pub(super) struct SaveJob {
     phase: SavePhase,
 }
 enum SavePhase {
+    /// Envelope decode and body decoding of a loaded document on a pool
+    /// worker; only the install stays on the frame thread.
+    Parse(Task<SaveParse>),
     Prepare(Box<Prepare>),
     Encode(Task<Vec<u8>>),
     Write(Task<()>),
     Read(Task<Option<Vec<u8>>>),
     Rebuild,
+}
+/// Pool disposition of a loaded document: the decoded reader body, or the
+/// message a native failed load logs instead of aborting the reader.
+enum SaveParse {
+    Body(Vec<u8>),
+    Invalid(String),
 }
 struct Prepare {
     body: Vec<u8>,
@@ -415,6 +424,11 @@ impl Envelope {
         envelope.set_body(body, key, mode)?;
         Ok(envelope)
     }
+}
+/// Envelope parse and body decoding of one save document. It reads nothing
+/// from the VM, so a file load runs it on a pool worker.
+fn decode_save_body(bytes: &[u8], key: u32) -> Result<Vec<u8>> {
+    Envelope::parse(bytes, key)?.decode_body(key)
 }
 /// Delphi TDateTime (Sysutils::Now): local days since 1899-12-30.
 fn delphi_datetime(clock: &crysirror_core::service::CivilTime) -> f64 {
@@ -471,7 +485,9 @@ impl QlieVm {
             if flags & 4 == 0 {
                 self.persist_system_data(h, m, true)?;
             }
+            let started = std::time::Instant::now();
             let body = super::save_state::capture_body(self.capture_state(h, m, flags)?)?;
+            super::save_state::log_pacing_frame("capture", started);
             self.save_job = Some(SaveJob {
                 owner: owner.clone(),
                 phase: SavePhase::Prepare(Box::new(Prepare {
@@ -505,7 +521,13 @@ impl QlieVm {
                     let path = VfsPath::new(Mount::Save, name)?;
                     job.phase = SavePhase::Write(self.pool.spawn(move |cancel| {
                         cancel.check()?;
+                        let started = std::time::Instant::now();
                         storage.write_atomic(&path, &envelope)?;
+                        super::save_state::log_pacing_pool(
+                            "write",
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                            &std::thread::current().name().unwrap_or("worker").to_owned(),
+                        );
                         Ok(())
                     })?);
                 }
@@ -597,6 +619,7 @@ impl QlieVm {
         let date = date.unwrap_or(0.);
         self.save_job.as_mut().unwrap().phase = SavePhase::Encode(self.pool.spawn(move |cancel| {
             cancel.check()?;
+            let started = std::time::Instant::now();
             // 6E22A0 -> 560720 reduces the capture to ThumWidth/ThumHeight;
             // 6B6F78 stores a pf24bit TJPEGImage at CompressionQuality 94.
             let jpeg = match thumbnail {
@@ -618,7 +641,13 @@ impl QlieVm {
                 None => Vec::new(),
             };
             cancel.check()?;
-            Envelope::create(strings, date, jpeg, &body, key, mode)?.encode()
+            let envelope = Envelope::create(strings, date, jpeg, &body, key, mode)?.encode()?;
+            super::save_state::log_pacing_pool(
+                "envelope",
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                &std::thread::current().name().unwrap_or("worker").to_owned(),
+            );
+            Ok(envelope)
         })?);
         Ok(true)
     }
@@ -683,15 +712,36 @@ impl QlieVm {
                 // (C13): report ResultInt 0 and let the reader continue.
                 Err(error) => return self.fail_load(h, m, "read", format!("{error:#}")),
             };
-            self.save_job.as_mut().unwrap().phase = SavePhase::Rebuild;
             let Some(bytes) = bytes else {
-                m.result(0, Value::Int(0));
                 self.save_job = None;
+                m.result(0, Value::Int(0));
                 return Ok(true);
             };
-            if !self.install_save(h, m, bytes)? {
+            // The envelope decode and the body decoding move to a pool worker;
+            // the frame thread only installs the decoded document below.
+            self.save_job.as_mut().unwrap().phase =
+                SavePhase::Parse(self.spawn_save_parse(bytes)?);
+        }
+        if let SavePhase::Parse(task) = &mut self.save_job.as_mut().unwrap().phase {
+            let parsed = match task.try_take() {
+                Ok(Some(parsed)) => parsed,
+                Ok(None) => return Ok(false),
+                // A parse that cannot complete is a failed load, not a dead VM
+                // (C13): report ResultInt 0 and let the reader continue.
+                Err(error) => return self.fail_load(h, m, "parse", format!("{error:#}")),
+            };
+            self.save_job.as_mut().unwrap().phase = SavePhase::Rebuild;
+            let started = std::time::Instant::now();
+            let body = match parsed {
+                SaveParse::Body(body) => body,
+                SaveParse::Invalid(message) => return self.fail_load(h, m, "parse", message),
+            };
+            if !self.install_body(h, m, body)? {
+                self.save_job = None;
+                m.result(0, Value::Int(0));
                 return Ok(true);
             }
+            super::save_state::log_pacing_frame("restore_begin", started);
         }
         if self.rebuild.is_none() {
             // The load reached the rebuild phase without an installed rebuild
@@ -750,15 +800,30 @@ impl QlieVm {
     }
     /// Decode the read save and install it. A body this host cannot accept
     /// (parse failure, original-engine body, failed restore) is a native
-    /// failed load: ResultInt 0 with a log, never a dead VM (C13).
+    /// failed load: ResultInt 0 with a log, never a dead VM (C13). In-memory
+    /// documents keep the frame-thread decode of the baseline path.
     fn install_save(
         &mut self,
         h: &mut dyn HostServices,
         m: &mut Machine,
         bytes: Vec<u8>,
     ) -> Result<bool> {
-        match super::save_state::parse_save_body(&bytes, self.save_key()) {
-            Ok(Some(parsed)) => {
+        let body = match decode_save_body(&bytes, self.save_key()) {
+            Ok(body) => body,
+            Err(error) => return self.fail_load(h, m, "parse", format!("{error:#}")),
+        };
+        self.install_body(h, m, body)
+    }
+    /// Frame-thread install of an envelope-decoded body: the native tag
+    /// decides between the reader restore and the original-engine rejection.
+    fn install_body(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        body: Vec<u8>,
+    ) -> Result<bool> {
+        match super::save_state::parse_body_bytes(body)? {
+            Some(parsed) => {
                 if let Err(error) = self.begin_restore(h, m, parsed) {
                     // A save that cannot be installed rolls back to the state
                     // begin_restore never replaced; it must not leave the
@@ -767,16 +832,31 @@ impl QlieVm {
                 }
                 Ok(true)
             }
-            Ok(None) => {
+            None => {
                 let message = "QLIE save load: original-engine 6D5218 save body import is not implemented";
                 h.append_log(self.client, message)?;
                 eprintln!("CrySirror: {message}");
-                self.save_job = None;
-                m.result(0, Value::Int(0));
                 Ok(false)
             }
-            Err(error) => self.fail_load(h, m, "parse", format!("{error:#}")),
         }
+    }
+    /// Envelope decode and body decoding of an owned document on a pool worker.
+    fn spawn_save_parse(&self, bytes: Vec<u8>) -> Result<Task<SaveParse>> {
+        let key = self.save_key();
+        Ok(self.pool.spawn(move |cancel| {
+            cancel.check()?;
+            let started = std::time::Instant::now();
+            let parsed = match decode_save_body(&bytes, key) {
+                Ok(body) => SaveParse::Body(body),
+                Err(error) => SaveParse::Invalid(format!("{error:#}")),
+            };
+            super::save_state::log_pacing_pool(
+                "parse",
+                u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                &std::thread::current().name().unwrap_or("worker").to_owned(),
+            );
+            Ok(parsed)
+        })?)
     }
     /// Stack-store metadata (6FD388 ?gd/c/cp) shares the file envelope codec.
     pub(super) fn memory_metadata(&self, store: &str, name: &str) -> Option<Metadata> {
@@ -817,5 +897,67 @@ impl QlieVm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod save_parse_offload_tests {
+    use super::{decode_save_body, Envelope};
+    use crate::adapter::save_state::BODY_TAG;
+
+    fn document(body: &[u8], key: u32, mode: u8) -> Vec<u8> {
+        let strings: [String; 8] = std::array::from_fn(|_| String::new());
+        Envelope::create(strings, 0., Vec::new(), body, key, mode)
+            .unwrap()
+            .encode()
+            .unwrap()
+    }
+
+    /// The pool worker decodes exactly what the frame thread would have: the
+    /// same envelope codec, every native encoding mode.
+    #[test]
+    fn test_load_parse_decodes_the_body() {
+        let body = [BODY_TAG.as_slice(), b"{}"].concat();
+        for mode in 0..=2 {
+            let bytes = document(&body, 7, mode);
+            assert_eq!(
+                decode_save_body(&bytes, 7).unwrap(),
+                body,
+                "encoding mode {mode}"
+            );
+        }
+        // A foreign key is a failed load, never a decoded body.
+        let bytes = document(&body, 7, 1);
+        assert!(
+            decode_save_body(&bytes, 8).is_err(),
+            "a foreign key must not decode"
+        );
+    }
+
+    /// The parse phase runs on the named pool worker the pacing lines record,
+    /// never on the frame thread.
+    #[test]
+    fn test_save_parse_runs_on_a_named_pool_worker() {
+        let pool = crysirror_tasks::TaskPool::new("qlie-resource", 1, 1).unwrap();
+        let name = pool
+            .spawn(|cancel| {
+                cancel.check()?;
+                Ok(std::thread::current()
+                    .name()
+                    .unwrap_or("worker")
+                    .to_owned())
+            })
+            .unwrap()
+            .wait()
+            .unwrap();
+        assert!(
+            name.starts_with("crysirror-qlie-resource"),
+            "parse worker ran on {name:?}"
+        );
+        assert_ne!(
+            std::thread::current().name(),
+            Some(name.as_str()),
+            "the parse must not run on the calling thread"
+        );
     }
 }

@@ -1778,6 +1778,227 @@ fn publish_bar_part(
     }
     Ok(())
 }
+/// Frame input fingerprint: rebuilt only when the sampled inputs change.
+/// FNV-1a over the sampled values in order.
+pub(super) fn frame_input_fingerprint(values: &[i64]) -> u64 {
+    values.iter().fold(0xcbf29ce484222325u64, |hash, value| {
+        value.to_le_bytes().iter().fold(hash, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        })
+    })
+}
+
+pub(super) fn should_rebuild(previous: u64, current: u64) -> bool {
+    previous != current
+}
+
+fn hash_text(text: &str) -> i64 {
+    text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    }) as i64
+}
+
+/// Value-domain digest of an object's property table: every `\` method that
+/// changes a drawn value lands here, so a changed value always moves the
+/// frame fingerprint.
+fn hash_properties(properties: &BTreeMap<String, Vec<Value>>) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for (key, values) in properties {
+        for byte in key.bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        hash ^= values.len() as u64;
+        for value in values {
+            match value {
+                Value::Int(number) => {
+                    for byte in number.to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                Value::Text(text) => {
+                    hash = (hash ^ 0xff).wrapping_mul(0x100000001b3);
+                    for byte in text.bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+        }
+    }
+    hash as i64
+}
+
+/// Value-domain digest of the two goto tables. `gfs`/`gfk` write them through
+/// the object ABI, never through the property table, yet the animation clock
+/// branches on them, so a changed slot must move the frame fingerprint.
+fn hash_goto_tables(flags: &[bool; 32], targets: &BTreeMap<u8, u8>) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for flag in flags {
+        hash = (hash ^ u64::from(*flag)).wrapping_mul(0x100000001b3);
+    }
+    // The map is ordered, so the fold follows one fixed slot sequence.
+    for (slot, target) in targets {
+        for byte in [*slot, *target] {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    hash as i64
+}
+
+/// Native samplers whose output follows the reader clock. An object carrying
+/// any of them makes its frame fingerprint time-dependent; a scene without
+/// one is idle until a value changes.
+fn object_samples_time(o: &Object, now: u64) -> bool {
+    if o.native_position.is_some()
+        || o.media.is_some()
+        || o.wave_channel.is_some()
+        || !o.audio_tickets.is_empty()
+        || o.properties.contains_key("tmp")
+        || o.properties.contains_key("ost")
+        || o
+            .generator
+            .as_ref()
+            .is_some_and(|group| !group.waves.is_empty())
+    {
+        return true;
+    }
+    if o.kind == "bar" {
+        // A value transition samples the stored tween until its deadline.
+        let duration = o
+            .properties
+            .get("bar/value_duration")
+            .and_then(|v| v.first())
+            .and_then(|v| v.integer().ok())
+            .unwrap_or(0)
+            .max(0) as u64;
+        if duration > 0 {
+            let started = o
+                .properties
+                .get("bar/value_started")
+                .and_then(|v| v.first())
+                .and_then(|v| v.text().parse::<u64>().ok())
+                .unwrap_or(now);
+            if started.saturating_add(duration) > now {
+                return true;
+            }
+        }
+    }
+    // An established clock answers for itself: it samples the reader clock only
+    // while some track still has a key ahead. A clock that merely exists is not
+    // sampling — the first draw creates one for every animation object, and
+    // treating that as time-dependent rebuilt the whole scene every frame.
+    if !o.animation_clocks.is_empty() {
+        return o.animation_clocks.values().any(|clock| clock.sampling());
+    }
+    let Some(bundle) = &o.bundle else {
+        return false;
+    };
+    // Before the first draw the motion decides: a multi-key enabled track
+    // samples the reader clock, and an event key fires when its key is entered.
+    bundle.animation.motions.get(o.motion).is_some_and(|motion| {
+        motion.layers.iter().any(|track| {
+            (track.enabled && track.frames.len() > 1)
+                || track.frames.iter().any(|key| key[52] != 0)
+        })
+    })
+}
+
+/// Per-object digest inputs: every object field the rebuild reads. A field
+/// missing here leaves its change invisible to an idle frame.
+fn object_frame_inputs(
+    o: &Object,
+    now: u64,
+    frame_tick: u64,
+    channels: &BTreeMap<u32, u32>,
+) -> Vec<i64> {
+    let mut values = Vec::with_capacity(26);
+    values.push(hash_text(&o.kind));
+    values.push(
+        i64::from(o.created)
+            | i64::from(o.visible) << 1
+            | i64::from(o.locked) << 2
+            | i64::from(o.preparing) << 3
+            | i64::from(o.ui_registered) << 4
+            | i64::from(o.thread == ThreadKind::System) << 5,
+    );
+    values.extend([
+        i64::from(o.layer),
+        i64::from(o.position[0]),
+        i64::from(o.position[1]),
+        i64::from(o.position[2]),
+        o.motion as i64,
+        o.started as i64,
+        o.offset as i64,
+        i64::from(o.gain.to_bits()),
+        o.media.map_or(-1, i64::from),
+        o.wave_channel.map_or(-1, |wave| {
+            channels.get(&wave).copied().map_or(-2, i64::from)
+        }),
+        o.colour.map_or(-1, |colour| {
+            i64::from(colour[0]) << 16 | i64::from(colour[1]) << 8 | i64::from(colour[2])
+        }),
+        o.message
+            .as_ref()
+            .map_or(-1, |message| i64::from(message.created) << 32 | i64::from(message.layer)),
+        o.generator.as_ref().map_or(-1, |group| {
+            (group.waves.len() as i64) << 32 | i64::from(group.layer)
+        }),
+    ]);
+    match &o.ui_rect {
+        Some(rect) => values.extend(rect.iter().map(|v| i64::from(v.to_bits()))),
+        None => values.push(-1),
+    }
+    values.push(hash_properties(&o.properties));
+    // `gfs`/`gfk` write the two goto tables the animation clock branches on
+    // without touching the property table.
+    values.push(hash_goto_tables(&o.skip_flags, &o.jump_targets));
+    // A cached clock publishes drawn state (track times, `lv` enables) that
+    // `lsk`/`lst`/`lv`/`skp` change directly.
+    for (id, clock) in &o.animation_clocks {
+        values.push(*id as i64);
+        values.push(clock.digest());
+    }
+    // A spawn or a take flips the digest once. While the job is pending the
+    // frame stays hot: the worker's completion changes no other input, so an
+    // idle scene would otherwise never rebuild to take the finished mask.
+    values.push(i64::from(o.hit_mask_job.is_some()));
+    if o.hit_mask_job.is_some() {
+        values.push(frame_tick as i64);
+    }
+    if object_samples_time(o, now) {
+        values.push(now as i64);
+    }
+    values
+}
+
+/// One fingerprint over every input the per-frame rebuild reads: the object
+/// table (identity, flags, pose, layer state), the property value domain, the
+/// sampled clock of time-dependent objects and the input frame.
+fn sample_frame_inputs(vm: &QlieVm, host_now: u64, channels: &BTreeMap<u32, u32>) -> u64 {
+    let mut values = Vec::with_capacity(16 + vm.objects.len() * 26);
+    values.extend([
+        i64::from(vm.host_thread == ThreadKind::System),
+        i64::from(vm.system_input_active),
+        vm.game_pause_ms.map_or(-1, |ms| ms as i64),
+        vm.input.buttons_down as i64,
+        vm.input.buttons_pressed as i64,
+        i64::from(vm.input.pointer_x),
+        i64::from(vm.input.pointer_y),
+    ]);
+    // A btn wait takes the next click instead of running that button's
+    // callback, so a wait installed while the scene is otherwise idle must
+    // still reach the rebuild's click branch.
+    values.push(match vm.wait {
+        None => 0,
+        Some(Wait::Button { .. }) => 1,
+        Some(_) => 2,
+    });
+    for (id, o) in &vm.objects {
+        values.push(hash_text(id));
+        values.extend(object_frame_inputs(o, host_now, vm.frame_tick, channels));
+    }
+    frame_input_fingerprint(&values)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2288,21 +2509,8 @@ mod tests {
 
 pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
     vm.frame_counter = vm.frame_counter.saturating_add(1);
+    vm.frame_tick = vm.frame_tick.saturating_add(1);
     let host_now = h.now_ms();
-    let frozen_game_ms = vm.game_pause_ms;
-    let mut frozen_random = vm.paused_random.clone();
-    let input_thread = vm.input_thread();
-    let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
-    let mut commands = Vec::new();
-    let mut ui = Vec::new();
-    update_bars(vm, h, &mut commands, &mut ui)?;
-    // Scrollbar part roots must exist before parts query their hierarchy.
-    if !commands.is_empty() || !ui.is_empty() {
-        vm.submit(
-            h,
-            json!({"layers":std::mem::take(&mut commands),"ui":std::mem::take(&mut ui)}),
-        )?;
-    }
     let channels: BTreeMap<u32, u32> = vm
         .objects
         .values()
@@ -2318,6 +2526,39 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             (index, channel)
         })
         .collect();
+    // Dirty-frame gate. The fingerprint samples every input the rebuild below
+    // reads, so an unchanged frame skips the bar republication, the per-object
+    // traversal/collision pass and the UI updates; a changed value, a sampled
+    // clock or a changed input forces the full refresh. Coverage audit: object
+    // identity and flags, pose/layer state, the property value domain, the two
+    // goto tables, cached clock digests, a pending hit-mask job, the wave
+    // channel mapping, the reader thread, the pause state, the button wait and
+    // the input frame; objects that sample the reader clock (native motion,
+    // media, wave/audio tickets, `tmp`/`ost`, generators, bar tweens, running
+    // animation clocks) also carry the host clock, so engine-side motion those
+    // objects drive cannot go stale behind an idle frame.
+    let fingerprint = sample_frame_inputs(vm, host_now, &channels);
+    let rebuild = vm
+        .frame_inputs
+        .is_none_or(|previous| should_rebuild(previous, fingerprint));
+    if !rebuild {
+        return Ok(());
+    }
+    vm.frame_inputs = Some(fingerprint);
+    let frozen_game_ms = vm.game_pause_ms;
+    let mut frozen_random = vm.paused_random.clone();
+    let input_thread = vm.input_thread();
+    let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
+    let mut commands = Vec::new();
+    let mut ui = Vec::new();
+    update_bars(vm, h, &mut commands, &mut ui)?;
+    // Scrollbar part roots must exist before parts query their hierarchy.
+    if !commands.is_empty() || !ui.is_empty() {
+        vm.submit(
+            h,
+            json!({"layers":std::mem::take(&mut commands),"ui":std::mem::take(&mut ui)}),
+        )?;
+    }
     let message_alpha = vm
         .objects
         .values()
@@ -3132,5 +3373,230 @@ mod hardening_animation_tests {
             "the delay draws must not depend on the frame step"
         );
         assert_eq!(frame.unwrap().tracks, coarse_frame.tracks);
+    }
+}
+
+#[cfg(test)]
+mod frame_dirty_tests {
+    use super::{
+        frame_input_fingerprint, object_frame_inputs, object_samples_time, should_rebuild, update,
+        Object,
+    };
+    use crate::adapter::{
+        animation::{Animation, Motion, Track, Values},
+        animation_clock::{Clock, RandomTable},
+        resources::Bundle,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn key(time: i32, event: i32) -> [i32; 115] {
+        let mut key = [0; 115];
+        key[0] = time;
+        key[52] = event;
+        key
+    }
+
+    /// One motion, one track.
+    fn bundle(keys: &[[i32; 115]]) -> Bundle {
+        Bundle {
+            id: 0,
+            animation: Animation {
+                size: [1, 1],
+                depth: 1,
+                motions: vec![Motion {
+                    name: "m".into(),
+                    duration_ms: 1_000,
+                    layers: vec![Track {
+                        name: "t".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: keys.to_vec(),
+                    }],
+                }],
+                capture_both: false,
+                external: [0.0; 32],
+                external_scale: [1.0; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    fn values(elapsed: u64) -> Values {
+        Values {
+            external: [0.; 32],
+            elapsed,
+            size: [1, 1],
+            canvas: [1, 1],
+        }
+    }
+
+    /// A clock that has played `bundle` up to `input`.
+    fn played(bundle: &Bundle, input: u64, seed: u32) -> Clock {
+        let mut clock = Clock::default();
+        let (flags, targets) = ([false; 32], BTreeMap::new());
+        clock
+            .advance(
+                bundle,
+                0,
+                input,
+                &values(input),
+                &flags,
+                &targets,
+                &mut RandomTable::new(seed),
+                0,
+            )
+            .unwrap();
+        clock
+    }
+
+    #[test]
+    fn test_idle_frames_skip_rebuild() {
+        let _ = update;
+        let first = frame_input_fingerprint(&[1, 2, 3]);
+        let same = frame_input_fingerprint(&[1, 2, 3]);
+        let changed = frame_input_fingerprint(&[1, 2, 4]);
+        assert_eq!(first, same);
+        assert_ne!(first, changed);
+        assert!(!should_rebuild(first, same), "idle frame must skip rebuild");
+        assert!(should_rebuild(first, changed), "changed input must rebuild");
+    }
+
+    #[test]
+    fn test_idle_cache_invalidates_on_change() {
+        let _ = update;
+        let base = frame_input_fingerprint(&[5]);
+        let changed = frame_input_fingerprint(&[6]);
+        assert_ne!(base, changed, "input change must move the fingerprint");
+        assert!(should_rebuild(base, changed));
+    }
+
+    #[test]
+    fn test_goto_tables_move_the_frame_fingerprint() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        let mut object = Object {
+            kind: "img".into(),
+            ..Default::default()
+        };
+        let base = object_frame_inputs(&object, 1_000, 1, &channels);
+        // gfs writes the skip slots without a property write.
+        object.skip_flags[3] = true;
+        let flagged = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(base, flagged, "a skip flag must move the fingerprint");
+        // gfk writes the indirect jump table.
+        object.jump_targets.insert(2, 7);
+        let targeted = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(
+            flagged, targeted,
+            "a jump target must move the fingerprint"
+        );
+        assert_ne!(base, targeted);
+        object.jump_targets.insert(2, 8);
+        assert_ne!(
+            targeted,
+            object_frame_inputs(&object, 1_000, 1, &channels),
+            "a retargeted slot must move the fingerprint"
+        );
+    }
+
+    #[test]
+    fn test_pending_hit_mask_keeps_the_frame_hot() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        let mut object = Object::default();
+        let idle = object_frame_inputs(&object, 1_000, 1, &channels);
+        let pool = crysirror_tasks::TaskPool::new("qlie-fingerprint", 1, 1).unwrap();
+        let mask = crysirror_scene::ui::WidgetHitMask {
+            size: [1, 1],
+            coverage: Arc::from([255u8]),
+            threshold: 1,
+            strict_bounds: false,
+            source_from_local: None,
+            regions: Vec::new(),
+        };
+        object.hit_mask_job =
+            Some(("object/1/button.png".into(), pool.spawn(move |_| Ok(mask)).unwrap()));
+        let spawned = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(
+            idle, spawned,
+            "a spawned mask job must move the fingerprint"
+        );
+        // The worker's completion flips no other input, so the pending job must
+        // keep the frame hot until the traversal takes it.
+        let later = object_frame_inputs(&object, 1_000, 2, &channels);
+        assert_ne!(
+            spawned, later,
+            "a pending mask job must keep the frame rebuilding"
+        );
+        object.hit_mask_job = None;
+        let taken = object_frame_inputs(&object, 1_000, 2, &channels);
+        assert_ne!(
+            later, taken,
+            "taking the mask job must move the fingerprint once"
+        );
+    }
+
+    #[test]
+    fn test_idle_animation_clock_stops_sampling() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        // One static key: the first draw still creates a clock, but nothing in
+        // it follows the reader clock, so the scene has to go idle.
+        let still = bundle(&[key(0, 0)]);
+        let idle = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&still, 1_000, 3))]),
+            ..Default::default()
+        };
+        assert!(
+            !object_samples_time(&idle, 1_000),
+            "a single static key does not sample the reader clock"
+        );
+        let first = object_frame_inputs(&idle, 1_000, 1, &channels);
+        let second = object_frame_inputs(&idle, 1_016, 2, &channels);
+        assert_eq!(first, second, "an idle clock must keep the fingerprint");
+        assert!(!should_rebuild(
+            frame_input_fingerprint(&first),
+            frame_input_fingerprint(&second)
+        ));
+        // A motion with a key ahead still samples every frame.
+        let moving = bundle(&[key(0, 0), key(1_000, 0)]);
+        let running = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0), key(1_000, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&moving, 500, 3))]),
+            ..Default::default()
+        };
+        assert!(
+            object_samples_time(&running, 500),
+            "a key ahead still samples the reader clock"
+        );
+        assert_ne!(
+            object_frame_inputs(&running, 500, 1, &channels),
+            object_frame_inputs(&running, 516, 2, &channels),
+            "a running motion must move the fingerprint"
+        );
+        // `lv` writes only the clock; the fingerprint must still see it.
+        let mut muted = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0), key(1_000, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&moving, 500, 3))]),
+            ..Default::default()
+        };
+        let enabled = object_frame_inputs(&muted, 500, 1, &channels);
+        muted
+            .animation_clocks
+            .get_mut(&0)
+            .unwrap()
+            .set_track_enabled(Some(0), false);
+        assert_ne!(
+            enabled,
+            object_frame_inputs(&muted, 500, 1, &channels),
+            "an lv override must move the fingerprint"
+        );
     }
 }
