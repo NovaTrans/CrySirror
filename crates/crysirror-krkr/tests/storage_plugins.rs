@@ -48,8 +48,8 @@ fn save2_old_and_new_arrays_encode_exactly_and_publish_before_resume() {
         var split = new Array(); split.split(",", "a,b"); split.save2("savedata/split.cfu", 1, 1);
         var bad = false; try { ["😀"].save2("savedata/bad.cfu"); } catch(e) {bad=true;}
         if(!bad) throw new Exception("lossy ACP conversion");
-        bad=false;try{["bad"].save2("../escape.cfu");}catch(e){bad=true;}
-        if(!bad)throw new Exception("root escaped");
+        ["up"].save2("../escape.cfu");
+        if(!Storages.isExistentStorage("../escape.cfu")) throw new Exception("up-level write vanished");
         bad=false;try{[123].save2("savedata/number.cfu");}catch(e){bad=true;}
         if(!bad)throw new Exception("coercion mismatch");
         Debug.message("storage-save-complete");
@@ -76,6 +76,11 @@ fn save2_old_and_new_arrays_encode_exactly_and_publish_before_resume() {
         b"a\nb\n"
     );
     assert!(!storage.exists(&VfsPath::new(Mount::Save, "bad.cfu").unwrap()));
+    // Up-level names are virtualised into the private overlay, never the host.
+    assert_eq!(
+        storage.read(&VfsPath::new(Mount::Save, "escape.cfu").unwrap()).unwrap(),
+        b"up\r\n"
+    );
 }
 #[test]
 fn fstat_metadata_listing_and_explicit_unsupported_operations() {
@@ -162,10 +167,12 @@ fn custom_save_folders_write_into_the_private_overlay_and_reject_asset_aliases()
         if(!shadowed) throw new Exception("asset write admitted");
         var listing = Storages.dirlist("folder/");
         if(listing.count != 1 || listing[0] != "tiny.bin") throw new Exception("asset listing");
-        var bad = false; try { (Dictionary.saveStruct incontextof sc)("C:/evil.ksd"); } catch(e) { bad = true; }
-        if(!bad) throw new Exception("OS path escaped the overlay");
-        bad = false; try { (Dictionary.saveStruct incontextof sc)("../escape.ksd"); } catch(e) { bad = true; }
-        if(!bad) throw new Exception("traversal escaped the overlay");
+        (Dictionary.saveStruct incontextof sc)("C:/evil.ksd");
+        var drive = Scripts.evalStorage("C:/evil.ksd");
+        if(drive.speed != 30) throw new Exception("drive path virtualised roundtrip");
+        (Dictionary.saveStruct incontextof sc)("../escape.ksd");
+        var escape = Scripts.evalStorage("../escape.ksd");
+        if(escape.speed != 30) throw new Exception("up-level name virtualised roundtrip");
         Debug.message("storage-overlay-complete");
     "#,
     );
@@ -175,6 +182,10 @@ fn custom_save_folders_write_into_the_private_overlay_and_reject_asset_aliases()
     let storage = runtime.host.storage(ClientId(1)).unwrap();
     assert!(storage.exists(&VfsPath::new(Mount::Save, "save/syssc.ksd").unwrap()));
     assert!(!storage.exists(&VfsPath::new(Mount::Save, "folder/tiny.bin").unwrap()));
+    // Absolute and up-level names resolve inside the overlay: no host path
+    // is ever written, and the game's own read finds the entry again.
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "C_/evil.ksd").unwrap()));
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "escape.ksd").unwrap()));
     assert!(storage
         .read(&VfsPath::new(Mount::Save, "absent.ksd").unwrap())
         .is_err());

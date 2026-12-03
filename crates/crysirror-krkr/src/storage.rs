@@ -1029,26 +1029,50 @@ pub fn save_path(name: &str) -> Result<Option<VfsPath>> {
     Ok(Some(VfsPath::new(Mount::Save, &relative).map_err(err)?))
 }
 
-/// Sandboxed write overlay: any relative logical name maps into the private
-/// save mount, shadowing the read-only game assets of the same name. Names
-/// that are absolute, URL-schemed, drive-qualified or archive-member syntax
-/// never enter the overlay, so the OS path space stays unreachable.
+/// Sandboxed write overlay: every logical name maps into the private save
+/// mount. Absolute, drive-qualified, URL-schemed and up-level names are
+/// virtualised here instead of failing: they resolve inside the overlay
+/// deterministically (the same name always lands on the same entry, so a
+/// later read finds the game's write), and the OS path space stays
+/// unreachable. An empty name has nothing to write and stays a failure.
 pub fn overlay_path(name: &str) -> Result<Option<VfsPath>> {
     if let Some(path) = save_path(name)? {
         return Ok(Some(path));
     }
     let normalized = normalize(name);
-    if normalized.is_empty() || normalized.contains(':') || normalized.contains('>') {
+    if normalized.is_empty() || normalized.contains('>') {
         return Ok(None);
     }
-    let segments = normalized
-        .split('/')
-        .filter(|segment| !segment.is_empty() && *segment != ".")
-        .collect::<Vec<_>>();
-    if segments.is_empty() || segments.iter().any(|segment| *segment == "..") {
+    let (scheme, rest) = match normalized.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, normalized.as_str()),
+    };
+    let mut segments: Vec<String> = Vec::new();
+    if let Some(scheme) = scheme {
+        segments.push(virtual_segment(scheme));
+    }
+    for segment in rest.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                // Clamp at the overlay root: an up-level name can never
+                // climb outside the private save mount.
+                segments.pop();
+            }
+            other => segments.push(virtual_segment(other)),
+        }
+    }
+    if segments.is_empty() {
         return Ok(None);
     }
     Ok(Some(VfsPath::new(Mount::Save, &segments.join("/")).map_err(err)?))
+}
+
+/// One name component of a virtualised path. A drive or host colon has no
+/// meaning inside the overlay, so it becomes an underscore; everything else
+/// keeps the game's spelling so listings and round-trips stay recognisable.
+fn virtual_segment(segment: &str) -> String {
+    segment.replace(':', "_")
 }
 
 /// Strip KiriKiri's `file://./` and archive prefixes into a slash path.
