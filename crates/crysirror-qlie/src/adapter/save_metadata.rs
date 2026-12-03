@@ -471,7 +471,7 @@ impl QlieVm {
             if flags & 4 == 0 {
                 self.persist_system_data(h, m, true)?;
             }
-            let body = self.capture_state(h, m, flags)?;
+            let body = super::save_state::capture_body(self.capture_state(h, m, flags)?)?;
             self.save_job = Some(SaveJob {
                 owner: owner.clone(),
                 phase: SavePhase::Prepare(Box::new(Prepare {
@@ -624,6 +624,8 @@ impl QlieVm {
     }
     /// 6D4D24 (dat\l, mdat\l, tdat\l). ResultInt[0]=1 once the reader and
     /// every restored object's resources are reinstated; 0 if absent/invalid.
+    /// The file read runs on a worker; the frame thread decodes and installs
+    /// the parsed state.
     pub(super) fn load_reader(
         &mut self,
         h: &mut dyn HostServices,
@@ -650,14 +652,21 @@ impl QlieVm {
                         .get(store)
                         .and_then(|s| s.get(name))
                         .map(|e| e.envelope.clone());
-                    self.save_job = Some(SaveJob {
-                        owner: owner.clone(),
-                        phase: SavePhase::Rebuild,
-                    });
-                    if !self.install_save(h, m, bytes)? {
-                        self.save_job = None;
-                        m.result(0, Value::Int(0));
-                        return Ok(true);
+                    match bytes {
+                        Some(bytes) => {
+                            if self.install_save(h, m, bytes)? {
+                                self.save_job = Some(SaveJob {
+                                    owner: owner.clone(),
+                                    phase: SavePhase::Rebuild,
+                                });
+                            } else {
+                                return Ok(true);
+                            }
+                        }
+                        None => {
+                            m.result(0, Value::Int(0));
+                            return Ok(true);
+                        }
                     }
                 }
             }
@@ -667,50 +676,107 @@ impl QlieVm {
             "QLIE load completion owner"
         );
         if let SavePhase::Read(task) = &mut self.save_job.as_mut().unwrap().phase {
-            let Some(bytes) = task.try_take()? else {
-                return Ok(false);
+            let bytes = match task.try_take() {
+                Ok(Some(bytes)) => bytes,
+                Ok(None) => return Ok(false),
+                // A read that cannot complete is a failed load, not a dead VM
+                // (C13): report ResultInt 0 and let the reader continue.
+                Err(error) => return self.fail_load(h, m, "read", format!("{error:#}")),
             };
             self.save_job.as_mut().unwrap().phase = SavePhase::Rebuild;
-            if !self.install_save(h, m, bytes)? {
-                self.save_job = None;
+            let Some(bytes) = bytes else {
                 m.result(0, Value::Int(0));
+                self.save_job = None;
+                return Ok(true);
+            };
+            if !self.install_save(h, m, bytes)? {
                 return Ok(true);
             }
         }
-        if !self.poll_rebuild(h)? {
-            return Ok(false);
+        if self.rebuild.is_none() {
+            // The load reached the rebuild phase without an installed rebuild
+            // queue: reporting success would answer ResultInt 1 with nothing
+            // restored. A same-slot retry after a disposed load lands here.
+            return self.fail_load(h, m, "rebuild", "QLIE load rebuild was not installed".into());
+        }
+        match self.poll_rebuild(h, m) {
+            Ok(super::save_state::RebuildPoll::Pending) => Ok(false),
+            Ok(super::save_state::RebuildPoll::Done) => {
+                self.save_job = None;
+                // A load that was rolled back completes with ResultInt 0 even
+                // though the recovered scene finished rebuilding.
+                let loaded = !std::mem::take(&mut self.load_rolled_back);
+                m.result(0, Value::Int(i32::from(loaded)));
+                Ok(true)
+            }
+            Ok(super::save_state::RebuildPoll::Failed) => {
+                // Rolled back with a player-visible log: report the native
+                // failed load (ResultInt 0) without killing the reader.
+                self.save_job = None;
+                self.load_rolled_back = false;
+                m.result(0, Value::Int(0));
+                Ok(true)
+            }
+            Err(error) => self.fail_load(h, m, "dispose", format!("{error:#}")),
+        }
+    }
+    /// Failed-load disposition: clean up whatever the attempt produced, keep
+    /// the reader alive and answer the native call with ResultInt 0. Every
+    /// pre-restore failure lands here, so no recoverable input can reach the
+    /// adapter error slot (C13).
+    fn fail_load(
+        &mut self,
+        h: &mut dyn HostServices,
+        m: &mut Machine,
+        step: &str,
+        error: String,
+    ) -> Result<bool> {
+        let message = match super::save_state::load_failure_log(step, "load", "save") {
+            Some(message) => format!("{message}: {error}"),
+            None => format!("QLIE load failed at {step}: {error}"),
+        };
+        log::info!(target: "crysirror_qlie::load_window", "qlie-load-failed: {message}");
+        if let Err(log_error) = h.append_log(self.client, &message) {
+            log::error!(
+                target: "crysirror_qlie::load_window",
+                "qlie-load-log-failed: {message}: {log_error:#}"
+            );
         }
         self.save_job = None;
-        m.result(0, Value::Int(1));
+        self.load_rolled_back = false;
+        self.discard_rebuild(h);
+        m.result(0, Value::Int(0));
         Ok(true)
     }
-    /// False reports the native failed load (ResultInt 0) with a log entry.
+    /// Decode the read save and install it. A body this host cannot accept
+    /// (parse failure, original-engine body, failed restore) is a native
+    /// failed load: ResultInt 0 with a log, never a dead VM (C13).
     fn install_save(
         &mut self,
         h: &mut dyn HostServices,
         m: &mut Machine,
-        bytes: Option<Vec<u8>>,
+        bytes: Vec<u8>,
     ) -> Result<bool> {
-        let Some(bytes) = bytes else {
-            return Ok(false);
-        };
-        let key = self.save_key();
-        let body = match Envelope::parse(&bytes, key).and_then(|e| e.decode_body(key)) {
-            Ok(body) => body,
-            Err(error) => {
-                h.append_log(self.client, &format!("QLIE save load: {error:#}"))?;
-                return Ok(false);
+        match super::save_state::parse_save_body(&bytes, self.save_key()) {
+            Ok(Some(parsed)) => {
+                if let Err(error) = self.begin_restore(h, m, parsed) {
+                    // A save that cannot be installed rolls back to the state
+                    // begin_restore never replaced; it must not leave the
+                    // reader in a permanent error.
+                    return self.fail_load(h, m, "restore", format!("{error:#}"));
+                }
+                Ok(true)
             }
-        };
-        if !body.starts_with(super::save_state::BODY_TAG) {
-            let message =
-                "QLIE save load: original-engine 6D5218 save body import is not implemented";
-            h.append_log(self.client, message)?;
-            eprintln!("CrySirror: {message}");
-            return Ok(false);
+            Ok(None) => {
+                let message = "QLIE save load: original-engine 6D5218 save body import is not implemented";
+                h.append_log(self.client, message)?;
+                eprintln!("CrySirror: {message}");
+                self.save_job = None;
+                m.result(0, Value::Int(0));
+                Ok(false)
+            }
+            Err(error) => self.fail_load(h, m, "parse", format!("{error:#}")),
         }
-        self.begin_restore(h, m, &body)?;
-        Ok(true)
     }
     /// Stack-store metadata (6FD388 ?gd/c/cp) shares the file envelope codec.
     pub(super) fn memory_metadata(&self, store: &str, name: &str) -> Option<Metadata> {

@@ -8,23 +8,41 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct RandomTable {
     words: Box<[u32; 1024]>,
-    cursor: usize,
+    /// One cursor per consumer ring: 0 = frame-driven jitter, 1 = time-driven
+    /// animation delays. Separate cursors keep a frame-rate change from
+    /// shifting the delay sequence (audit F2).
+    cursors: [usize; 2],
+    seed: u32,
 }
 impl RandomTable {
-    pub(super) fn new(mut seed: u32) -> Self {
+    pub(super) fn new(seed: u32) -> Self {
         let mut words = Box::new([0; 1024]);
+        let mut walk = seed;
         for word in words.iter_mut() {
-            seed = seed.wrapping_mul(134775813).wrapping_add(1);
-            *word = ((u64::from(seed) * 0x7fffffff) >> 32) as u32;
+            walk = walk.wrapping_mul(134775813).wrapping_add(1);
+            *word = ((u64::from(walk) * 0x7fffffff) >> 32) as u32;
         }
-        Self { words, cursor: 0 }
+        Self { words, cursors: [0, 0], seed }
+    }
+    /// Round-trippable state: (seed, per-ring cursors).
+    pub(super) fn state(&self) -> (u32, [usize; 2]) {
+        (self.seed, self.cursors)
+    }
+    pub(super) fn restore_state(seed: u32, cursors: [usize; 2]) -> Self {
+        let mut table = Self::new(seed);
+        table.cursors = cursors;
+        table
     }
     pub(super) fn sample(&mut self, range: i64) -> i64 {
-        self.cursor = (self.cursor + 1) & 1023;
+        self.sample_ring(range, 0)
+    }
+    pub(super) fn sample_ring(&mut self, range: i64, ring: u8) -> i64 {
+        let slot = &mut self.cursors[usize::from(ring) & 1];
+        *slot = (*slot + 1) & 1023;
         if range == 0 {
             return 0;
         }
-        let value = i64::from(self.words[self.cursor]) % range.abs();
+        let value = i64::from(self.words[*slot]) % range.abs();
         if range < 0 {
             value - range.abs() / 2
         } else {
@@ -197,6 +215,13 @@ impl Clock {
         let delta = input.saturating_sub(self.input).min(i64::MAX as u64) as i64;
         self.input = input;
         let motion = &bundle.animation.motions[self.motion];
+        // Where every track stood before this step; a coarse step must account
+        // for the keys it jumps over, not only the one it lands on.
+        let previous = self
+            .tracks
+            .iter()
+            .map(|clock| clock.time.max(0) as u64)
+            .collect::<Vec<_>>();
         // +2252 is a remaining delay, not a speed multiplier. Advance every
         // track before evaluating events, in native index order.
         for (clock, track) in self.tracks.iter_mut().zip(&motion.layers) {
@@ -225,6 +250,36 @@ impl Clock {
             };
             let key = &track.frames[key_index];
             let next = track.frames.get(key_index + 1).unwrap_or(key);
+            // A coarse step lands on one key but crosses the ones in between.
+            // Each crossed delay key would have consumed its ring-1 draw had the
+            // clock been sampled at every millisecond, so consume it here too:
+            // the sequence then follows the timeline, not the frame step, and a
+            // replay at another step draws the same values (determinism).
+            let first = match self.tracks[index].key {
+                Some(_) => track
+                    .frames
+                    .partition_point(|key| key[0] as u64 <= previous.get(index).copied().unwrap_or(0)),
+                // A fresh clock enters the motion's first key on its first
+                // advance, however large that advance is.
+                None => 0,
+            };
+            for crossed in first..key_index {
+                let key = &track.frames[crossed];
+                // The entry counter is the sound-event cycle a frame reports;
+                // counting the crossed entries keeps it on the timeline too.
+                self.tracks[index].visit = self.tracks[index].visit.wrapping_add(1);
+                let scale = match key[52] {
+                    3 => 1000,
+                    9 => 10,
+                    14 => 1,
+                    _ => continue,
+                };
+                let next = track.frames.get(crossed + 1).unwrap_or(key);
+                let range = values
+                    .number(key[53], key[0] as u64, key[0] as u64, next[0] as u64)?
+                    .round() as i64;
+                self.tracks[index].delay = random.sample_ring(range.saturating_mul(scale), 1);
+            }
             let value = |field: usize| -> Result<i64> {
                 Ok(values
                     .number(key[field], local, key[0] as u64, next[0] as u64)?
@@ -269,7 +324,7 @@ impl Clock {
                         9 => 10,
                         _ => 1,
                     };
-                    self.tracks[index].delay = random.sample(value(53)?.saturating_mul(scale));
+                    self.tracks[index].delay = random.sample_ring(value(53)?.saturating_mul(scale), 1);
                 }
                 4 => {
                     // The same native switch reads the threshold at +216

@@ -61,7 +61,12 @@ impl QlieVm {
             }
             commands.push(json!({"op":"clear","id":second_capture,"color":[0,0,0,255]}));
             commands.push(json!({"op":"copy_subtree","source":root,"destination":second_capture,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}));
-            if !self.capture_scene(h, commands, priority)? {
+            if !self.capture_scene(
+                h,
+                commands,
+                priority,
+                capture::single_thread_capture(self.host_thread),
+            )? {
                 return Ok(false);
             }
             self.second_capture = true;

@@ -138,3 +138,44 @@ fn save2_worker_failure_does_not_resume_as_success() {
         }
     }
 }
+
+#[test]
+fn custom_save_folders_write_into_the_private_overlay_and_reject_asset_aliases() {
+    // KAG-style system variables land beside a game-defined save folder
+    // (saveDataLocation override). The sandboxed write overlay must accept the
+    // relative folder, persist it across the VM boundary, list it, and shadow
+    // read-only assets of the same name, while OS paths and traversal stay out.
+    let (dir, mut runtime) = fixture(
+        r#"
+        Plugins.link("savestruct.dll");Plugins.link("fstat.dll");
+        var sc = %[speed: 30, full: true];
+        (Dictionary.saveStruct incontextof sc)("file://./save//syssc.ksd");
+        if(!Storages.isExistentStorage("save/syssc.ksd")) throw new Exception("custom save missing");
+        var back = Scripts.evalStorage("save/syssc.ksd");
+        if(back.speed != 30) throw new Exception("custom save roundtrip");
+        var items = Storages.dirlist("save/");
+        if(items.count != 1 || items[0] != "syssc.ksd") throw new Exception("custom save dirlist");
+        if(!Storages.createDirectory("save/")) throw new Exception("virtual directory");
+        var stat = Storages.fstat("save/syssc.ksd");
+        if(stat.size <= 0) throw new Exception("custom save metadata");
+        var shadowed = false; try { (Dictionary.saveStruct incontextof sc)("folder/tiny.bin"); } catch(e) { shadowed = true; }
+        if(!shadowed) throw new Exception("asset write admitted");
+        var listing = Storages.dirlist("folder/");
+        if(listing.count != 1 || listing[0] != "tiny.bin") throw new Exception("asset listing");
+        var bad = false; try { (Dictionary.saveStruct incontextof sc)("C:/evil.ksd"); } catch(e) { bad = true; }
+        if(!bad) throw new Exception("OS path escaped the overlay");
+        bad = false; try { (Dictionary.saveStruct incontextof sc)("../escape.ksd"); } catch(e) { bad = true; }
+        if(!bad) throw new Exception("traversal escaped the overlay");
+        Debug.message("storage-overlay-complete");
+    "#,
+    );
+    std::fs::create_dir_all(dir.path().join("assets/folder")).unwrap();
+    std::fs::write(dir.path().join("assets/folder/tiny.bin"), b"abc").unwrap();
+    finish(&mut runtime, "storage-overlay-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "save/syssc.ksd").unwrap()));
+    assert!(!storage.exists(&VfsPath::new(Mount::Save, "folder/tiny.bin").unwrap()));
+    assert!(storage
+        .read(&VfsPath::new(Mount::Save, "absent.ksd").unwrap())
+        .is_err());
+}

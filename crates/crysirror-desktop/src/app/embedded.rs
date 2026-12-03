@@ -398,6 +398,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         let mut previous = Instant::now();
         let mut paused = true;
         let mut frames = 0u64;
+        let mut audio_remainder_us = 0u64;
         let mut pointer_activity = None;
         let mut epoch = (core.rt().assets.store_id(), core.rt().restored);
         audio.pause()?;
@@ -560,8 +561,11 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
             materialize_canvases(renderer, core.rt())?;
             if !core.frame_pending(&audio) && !audio.device_opening() {
                 let now = Instant::now();
-                let ms = now.duration_since(previous).as_millis().min(100) as u64;
+                let elapsed_us = (now.duration_since(previous).as_micros().min(2_000_000) as u64)
+                    .saturating_add(audio_remainder_us);
                 previous = now;
+                let ms = elapsed_us / 1000;
+                audio_remainder_us = elapsed_us % 1000;
                 core.begin_tick(
                     &mut audio,
                     if frames == 0 { 0 } else { ms },

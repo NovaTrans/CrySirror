@@ -16,7 +16,10 @@ use std::{
     time::Duration,
 };
 pub const OUTPUT_RATE: u32 = 48_000;
-pub const OUTPUT_CAPACITY: usize = OUTPUT_RATE as usize / 4;
+// Mobile session ticks are bursty; retain two seconds of output to reduce callback underruns.
+pub const OUTPUT_CAPACITY: usize = OUTPUT_RATE as usize * 2;
+#[cfg(target_os = "android")]
+const OUTPUT_START_SILENCE: usize = OUTPUT_RATE as usize * 120 / 1000;
 #[derive(Clone, Copy)]
 struct Packet {
     epoch: u64,
@@ -514,6 +517,8 @@ impl PcmOutput {
             if !tail.iter().flatten().any(|s| s.is_finite() && *s != 0.) {
                 return Ok(());
             }
+            #[cfg(target_os = "android")]
+            self.shared.push(&vec![[0.; 2]; OUTPUT_START_SILENCE]);
         }
         self.shared.push(frames);
         if self.worker.is_none() {

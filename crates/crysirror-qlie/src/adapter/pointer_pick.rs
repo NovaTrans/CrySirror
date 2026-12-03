@@ -70,17 +70,16 @@ impl QlieVm {
         let Some(bounds) = o.hit_bounds else {
             return Ok(false);
         };
-        let rect = if o.hit_world_space {
-            bounds
-        } else {
-            let origin = self.layer_point(h, id, [0., 0.])?;
-            [bounds[0] + origin[0], bounds[1] + origin[1], bounds[2], bounds[3]]
-        };
+        // Collision quads are sampled in canvas space by the draw traversal
+        // itself, so the published bounds are the widget rect directly.
         Ok(match &o.hit_mask {
-            Some(mask) => mask.hit(x, y, rect),
+            Some(mask) => mask.hit(x, y, bounds),
             None => {
                 let (x, y) = (x as f32, y as f32);
-                x >= rect[0] && y >= rect[1] && x < rect[0] + rect[2] && y < rect[1] + rect[3]
+                x >= bounds[0]
+                    && y >= bounds[1]
+                    && x < bounds[0] + bounds[2]
+                    && y < bounds[1] + bounds[3]
             }
         })
     }

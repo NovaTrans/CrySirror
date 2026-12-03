@@ -249,6 +249,9 @@ impl QlieVm {
     }
     pub(super) fn free_object(&mut self, h: &mut dyn HostServices, o: Object) -> Result<()> {
         super::render::release_draw_images(h, self.client, &o)?;
+        for plane in o.hit_mask_sources.values() {
+            super::render::release_hit_coverage(plane.coverage.len());
+        }
         if o.kind == "bar" {
             for part in ["thumb", "track", "fill"] {
                 if let Some(child) = o
@@ -1873,6 +1876,7 @@ impl QlieVm {
                     ensure!(a.is_empty(), "QLIE native input receipt ABI");
                     m.thread_globals_mut()
                         .insert("resultobj[0]".into(), Value::Int(0));
+                    let poll_thread = self.input_thread();
                     let selected = if op == "gbc" {
                         // Read only button subtrees: a button poll must not
                         // consume a pending slider change or dialog result.
@@ -1882,7 +1886,7 @@ impl QlieVm {
                             .filter(|(_, o)| {
                                 matches!(o.kind.as_str(), "btn" | "sbtn")
                                     && o.ui_registered
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                             })
                             .map(|(id, o)| (id.clone(), o.layer))
                             .collect::<Vec<_>>();
@@ -1902,7 +1906,7 @@ impl QlieVm {
                             .iter()
                             .find(|(_, o)| {
                                 matches!(o.kind.as_str(), "btn" | "sbtn")
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                                     && o.properties.contains_key("input/pending_click")
                             })
                             .map(|(id, _)| id.clone())
@@ -1911,7 +1915,7 @@ impl QlieVm {
                             .iter()
                             .find(|(_, o)| {
                                 o.kind == "bar"
-                                    && o.thread == self.objects[&id].thread
+                                    && o.thread == poll_thread
                                     && o.properties.contains_key("bar/pending_change")
                             })
                             .map(|(id, _)| id.clone())
@@ -2572,27 +2576,12 @@ impl QlieVm {
                     m.result(1, Value::Int(height as i32));
                 }
                 // ?p4: the ten p4 pose values (x,y,z, scale x/y/z in percent,
-                // rotation x/y/z in degrees, priority), sampled from the layer.
+                // rotation x/y/z in degrees, priority). Both ?p and ?p4 answer
+                // from the adapter's per-frame pose record: canvas space, this
+                // frame's time point, never the previously applied layer.
                 "?p4" if kind != "snd" => {
-                    let o = &self.objects[&id];
-                    let mut pose = [o.position[0], o.position[1], 0, 100, 100, 100, 0, 0, 0, o.position[2]];
-                    if o.created {
-                        let layer: serde_json::Value = serde_json::from_slice(
-                            &h.query_engine(self.client, EngineQuery::Layer(o.layer))?,
-                        )?;
-                        let f = |v: &serde_json::Value, d: f64| v.as_f64().unwrap_or(d);
-                        let t = &layer["transform"];
-                        pose[0] = f(&layer["rect"][0], pose[0] as f64).round() as i32;
-                        pose[1] = f(&layer["rect"][1], pose[1] as f64).round() as i32;
-                        pose[2] = f(&t["z"], 0.).round() as i32;
-                        pose[3] = (f(&t["scale_x"], 1.) * 100.).round() as i32;
-                        pose[4] = (f(&t["scale_y"], 1.) * 100.).round() as i32;
-                        pose[5] = (f(&t["scale_z"], 1.) * 100.).round() as i32;
-                        pose[6] = f(&t["rotate_x"], 0.).to_degrees().round() as i32;
-                        pose[7] = f(&t["rotate_y"], 0.).to_degrees().round() as i32;
-                        pose[8] = f(&t["rotate"], 0.).to_degrees().round() as i32;
-                    }
-                    for (i, v) in pose.into_iter().enumerate() {
+                    let pose = super::render::ObjectPose::of(&self.objects[&id]);
+                    for (i, v) in pose.p4_query().into_iter().enumerate() {
                         m.result(i, Value::Int(v));
                     }
                 }
@@ -2725,18 +2714,8 @@ impl QlieVm {
                     m.result(0, Value::Int(i32::from(playing)));
                 }
                 "?p" => {
-                    let o = &self.objects[&id];
-                    let mut position = o.position;
-                    if o.created {
-                        let layer: serde_json::Value = serde_json::from_slice(
-                            &h.query_engine(self.client, EngineQuery::Layer(o.layer))?,
-                        )?;
-                        position[0] =
-                            layer["rect"][0].as_f64().context("QLIE position query X")? as i32;
-                        position[1] =
-                            layer["rect"][1].as_f64().context("QLIE position query Y")? as i32;
-                    }
-                    for (i, value) in position.into_iter().enumerate() {
+                    let pose = super::render::ObjectPose::of(&self.objects[&id]);
+                    for (i, value) in pose.position_query().into_iter().enumerate() {
                         m.result(i, Value::Int(value));
                     }
                 }

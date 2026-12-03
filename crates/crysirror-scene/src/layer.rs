@@ -1176,9 +1176,10 @@ impl Paint {
 /// screen) present many canvas surfaces whose nodes each become a layer.
 pub const MAX_LAYERS: usize = 16384;
 /// Snapshots may contain snapshot draws (a captured tree that already held a
-/// frozen region); renderers rasterize inner payloads first. Bounded so that
-/// validation and rasterization recursion stay small.
-pub const MAX_SNAPSHOT_NESTING: usize = 3;
+/// frozen region); renderers rasterize inner payloads first. QLIE config/save
+/// captures can wrap transition and message snapshots, so keep the recursion
+/// bound above that native composition depth.
+pub const MAX_SNAPSHOT_NESTING: usize = 8;
 /// Levels of snapshot payloads below `layers` (0 when none holds a snapshot).
 pub fn snapshot_nesting(layers: &[LayerSpec]) -> usize {
     layers
@@ -3772,5 +3773,81 @@ mod collapse_tests {
         // QLIE title sheet: local Y flattened, then turned to face the camera.
         let turned = SpriteTransform { scale_y: 0., rotate_x: -std::f32::consts::FRAC_PI_2, ..Default::default() };
         assert!(!turned.collapsed());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_nesting_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn layer(id: u32, paint: Paint) -> LayerSpec {
+        LayerSpec {
+            id,
+            parent: None,
+            rect: [0., 0., 16., 16.],
+            paint,
+            transform: SpriteTransform {
+                rotate: 0.5,
+                ..Default::default()
+            },
+            order: [0, 0],
+            tie_order: None,
+            clip: None,
+            viewport_clip: None,
+            source_crop: None,
+            opacity: 255,
+            visible: true,
+            blend: Blend::Normal,
+            uv: None,
+            sampling: ImageSampling::default(),
+            filter: Some(LayerFilter { mono: 0.5, ..Default::default() }),
+            pose_copies: None,
+            clock_paused: false,
+        }
+    }
+
+    fn nested(depth: usize) -> Paint {
+        let mut paint = Paint::Solid { color: [255; 4] };
+        for _ in 0..depth {
+            paint = Paint::Snapshot {
+                size: [16, 16],
+                layers: Arc::new(vec![layer(1, paint)]),
+            };
+        }
+        paint
+    }
+
+    fn system(depth: usize) -> LayerSystem {
+        let mut layers = LayerSystem::default();
+        layers
+            .install(ClientId(1), &[layer(10, nested(depth))])
+            .expect("nested snapshot input");
+        layers
+    }
+
+    #[test]
+    fn qlie_capture_chain_keeps_unflattenable_snapshot_payloads() {
+        // Config capture after transition/message snapshots failed at the old
+        // three-level bound because this filtered payload cannot be flattened.
+        let layers = system(3);
+        let specs = layers
+            .snapshot_subtree_specs(ClientId(1), 10)
+            .expect("QLIE-style capture chain");
+        Paint::Snapshot {
+            size: [16, 16],
+            layers: Arc::new(specs),
+        }
+        .validate()
+        .expect("captured chain stays inside the nesting bound");
+    }
+
+    #[test]
+    fn snapshot_nesting_bound_still_rejects_unflattenable_overflow() {
+        let layers = system(MAX_SNAPSHOT_NESTING);
+        let error = layers
+            .snapshot_subtree_specs(ClientId(1), 10)
+            .expect_err("overflow must not bypass the snapshot bound");
+        assert!(format!("{error:#}").contains("snapshot nesting budget"));
     }
 }
