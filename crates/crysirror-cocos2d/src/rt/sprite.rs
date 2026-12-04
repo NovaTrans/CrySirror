@@ -112,7 +112,15 @@ impl Runtime {
         }
         let lower = rel.to_ascii_lowercase();
         if lower.ends_with(".pvr") || lower.ends_with(".pvr.gz") || lower.ends_with(".pvr.ccz") || lower.ends_with(".pkm") || lower.ends_with(".ccz") {
-            return self.add_gpu_texture(&rel);
+            return match self.load_gpu_texture(&rel) {
+                Ok(id) => Ok(id),
+                Err(error) => {
+                    //A texture that cannot be acquired or decoded stays empty:
+                    //the sprite keeps its place and the script continues.
+                    log::warn!("cocos2d: texture '{rel}' unavailable, continuing without it: {error:#}");
+                    Ok(self.add_texture(rel.clone(), String::new(), [0, 0]))
+                }
+            };
         }
         let pixels = self.images.size(&rel).map_err(|e| anyhow::anyhow!("{rel}: {e}"))?;
         Ok(self.add_texture(rel.clone(), rel, pixels))
@@ -120,8 +128,9 @@ impl Runtime {
 
     /// PVR (plain, `.gz`, `.ccz`) and ETC1 `.pkm` textures: unwrapped as
     /// `ZipUtils` does, decoded by the shared image decoders and published
-    /// as client images.
-    fn add_gpu_texture(&mut self, rel: &str) -> Result<TexId> {
+    /// as client images. Acquisition and decode failures are reported by
+    /// `add_image`, which keeps an empty texture instead.
+    fn load_gpu_texture(&mut self, rel: &str) -> Result<TexId> {
         use std::io::Read;
         let raw = self.files.read_rel(rel)?;
         let bytes = if raw.starts_with(b"CCZ!") {

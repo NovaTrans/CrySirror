@@ -605,24 +605,35 @@ impl Background {
         match self.pending.take() {
             None => Ok(true),
             Some(Pending::Reading(draw, mut task)) => {
-                match task.try_take()? {
-                    Some(input) => {
-                        let effects = if draw.filter != 0 {
-                            let size = match &input {
-                                ImageInput::Encoded { size, .. } => *size,
-                                _ => draw.view,
-                            };
-                            serde_json::to_vec(&crate::clip::surface_filter(draw.filter, size)?.0)?
-                        } else {
-                            b"[]".to_vec()
-                        };
-                        let image = host
-                            .image_metadata(client)?
-                            .begin_process(input, Arc::from(effects))?;
-                        self.pending = Some(Pending::Decoding(draw, image));
+                let input = match task.try_take() {
+                    Ok(Some(input)) => input,
+                    Ok(None) => {
+                        self.pending = Some(Pending::Reading(draw, task));
+                        return Ok(false);
                     }
-                    None => self.pending = Some(Pending::Reading(draw, task)),
-                }
+                    Err(error) => {
+                        //A background that cannot be acquired leaves the live
+                        //frame unchanged and the script continues.
+                        log::warn!(
+                            "ExHibit: background '{}' unavailable, continuing without it: {error:#}",
+                            draw.asset().unwrap_or_default()
+                        );
+                        return Ok(true);
+                    }
+                };
+                let effects = if draw.filter != 0 {
+                    let size = match &input {
+                        ImageInput::Encoded { size, .. } => *size,
+                        _ => draw.view,
+                    };
+                    serde_json::to_vec(&crate::clip::surface_filter(draw.filter, size)?.0)?
+                } else {
+                    b"[]".to_vec()
+                };
+                let image = host
+                    .image_metadata(client)?
+                    .begin_process(input, Arc::from(effects))?;
+                self.pending = Some(Pending::Decoding(draw, image));
                 Ok(false)
             }
             Some(Pending::Decoding(draw, mut job)) => match job.poll()? {
@@ -630,7 +641,15 @@ impl Background {
                     self.pending = Some(Pending::Decoding(draw, job));
                     Ok(false)
                 }
-                ImageProcessState::Failed(e) => bail!("Midori background decode: {e}"),
+                ImageProcessState::Failed(e) => {
+                    //An undecodable background also leaves the live frame
+                    //unchanged instead of ending the run.
+                    log::warn!(
+                        "ExHibit: background '{}' unavailable, continuing without it: {e:#}",
+                        draw.asset().unwrap_or_default()
+                    );
+                    Ok(true)
+                }
                 ImageProcessState::Ready(image) => {
                     let turned = draw.filter & 0x30 != 0;
                     if let Some([x, y]) = draw.crop
@@ -1106,7 +1125,9 @@ mod tests {
                 &worker,
                 &mut regs
             )?);
-            assert!(poll(&mut owner, &mut runtime.host, &mut regs).is_err());
+            // A corrupt replacement degrades locally: the live frame and its
+            // published lease stay and the checkpoint does not commit it.
+            poll(&mut owner, &mut runtime.host, &mut regs)?;
             assert_eq!(owner.capture().unwrap().1[0], 7);
             assert!(
                 runtime

@@ -152,7 +152,12 @@ One input edge cannot pass two sequential waits in the same VM tick.
 Service batches are atomic at the SceneState boundary. A complete frame across
 multiple independently executing VMs is **not** a global transaction. A fatal
 VM error terminates the current host run rather than claiming complete rollback
-of earlier sessions or filesystem writes.
+of earlier sessions or filesystem writes. Resource acquisition and decode
+failures are not VM errors: adapters degrade the owning object locally (an
+empty image slot, a silent voice, a stopped movie, the font's missing-glyph
+box), log the gap once and retain it in VM diagnostics; shared media failures
+fail only their own resource slot. Unsupported VM/script semantics remain
+fatal and visible.
 
 ## Rendering
 

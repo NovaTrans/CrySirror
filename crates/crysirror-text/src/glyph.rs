@@ -81,11 +81,9 @@ impl TextSystem {
                 .with_context(|| format!("precomputed font '{font}' missing U+{:04X}", ch as u32));
         }
         let id = self.font(font)?.glyph_id(ch);
-        ensure!(
-            id.0 != 0 || ch.is_control(),
-            "font '{font}' has no glyph for U+{:04X}",
-            ch as u32
-        );
+        if id.0 == 0 && !ch.is_control() {
+            crate::report_missing_glyph(font, ch);
+        }
         Ok(u32::from(id.0))
     }
     pub fn glyph_metrics(&self, font: &str, glyph_id: u32, size: f32) -> Result<GlyphMetrics> {

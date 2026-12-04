@@ -18,6 +18,7 @@ crysirror-lua.workspace = true
 crysirror-resource.workspace = true
 crysirror-runtime.workspace = true
 flate2 = "1.1"
+log = "0.4"
 quick-xml = "0.41"
 serde.workspace = true
 serde_json.workspace = true

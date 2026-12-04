@@ -2,7 +2,7 @@
 //! Native channel requests mapped onto the host's existing playback service.
 use crate::{engine::state, files::ScopedFiles};
 use crysirror_core::{
-    Error, Result,
+    Result,
     service::{AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, HostServices, PcmBus},
     state::ClientId,
 };
@@ -76,9 +76,26 @@ impl Transport {
                     path,
                     parameters,
                 } => {
-                    let asset = files
-                        .asset_path(&path)
-                        .ok_or_else(|| Error::Io(format!("Ren'Py audio asset missing: {path}")))?;
+                    //A sound that is not in the game files is treated as
+                    //finished: its channel goes silent and the script continues.
+                    let Some(asset) = files.asset_path(&path) else {
+                        log::warn!(
+                            "Ren'Py: audio '{path}' unavailable, continuing without it: asset missing"
+                        );
+                        if let Some(previous) = self.active.remove(&channel)
+                            && let Some(previous) = previous.ticket
+                        {
+                            host.release_audio(client, previous)?;
+                        }
+                        host.submit_audio(
+                            client,
+                            AudioRequest::Stop {
+                                channel,
+                                fade_ms: 0.0,
+                            },
+                        )?;
+                        continue;
+                    };
                     let looping = parameters.looping;
                     let ticket = host.begin_audio(
                         client,
@@ -133,9 +150,15 @@ impl Transport {
                     AudioPreparePhase::Failed => {
                         host.release_audio(client, ticket)?;
                         playback.ticket = None;
-                        return Err(Error::Io(preparation.error.unwrap_or_else(|| {
-                            format!("Ren'Py audio failed: {}", playback.name)
-                        })));
+                        //An undecodable sound is treated as finished: the
+                        //channel retires below and the script continues.
+                        log::warn!(
+                            "Ren'Py: audio '{}' unavailable, continuing without it: {}",
+                            playback.path,
+                            preparation.error.unwrap_or_else(|| {
+                                format!("Ren'Py audio failed: {}", playback.name)
+                            })
+                        );
                     }
                 }
             }

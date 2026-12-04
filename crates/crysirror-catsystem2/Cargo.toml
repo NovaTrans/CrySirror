@@ -25,6 +25,7 @@ crysirror-formats-arc = { workspace = true, optional = true }
 crysirror-puppet = { workspace = true, optional = true }
 crysirror-puppet-eluna = { workspace = true, optional = true }
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+log = "0.4"
 
 [features]
 runtime = ["dep:crysirror-runtime", "dep:crysirror-formats-arc", "dep:crysirror-puppet", "dep:crysirror-puppet-eluna"]

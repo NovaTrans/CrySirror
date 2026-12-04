@@ -1034,10 +1034,13 @@ impl MediaManager {
 
     pub(crate) fn tick_with_audio(&mut self, now_ms: u64,
         audio_position: impl Fn(ClientId, u32) -> Result<Option<u64>>) -> Result<MediaUpdates> {
-        // Surface worker errors before consuming any other resource's outputs.
+        // A failed decoder degrades its own resource only: the slot keeps the
+        // Failed status for its owner and the engine tick continues with every
+        // other resource.
         for ((client, id), slot) in &mut self.slots {
             if let Some(error) = slot.workers.as_ref().and_then(Workers::error) {
-                return Err(slot.fail(format!("media client {} resource {id}: {error}", client.0)));
+                let failed = slot.fail(format!("media client {} resource {id}: {error}", client.0));
+                log::warn!("{failed:#}");
             }
         }
         let mut updates = MediaUpdates {
@@ -1067,10 +1070,14 @@ impl MediaManager {
                         }
                         Err(TryRecvError::Empty) => {}
                         Err(TryRecvError::Disconnected) => {
-                            let error = workers.error().unwrap_or_else(|| {
+                            // Keep the picture: a dead audio stream degenerates
+                            // to silent playback, with the reason logged.
+                            let reason = workers.error().unwrap_or_else(|| {
                                 "media audio worker ended without an explicit track result".into()
                             });
-                            return Err(slot.fail(error));
+                            log::warn!("media resource {id} audio unavailable: {reason}");
+                            slot.audio_ready = true;
+                            workers.audio = None;
                         }
                     }
                 }
@@ -1080,8 +1087,11 @@ impl MediaManager {
                     Ok(frame) => slot.pending = Some(frame),
                     Err(TryRecvError::Empty) => {}
                     Err(TryRecvError::Disconnected) => {
+                        // A decoder failure keeps its diagnostic on the slot
+                        // and ends the stream; already-decoded frames still
+                        // present this tick.
                         if let Some(error) = workers.error() {
-                            return Err(slot.fail(error));
+                            slot.status.error = Some(error);
                         }
                         slot.eof = true;
                     }
@@ -1160,7 +1170,7 @@ impl MediaManager {
                         Err(TryRecvError::Empty) => break,
                         Err(TryRecvError::Disconnected) => {
                             if let Some(error) = workers.error() {
-                                return Err(slot.fail(error));
+                                slot.status.error = Some(error);
                             }
                             slot.eof = true;
                         }
@@ -1237,39 +1247,41 @@ impl MediaManager {
                 }
                 slot.audio_sent = false;
                 slot.status.audio_started = false;
-                if slot.options.looping {
+                if slot.options.looping && slot.status.error.is_none() {
                     slot.workers = None;
-                    slot.workers = Some(
-                        match Workers::new(
-                            slot.source.clone(),
-                            slot.options.audio,
-                            slot.options.packed_alpha,
-                            self.video_budget.clone(),
-                            self.audio_budget.clone(),
-                            self.worker_budget.clone(),
-                        ) {
-                            Ok(workers) => workers,
-                            Err(error) => {
-                                // Preserve emitted audio controls when this tick fails,
-                                // especially the Stop for the completed loop's voice.
-                                self.pending_audio.append(&mut updates.audio);
-                                return Err(slot.fail(format!("restart media loop: {error:#}")));
-                            }
-                        },
-                    );
-                    slot.status.loops_completed += 1;
-                    slot.status.state = MediaState::Loading;
-                    slot.pending = None;
-                    slot.track = None;
-                    slot.audio_ready = !slot.options.audio;
-                    slot.start_ms = None;
-                    slot.first_pts_ms = None;
-                    slot.seek_ms = 0;
-                    slot.eof = false;
+                    match Workers::new(
+                        slot.source.clone(),
+                        slot.options.audio,
+                        slot.options.packed_alpha,
+                        self.video_budget.clone(),
+                        self.audio_budget.clone(),
+                        self.worker_budget.clone(),
+                    ) {
+                        Ok(workers) => {
+                            slot.workers = Some(workers);
+                            slot.status.loops_completed += 1;
+                            slot.status.state = MediaState::Loading;
+                            slot.pending = None;
+                            slot.track = None;
+                            slot.audio_ready = !slot.options.audio;
+                            slot.start_ms = None;
+                            slot.first_pts_ms = None;
+                            slot.seek_ms = 0;
+                            slot.eof = false;
+                        }
+                        Err(error) => {
+                            let failed = slot.fail(format!("restart media loop: {error:#}"));
+                            log::warn!("{failed:#}");
+                        }
+                    }
                 } else {
                     slot.workers = None;
                     slot.track = None;
-                    slot.status.state = MediaState::Ended;
+                    slot.status.state = if slot.status.error.is_some() {
+                        MediaState::Failed
+                    } else {
+                        MediaState::Ended
+                    };
                 }
             }
         }
@@ -1406,8 +1418,10 @@ mod tests {
             .unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Err(error) = manager.tick(0) {
-                assert!(error.to_string().contains("MP4 audio tracks"));
+            manager
+                .tick(0)
+                .expect("an unsupported audio track must not abort the tick");
+            if manager.status(ClientId(4), 9).unwrap().state == MediaState::Failed {
                 break;
             }
             assert!(
@@ -1776,8 +1790,12 @@ mod tests {
             .unwrap();
         let until = Instant::now() + Duration::from_secs(2);
         loop {
-            if let Err(error) = manager.tick(0) {
-                assert!(error.to_string().contains("no video frames"));
+            manager
+                .tick(0)
+                .expect("a decoder failure must not abort the tick");
+            let status = manager.status(ClientId(1), 1).unwrap();
+            if status.state == MediaState::Failed {
+                assert!(status.error.as_deref().unwrap_or_default().contains("no video frames"));
                 break;
             }
             assert!(Instant::now() < until, "worker error was swallowed");
@@ -1835,8 +1853,11 @@ mod tests {
             .unwrap();
         let until = Instant::now() + Duration::from_secs(2);
         loop {
-            if let Err(error) = manager.tick(0) {
-                assert!(error.to_string().contains("synthetic media read fault"));
+            manager
+                .tick(0)
+                .expect("a reader failure must not abort the tick");
+            if manager.status(ClientId(1), 1).unwrap().state == MediaState::Failed {
+                assert!(manager.status(ClientId(1), 1).unwrap().error.as_deref().unwrap_or_default().contains("synthetic media read fault"));
                 break;
             }
             assert!(Instant::now() < until);
@@ -1867,11 +1888,15 @@ mod tests {
         );
         let until = Instant::now() + Duration::from_secs(3);
         loop {
-            if let Err(error) = manager.tick(0) {
-                assert!(error.to_string().contains("open scoped media asset"));
+            manager
+                .tick(0)
+                .expect("a missing media source must not abort the tick");
+            let status = manager.status(ClientId(1), 1).unwrap();
+            if status.state == MediaState::Failed {
+                assert!(status.error.as_deref().unwrap_or_default().contains("open scoped media asset"));
                 break;
             }
-            assert!(Instant::now() < until);
+            assert!(Instant::now() < until, "missing source was not reported");
             std::thread::sleep(Duration::from_millis(1));
         }
         assert_eq!(
@@ -1966,9 +1991,18 @@ mod tests {
         });
         manager.worker_budget = ByteBudget::new(0);
         let until = Instant::now() + Duration::from_secs(3);
+        let mut stop_seen = false;
         loop {
-            if let Err(error) = manager.tick(10000) {
-                assert!(error.to_string().contains("restart media loop"));
+            let updates = manager
+                .tick(10000)
+                .expect("a loop-restart failure must not abort the tick");
+            stop_seen |= updates
+                .audio
+                .iter()
+                .any(|u| matches!(u.request, AudioRequest::Stop { .. }));
+            let status = manager.status(ClientId(1), 1).unwrap();
+            if status.state == MediaState::Failed {
+                assert!(status.error.as_deref().unwrap_or_default().contains("restart media loop"));
                 break;
             }
             assert!(Instant::now() < until);
@@ -1979,10 +2013,8 @@ mod tests {
             MediaState::Failed
         );
         assert!(
-            manager
-                .take_audio()
-                .iter()
-                .any(|u| matches!(u.request, AudioRequest::Stop { .. }))
+            stop_seen,
+            "the completed loop's voice Stop must still be delivered"
         );
     }
     struct OpenGate {
@@ -2272,5 +2304,45 @@ mod tests {
             "{}",
             serde_json::json!({"test":"shared-media-without-vm","status":status,"published_updates":frames,"audio_plays":audio_plays,"pcm":audio_info,"mixed_peak":peak,"real_seconds":started.elapsed().as_secs_f64(),"virtual_ms":now})
         );
+    }
+
+    #[test]
+    fn decoder_failure_fails_only_its_own_resource() {
+        let mut manager = MediaManager::default();
+        let c = ClientId(1);
+        // Slot 7's source is not decodable; slot 8 decodes a real movie. The
+        // broken decoder must fail its own slot, never the engine tick.
+        manager
+            .play(c, 7, Arc::new(Storage(Vec::new())), &path(), options(), 0)
+            .unwrap();
+        manager
+            .play(
+                c,
+                8,
+                Arc::new(Storage(
+                    include_bytes!("../../crysirror-video/tests/fixtures/red_blue.mpg").to_vec(),
+                )),
+                &path(),
+                options(),
+                0,
+            )
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            manager
+                .tick(0)
+                .expect("a decoder failure must not abort the tick");
+            let broken = manager.status(c, 7).unwrap();
+            let healthy = manager.status(c, 8).unwrap();
+            if broken.state == MediaState::Failed && healthy.published_frames > 0 {
+                assert!(broken.error.is_some(), "the failed slot keeps its reason");
+                break;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "decoder states did not settle: {broken:?} / {healthy:?}"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
     }
 }

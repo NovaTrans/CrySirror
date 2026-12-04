@@ -17,6 +17,13 @@ pub(super) struct RulePreparation {
     job: Option<(String, ImageJob)>,
     ready: Option<(String, UploadedImage)>,
 }
+/// A missing or undecodable rule image only changes the transition style:
+/// the caller falls back to a plain capture fade.
+pub(super) enum RuleState {
+    Pending,
+    Ready(String),
+    Unavailable,
+}
 impl QlieVm {
     fn rule_pose(&self, eff: &str) -> Result<[i32; 5]> {
         let mut pose = [0, 0, 100, 100, 0];
@@ -40,23 +47,22 @@ impl QlieVm {
         h: &mut dyn HostServices,
         eff: &str,
         path: &str,
-    ) -> Result<Option<String>> {
+    ) -> Result<RuleState> {
         let pose = self.rule_pose(eff)?;
         let key = format!("{path}|{pose:?}");
         if let Some((k, image)) = &self.rule_preparation.ready {
             if *k == key {
-                return Ok(Some(image.path.relative().to_owned()));
+                return Ok(RuleState::Ready(image.path.relative().to_owned()));
             }
         }
         if self.rule_preparation.job.as_ref().is_some_and(|(k, _)| *k != key) {
             self.rule_preparation.job = None;
         }
         if self.rule_preparation.job.is_none() {
-            let source = self.objects[eff]
-                .images
-                .first()
-                .and_then(|i| i.as_ref())
-                .context("QLIE transition rule image")?;
+            let Some(source) = self.objects[eff].images.first().and_then(|i| i.as_ref()) else {
+                self.degrade_asset("transition", path, "rule image unavailable");
+                return Ok(RuleState::Unavailable);
+            };
             let resource = h
                 .published_image_resource(self.client, source.path.relative())?
                 .context("QLIE immutable rule lease")?;
@@ -84,8 +90,12 @@ impl QlieVm {
         }
         let (_, job) = self.rule_preparation.job.as_mut().unwrap();
         let image = match job.poll()? {
-            ImageProcessState::Pending => return Ok(None),
-            ImageProcessState::Failed(error) => bail!("QLIE rule preparation: {error}"),
+            ImageProcessState::Pending => return Ok(RuleState::Pending),
+            ImageProcessState::Failed(error) => {
+                self.rule_preparation.job = None;
+                self.degrade_asset("transition", path, error);
+                return Ok(RuleState::Unavailable);
+            }
             ImageProcessState::Ready(image) => image,
         };
         self.rule_preparation.job = None;
@@ -95,6 +105,6 @@ impl QlieVm {
         if let Some((_, old)) = self.rule_preparation.ready.replace((key, published)) {
             h.release_image_resource(self.client, old.path.relative())?;
         }
-        Ok(Some(asset))
+        Ok(RuleState::Ready(asset))
     }
 }
