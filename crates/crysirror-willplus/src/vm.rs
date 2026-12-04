@@ -263,6 +263,10 @@ pub struct Machine {
     pub system: crate::system::System,
     pub res: Resources,
     pub(crate) programs: BTreeMap<String, Arc<Program>>,
+    /// SJIS tunnel table for scripts rewritten by VNTextPatch; absent means
+    /// the scripts are original CP932.
+    pub(crate) tunnel: Option<Arc<crate::tunnel::Tunnel>>,
+    tunnel_loaded: bool,
     uploads: BTreeMap<(String, i32), (String, [u32; 2])>,
     next_upload: u32,
     published: BTreeSet<u32>,
@@ -285,7 +289,11 @@ pub struct Machine {
 
 pub(crate) fn string(program: &Program, operand: &Operand) -> Result<String> {
     let Operand::String(range) = operand else { bail!("WS2 string operand expected") };
-    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(&program.bytes()[range.clone()]);
+    let bytes = &program.bytes()[range.clone()];
+    if let Some(tunnel) = program.tunnel() {
+        return tunnel.decode(bytes);
+    }
+    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(bytes);
     ensure!(!errors, "WS2 string is not CP932");
     Ok(text.into_owned())
 }
@@ -329,6 +337,8 @@ impl Machine {
             system: Default::default(),
             res: Resources { client, archives, index: BTreeMap::new(), pna: BTreeMap::new() },
             programs: BTreeMap::new(),
+            tunnel: None,
+            tunnel_loaded: false,
             uploads: BTreeMap::new(),
             next_upload: 0x5800_0000,
             published: BTreeSet::new(),
@@ -431,16 +441,34 @@ impl Machine {
         result
     }
 
+    /// Load the VNTextPatch tunnel table once; a game without `sjis_ext.bin`
+    /// keeps strict CP932 decoding. A present but malformed table fails here.
+    fn ensure_tunnel(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.tunnel_loaded {
+            return Ok(());
+        }
+        self.tunnel_loaded = true;
+        let storage = host.storage(self.client)?;
+        let path = VfsPath::new(Mount::Asset, "sjis_ext.bin")?;
+        if let Ok(bytes) = storage.read(&path) {
+            self.tunnel = Some(Arc::new(crate::tunnel::Tunnel::parse(&bytes)?));
+        }
+        Ok(())
+    }
+
     pub(crate) fn program(&mut self, host: &mut dyn HostServices, scene: &str) -> Result<Arc<Program>> {
         let key = scene.to_ascii_uppercase();
         if let Some(program) = self.programs.get(&key) {
             return Ok(program.clone());
         }
+        self.ensure_tunnel(host)?;
         let path = self.resolve(host, &format!("{scene}.ws2"))?;
         let raw = host.storage(self.client)?.read(&VfsPath::new(Mount::Asset, &path)?)?;
         ensure!(raw.len() <= crate::program::MAX_SCRIPT_BYTES, "WS2 byte budget");
         let bytes: Arc<[u8]> = raw.iter().map(|b| b.rotate_right(2)).collect::<Vec<_>>().into();
-        let program = Arc::new(Program::parse(Profile::V3, bytes, || Ok(()))?);
+        let program = Arc::new(
+            Program::parse(Profile::V3, bytes, || Ok(()))?.with_tunnel(self.tunnel.clone()),
+        );
         self.programs.insert(key, program.clone());
         Ok(program)
     }
