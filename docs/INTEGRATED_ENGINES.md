@@ -22,7 +22,7 @@ upstream release. Selected later imports are listed separately.
 | BGI | [ethornell-rs](https://github.com/xmoezzz/ethornell-rs) | [`0bc6d1c0`](https://github.com/xmoezzz/ethornell-rs/commit/0bc6d1c0d5b662acc9006be94896324600ad05f1) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-bgi-integrated/SOURCE.json) |
 | SoftPAL | [sena-rs](https://github.com/xmoezzz/sena-rs) | **Complete-runtime revision not recorded** | Vita driver: `7f633dbb89408297827d6c1857eb8e97dc363dff`. This is not a verified baseline for the complete runtime. | [Vita driver provenance](../crates/crysirror-softpal/native/vita/README.md) |
 | RFVP | [rfvp](https://github.com/xmoezzz/rfvp) | [`9f07adef`](https://github.com/xmoezzz/rfvp/commit/9f07adef2eb5d559777f9bf59a67b756875cb24f) | Network readers: `91ef488` | [SOURCE.json](../crates/crysirror-rfvp-native/SOURCE.json) |
-| CMVS / CVNS | [cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) | [`382c9016`](https://github.com/Shizuku-in/cmvs-rs/commit/382c9016560bfbc4726ac1d8796e92f7afdefdf9) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-cmvs-native/SOURCE.json) |
+| CMVS / CVNS | [cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) | [`4f893928`](https://github.com/Shizuku-in/cmvs-rs/commit/4f893928b0147a3424cccb299d87a56bfbf47a32) | Included in the recorded baseline | [SOURCE.json](../crates/crysirror-cmvs-native/SOURCE.json) |
 
 BGI's previous normalized source matched `0cfff1d2`; that revision is a merge
 base, not the recorded original import. SoftPAL needs a verified complete-runtime

@@ -1,4 +1,6 @@
 #version 460
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 gkouen (Shizuku-in/cmvs-rs)
 // Port of crates/cmvs-wgpu/src/present.wgsl without the desktop preview background:
 // rect is the viewport (left, top, width, height), source is (width, height, linear, 0).
 layout(std140, binding = 0) uniform Params { vec4 rect; vec4 source; } p;

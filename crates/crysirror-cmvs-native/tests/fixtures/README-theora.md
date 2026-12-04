@@ -9,7 +9,7 @@
 - `*.coded.sha256`：逐帧完整编码平面、bottom-up Y/Cb/Cr 拼接后的哈希。
 - `theora-idct-sparse.sha256`：系数数量 2～10 各 1,024 组输出的哈希；每组输出按行序展开为 little-endian i16。
 
-`quant` / `motion` 的编码包及量化矩阵、IDCT、系数 token 的固定期望值，在移除依赖前由 `oxideav-theora` 0.0.12 导出；生成参数与随机种子保留于提交 `70a608a` 的 `theora/tests.rs`、`packet.rs`。原 MIT 声明保留在仓库的 `THIRD_PARTY_NOTICES.txt`。
+`quant` / `motion` 的合成码流及量化矩阵、IDCT、系数 token 的固定回归期望值由早期测试脚本生成并冻结，生成参数与随机种子保留于上游提交 `70a608a` 的 `theora/tests.rs`、`packet.rs`。
 
 全部六段流共 88 帧的完整编码平面已用 FFmpeg 原生 Theora 解码器再次独立核对。FFmpeg 的 `-apply_cropping 0` 保留编码表面；仅在计算 coded 哈希时逐平面翻转行序。
 

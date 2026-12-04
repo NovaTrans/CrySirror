@@ -2,7 +2,7 @@
 
 Mode: `integrated` (native runtime library backing `crysirror-cmvs-integrated`).
 
-This workspace crate maintains the complete CMVS / CVNS native Rust runtime imported from `https://github.com/Shizuku-in/cmvs-rs` at commit `382c9016560bfbc4726ac1d8796e92f7afdefdf9` (`MIT OR Apache-2.0`; see [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), and [SOURCE.json](SOURCE.json)).
+This workspace crate maintains the complete CMVS / CVNS native Rust runtime imported from `https://github.com/Shizuku-in/cmvs-rs` at commit `4f893928b0147a3424cccb299d87a56bfbf47a32` (`MIT OR Apache-2.0`; see [LICENSE-MIT](LICENSE-MIT), [LICENSE-APACHE](LICENSE-APACHE), [THIRD_PARTY_NOTICES.txt](THIRD_PARTY_NOTICES.txt), and [SOURCE.json](SOURCE.json)).
 
 ## Scope and boundaries
 

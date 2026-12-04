@@ -1,7 +1,7 @@
 # CMVS / CVNS integrated runtime
 
 Mode: `integrated`. The default player registers this crate as `cmvs`.
-`crysirror-cmvs-native` maintains the complete native CMVS/CVNS runtime imported from `Shizuku-in/cmvs-rs` (`382c9016560bfbc4726ac1d8796e92f7afdefdf9`, `MIT OR Apache-2.0`); the preserved `adopt` crate `crysirror-cmvs` remains intact in the workspace and inactive in the default player.
+`crysirror-cmvs-native` maintains the complete native CMVS/CVNS runtime imported from `Shizuku-in/cmvs-rs` (`4f893928b0147a3424cccb299d87a56bfbf47a32`, `MIT OR Apache-2.0`); the preserved `adopt` crate `crysirror-cmvs` remains intact in the workspace and inactive in the default player.
 
 ## Host boundary
 

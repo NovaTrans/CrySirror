@@ -5,8 +5,8 @@ Mode: `integrated`.
 | Item | Recorded value |
 | --- | --- |
 | Repository | [https://github.com/Shizuku-in/cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) |
-| Complete-runtime base | `382c9016560bfbc4726ac1d8796e92f7afdefdf9` |
-| Upstream license | `MIT OR Apache-2.0` (preserved in `crates/crysirror-cmvs-native/LICENSE-{MIT,APACHE}`) |
+| Complete-runtime base | `4f893928b0147a3424cccb299d87a56bfbf47a32` |
+| Upstream license | `MIT OR Apache-2.0` (preserved in `crates/crysirror-cmvs-native/LICENSE-{MIT,APACHE}` and `THIRD_PARTY_NOTICES.txt`) |
 | Source records | [native SOURCE.json](../crysirror-cmvs-native/SOURCE.json), [adapter SOURCE.json](SOURCE.json) |
 
 ## Changes retained in CrySirror

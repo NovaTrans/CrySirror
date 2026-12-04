@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0
+ * Copyright (c) 2026 gkouen (Shizuku-in/cmvs-rs)
  * deko3d compositor for CrySirror's integrated CMVS/CVNS Switch session.
  * Adapted from Shizuku-in/cmvs-rs platforms/switch/runtime/gpu.c
  * (commit 382c9016560bfbc4726ac1d8796e92f7afdefdf9).

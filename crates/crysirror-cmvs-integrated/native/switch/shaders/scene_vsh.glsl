@@ -1,4 +1,6 @@
 #version 460
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 gkouen (Shizuku-in/cmvs-rs)
 // Port of crates/cmvs-wgpu/src/scene.wgsl; the layout is cmvs_core::scene_render::shader.
 layout(std140, binding = 0) uniform Params { vec4 v[70]; } p;
 layout(location = 0) out vec2 outUv;

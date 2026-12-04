@@ -1,4 +1,5 @@
 /* SPDX-License-Identifier: MIT OR Apache-2.0
+ * Copyright (c) 2026 gkouen (Shizuku-in/cmvs-rs)
  * GXM compositor for CrySirror's integrated CMVS/CVNS Vita session.
  * Adapted from Shizuku-in/cmvs-rs platforms/psvita/runtime/gpu.c + window.c
  * (commit 382c9016560bfbc4726ac1d8796e92f7afdefdf9).

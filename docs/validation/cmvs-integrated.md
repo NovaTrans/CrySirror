@@ -179,3 +179,33 @@ read-only `2023-05-26_HAPYMAHER_RE`:
   is future work.
 - **Mobile & Web**: iOS, Android, and Web (`wasm32`) hosts are not wired for
   `crysirror-cmvs-integrated`.
+
+## Upstream sync — 2026-12-04 (`4f893928`)
+
+Synced `crysirror-cmvs-native` to `Shizuku-in/cmvs-rs` revision
+`4f893928b0147a3424cccb299d87a56bfbf47a32` (descender/outline vertical expansion
+in `cmvs_font::font` and extended CJK kinsoku for UTF-8 and GBK in
+`host::text_encoding` and `render::message`, keeping Shift-JIS behavior
+unchanged; upstream `672cf162` only touched `cmvs-core` integration tests not
+vendored in `crysirror-cmvs-native`). No changes were needed in
+`crysirror-cmvs-integrated`, `cmvs_wgpu`, `cmvs_console`, or console C drivers.
+
+Local Linux host validation:
+
+- `cargo check --release --locked -p crysirror-cmvs-native` (default,
+  `--no-default-features --features std-fs,mixer`, and `--no-default-features --features mixer`):
+  passed, 0 warnings in crate.
+- `cargo check --release --locked -p crysirror-cmvs-integrated` (`--no-default-features`,
+  `--features wgpu-renderer,nfs,smb`, `--features switch-deko3d`,
+  `--features vita-gxm`, and `--all-features`): passed, 0 warnings in crate.
+- `cargo clippy --release --locked -p crysirror-cmvs-native --all-targets -- -D warnings`:
+  passed, 0 warnings in crate.
+- `cargo test --release --locked -p crysirror-cmvs-native --lib`: **391 passed, 0 failed, 31 ignored**.
+- `CMVS_FONT_PATH=/usr/share/fonts/opentype/noto/NotoSansCJK-Medium.ttc cargo test --release --locked -p crysirror-cmvs-native --lib -- --ignored external_cjk_font_keeps_fullwidth_and_ascii_g_descenders_unclipped`:
+  **1 passed, 0 failed**.
+- `cargo test --release --locked -p crysirror-cmvs-integrated --features wgpu-renderer,nfs,smb`:
+  **4 passed, 0 failed**.
+- `cargo test --release --locked -p crysirror-engine --test api_docs`:
+  **8 passed, 0 failed** (no API fingerprint change).
+- Console Docker cross-compilations and live game playback were not re-run in
+  this sync.

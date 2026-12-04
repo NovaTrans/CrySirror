@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+// Copyright (c) 2026 gkouen (Shizuku-in/cmvs-rs)
 // Port of crates/cmvs-wgpu/src/scene.wgsl; the layout is cmvs_core::scene_render::shader.
 // `dims` holds texture sizes in texels: image (xy) and mask (zw), then screen (xy).
 // Texels are addressed by integer coordinates as in the software compositor, which
