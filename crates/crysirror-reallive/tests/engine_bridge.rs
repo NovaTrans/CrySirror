@@ -448,27 +448,27 @@ fn native_audio_event_stays_at_original_pc_until_shared_preparation_and_play_wai
     );
 }
 
+/// An undecodable sound degrades locally: the sound is skipped with a warning
+/// and the script continues with the following instruction instead of ending
+/// the session.
 #[test]
-fn native_audio_worker_failure_never_acknowledges_following_instruction() {
+fn native_audio_worker_failure_skips_the_sound_and_continues() {
     let mut code = command(21, 0, &[encode::quoted(b"bad"), encode::int(0)]);
-    code.extend(command(4, 0, &[encode::quoted(b"must not run")]));
+    code.extend(command(4, 0, &[encode::quoted(b"after skipped sound")]));
     let (t, mut r) = fixture(code);
     std::fs::create_dir(t.path().join("assets/WAV")).unwrap();
     std::fs::write(t.path().join("assets/WAV/bad.wav"), b"invalid wave").unwrap();
     r.assets.set_nonblocking(true);
     let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        match r.tick(0, InputFrame::default()) {
-            Ok(()) => {}
-            Err(e) => {
-                assert!(format!("{e:#}").contains("shared audio preparation failed"));
-                break;
-            }
-        }
+    while r.host.engine.ui.title.is_none() {
+        r.tick(0, InputFrame::default()).unwrap();
         assert!(Instant::now() < end);
         std::thread::sleep(Duration::from_millis(1));
     }
-    assert!(r.host.engine.ui.title.is_none());
+    assert_eq!(
+        r.host.engine.ui.title.as_ref().unwrap().1,
+        "after skipped sound"
+    );
 }
 fn tone_fixture_assets(t:&tempfile::TempDir,valid:bool){
  let assets=t.path().join("assets");std::fs::create_dir(assets.join("PDT")).unwrap();std::fs::create_dir(assets.join("dat")).unwrap();std::fs::write(assets.join("Gameexe.ini"),"#SEEN_START=1\n#REGNAME=\"synthetic\"\n#TONECURVE_FILENAME=\"curve.tcc\"\n").unwrap();let image=crysirror_image::ImageSurface{width:2,height:1,rgba:vec![10,20,30,0,70,80,90,128]};std::fs::write(assets.join("PDT/Base.png"),crysirror_image::encode_png(&image).unwrap()).unwrap();let mut bytes=vec![0u8;0xfa8+2*0x340];bytes[..4].copy_from_slice(&(if valid{1000i32}else{1001i32}).to_le_bytes());bytes[4..8].copy_from_slice(&2i32.to_le_bytes());for table in 0..2{for c in 0..3{for n in 0..256{bytes[0xfe8+table*0x340+c*256+n]=if table==0{255-n as u8}else{(n as u8)^0x55};}}}std::fs::write(assets.join("dat/curve.tcc"),bytes).unwrap();

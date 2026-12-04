@@ -3,6 +3,14 @@
 CrySirror opens original game directories and reads their scripts and resources
 in place. Game detection, archive mounting and startup are automatic.
 
+A missing or undecodable asset (image, animation, voice, music, sound effect,
+movie or data file) degrades only the native object that requested it: the
+object stays empty, the sound is skipped, the movie ends, and the adapter logs
+one diagnostic while the script keeps running. This policy is shared with the
+engine services: a failed media decoder fails only its own resource slot, and a
+font without a glyph draws its missing-glyph box. Script-semantic failures,
+unsupported formats/opcodes and save writes still fail visibly.
+
 Implementation details: [opcode and syscall lists](native-api/README.md).
 For Siglus, BGI, SoftPAL and RFVP, use the
 [upstream versions and integration changes](INTEGRATED_ENGINES.md).

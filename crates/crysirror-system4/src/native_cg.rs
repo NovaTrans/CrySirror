@@ -497,7 +497,15 @@ impl NativeCg {
                         return Ok(Some(Dispatch::Completed));
                     }
                     ImageEncodingInfoState::Failed(error) => {
-                        anyhow::bail!("System4 shared CG header: {error}")
+                        //An unreadable or undecodable CG matches the native
+                        //lookup-failure return0: the old base stays cleared.
+                        log::warn!(
+                            "System4: CG '{}' unavailable, continuing without it: {error:#}",
+                            pending.path.relative()
+                        );
+                        machine.complete_hll(call, HllReturn::Scalar(0))?;
+                        self.pending = None;
+                        return Ok(Some(Dispatch::Completed));
                     }
                     ImageEncodingInfoState::Ready(header) => {
                         ensure!(
@@ -570,7 +578,15 @@ impl NativeCg {
             Phase::Pixels { header, job } => match job.poll()? {
                 ImageProcessState::Pending => {}
                 ImageProcessState::Failed(error) => {
-                    anyhow::bail!("System4 shared CG preparation: {error}")
+                    //A failed pixel decode leaves the sprite slot empty and
+                    //reports the native lookup failure instead of ending the run.
+                    log::warn!(
+                        "System4: CG '{}' unavailable, continuing without it: {error:#}",
+                        pending.path.relative()
+                    );
+                    machine.complete_hll(call, HllReturn::Scalar(0))?;
+                    self.pending = None;
+                    return Ok(Some(Dispatch::Completed));
                 }
                 ImageProcessState::Ready(resource) => {
                     ensure!(
@@ -989,20 +1005,34 @@ mod tests {
         assert!(cg.images.is_empty());
     }
     #[test]
-    fn corrupt_original_image_payload_retains_call_without_layer_or_success() {
+    fn corrupt_original_image_payload_returns_native_zero_without_layer_or_success() {
         let (root, mut runtime) = runtime();
         let mut bytes = qnt();
         let last = bytes.len() - 1;
         bytes[last] ^= 7;
         std::fs::write(root.path().join("assets/picture.qnt"), bytes).unwrap();
         let (mut machine, call) = pending(program("SP_SetCGFromFile", &[10, 12], false));
-        let stack = machine.stack.clone();
         let mut bridge = bridge_with_sprite_fixture();
         let mut cg = NativeCg::default();
-        assert!(advance(&mut cg, &mut machine, &call, &mut bridge, &mut runtime).is_err());
-        assert_eq!(machine.pc, call.pc);
-        assert_eq!(machine.stack, stack);
-        assert_eq!(machine.step().unwrap(), Step::External(call));
+        advance(&mut cg, &mut machine, &call, &mut bridge, &mut runtime).unwrap();
+        assert!(
+            bridge
+                .sact
+                .as_ref()
+                .unwrap()
+                .sprites
+                .as_ref()
+                .unwrap()
+                .get(0)
+                .is_none()
+        );
+        for _ in 0..100 {
+            if machine.step().unwrap() == Step::Halted {
+                break;
+            }
+        }
+        assert_eq!(machine.stack, [0]);
+        assert!(cg.images.is_empty());
         assert!(
             runtime
                 .host
@@ -1011,7 +1041,6 @@ mod tests {
                 .get(ClientId(1), 0x4100_0000)
                 .is_none()
         );
-        assert!(cg.images.is_empty());
     }
     #[test]
     fn missing_original_file_returns_native_zero_without_parsing_error_strings() {

@@ -664,6 +664,12 @@ impl QlieVm {
                     ("ms", "messagespeed", 10),
                     ("mtw", "autoplaywaittime", 30),
                     ("mcw", "autoplayclicktime", 1500),
+                    // Theora is this host's movie decoder; a shipped
+                    // MovieDecoder of 0 only disables native playback.
+                    ("md", "moviedecoder", 2),
+                    // The host presents true colour; HighColor is a
+                    // Windows-only display mode.
+                    ("cm", "colormode", 1),
                 ] {
                     let value = settings
                         .get(key)
@@ -713,7 +719,7 @@ impl QlieVm {
                 return Ok(true);
             }
             match op {
-                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" => {
+                "?fdm" | "?fps" | "?sb" | "?cs" | "?blt" | "?gim" | "?sfs" | "?md" | "?cm" => {
                     ensure!(
                         a.is_empty(),
                         "QLIE configured presentation/buffer query ABI"
@@ -1115,7 +1121,19 @@ impl QlieVm {
                     }
                     strings_install(self.objects.get_mut(&target).unwrap(), &text)?;
                 }
-                _ => bail!("unsupported QLIE cfg method \\{op}"),
+                _ => {
+                    // A settings read cannot corrupt state: answer the native
+                    // "not configured" zero and keep the story running. The
+                    // gap stays visible in diagnostics and the engine log.
+                    let Some(property) = op.strip_prefix('?') else {
+                        bail!("unsupported QLIE cfg method \\{op}");
+                    };
+                    let gap = format!("cfg/{property}");
+                    if self.unavailable.insert(gap) {
+                        log::warn!("QLIE cfg setting \\{op} has no host value; answering 0");
+                    }
+                    m.result(0, Value::Int(0));
+                }
             }
             return Ok(true);
         }
@@ -2249,12 +2267,37 @@ impl QlieVm {
                         expected == &path,
                         "QLIE replacement sound completion identity"
                     );
-                    let Some(loaded) = job.try_take()? else {
-                        return Ok(false);
+                    let loaded = match job.try_take() {
+                        Ok(Some(loaded)) => loaded,
+                        Ok(None) => return Ok(false),
+                        Err(error) => {
+                            self.load = None;
+                            let owner = self
+                                .objects
+                                .get(&id)
+                                .and_then(|o| o.asset.clone())
+                                .unwrap_or_else(|| path.clone());
+                            self.degrade_asset(
+                                "sound",
+                                &format!("{owner} ls/{index}"),
+                                format!("{error:#}"),
+                            );
+                            return Ok(true);
+                        }
                     };
                     self.load = None;
                     let resources::Loaded::Blob(bytes) = loaded else {
-                        bail!("QLIE animation sound replacement is not encoded audio")
+                        let owner = self
+                            .objects
+                            .get(&id)
+                            .and_then(|o| o.asset.clone())
+                            .unwrap_or_else(|| path.clone());
+                        self.degrade_asset(
+                            "sound",
+                            &format!("{owner} ls/{index}"),
+                            "replacement is an animation bundle",
+                        );
+                        return Ok(true);
                     };
                     let Some(bundle) = self
                         .objects
@@ -2713,6 +2756,19 @@ impl QlieVm {
                         .is_some_and(|s| s.source_playing);
                     m.result(0, Value::Int(i32::from(playing)));
                 }
+                // The game's movie stop handlers poll `?p` to learn whether
+                // the movie is still on screen; a position answer would end
+                // every movie after its first poll.
+                "?p" if kind == "theora" => {
+                    let playing = match self.objects[&id].media {
+                        Some(media) => matches!(
+                            h.media_info(self.client, media)?.phase,
+                            MediaPhase::Loading | MediaPhase::Playing
+                        ),
+                        None => false,
+                    };
+                    m.result(0, Value::Int(i32::from(playing)));
+                }
                 "?p" => {
                     let pose = super::render::ObjectPose::of(&self.objects[&id]);
                     for (i, value) in pose.position_query().into_iter().enumerate() {
@@ -2970,7 +3026,14 @@ impl QlieVm {
             match status.phase {
                 AudioPreparePhase::Pending => return Ok(false),
                 AudioPreparePhase::Failed => {
-                    bail!("QLIE filtered audio preparation: {:?}", status.error)
+                    let error = status
+                        .error
+                        .unwrap_or_else(|| "filtered audio preparation failed".into());
+                    h.release_audio_resource_preparation(self.client, ticket)?;
+                    self.audio_resource = None;
+                    let asset = self.objects[id].asset.clone().unwrap_or_default();
+                    self.degrade_asset("sound", &asset, error);
+                    return Ok(true);
                 }
                 AudioPreparePhase::Ready => {
                     let resource = status.resource.context("QLIE filtered audio handle")?;
@@ -2999,7 +3062,16 @@ impl QlieVm {
             })?;
             match status.phase {
                 AudioPreparePhase::Pending => return Ok(false),
-                AudioPreparePhase::Failed => bail!("QLIE audio preparation: {:?}", status.error),
+                AudioPreparePhase::Failed => {
+                    let error = status
+                        .error
+                        .unwrap_or_else(|| "audio preparation failed".into());
+                    h.release_audio(self.client, ticket)?;
+                    self.audio_ticket = None;
+                    let asset = self.objects[id].asset.clone().unwrap_or_default();
+                    self.degrade_asset("sound", &asset, error);
+                    return Ok(true);
+                }
                 AudioPreparePhase::Ready => {
                     h.release_audio(self.client, ticket)?;
                     self.audio_ticket = None;
@@ -3029,16 +3101,24 @@ impl QlieVm {
             frame_limit: None,
         };
         if let Some(chain) = filters.filter(|c| !c.filters.is_empty()) {
-            let ticket = h.begin_transformed_audio_resource(
+            let begin = h.begin_transformed_audio_resource(
                 self.client,
                 source,
                 crysirror_core::service::AudioResourceTransform::PcmFilters(chain.filters.into()),
-            )?;
+            );
+            let ticket = match begin {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    let asset = self.objects[id].asset.clone().unwrap_or_default();
+                    self.degrade_asset("sound", &asset, format!("{error:#}"));
+                    return Ok(true);
+                }
+            };
             self.audio_resource = Some((ticket, id.to_owned()));
             return self.play_sound(h, id, loops);
         }
         let (channel, parameters) = self.sound_parameters(id, loops)?;
-        let ticket = h.begin_audio(
+        let begin = h.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
                 channel,
@@ -3046,7 +3126,15 @@ impl QlieVm {
                 intro: None,
                 parameters,
             },
-        )?;
+        );
+        let ticket = match begin {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                let asset = self.objects[id].asset.clone().unwrap_or_default();
+                self.degrade_asset("sound", &asset, format!("{error:#}"));
+                return Ok(true);
+            }
+        };
         self.audio_ticket = Some(ticket);
         Ok(false)
     }
@@ -3108,5 +3196,86 @@ impl QlieVm {
                 };
         parameters.rate = rate;
         Ok((o.channel, parameters))
+    }
+}
+
+#[cfg(test)]
+mod cfg_query_tests {
+    use super::*;
+
+    struct Host;
+    impl crysirror_core::service::FileSystem for Host {
+        fn read(&mut self, _client: ClientId, _path: &crysirror_core::path::VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(&mut self, _client: ClientId, _path: &crysirror_core::path::VfsPath, _data: &[u8]) -> crysirror_core::Result<()> {
+            Err(Error::ReadOnly)
+        }
+    }
+    impl HostServices for Host {
+        fn now_ms(&self) -> u64 {
+            0
+        }
+        fn submit(
+            &mut self,
+            _client: ClientId,
+            _commands: &[crysirror_core::state::Command],
+        ) -> crysirror_core::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn vm() -> QlieVm {
+        let script = "layout.s";
+        let config = Config {
+            script: script.into(),
+            canvas: [640, 480],
+            assets: BTreeMap::new(),
+            parameters: Vec::new(),
+            executable: None,
+        };
+        let mut vm = QlieVm::new(ClientId(1), config).unwrap();
+        let program = Program::parse_text(script, "").unwrap();
+        let mut machine = Machine::new(
+            BTreeMap::from([(program.path.clone(), Arc::new(program))]),
+            script,
+        )
+        .unwrap();
+        machine.scope = "cfg".into();
+        machine.object_types.insert("cfg".into(), "cfg".into());
+        vm.machine = Some(machine);
+        vm
+    }
+
+    fn query(vm: &mut QlieVm, op: &str) -> i32 {
+        let mut host = Host;
+        let mut machine = vm.machine.take().unwrap();
+        let instruction = Instruction {
+            op: op.into(),
+            args: Vec::new(),
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        vm.object_method(&mut host, &mut machine, &instruction)
+            .unwrap();
+        let value = machine.value("resultint[0]").unwrap().integer().unwrap();
+        vm.machine = Some(machine);
+        value
+    }
+
+    #[test]
+    fn movie_decoder_and_colour_mode_queries_answer_native_defaults() {
+        let mut vm = vm();
+        assert_eq!(query(&mut vm, "?md"), 2);
+        assert_eq!(query(&mut vm, "?cm"), 1);
+    }
+
+    #[test]
+    fn unknown_cfg_reads_answer_zero_and_stay_visible() {
+        let mut vm = vm();
+        assert_eq!(query(&mut vm, "?zz"), 0);
+        assert!(vm.unavailable.contains("cfg/zz"));
     }
 }

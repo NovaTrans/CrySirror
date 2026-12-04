@@ -21,5 +21,6 @@ crysirror-scene = { workspace = true, optional = true }
 crysirror-tasks = { workspace = true, optional = true }
 encoding_rs = "0.8"
 glam = { workspace = true, optional = true }
+log = "0.4"
 serde = { workspace = true, optional = true }
 serde_json.workspace = true

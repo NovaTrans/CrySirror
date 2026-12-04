@@ -1195,7 +1195,15 @@ impl N2SystemVm {
                             return Ok(false);
                         }
                         crysirror_core::image_processing::ImageProcessState::Failed(error) => {
-                            bail!("N2System surface source: {error}")
+                            // A failed surface readback leaves the image slot
+                            // empty: no entity is created and the script
+                            // continues, like the no-source path below.
+                            log::warn!(
+                                "N2System surface image 'SCREEN' unavailable, continuing without it: {error:#}"
+                            );
+                            state.surface_source = None;
+                            self.machine.complete(&mut state.thread, Value::Null)?;
+                            return Ok(true);
                         }
                         crysirror_core::image_processing::ImageProcessState::Ready(image) => image,
                     };
@@ -1207,8 +1215,21 @@ impl N2SystemVm {
                         size,
                     }
                 } else if let Some(task) = state.image.as_mut() {
-                    let Some(image) = task.try_take()? else {
-                        return Ok(false);
+                    let taken = task.try_take();
+                    let image = match taken {
+                        Ok(Some(image)) => image,
+                        Ok(None) => return Ok(false),
+                        // A missing or undecodable bitmap leaves the image
+                        // slot empty: no entity is created and the script
+                        // continues, like the no-source path below.
+                        Err(error) => {
+                            log::warn!(
+                                "N2System image '{source}' unavailable, continuing without it: {error:#}"
+                            );
+                            state.image = None;
+                            self.machine.complete(&mut state.thread, Value::Null)?;
+                            return Ok(true);
+                        }
                     };
                     state.image = None;
                     image
@@ -2163,9 +2184,11 @@ impl N2SystemVm {
                             }
                             AudioPreparePhase::Failed => {
                                 host.release_audio(self.client, ticket)?;
-                                bail!(
-                                    "N2System audio preparation: {}",
-                                    info.error.unwrap_or_default()
+                                // The sound never started, so the pending
+                                // native call completes as if it had ended.
+                                log::warn!(
+                                    "N2System audio unavailable, continuing without it: {}",
+                                    info.error.unwrap_or_else(|| "preparation failed".into())
                                 );
                             }
                         }

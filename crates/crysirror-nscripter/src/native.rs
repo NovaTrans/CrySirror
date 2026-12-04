@@ -156,19 +156,26 @@ impl NscripterVm {
     pub(super) fn text_size(&self) -> u16 {
         self.state.native.size.unwrap_or(self.config.text.size)
     }
-    pub(super) fn resolve_asset(&self, name: &str, host: &mut dyn HostServices) -> Result<String> {
+    /// Resolve an asset name through loose files and mounted archives.
+    /// `None` answers "absent": callers skip the native object and log,
+    /// so a missing asset never ends the story.
+    pub(super) fn resolve_asset(
+        &self,
+        name: &str,
+        host: &mut dyn HostServices,
+    ) -> Result<Option<String>> {
         let path = asset(name)?;
         let storage = host.storage(self.client)?;
         if let Some(found) = case_path(storage.as_ref(), &path)? {
-            return Ok(found);
+            return Ok(Some(found));
         }
         for prefix in &self.config.archives {
             let candidate = format!("{prefix}/{path}");
             if let Some(found) = case_path(storage.as_ref(), &candidate)? {
-                return Ok(found);
+                return Ok(Some(found));
             }
         }
-        bail!("native resource `{path}` not found in loose files or mounted archives")
+        Ok(None)
     }
     pub(super) fn publish_text(&mut self, layer: Json, host: &mut dyn HostServices) -> Result<()> {
         let mut ops = vec![];
@@ -254,7 +261,14 @@ impl NscripterVm {
             13 => json!({"kind":"slide","direction":0}),
             14 => json!({"kind":"slide","direction":1}),
             15 | 18 => {
-                json!({"kind":"mask","asset":self.resolve_asset(effect.mask.as_deref().context("native mask effect resource missing")?,host)?,"fade":if effect.kind==18 {1}else{0}})
+                let mask = effect.mask.as_deref().context("native mask effect resource missing")?;
+                match self.resolve_asset(mask, host)? {
+                    Some(asset) => json!({"kind":"mask","asset":asset,"fade":if effect.kind==18 {1}else{0}}),
+                    None => {
+                        log::warn!("nscripter: transition mask '{mask}' unavailable; using a crossfade");
+                        json!({"kind":"crossfade"})
+                    }
+                }
             }
             other => bail!("native effect kind {other} needs exact shared transition mapping"),
         };
@@ -286,12 +300,23 @@ impl NscripterVm {
         } else {
             ("l", name)
         };
-        let path = self.resolve_asset(path, host)?;
+        let Some(path) = self.resolve_asset(path, host)? else {
+            log::warn!("nscripter: image '{path}' unavailable; leaving layer {id} unchanged");
+            return Ok(());
+        };
         if self.state.native.filelog_enabled {
             self.persistent_dirty |= self.state.native.files.insert(path.clone());
         }
         let metadata = host.image_metadata(self.client)?;
-        let size = metadata.size(&path)?;
+        let size = match metadata.size(&path) {
+            Ok(size) => size,
+            Err(error) => {
+                log::warn!(
+                    "nscripter: image '{path}' unavailable; leaving layer {id} unchanged: {error:#}"
+                );
+                return Ok(());
+            }
+        };
         // `:a/cells,ms,mode;`: a horizontal cell sheet on the shared clock.
         if let Some((_, animation)) = tag.split_once('/') {
             if !self.state.native.cursors.contains_key(&id) {
@@ -326,16 +351,33 @@ impl NscripterVm {
             }
             _ => bail!("native image tag `{tag}` needs shared sprite-sheet mapping"),
         };
-        let job = metadata.begin_process(
-            ImageInput::Asset {
+        let input = match metadata.fingerprint(&path) {
+            Ok(fingerprint) => ImageInput::Asset {
                 path: path.clone(),
                 size,
-                fingerprint: Some(metadata.fingerprint(&path)?),
+                fingerprint: Some(fingerprint),
             },
+            Err(error) => {
+                log::warn!(
+                    "nscripter: image '{path}' unavailable; leaving layer {id} unchanged: {error:#}"
+                );
+                return Ok(());
+            }
+        };
+        let job = match metadata.begin_process(
+            input,
             Arc::from(serde_json::to_vec(
                 &json!([{"kind":"sprite_alpha","spec":mode}]),
             )?),
-        )?;
+        ) {
+            Ok(job) => job,
+            Err(error) => {
+                log::warn!(
+                    "nscripter: image '{path}' unavailable; leaving layer {id} unchanged: {error:#}"
+                );
+                return Ok(());
+            }
+        };
         self.state.native.image_sources.insert(id, path.clone());
         layer["id"] = json!(id);
         self.pending_image = Some(PendingImage {
@@ -364,7 +406,15 @@ impl NscripterVm {
                 self.pending_image = Some(pending);
                 Ok(Some(VmYield::BudgetExhausted))
             }
-            ImageProcessState::Failed(error) => bail!("native image preparation: {error}"),
+            ImageProcessState::Failed(error) => {
+                log::warn!(
+                    "nscripter: image preparation failed for {:?}; drawing nothing: {error}",
+                    self.state.native.image_sources.get(&pending.id)
+                );
+                self.state.pc = next;
+                self.state.wait = Wait::None;
+                Ok(None)
+            }
             ImageProcessState::Ready(resource) => {
                 ensure!(
                     resource.client() == self.client,
@@ -442,16 +492,20 @@ impl NscripterVm {
         looping: bool,
         host: &mut dyn HostServices,
     ) -> Result<()> {
-        let path = if let Some(track) = path.strip_prefix('*') {
+        let resolved = if let Some(track) = path.strip_prefix('*') {
             let track: u16 = track.parse()?;
             self.resolve_asset(&format!("CD/track{track:02}.ogg"), host)?
         } else {
             self.resolve_asset(path, host)?
         };
+        let Some(path) = resolved else {
+            log::warn!("nscripter: sound '{path}' unavailable; skipping channel {channel}");
+            return Ok(());
+        };
         if self.state.native.filelog_enabled {
             self.persistent_dirty |= self.state.native.files.insert(path.clone());
         }
-        let ticket = host.begin_audio(
+        let ticket = match host.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
                 channel,
@@ -470,7 +524,15 @@ impl NscripterVm {
                     ..Default::default()
                 },
             },
-        )?;
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!(
+                    "nscripter: sound '{path}' could not start on channel {channel}: {error:#}"
+                );
+                return Ok(());
+            }
+        };
         self.state.wait = Wait::Audio {
             ticket,
             next: self.state.pc,
@@ -942,7 +1004,10 @@ impl NscripterVm {
             "btndef" => {
                 let name = t.expr(&self.state.vars)?.string()?;
                 t.end()?;
-                self.state.native.button_atlas = Some(self.resolve_asset(&name, host)?);
+                self.state.native.button_atlas = self.resolve_asset(&name, host)?;
+                if self.state.native.button_atlas.is_none() {
+                    log::warn!("nscripter: button atlas '{name}' unavailable; buttons draw no images");
+                }
                 self.state.native.buttons.clear();
             }
             "btn" => {
