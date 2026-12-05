@@ -149,3 +149,75 @@ delete this entry.
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the 32-class cycle and the parameter access path. | Per-class parameter layout inside the data record. |
+
+## SATD-srpgstudio-scenario-driver
+
+**Scope and current location.** `SATD_DRIVER` and `SrpgVm::present` in
+[`src/adapter.rs`](src/adapter.rs). The affected behaviour is the session's frame
+work: turning decrypted `data.dts` records into `BaseEventCommand` instances,
+calling the 27 `ScriptCall_*` hooks the way the native layer does, and consuming
+the player's commands.
+
+**Remaining work.** Nothing advances the scenario. Boot opens the store and runs
+the 255 units, hands the host one frame boundary and then parks at
+`WaitForInput`; the boundary is reported once at error level with this id instead
+of drawing an empty scene or advancing records whose layout is unread. A driver
+cannot be built before [`SATD-srpgstudio-event-params`](#satd-srpgstudio-event-params)
+closes, and the members it would need are among the 93 `Open` rows of
+[`SATD-srpgstudio-root-open`](#satd-srpgstudio-root-open).
+
+**Closure evidence.** Read the record layout that feeds one event command, build
+its instance from a real record, call the hooks in the engine's own order, and
+observe the copy reaching a frame in
+[the validation notes](../../docs/validation/srpgstudio.md). Then delete this
+entry and the `parked` diagnostics field.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | Recorded the boundary while implementing the port: the session boots and parks, and says so once instead of pretending to run. | The whole driver: record layout, command instances, hook order, input consumption. |
+
+## SATD-srpgstudio-random-number
+
+**Scope and current location.** `SATD_RANDOM` and `Session::random` in
+[`src/adapter.rs`](src/adapter.rs); the `getRandomNumber` row of
+[`ROOT_MEMBERS`](src/host_api.rs). The affected behaviour is the value a script
+receives from `root.getRandomNumber()`.
+
+**Remaining work.** The row's class is fixed — an arithmetic call site consumes it
+as a number — but neither the range nor the seed is established: no call site
+multiplies or bounds the result in a way that names its distribution, and the
+native stream's seed is not observable from the bytes. The port answers from a
+fixed-seed session stream in `[0, 1)`, so a run is reproducible; a script that
+expects an integer range would see a different distribution from the original.
+
+**Closure evidence.** Read the native `getRandomNumber` implementation, record its
+range and its seed source in [`src/host_api.rs`](src/host_api.rs), answer
+accordingly, and add the observed distribution to
+[the validation notes](../../docs/validation/srpgstudio.md). Then delete this
+entry.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | Recorded the fixed-seed `[0, 1)` answer while wiring the five answering members. | Range, seed source and distribution of the native stream. |
+
+## SATD-srpgstudio-game-area
+
+**Scope and current location.** `GAME_AREA` in
+[`crates/crysirror-launch/src/detect/srpgstudio.rs`](../../crates/crysirror-launch/src/detect/srpgstudio.rs)
+and `Config::screen` in [`src/adapter.rs`](src/adapter.rs). The affected behaviour
+is the game area the host presents and the value `root.getGameAreaWidth()` /
+`root.getGameAreaHeight()` answer.
+
+**Remaining work.** The project's own size record sits inside the encrypted
+`data.dts` bulk whose record layout is unread, so the launch plan carries a
+placeholder `640×480` and the port answers the same value. Nothing renders yet,
+so the value only sizes the window; a copy with another project size would be
+presented at the wrong shape once frames exist.
+
+**Closure evidence.** Decode the project record that carries the game area, have
+`detect` write that value into both the plan's `canvas` and the client config,
+and observe the host presenting it on a real copy. Then delete this entry.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | Recorded the placeholder while adding detection and the port. | The project record's location and value. |

@@ -4,11 +4,13 @@
 
 Mode: `adopt`.
 
-Status: W0 static probe plus the container readers. The adapter does not exist
-yet; the tables below are readings of one retail copy, and the container rows
-marked `Handled` are backed by the readers under
-[`crates/crysirror-srpgstudio/src/archive`](../../crates/crysirror-srpgstudio/src/archive)
-with the real-copy run in [the validation notes](../validation/srpgstudio.md).
+Status: W0 static probe, the container readers, the script host and the port.
+The port registers engine id `srpgstudio`, boots the record store and the 255
+script units, and parks because the native event/data driver is not implemented;
+the tables below are readings of one retail copy, and the rows marked `Handled`
+are backed by the readers under
+[`crates/crysirror-srpgstudio/src`](../../crates/crysirror-srpgstudio/src) with
+the real-copy runs in [the validation notes](../validation/srpgstudio.md).
 Fields marked ✅ were read from the bytes or the loader; marked ⚠️ are the most
 plausible reading and remain unverified; marked ❓ are open.
 
@@ -238,6 +240,29 @@ Recorded from static evidence only:
 | `crysirror_text` / GlyphRun / retained UI | Message windows, menus, 320×1408 palette atlas resources | Glyph layout only; window placement is data-driven. |
 | `crysirror_resource` archives/mounts | `data.dts` and `runtime.rts` as scoped readers | Mount order and record addressing stay native. |
 | Client Save mount | `save%02d.sav`, `interruption.sav` | Native container only; nothing read or written yet. |
+
+## Adapter API table
+
+The port itself: what the player calls, what it answers with and what stays open.
+Behaviour evidence lives in [the validation notes](../validation/srpgstudio.md)
+with the command and the date of each run; a row that says *not observed* has
+fixtures but no run on a copy.
+
+| Native API | Purpose | Profile | CrySirror API | Connected behaviour | Remaining gap |
+| --- | --- | --- | --- | --- | --- |
+| `registry:link` | Make engine id `srpgstudio` selectable | `srpg-exe-1.316` | `crysirror_srpgstudio::adapter::register`, called from `crysirror_launch::core::adapter_registry` | Linked at player start-up; a duplicate link is refused | — |
+| `detect:containers` | Recognise an installed copy | `srpg-dts-v1` + `srpg-rts-v10` | `crysirror_launch::detect::srpgstudio::detect` | Source implemented, release compiled; not observed on a copy | A copy served over `smb://`/`nfs://` is refused: the container handle is a local file |
+| `config:port` | Name the copy and its game area | — | `adapter::Config` (`game_dir`, `screen`, optional `language`), unknown fields rejected | Five invalid shapes refused by name | `language` is validated and then unused until the text tables are read |
+| `boot:store` | Open `data.dts` and walk its store run | `srpg-dts-v1` | `archive::sdts::{read_header, read_store_run}` in boot phase 1 | Observed on the retail copy: 274 records, exact end alignment | Bulk records are not turned into game data |
+| `boot:scripts` | Evaluate every `.js` unit in definition order | `srpg-script-store-v1` | `script_js::Js` on the pinned `boa_engine`, boot phase 2 | Observed: 255 units, 254 evaluated, one named invalid unit | The JScript/ES3 edges the store needs are recorded under 06.4, not re-verified here |
+| `root:surface` | Answer `root.<member>` calls | `srpg-js-host` | `host_api::ROOT_MEMBERS` with `host_api::call_root`, published by `script_js::Js` | 5 rows answer from session state (pointer, game area, random stream); the other 93 fail by name | Those 93 rows are `Open`; the drawing/text/audio members reach no host service yet (`SATD-srpgstudio-root-open`) |
+| `hook:ScriptCall_*` | Call the engine→script hooks | `srpg-js-host` | `host_api::HOOKS` with `host_api::call_hook`, `script_js::Js::call_hook` | Declared and dispatchable; the port calls none of them | The native driver that would call them is missing (`SATD-srpgstudio-scenario-driver`) |
+| `event:BaseEventCommand` | Enter/move cycle per command | `srpg-script-store-v1` | `event::{EVENT_COMMANDS, Cycle}` | 32 classes described; no instance has run | The per-class record layout is unread (`SATD-srpgstudio-event-params`) |
+| `frame:boundary` | Hand the host one frame, then park | — | `adapter::SrpgVm::step` (`BudgetExhausted` → `WaitUntil` → `WaitForInput`) | Source implemented, release compiled; not observed on a copy | No frame is drawn (`SATD-srpgstudio-scenario-driver`) |
+| `save:original` | Native save envelope | — | `VmAdapter::{export,import}_original_save`, client `Save` mount | Both directions report `Unsupported` | `save%02d.sav` is unread |
+| `media:mp3` | Decode pooled MPEG audio | `srpg-rts-v10` | `media::open_audio` into `crysirror-audio` | Divisions are addressed and copied; no decoder accepts one | Shared codec gap (`SATD-srpgstudio-mp3-pool`) |
+| `root:random` | `root.getRandomNumber` stream | `srpg-js-host` | `adapter::Session::random` | A fixed-seed session stream in `[0, 1)` | Range and seed unestablished (`SATD-srpgstudio-random-number`) |
+| `screen:game-area` | Game area the host presents | — | launch plan `canvas` and `Config::screen` | A placeholder value, answered to the script layer | The project's own record is unread (`SATD-srpgstudio-game-area`) |
 
 ## Implementation tables
 

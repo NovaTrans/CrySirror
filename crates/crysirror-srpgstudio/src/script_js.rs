@@ -31,7 +31,11 @@ use anyhow::{Context as _, Result, anyhow};
 use boa_engine::object::builtins::JsProxy;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::Attribute;
-use boa_engine::{Context, JsNativeError, JsResult, JsString, JsValue, NativeFunction, Source};
+use boa_engine::{Context, JsNativeError, JsResult, NativeFunction, Source};
+/// The script value type, re-exported so the port names it through this module
+/// instead of reaching for the interpreter: one module owns the engine
+/// (`srpg_js_single_interpreter_only`).
+pub(crate) use boa_engine::{JsString, JsValue};
 use crysirror_core::service::HostServices;
 
 use crate::archive::sdts::{Store, read_record};

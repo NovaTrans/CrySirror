@@ -61,6 +61,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     #[cfg(feature = "unity-player")]
     crysirror_unity::player::register(&mut registry)?;
     crysirror_naughty_dog::register(&mut registry)?;
+    crysirror_srpgstudio::adapter::register(&mut registry)?;
     Ok(registry)
 }
 pub fn load_project(path: &Path) -> Result<Project> {
