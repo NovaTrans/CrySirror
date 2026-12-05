@@ -30,6 +30,7 @@ mod n2system;
 mod malie;
 mod rscript;
 mod willplus;
+mod aoi;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -260,6 +261,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = n2system::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = rscript::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = willplus::detect(dir,&names,&name)? {return Ok(plan);}
+    if let Some(plan) = aoi::detect(dir,&names,&name)? {return Ok(plan);}
     if find(&names, "data.xp3").is_some() || find(&names, "arc").is_some() {
         let archives = krkr_probe::with_archive_directory(dir, &names)?;
         if krkr_probe::startup_archive(&archives).is_some() {

@@ -31,6 +31,7 @@ crysirror-rscript = {workspace=true,features=["runtime"]}
 crysirror-n2system = {workspace=true,features=["runtime"]}
 crysirror-reallive.workspace = true
 crysirror-avg32.workspace = true
+crysirror-aoi.workspace = true
 crysirror-krkr.workspace = true
 crysirror-rfvp.workspace = true
 crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}

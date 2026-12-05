@@ -22,10 +22,18 @@ use std::path::PathBuf;
 use crysirror_aoi::RecordingHost;
 use crysirror_aoi::archive::{Mount, mount_archives};
 use crysirror_aoi::census::require_game_dir;
-use crysirror_aoi::vm::{Machine, VmYield};
+use crysirror_aoi::vm::{Area, Machine};
+use crysirror_core::service::InputFrame;
 use crysirror_core::state::{ClientId, Command};
+use crysirror_core::vm::VmYield as CoreYield;
 
 const CLIENT: ClientId = ClientId(1);
+const NO_INPUT: InputFrame = InputFrame {
+    buttons_down: 0,
+    buttons_pressed: 0,
+    pointer_x: 0,
+    pointer_y: 0,
+};
 
 fn game_dir() -> Option<PathBuf> {
     let value = std::env::var_os("AOI_CENSUS_GAME");
@@ -42,9 +50,13 @@ fn mount(dir: &PathBuf) -> Mount {
     mount_archives(dir, CLIENT).expect("mount the real game directory")
 }
 
-/// The entry script stops where the native operand form stops being readable.
+/// The entry script runs to its end and every opcode it uses is accounted for.
+///
+/// SP.1 stopped at `0x0a` with a named refusal; 03.4 decoded that handler, so
+/// the run now reaches the end of `pro00.txt`, opens the script it names and
+/// records the calls whose effect stays open.
 #[test]
-fn sparrow_stops_at_documented_point() {
+fn sparrow_runs_entry_script_to_end() {
     let Some(dir) = game_dir() else {
         return;
     };
@@ -64,35 +76,32 @@ fn sparrow_stops_at_documented_point() {
     let mut machine = Machine::load(script).expect("load the entry script");
     let mut host = RecordingHost::new();
 
-    let error = machine
-        .run(&mut host, CLIENT, &mount, 64)
-        .expect_err("the entry script stops at its documented point");
-    let text = format!("{error:#}");
-    eprintln!("aoi sparrow: stop {text}");
-
-    assert!(
-        text.contains("opcode 0x0a") && text.contains("pc 0x010d"),
-        "unexpected stop: {text}"
-    );
-    // Everything before the stop is real work, not a skipped prefix.
-    assert_eq!(
+    let outcome = machine
+        .step(&mut host, NO_INPUT, 4096, &mount, CLIENT)
+        .expect("the entry script runs to its end without an undefined opcode");
+    eprintln!(
+        "aoi sparrow: outcome {outcome:?}, {} executed ({} in the entry frame), {} slots, \
+         {} draws, {} recorded, {} counters, {} flags, {} host commands",
+        machine.executed(),
         machine.unit(),
-        32,
-        "32 instructions executed before the stop"
-    );
-    assert_eq!(
-        machine.pc(),
-        0x010e,
-        "pc sits one byte past the 0x0a opcode"
-    );
-    assert_eq!(
         machine.slots().len(),
-        16,
-        "0x4a registered 16 scripts: {:#?}",
-        machine.slots()
+        machine.draws().len(),
+        machine.unmapped().len(),
+        machine.counters().len(),
+        machine.flags().len(),
+        host.commands().len()
     );
-    // `4a imm(slot) str(index)`: slot 0 is the image heap entry, so the first
-    // registered script is string 1 (`ev0000.box`) in slot 0.
+    assert_eq!(outcome, CoreYield::Halted);
+    assert_eq!(
+        machine.executed(),
+        55,
+        "51 entry units plus 4 in the opened script"
+    );
+    assert_eq!(machine.unit(), 51, "entry frame units");
+    assert_eq!(machine.depth(), 1, "the opened frame returned");
+
+    // The `0x4a` prefix still registers the 17 event scripts it did at SP.1.
+    assert_eq!(machine.slots().len(), 16, "{:#?}", machine.slots());
     assert_eq!(
         machine.slots().get(&0).map(String::as_str),
         Some("ev0000.box")
@@ -101,28 +110,46 @@ fn sparrow_stops_at_documented_point() {
         machine.slots().get(&18).map(String::as_str),
         Some("ev1800.box")
     );
-    let unmapped: Vec<(u8, &str)> = machine
+
+    // `0x38` opened the script the entry names; the earlier frame is back.
+    assert_eq!(
+        machine.opened(),
+        ["box.vfs/open.box/open00.txt"],
+        "the entry script opens open.box, as its string heap says"
+    );
+
+    // `0x0a` decided a branch: the counter writes below sit past both branches.
+    assert_eq!(machine.counters().get(&(Area::Plain, 286)), Some(&8));
+    assert_eq!(machine.counters().len(), 12, "{:#?}", machine.counters());
+
+    // Calls whose effect stays open are recorded with their handler address.
+    let recorded: Vec<(u8, &str)> = machine
         .unmapped()
         .iter()
         .map(|call| (call.opcode, call.detail.as_str()))
         .collect();
+    assert_eq!(recorded.len(), 8, "{recorded:#?}");
     assert_eq!(
-        unmapped,
-        vec![
-            (0x50, "territory set: name ev901a0.iph value Immediate(10)"),
-            (0x40, "bgm play: track 2 (asset resolution unknown)"),
-        ],
-        "the prefix issues one territory call and one BGM track"
+        recorded[0],
+        (0x50, "territory set: name ev901a0.iph value Immediate(10)")
     );
-    assert!(machine.draws().is_empty());
+    assert_eq!(
+        recorded[1],
+        (0x40, "bgm play: track 2 (asset resolution unknown)")
+    );
+    assert!(
+        machine.unmapped().iter().all(|call| call.handler != 0),
+        "every recorded call carries its native handler"
+    );
+
     // Nothing is submitted to the host: the BGM track cannot be resolved to an
-    // asset, so no invented path is handed to the presenter.
+    // asset and this script draws nothing, so no invented path is presented.
+    assert!(machine.draws().is_empty());
     assert!(host.commands().is_empty(), "{:?}", host.commands());
     eprintln!(
-        "aoi sparrow: executed {} instructions, {} script slots, {} unmapped syscalls",
-        machine.unit(),
-        machine.slots().len(),
-        machine.unmapped().len()
+        "aoi sparrow: opened {:?}, recorded {:?}",
+        machine.opened(),
+        recorded
     );
 }
 
@@ -141,9 +168,9 @@ fn sparrow_draw_syscall_decodes_shared_image() {
     let mut machine = Machine::load(script).expect("load the setup script");
     let mut host = RecordingHost::new();
     let outcome = machine
-        .run(&mut host, CLIENT, &mount, 2)
+        .step(&mut host, NO_INPUT, 2, &mount, CLIENT)
         .expect("two instructions: advance then draw");
-    assert_eq!(outcome, VmYield::Budget);
+    assert_eq!(outcome, CoreYield::BudgetExhausted);
 
     let draw = machine.draws().first().expect("one recorded draw");
     eprintln!(

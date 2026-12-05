@@ -105,7 +105,10 @@ impl Census {
             "script_strings_ascii={}\n",
             self.script_strings_ascii
         ));
-        out.push_str(&format!("script_strings_text={}\n", self.script_strings_text));
+        out.push_str(&format!(
+            "script_strings_text={}\n",
+            self.script_strings_text
+        ));
         out.push_str(&format!("instruction_units={}\n", self.instruction_units));
         out.push_str(&format!("opcode_defined={OPCODE_DEFINED}\n"));
         out.push_str(&format!("opcode_used={}\n", self.opcode_units.len()));
@@ -212,7 +215,10 @@ fn has_magic(bytes: &[u8], at: usize, expect: &[u8]) -> bool {
 }
 
 fn zstr_len(field: &[u8]) -> usize {
-    field.iter().position(|byte| *byte == 0).unwrap_or(field.len())
+    field
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(field.len())
 }
 
 /// Extension of a raw SJIS name field: bytes after the last `.`, ASCII only.
@@ -299,10 +305,16 @@ fn read_vfs(path: &Path, census: &mut Census, boxes: &mut Vec<(String, Vec<u8>)>
 }
 
 fn read_box(label: &str, payload: &[u8], census: &mut Census) -> Result<()> {
-    ensure!(has_magic(payload, 0, BOX8_MAGIC), "{label}: missing AOIBOX8 header");
+    ensure!(
+        has_magic(payload, 0, BOX8_MAGIC),
+        "{label}: missing AOIBOX8 header"
+    );
     let count = le_u32(payload, 8)? as usize;
     let table_end = BOX_HEADER_LEN + count * BOX_ENTRY_LEN;
-    ensure!(table_end <= payload.len(), "{label}: index runs past the entry");
+    ensure!(
+        table_end <= payload.len(),
+        "{label}: index runs past the entry"
+    );
     census.boxes += 1;
     census.box_entries += count;
     for index in 0..count {
@@ -380,7 +392,9 @@ fn read_saves(dir: &Path, census: &mut Census) -> Result<()> {
     for name in SAVE_FILES {
         let path = saves.join(name);
         if !path.is_file() {
-            census.unknown.push(format!("native save {name} not present"));
+            census
+                .unknown
+                .push(format!("native save {name} not present"));
             continue;
         }
         let bytes = fs::read(&path).with_context(|| format!("read {}", path.display()))?;
@@ -389,15 +403,16 @@ fn read_saves(dir: &Path, census: &mut Census) -> Result<()> {
             .take(16)
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let magic = if bytes.len() >= 8 && bytes[..8].iter().all(|b| b.is_ascii_graphic() || *b == 0) {
-            Some(
-                String::from_utf8_lossy(&bytes[..8])
-                    .trim_end_matches('\0')
-                    .to_string(),
-            )
-        } else {
-            None
-        };
+        let magic =
+            if bytes.len() >= 8 && bytes[..8].iter().all(|b| b.is_ascii_graphic() || *b == 0) {
+                Some(
+                    String::from_utf8_lossy(&bytes[..8])
+                        .trim_end_matches('\0')
+                        .to_string(),
+                )
+            } else {
+                None
+            };
         census.save_files.push(SaveFile {
             name: format!("{SAVE_DIR}/{name}"),
             size: bytes.len(),

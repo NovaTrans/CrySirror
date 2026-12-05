@@ -1993,6 +1993,10 @@ dependencies = [
  "crysirror-formats-arc",
  "crysirror-image",
  "crysirror-resource",
+ "crysirror-runtime",
+ "log",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2633,6 +2637,7 @@ dependencies = [
  "bzip2",
  "core-foundation 0.10.1",
  "crysirror-amanatsu",
+ "crysirror-aoi",
  "crysirror-audio",
  "crysirror-avg32",
  "crysirror-bgi-integrated",

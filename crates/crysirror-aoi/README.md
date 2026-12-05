@@ -1,97 +1,93 @@
-# Aoi / AGS
+# crysirror-aoi
 
-[Native reference](../../docs/native-api/aoi.md).
+Aoi / AGS engine surface for CrySirror in **`adopt`** mode: the crate implements
+the engine's own semantics over CrySirror's shared capabilities instead of
+carrying a second renderer, mixer or decoder.
 
-Mode: `adopt`. This crate keeps the Aoi-specific native surface (VFS/BOX8
-containers, the `AOIEV8` event-script VM, its syscall table, the
-`dragon.sav` save files). Image, audio, text and composition mechanisms stay
-in the shared CrySirror services: nothing here re-implements a decoder or a
-renderer.
+ABI profile: **`aoi-win32-x86-box8`** — the 32-bit Windows AGS build that stores
+VFS version `0x0101`, BOX8 bodies as XOR-`0x5F` ciphertext and event scripts as
+`AOIEV8` payloads.
 
-ABI profile: `aoi-win32-x86-box8`, i.e. the 32-bit Windows AGS build whose
-archives carry version `0x0101`, whose BOX8 bodies are XOR-`0x5F` ciphertext
-and whose scripts are `AOIEV8` payloads.
+## Entry point
 
-## Status
+`Dragon.exe` allocates the `GameStart` task at `0x422ce0`; its body `0x422d72`
+calls `0x402334(work, "pro.box", 0, 0)`, so the first executed script is
+`box.vfs/pro.box`, entry `pro00.txt`. `native::game_start` opens exactly that
+pair and `adapter::AoiVm` boots it from a configured game directory.
 
-The landed entry point is the read-only census. `archive`, `media`, `vm`,
-`syscalls` and `adapter` are not part of this crate yet, so no game boots and
-no adapter is registered. Current coverage is a denominator measurement, not
-a playable integration.
+The title frame is **not** a script draw: `0x409d32` allocates a native `Title`
+task whose body `0x409d74` loads `tit_a00..a05.iph`, `tit_b00..b21.iph` and
+`logoani.iph` from its literal pool, and no script string heap references any of
+them. `native::boot_title` reproduces that task minimally through the shared
+`aoi/iph` decoder.
 
-- `census::census(&Path) -> Result<Census>` walks a game root without writing:
-  `*.vfs` headers and entry-extension histogram, `.box` containers, the
-  decrypted `AOIEV8` script headers, the instruction-unit histogram and the
-  `dragon.sav` headers. It is the only consumer of the layout constants and
-  reports them as `key=value` lines.
-- `require_game_dir` turns `AOI_CENSUS_GAME` into the game directory and
-  fails with a message naming the variable when it is unset, so a real-data
-  run can never pass on an empty set.
-- `examples/aoi_census.rs` is the real-data entry point:
+## Mounts
 
-  ```
-  AOI_CENSUS_GAME=<game root> cargo run --release -p crysirror-aoi --example aoi_census
-  ```
+* `*.vfs` archives are mounted through the shared `aoi/vfs` reader in
+  `crysirror-formats-arc`; this crate only enumerates files and indexes entries.
+* BOX8 containers (`AOIBOX8\0`, 16-byte header, 24-byte rows) are parsed here;
+  entry bodies are XOR-`0x5F` ciphertext and are decrypted on read.
+* Entries an archive carries twice (`etc.vfs` and `ev.vfs` both hold 205
+  `ev*.iph` names with different bodies) are not resolved silently: `Mount::read`
+  refuses and `Mount::read_in` names the archive.
+* Image entries go to the shared `aoi/iph`/`aoi/agf` decoders, audio to the
+  shared `aoi/aog` transform. No pixel or PCM decoder exists in this crate.
 
-Game data, fonts and DLLs are never stored in this repository; the tests build
-their VFS/BOX8 fixture byte by byte.
+## Writable namespace
 
-## Measured denominators (one local retail copy, 2026-12-05)
+The only native writer is the save pair `dragon.sav/dragon.dat` +
+`dragon.sav/dragon.red`. `dragon.dat` carries an `ARead8` magic in the
+`dragon.red` companion; the field layout is **not** established, so:
 
-| Fact | Value |
-| --- | ---: |
-| `*.vfs` archives | 19 |
-| VFS entries | 10,599 |
-| `.box` containers / scripts | 40 / 352 |
-| Decrypted bodies with `AOIEV8` | 352 / 352 |
-| Script string-heap entries (SJIS text / ASCII names) | 31,273 / 10,113 |
-| Instruction units segmented | 81,548 |
-| Defined opcodes / opcodes used by these scripts | 64 / 47 |
-| Named `AGS.dll` exports | 198 |
+* no save file is written by this crate, and
+* `VmAdapter::export_original_save`/`import_original_save` stay unsupported
+  until the layout is read, rather than writing a guessed format into
+  `dragon.sav`.
 
-The instruction layout table is validated by exact consumption: all 352 code
-sections segment to their declared length with no remainder, and a section
-that does not segment stays visible as `unsegmented_scripts` plus an
-`unknown=script does not segment: <script>` line instead of being folded into
-a neighbour.
+## Encoding policy
 
-## Mounts and namespace
+Script string heaps are kept as raw bytes. The retail copy is Shift-JIS for the
+message text and ASCII for resource names; decoding decisions belong to the
+shared text service, so this crate never transcodes a name it resolves. Names are
+matched case-insensitively after `\` → `/` normalisation.
 
-Archive mounting is not implemented here yet. The intended shape is that the
-game directory is read-only and the only writable namespace is `dragon.sav`
-(native save directory: `dragon.dat` 233 B, `dragon.red` 1548 B with the
-8-byte `ARead8\0\0` header). Field meanings inside those files are still
-unknown.
+## Limits and remaining gaps
 
-## Encoding
-
-Archive entry names are Shift-JIS with a NUL terminator (19-byte field, this
-profile's stride 32). Script string heaps are NUL-terminated Shift-JIS; ASCII
-entries are resource names (`.iph`, `.box`), the non-ASCII majority is
-dialogue text, so message text lives inside the scripts rather than in a
-separate file or in `dragon.sav`.
+* 24 of the 47 opcodes the retail scripts use dispatch with an established
+  effect; 22 are `Open` in their captured form — the operand layout is fixed and
+  the request lands in `Machine::unmapped()`, the instruction advances and the
+  machine warns once per opcode, with nothing invented; 1 (`0xe1`,
+  `_CTaskMoviePlay`) is `Open` and refuses by name because the frames are Indeo
+  5 and no shared decoder exists (ADR 0105). See `docs/native-api/aoi.md` and
+  `SATD.md`.
+* `0x52`/`0x53` carry three integers whose meaning is unestablished: the scene
+  node uses the decoded extent and the third operand as `z`.
+* The `0x07` wait unit is **推断** (milliseconds assumed): the handler passes the
+  value straight to `_CTaskWait@16` with no conversion.
+* `tools/native_api_inventory.py` has no `aoi` profile, so the dispatch tables in
+  `docs/native-api/aoi.md` are maintained by hand and cross-checked by
+  `tests/adapter.rs`. The generator itself fails on the upstream baseline
+  (`CMVS no-effect routes disagree with the recorded x64 dispatcher`), so its
+  `--check` is not a usable gate and the `docs/native-api/README.md` index row is
+  kept in sync by hand.
 
 ## Platform matrix
 
-| Platform | Builds | Starts | Behaviour | Device |
-| --- | --- | --- | --- | --- |
-| Desktop (macOS arm64) | yes (`cargo test/check --release`) | n/a (no adapter registered) | census only | n/a |
-| Desktop (Windows/Linux) | 未知 | 未知 | 未知 | 未知 |
-| Switch | 未知 | 未知 | 未知 | 未知 |
-| PS Vita | 未知 | 未知 | 未知 | 未知 |
+States per cell: **not connected** (no host path), **source implemented** (code
+exists in this crate), **release compiled** (`cargo test -p crysirror-aoi
+--release` builds it), **behavior observed** (a run over the retail copy
+produced it).
 
-This crate is device-free and has no window/GPU/audio dependency, so a host
-integration does not need platform branches; nothing beyond the local
-`cargo test --release` run below has been executed.
+| Target | VM + syscalls | Shared image/audio | Host registration |
+| --- | --- | --- | --- |
+| Desktop (macOS, local toolchain) | release compiled, behavior observed | release compiled, behavior observed | source implemented |
+| Desktop (Windows) | release compiled (same crate, no per-OS code) | release compiled | source implemented |
+| Desktop (Linux) | release compiled (same crate, no per-OS code) | release compiled | source implemented |
+| PS Vita | not connected | source implemented | not connected |
+| Switch | not connected | source implemented | not connected |
+| Headless replay (`RecordingHost`) | release compiled, behavior observed | release compiled, behavior observed | not connected |
 
-## Remaining limits
-
-- Opcode semantics: the operand layout is validated, the meaning of most
-  opcodes is not yet mapped to host services (03.4/03.5).
-- `iv50` (Indeo 5) video frame decoding has no shared decoder; the video
-  syscall can only carry the control-flow contract (ADR 0105).
-- BOX8 variants other than `OX8\0` (`AOIMY*`) are outside this profile and are
-  rejected instead of being guessed.
-- VFS `0x200` (UTF-16 name table) is outside this profile and fails visibly.
-- Native save field layout is unknown; `dragon.sav` stays read-only until the
-  import/export contract exists.
+"Behavior observed" means the `census`, the sparrow replay and the native title
+task ran over one local retail copy that is read-only and never committed. It
+does not mean a playable game: `crysirror play` wiring is host-side work outside
+this crate.

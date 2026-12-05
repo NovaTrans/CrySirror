@@ -298,6 +298,40 @@ impl Mount {
         Script::parse(&format!("{container_name}/{entry}"), &body)
     }
 
+    /// One script by container name and index in the container's entry table.
+    ///
+    /// `0x38` carries an entry *number*: `0x4024b7(src, name, index, out)` walks
+    /// the BOX8 index at the given position, so the instruction never spells the
+    /// entry name. Out-of-range indexes fail by name instead of wrapping.
+    pub fn script_at(&self, container_name: &str, index: usize) -> Result<Script> {
+        let suffix = format!("/{container_name}");
+        let container = self
+            .boxes
+            .iter()
+            .find(|(label, _)| {
+                label.eq_ignore_ascii_case(container_name)
+                    || label
+                        .to_ascii_lowercase()
+                        .ends_with(&suffix.to_ascii_lowercase())
+            })
+            .map(|(label, archive)| (label.as_str(), archive))
+            .with_context(|| format!("BOX8 container {container_name} is not mounted"))?;
+        let entry = container
+            .1
+            .entries()
+            .get(index)
+            .with_context(|| {
+                format!(
+                    "BOX8 container {container_name} holds {} entries; index {index} is past the end",
+                    container.1.entries().len()
+                )
+            })?
+            .name
+            .clone();
+        let body = container.1.open(&entry)?;
+        Script::parse(&format!("{}/{}", container.0, entry), &body)
+    }
+
     /// Every script in every mounted box, ordered by container then entry.
     pub fn all_scripts(&self) -> Result<Vec<Script>> {
         let mut out = Vec::with_capacity(self.scripts);

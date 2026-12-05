@@ -44,6 +44,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [N-System](#n-system) | MSD scenarios, FJSYS banks, MGD graphics, text, choices, transitions, title/option/extras screens, original saves. |
 | [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
+| [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
 
 ## KiriKiri
 
@@ -201,6 +202,26 @@ scene replay, music), backlog, skip and auto use the original screens.
 GAMEnn.SAV, CONFIG.SAV and Novel.ini keep their original formats in
 CrySirror's save directory; copy existing files there to use them. Other
 N-System builds need their own profile. See [native-api/nsystem.md](native-api/nsystem.md).
+
+## Aoi / AGS
+
+Aoi (the AGS engine family) is an `adopt` integration under ABI profile
+`aoi-win32-x86-box8`: VFS version `0x0101`, BOX8 bodies as XOR-`0x5F`
+ciphertext, `AOIEV8` event scripts. The crate is
+[`crysirror-aoi`](../crates/crysirror-aoi/README.md).
+
+* Archives mount through the shared `aoi/vfs` reader; BOX8 containers are parsed
+  in the adapter because they are engine-specific.
+* Images go to the shared `aoi/iph`/`aoi/agf` decoders, audio to the shared
+  `aoi/aog` transform. The adapter owns no decoder, renderer or mixer.
+* The title frame is a native task (`0x409d51`), not a script draw; scripts
+  never reference a `tit_*` entry. `native::boot_title` reproduces that task over
+  the shared decoder.
+* The syscall surface is the 63 `AGS.dll` exports the instruction handlers
+  reach, each with one status: 9 handled, 48 recorded, 1 open (Indeo 5 movies,
+  ADR 0105), 5 original no-ops.
+* Native saves (`dragon.sav/dragon.dat` + `dragon.red`) are read-only in this
+  state: the field layout is not established, so no save is written.
 
 ## Network storage
 
