@@ -62,8 +62,8 @@ Shannon entropy): `.text` 0x400/3,147,776/6.6207; `.rdata` 0x300C00/1,582,592/4.
 | --- | --- | --- | --- |
 | `artemis-pf8-v1` | Magic `pf8` at 0x00; u32 @0x03 = data start − 7; u32 @0x07 = entry count; records from 0x0B = u32 name length, name bytes, u32 reserved (always 0), u32 offset, u32 size | 4 archives, 13,003 unique names, 292 patch overrides | Recognised ✅ |
 | `artemis-pf8-pad20` | Every sampled payload except one `.mp4` is XOR-obfuscated by a repeating **20-byte pad** that is constant per archive; decryption yields `\x89PNG`, `\x00\x01\x00\x00` (sfnt), `OggS`, `ASB\0` and Lua source | one pad per archive; all four recovered (table below) | Recognised ✅ |
-| `artemis-iet-v1` | Text script: `*label`, `[tag key="value"]`, `[lua] … [/lua]`, `//` comments, UTF-8 | `system/first.iet`, 1,912 B | Container recognised ✅; tag semantics open ❓ |
-| `artemis-asb-v1` | Binary token stream beginning `41 53 42 00` (`ASB\0`) followed by length-prefixed names (`save`, `saving`, `calllua`, `sv.save`, `se_saveok`) | `system/save.asb` 333 B, `system/script.asb` 7,253 B, `system/ui.asb` 12,739 B | Recognised ✅; grammar open ❓ |
+| `artemis-iet-v1` | Text script: `*label`, `[tag key="value"]`, `[lua] … [/lua]`, `//` comments, UTF-8 | `system/first.iet`, 1,912 B | Labels/tags/Lua blocks parsed ✅ (07.3); tag semantics open ❓ |
+| `artemis-asb-v1` | Binary token stream beginning `41 53 42 00` (`ASB\0`) followed by length-prefixed names (`save`, `saving`, `calllua`, `sv.save`, `se_saveok`) | `system/save.asb` 333 B, `system/script.asb` 7,253 B, `system/ui.asb` 12,739 B | Grammar verified ✅ (07.3, VNTranslationTools rules); accepted command set open-ended |
 | `artemis-ast-lua51` | Lua 5.1 source defining `ast = { <blocks>, [n] = { … }, label = { … } }`; LF in `root.pfs`, CRLF in the `.002` patch; inline UTF-8 message text | 277 files, 7,447,910 B | Recognised ✅; command vocabulary below |
 | `artemis-lua51-luabind` | `Lua 5.1`, `Copyright (C)1994-2012 Lua.org, PUC-Rio.`, `**** luabind ****`, `__luabind_class_map`, `LuaSocket 2.0.2`, `luaopen_%s`, `LUA_PATH`/`LUA_CPATH` | `CLua` class plus 44 bound methods | Recognised ✅; full registry unknown ❓ |
 | `artemis-save-bow-v1003` | `BOWG`/`BOWX` + u32 version 1003 + u32 inflated size + zlib stream (`78 DA`) | `savedata/saveg.dat`, `savedata/system.dat` | Container recognised ✅; value schema partial ❓ |
@@ -557,9 +557,11 @@ and pads, and `.002` is a pure override volume.
 
 ### Compilation
 
-Not observed (未观察). The adapter crate has no `Cargo.toml` at this stage and
-does not join the workspace; this reference adds documentation only. The shared
-crates the mapping depends on (`crysirror-lua` in particular) were not modified.
+The crate exists (`crates/crysirror-artemis`, workspace member) and its W2
+layers are merged: `cargo test -p crysirror-artemis --release` passes 25 tests
+(2026-12-05, pf8 12 + script 13). The shared crates it consumes
+(`crysirror-lua` in particular) are unmodified. Runtime behaviour is still
+unobserved.
 
 ### Behaviour
 
@@ -572,5 +574,5 @@ runtime behaviour. Future behaviour evidence belongs in
 ## Corrections (2026-12-05, domain planning re-check; Ω verified)
 
 - **Pad derivation**: for every `pf8` volume the 20-byte XOR pad equals `SHA-1(index[7 : 7 + index_size])`, where `index_size` is the `u32` at offset 3 (the same rule as GARbro `ArcPFS.cs`). All four volumes match; the `.002` value equals the pad previously confirmed by decrypting a TTF to `OTTO` and a PNG to `\x89PNG`. The pad is therefore derived at run time; nothing is hard-coded.
-- **`.ipt` is Lua 5.1 source** (424/424 parse), not a separate "Artemis script text" format. Entry names use `/` as the separator, not a backslash.
+- **`.ipt` is Lua 5.1 source** (424/424 parse), not a separate "Artemis script text" format. Entry names use `\` (backslash) as the separator: 13,002 of 13,003 unique names carry it and none carries `/`; only `system.ini` has no directory (Ω 2026-12-05 byte-level recount of all four volumes). The archive reader normalizes `\` to `/` when it publishes entry ids.
 - **`.asb`** has a published grammar (VNTranslationTools `Scripts/Artemis`, MIT); all three samples parse to their last byte with it.
