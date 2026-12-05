@@ -160,11 +160,11 @@ pub const BEHAVIOURS: [Behaviour; 27] = [
     Behaviour { name: "patient-records", rva: 0x27ce8, size: L, status: Open },
     Behaviour { name: "trust-screen", rva: 0x42c9f, size: M, status: Open },
     Behaviour { name: "examination-flow", rva: 0x10000a, size: L, status: Open },
-    Behaviour { name: "shop-economy", rva: 0x19520, size: M, status: Open },
+    Behaviour { name: "shop-economy", rva: 0x19520, size: M, status: Implemented },
     Behaviour { name: "dark-web-items", rva: 0x4ccc8, size: M, status: Open },
     Behaviour { name: "outbreak-counters", rva: 0x47b82, size: M, status: Open },
-    Behaviour { name: "probability-rolls", rva: 0x1240, size: M, status: Open },
-    Behaviour { name: "action-selection-navigation", rva: 0x43575, size: M, status: Open },
+    Behaviour { name: "probability-rolls", rva: 0x1240, size: M, status: Implemented },
+    Behaviour { name: "action-selection-navigation", rva: 0x43575, size: M, status: Implemented },
     Behaviour { name: "gallery-unlock", rva: 0x76504, size: S, status: Open },
     Behaviour { name: "save-slot-blobs", rva: 0x24270, size: M, status: Implemented },
 ];
@@ -803,5 +803,668 @@ pub fn replay<H: RecordHook>(
 }
 
 // --- batch B (08.8.2) appends its implementation below this line ---
+
+use crysirror_core::{
+    random::Mt19937,
+    service::{SessionSeedQuery, SessionSeedSource, SessionSeedState},
+};
+
+// ---------------------------------------------------------------------------
+// B0. Probability rolls: session seed plus the shared random source
+// ---------------------------------------------------------------------------
+
+/// Where the program seeds its CRT stream: `srand` at RVA `0x41017`, fed with
+/// `GetTickCount` (doc §4.4).
+///
+/// The port does not read a tick count. The seed arrives as session seed words
+/// from the host ([`HostServices::begin_session_seed`], whose contract forbids an
+/// ambient/simulation clock fallback), so a session replays from its seed words
+/// and a roll can never silently pick up wall-clock time.
+pub const SRAND_SITE: u32 = 0x41017;
+
+/// The seven `rand` anchors the §4.4 census names out of its 92 call sites in 46
+/// bodies; the `probability-rolls` row of [`BEHAVIOURS`] carries the first.
+pub const RAND_SITES: [u32; 7] = [0x1240, 0x32a5, 0x7b88, 0x8100, 0x9daa, 0x378c3, 0x39130];
+
+/// The bound a percent roll compares against: the outcome sites have the shape
+/// `rand() % 100 < threshold`.
+pub const ROLL_PERCENT: u32 = 100;
+
+/// Words in the shared [`Mt19937`] state (624 x 32 bit).
+const ROLL_WORDS: usize = 624;
+
+/// The program's random stream.
+///
+/// Native evidence: 92 `rand` call sites in 46 bodies (doc §4.4, anchors
+/// [`RAND_SITES`]) drawing from one CRT stream, seeded once by `srand` at
+/// [`SRAND_SITE`]. Every site uses the CRT shape `rand() % n`, a uniform draw
+/// over `0..n`, and compares it against a threshold.
+///
+/// Port: the seed comes from the host's session-seed service and the stream is
+/// the shared [`Mt19937`], not the CRT's 15-bit LCG. The draw *shape* is the
+/// same (uniform over `0..n`, one state step per draw); the sequence is not the
+/// CRT's. Same seed words, same rolls; a roll before the seed arrives fails by
+/// name instead of falling back to a clock, so non-determinism is never a
+/// "known limitation" of this port.
+pub struct Rolls {
+    stream: Option<Mt19937>,
+    admission: Option<(ClientId, Box<dyn SessionSeedQuery>)>,
+}
+
+impl Rolls {
+    /// A stream over one explicit seed word; the replay and test entry.
+    pub fn with_seed(seed: u32) -> Self {
+        Self {
+            stream: Some(Mt19937::new(seed)),
+            admission: None,
+        }
+    }
+
+    /// Ask the host for the session's seed word (`srand` takes one `u32`); poll
+    /// with [`Rolls::ready`] until it arrives.
+    pub fn from_host(host: &mut dyn HostServices, client: ClientId) -> Result<Self> {
+        let admission = host.begin_session_seed(client, SessionSeedSource::Os { words: 1 })?;
+        Ok(Self {
+            stream: None,
+            admission: Some((client, admission)),
+        })
+    }
+
+    /// Poll the pending admission: `true` once the stream exists, `false` while
+    /// the host's worker is still sampling.
+    pub fn ready(&mut self) -> Result<bool> {
+        let Some((client, query)) = self.admission.as_mut() else {
+            return Ok(self.stream.is_some());
+        };
+        match query.poll()? {
+            SessionSeedState::Pending => Ok(false),
+            SessionSeedState::Ready(material) => {
+                if material.client != *client {
+                    bail!(
+                        "session seed of client {} handed to client {} (srand at RVA {SRAND_SITE:#x})",
+                        material.client.0,
+                        client.0
+                    );
+                }
+                if material.words.len() != 1 {
+                    bail!(
+                        "session seed words {} != 1 (srand takes one u32 at RVA {SRAND_SITE:#x})",
+                        material.words.len()
+                    );
+                }
+                self.stream = Some(Mt19937::new(material.words[0]));
+                self.admission = None;
+                Ok(true)
+            }
+            SessionSeedState::Failed(error) => {
+                bail!("session seed at RVA {SRAND_SITE:#x}: {error}")
+            }
+            SessionSeedState::Cancelled => {
+                bail!("session seed at RVA {SRAND_SITE:#x} was cancelled")
+            }
+        }
+    }
+
+    /// `rand() % bound`: a uniform draw over `0..bound`.
+    pub fn below(&mut self, bound: u32) -> Result<u32> {
+        if bound == 0 {
+            bail!("roll bound 0 would divide by zero at a §4.4 `rand` site");
+        }
+        let range = i32::try_from(bound)
+            .map_err(|_| anyhow::anyhow!("roll bound {bound} is outside the signed draw range"))?;
+        let stream = self.stream.as_mut().ok_or_else(|| {
+            anyhow::anyhow!("roll before the session seed is ready (srand at RVA {SRAND_SITE:#x})")
+        })?;
+        Ok(stream.signed_remainder(range) as u32)
+    }
+
+    /// `rand() % 100 < percent`: the compare that gates an outcome branch, with
+    /// the drawn value it compared.
+    ///
+    /// Both bounds consume one draw, exactly as the native compare does, so a
+    /// `0` threshold (never true) and a `100` threshold (always true) still
+    /// advance the stream.
+    pub fn outcome(&mut self, percent: u32) -> Result<(u32, bool)> {
+        if percent > ROLL_PERCENT {
+            bail!("outcome {percent}% is outside the {ROLL_PERCENT}-value roll");
+        }
+        let drawn = self.below(ROLL_PERCENT)?;
+        Ok((drawn, drawn < percent))
+    }
+
+    /// The stream for a save: the 624 words and the cursor, or `None` before the
+    /// session seed arrived.
+    pub fn state(&self) -> Option<([u32; ROLL_WORDS], usize)> {
+        self.stream.as_ref().map(|stream| {
+            let (words, cursor) = stream.state();
+            (*words, cursor)
+        })
+    }
+
+    /// Resume a saved stream; a malformed state fails by name.
+    pub fn restore(&mut self, words: [u32; ROLL_WORDS], cursor: usize) -> Result<()> {
+        self.stream = Some(
+            Mt19937::from_state(words, cursor)
+                .map_err(|error| anyhow::anyhow!("roll stream state: {error}"))?,
+        );
+        self.admission = None;
+        Ok(())
+    }
+}
+
+impl std::fmt::Debug for Rolls {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Rolls")
+            .field("stream", &self.stream.is_some())
+            .field("pending", &self.admission.is_some())
+            .finish()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// B1. Shop and economy: unit price, purchase/held quantity, cost, funds, %d.%dK
+// ---------------------------------------------------------------------------
+
+// The shop screen's six labels are game text, so they are spelled in
+// `docs/native-api/prison.md` §4.4 and cited here only by RVA: entry `0x19520`,
+// row `0x1a720`, amount label `0x1dfc5`. Repo sources stay free of pool text
+// (`tests/text.rs::test_sources_embed_no_game_text`).
+
+/// One shop row: the unit price the screen prints and the held quantity it
+/// counts.
+///
+/// The catalogue itself is the game's data (the adapter supplies it), not a
+/// table this module invents.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Item {
+    pub unit_price: u32,
+    pub held: u32,
+}
+
+/// One accepted purchase: the cost paid and the two words it changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Purchase {
+    pub item: usize,
+    pub quantity: u32,
+    pub cost: u32,
+    /// Research funds after the payment (`0x1a720` prints them).
+    pub funds: u32,
+    /// Held quantity of the row after the purchase.
+    pub held: u32,
+}
+
+/// Research funds and the catalogue a purchase draws on.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Economy {
+    funds: u32,
+    items: Vec<Item>,
+}
+
+impl Economy {
+    /// Funds and catalogue as the game's data carries them.
+    pub fn new(funds: u32, items: Vec<Item>) -> Self {
+        Self { funds, items }
+    }
+
+    /// The research funds (`0x1a720`).
+    pub const fn funds(&self) -> u32 {
+        self.funds
+    }
+
+    /// The catalogue, in the order the shop prints it.
+    pub fn items(&self) -> &[Item] {
+        &self.items
+    }
+
+    /// Held quantity of one row.
+    pub fn held(&self, item: usize) -> Result<u32> {
+        let row = self
+            .items
+            .get(item)
+            .ok_or_else(|| anyhow::anyhow!("shop item {item} out of range 0..{}", self.items.len()))?;
+        Ok(row.held)
+    }
+
+    /// A purchase: `cost = unit price x purchase quantity`, paid out of the
+    /// research funds and added to the row's held quantity.
+    ///
+    /// The labels and the screen they sit on are measured (`0x19520` entry,
+    /// `0x1a720` row, `0x1dfc5` amount label); the arithmetic is their reading,
+    /// and the native store order is not recovered. A purchase the funds cannot
+    /// cover, a zero quantity and a word that cannot hold the result are all
+    /// refused before a single word changes, so a rejected purchase leaves the
+    /// funds and the holdings exactly as they were.
+    pub fn purchase(&mut self, item: usize, quantity: u32) -> Result<Purchase> {
+        let row = self
+            .items
+            .get(item)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("shop item {item} out of range 0..{}", self.items.len()))?;
+        if quantity == 0 {
+            bail!("purchase quantity 0 for shop item {item}: nothing to buy");
+        }
+        let cost = row.unit_price.checked_mul(quantity).ok_or_else(|| {
+            anyhow::anyhow!(
+                "cost does not fit a word: unit price {} x purchase quantity {quantity}",
+                row.unit_price
+            )
+        })?;
+        if cost > self.funds {
+            bail!(
+                "cost {cost} exceeds the research funds {} for shop item {item}: purchase refused",
+                self.funds
+            );
+        }
+        let held = row.held.checked_add(quantity).ok_or_else(|| {
+            anyhow::anyhow!("held quantity does not fit a word: {} + {quantity}", row.held)
+        })?;
+        self.funds -= cost;
+        self.items[item].held = held;
+        Ok(Purchase {
+            item,
+            quantity,
+            cost,
+            funds: self.funds,
+            held,
+        })
+    }
+}
+
+/// The `%d.%dK` label the shop prints beside the research funds (RVA
+/// `0x1dfc5`): whole
+/// thousands, then the hundreds digit, truncated. No rounding, no padding, and
+/// the integer part is `0` below one thousand, which is what two `%d`s do.
+pub fn funds_label(funds: u32) -> String {
+    format!("{}.{}K", funds / 1_000, funds % 1_000 / 100)
+}
+
+// ---------------------------------------------------------------------------
+// B2. Action selection and map/room navigation
+// ---------------------------------------------------------------------------
+
+/// The day's action: one choice a day, picked from the day's menu.
+///
+/// The menu entries are the game's data (the adapter supplies the ids). The
+/// port reproduces the selection contract: one choice per day, an out-of-range
+/// index refused by name, and the choice cleared when the day advances. That
+/// once-per-day rule is a port decision: the census anchors the action screen
+/// (`0x43575`, `0x19520`, whose label is spelled in the doc) and the day
+/// counter, not the menu table.
+#[derive(Debug)]
+pub struct Actions {
+    menu: Vec<u32>,
+    chosen: Option<usize>,
+}
+
+impl Actions {
+    /// A day's menu, in the order it is displayed.
+    pub fn new(menu: Vec<u32>) -> Self {
+        Self {
+            menu,
+            chosen: None,
+        }
+    }
+
+    /// The menu, in display order.
+    pub fn menu(&self) -> &[u32] {
+        &self.menu
+    }
+
+    /// The chosen index, `None` while the day has no action yet.
+    pub const fn chosen(&self) -> Option<usize> {
+        self.chosen
+    }
+
+    /// Choose this day's action; a second choice the same day is refused.
+    pub fn choose(&mut self, index: usize) -> Result<u32> {
+        if let Some(chosen) = self.chosen {
+            bail!("action {chosen} is already chosen for this day; advance the day first");
+        }
+        let id = self
+            .menu
+            .get(index)
+            .copied()
+            .ok_or_else(|| anyhow::anyhow!("action {index} out of range 0..{}", self.menu.len()))?;
+        self.chosen = Some(index);
+        Ok(id)
+    }
+
+    /// A new day admits a new choice.
+    pub fn clear(&mut self) {
+        self.chosen = None;
+    }
+}
+
+/// Map/room navigation (`0x43575` for the action screen, `0x19520` for the map
+/// entry the shop is reached from): the rooms the map offers and the room the
+/// player stands in.
+///
+/// The room ids and their order are the game's data (the adapter supplies them);
+/// travelling to an id the map does not offer fails by name instead of moving
+/// the player to a stand-in room.
+#[derive(Debug)]
+pub struct Navigation {
+    rooms: Vec<u32>,
+    at: usize,
+}
+
+impl Navigation {
+    /// The map's rooms plus the starting room index.
+    pub fn new(rooms: Vec<u32>, at: usize) -> Result<Self> {
+        if rooms.is_empty() {
+            bail!("map has no rooms: navigation has no destination");
+        }
+        if at >= rooms.len() {
+            bail!("start room {at} out of range 0..{}", rooms.len());
+        }
+        Ok(Self { rooms, at })
+    }
+
+    /// The map's rooms, in map order.
+    pub fn rooms(&self) -> &[u32] {
+        &self.rooms
+    }
+
+    /// The room the player is in.
+    pub fn at(&self) -> u32 {
+        self.rooms[self.at]
+    }
+
+    /// The room index, for the save section.
+    pub const fn index(&self) -> usize {
+        self.at
+    }
+
+    /// Move to `room`; a room the map does not offer is refused by name.
+    pub fn travel(&mut self, room: u32) -> Result<u32> {
+        let at = self
+            .rooms
+            .iter()
+            .position(|entry| *entry == room)
+            .ok_or_else(|| anyhow::anyhow!("room {room} is not on this map"))?;
+        self.at = at;
+        Ok(self.rooms[at])
+    }
+}
+
+// ---------------------------------------------------------------------------
+// B3. The batch-B state, its save section and the replay
+// ---------------------------------------------------------------------------
+
+/// Batch-B rules state: the economy, the day's action menu and room, and the
+/// roll stream.
+///
+/// The batch leaves run concurrently and append their own state next to batch
+/// A's [`GameState`] instead of editing it; the adapter leaf (08.10) composes
+/// both into the machine's hooks and the save blob.
+#[derive(Debug)]
+pub struct DayState {
+    economy: Economy,
+    actions: Actions,
+    map: Navigation,
+    rolls: Rolls,
+}
+
+impl DayState {
+    /// The state a day starts from.
+    pub fn new(economy: Economy, actions: Actions, map: Navigation, rolls: Rolls) -> Self {
+        Self {
+            economy,
+            actions,
+            map,
+            rolls,
+        }
+    }
+
+    /// The research funds and the shop catalogue.
+    pub fn economy(&self) -> &Economy {
+        &self.economy
+    }
+
+    /// The economy, for a purchase.
+    pub fn economy_mut(&mut self) -> &mut Economy {
+        &mut self.economy
+    }
+
+    /// The day's action menu.
+    pub fn actions(&self) -> &Actions {
+        &self.actions
+    }
+
+    /// The menu, for a choice.
+    pub fn actions_mut(&mut self) -> &mut Actions {
+        &mut self.actions
+    }
+
+    /// The map and the current room.
+    pub fn map(&self) -> &Navigation {
+        &self.map
+    }
+
+    /// The map, for a move.
+    pub fn map_mut(&mut self) -> &mut Navigation {
+        &mut self.map
+    }
+
+    /// The roll stream.
+    pub fn rolls(&self) -> &Rolls {
+        &self.rolls
+    }
+
+    /// The roll stream, for a draw.
+    pub fn rolls_mut(&mut self) -> &mut Rolls {
+        &mut self.rolls
+    }
+
+    /// A new day admits a new action (the day counter itself lives in
+    /// [`GameState`]).
+    pub fn next_day(&mut self) {
+        self.actions.clear();
+    }
+
+    /// The batch-B port section: the research funds, the catalogue and its held
+    /// quantities, the day's choice, the current room index, and the roll stream.
+    ///
+    /// A save that dropped these words would reset the funds, the holdings and
+    /// the stream, so a resumed session would draw different rolls from the same
+    /// seed; the section is what keeps "same seed, same rolls" true across a
+    /// load.
+    pub fn port_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(20 + self.economy.items.len() * 8);
+        out.extend_from_slice(&self.economy.funds.to_le_bytes());
+        out.extend_from_slice(&(self.economy.items.len() as u32).to_le_bytes());
+        for item in &self.economy.items {
+            out.extend_from_slice(&item.unit_price.to_le_bytes());
+            out.extend_from_slice(&item.held.to_le_bytes());
+        }
+        let chosen = self.actions.chosen.map_or(u32::MAX, |index| index as u32);
+        out.extend_from_slice(&chosen.to_le_bytes());
+        out.extend_from_slice(&(self.map.at as u32).to_le_bytes());
+        match self.rolls.state() {
+            Some((words, cursor)) => {
+                out.extend_from_slice(&1u32.to_le_bytes());
+                for word in words {
+                    out.extend_from_slice(&word.to_le_bytes());
+                }
+                out.extend_from_slice(&(cursor as u32).to_le_bytes());
+            }
+            None => out.extend_from_slice(&0u32.to_le_bytes()),
+        }
+        out
+    }
+
+    /// Replace the batch-B state from a port section; a malformed section fails
+    /// by name before anything is replaced.
+    pub fn restore_port(&mut self, bytes: &[u8]) -> Result<()> {
+        let mut cursor = SectionCursor::new(bytes, "batch-B port section");
+        let funds = cursor.word("research funds")?;
+        let count = cursor.word("shop item count")? as usize;
+        // Bound the allocation from the section length before reserving, so a
+        // corrupt count cannot ask for gigabytes.
+        let section_end = count
+            .checked_mul(8)
+            .and_then(|words| words.checked_add(8 + 12))
+            .ok_or_else(|| {
+                anyhow::anyhow!("batch-B port section shop item count {count} overflows")
+            })?;
+        if bytes.len() < section_end {
+            bail!(
+                "batch-B port section holds {} bytes, expected at least {section_end} for {count} shop items",
+                bytes.len()
+            );
+        }
+        let mut items = Vec::with_capacity(count);
+        for _ in 0..count {
+            let unit_price = cursor.word("unit price")?;
+            let held = cursor.word("held quantity")?;
+            items.push(Item { unit_price, held });
+        }
+        let chosen = cursor.word("action")?;
+        let room = cursor.word("room index")? as usize;
+        let present = cursor.word("roll stream flag")?;
+        let rolls = match present {
+            0 => Rolls {
+                stream: None,
+                admission: None,
+            },
+            1 => {
+                let mut words = [0u32; ROLL_WORDS];
+                for word in words.iter_mut() {
+                    *word = cursor.word("roll stream word")?;
+                }
+                let cursor_at = cursor.word("roll stream cursor")? as usize;
+                let mut rolls = Rolls {
+                    stream: None,
+                    admission: None,
+                };
+                rolls.restore(words, cursor_at)?;
+                rolls
+            }
+            other => bail!("batch-B port section roll stream flag {other} is not 0 or 1"),
+        };
+        if cursor.remaining() != 0 {
+            bail!(
+                "batch-B port section carries {} trailing bytes",
+                cursor.remaining()
+            );
+        }
+        if room >= self.map.rooms.len() {
+            bail!("batch-B port section room {room} is not on this map");
+        }
+        let chosen = match chosen {
+            u32::MAX => None,
+            index if (index as usize) < self.actions.menu.len() => Some(index as usize),
+            index => bail!("batch-B port section action {index} is not on this menu"),
+        };
+        self.economy = Economy { funds, items };
+        self.actions.chosen = chosen;
+        self.map.at = room;
+        self.rolls = rolls;
+        Ok(())
+    }
+}
+
+/// Reads the batch-B port section word by word, failing by name past its end.
+struct SectionCursor<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    what: &'static str,
+}
+
+impl<'a> SectionCursor<'a> {
+    const fn new(bytes: &'a [u8], what: &'static str) -> Self {
+        Self { bytes, at: 0, what }
+    }
+
+    fn word(&mut self, name: &str) -> Result<u32> {
+        let end = self.at + 4;
+        let raw = self
+            .bytes
+            .get(self.at..end)
+            .ok_or_else(|| anyhow::anyhow!("{} ends before {name}", self.what))?;
+        self.at = end;
+        Ok(u32::from_le_bytes(raw.try_into().unwrap()))
+    }
+
+    const fn remaining(&self) -> usize {
+        self.bytes.len() - self.at
+    }
+}
+
+/// One step of a batch-B replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DayOp {
+    /// One day advance through batch A's measured day path
+    /// ([`GameState::advance_day`]), then the new day's empty action.
+    Day,
+    /// A shop purchase: buy `quantity` of catalogue row `item`.
+    Buy { item: usize, quantity: u32 },
+    /// The day's action: choose menu entry `index`.
+    Choose { index: usize },
+    /// Map/room navigation to room id `room`.
+    Travel { room: u32 },
+    /// One outcome roll: `rand() % 100 < percent`.
+    Roll { percent: u32 },
+}
+
+/// Replays `ops` over the batch-B state and batch A's [`GameState`], writing
+/// saves through `host`.
+///
+/// Every step appends a line built only from the words it changed, so the same
+/// start state, the same script and the same seed produce the same transcript.
+pub fn replay_day<H: RecordHook>(
+    day: &mut DayState,
+    game: &mut GameState<H>,
+    ops: &[DayOp],
+    host: &mut dyn HostServices,
+    client: ClientId,
+) -> Result<Transcript> {
+    let mut transcript = Transcript::default();
+    for op in ops {
+        match *op {
+            DayOp::Day => {
+                let (change, slot) = game.advance_day(host, client)?;
+                day.next_day();
+                transcript.lines.push(format!(
+                    "day {} weekly={} hud={} slot={} funds={} funds_label={} action={}",
+                    change.day,
+                    change.weekly,
+                    change.hud,
+                    slot.map(|slot| slot_label(change.day, matches!(slot, Slot::Autosave)))
+                        .unwrap_or_else(|| "none".to_owned()),
+                    day.economy.funds(),
+                    funds_label(day.economy.funds()),
+                    day.actions
+                        .chosen()
+                        .map_or_else(|| "none".to_owned(), |index| index.to_string())
+                ));
+            }
+            DayOp::Buy { item, quantity } => {
+                let purchase = day.economy.purchase(item, quantity)?;
+                transcript.lines.push(format!(
+                    "buy item={} quantity={} cost={} funds={} held={}",
+                    purchase.item, purchase.quantity, purchase.cost, purchase.funds, purchase.held
+                ));
+            }
+            DayOp::Choose { index } => {
+                let id = day.actions.choose(index)?;
+                transcript
+                    .lines
+                    .push(format!("action index={index} id={id}"));
+            }
+            DayOp::Travel { room } => {
+                let at = day.map.travel(room)?;
+                transcript.lines.push(format!("travel room={at}"));
+            }
+            DayOp::Roll { percent } => {
+                let (drawn, outcome) = day.rolls.outcome(percent)?;
+                transcript
+                    .lines
+                    .push(format!("roll {drawn} < {percent} = {outcome}"));
+            }
+        }
+    }
+    Ok(transcript)
+}
 
 // --- batch C (08.8.3) appends its implementation below this line ---
