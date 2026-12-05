@@ -10,3 +10,7 @@ description = "SRPG Studio record store, script host and adapter (adopt)"
 [dependencies]
 anyhow.workspace = true
 log = "0.4"
+# The pool carries pictures and Ogg streams; `media` routes them to the shared
+# decoders instead of holding codec code here.
+crysirror-image.workspace = true
+crysirror-audio.workspace = true
