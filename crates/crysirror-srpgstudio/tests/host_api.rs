@@ -60,7 +60,10 @@ fn srpg_root_call_dispatches_listed_member() {
         .iter()
         .filter(|member| member.status == Status::Handled)
         .count();
-    assert_eq!(handled, 5, "the pinned getters of this copy");
+    assert_eq!(
+        handled, 38,
+        "the five pinned getters of 06.5 and the 33 rows 06.8 established"
+    );
     for member in ROOT_MEMBERS.iter().filter(|m| m.status == Status::Open) {
         let message = call_root(member.name, &vec![Variant::Undefined; 9], &mut |_, _| {
             panic!("an open member must not reach the adapter")
@@ -69,6 +72,124 @@ fn srpg_root_call_dispatches_listed_member() {
         .to_string();
         assert!(message.contains(member.name), "{message}");
     }
+}
+
+#[test]
+fn srpg_root_members_cover_exercised_surface() {
+    // 06.8: the surface the 255 units exercise, walked row by row under a
+    // synthetic session. Every `Handled` row answers with the class the type
+    // library declares, every `OriginalNoop` row answers `undefined` without
+    // reaching the caller, and every `Open` row fails with its own name and its
+    // recorded debt. The answer callback stands in for the adapter's session, so
+    // the test needs no game copy and no device.
+    let mut handled = 0;
+    let mut open = 0;
+    let mut noop = 0;
+    for member in ROOT_MEMBERS {
+        let arity = member.args[0];
+        let args = vec![Variant::Number(1.0); arity];
+        let reached = RefCell::new(0_u32);
+        let answer = |_row: &'static RootMember, _args: &[Variant]| -> anyhow::Result<Variant> {
+            Ok(match member.result {
+                ResultClass::Undefined => Variant::Undefined,
+                ResultClass::Boolean => Variant::Boolean(true),
+                ResultClass::Number => Variant::Number(1.0),
+                ResultClass::Text => Variant::Text("text".into()),
+                ResultClass::Object => Variant::Handle(1),
+                ResultClass::Unknown => panic!("{} declares no class", member.name),
+            })
+        };
+        let mut answer = |row: &'static RootMember, args: &[Variant]| {
+            *reached.borrow_mut() += 1;
+            answer(row, args)
+        };
+        let outcome = call_root(member.name, &args, &mut answer);
+        match member.status {
+            Status::Handled => {
+                handled += 1;
+                let answered =
+                    outcome.unwrap_or_else(|error| panic!("{} answers: {error}", member.name));
+                assert_eq!(
+                    answered.class(),
+                    member.result,
+                    "{} answers the class the type library declares",
+                    member.name
+                );
+                assert_eq!(*reached.borrow(), 1, "{} reaches the session", member.name);
+            }
+            Status::OriginalNoop => {
+                noop += 1;
+                assert_eq!(
+                    outcome.unwrap_or_else(|error| panic!("{} answers: {error}", member.name)),
+                    Variant::Undefined,
+                    "{} provably does nothing",
+                    member.name
+                );
+                assert_eq!(*reached.borrow(), 0, "{} never reaches the session", member.name);
+            }
+            Status::Open => {
+                open += 1;
+                let message = outcome
+                    .map(|value| panic!("{} answered {value:?} while it is Open", member.name))
+                    .expect_err("an Open row refuses")
+                    .to_string();
+                assert!(message.contains(member.name), "{message}");
+                assert!(message.contains(SATD_ROOT_OPEN), "{message}");
+                assert_eq!(*reached.borrow(), 0, "{} must not reach the session", member.name);
+            }
+        }
+    }
+
+    // The rows are the whole exercised surface, so the three statuses account
+    // for every row of the table and none is skipped by the walk above.
+    assert_eq!(handled + open + noop, ROOT_MEMBERS.len());
+    assert_eq!(
+        handled,
+        ROOT_MEMBERS
+            .iter()
+            .filter(|member| member.status == Status::Handled)
+            .count(),
+        "the walk visits every handled row"
+    );
+    // The 93 rows 06.5 recorded as Open split into the ones 06.8 established
+    // from the type library and the handler bodies, and the ones whose handler
+    // leaves the port. The numbers are the table's, not a target.
+    assert_eq!(open, 60, "rows whose handler step the port cannot take");
+    assert_eq!(handled, 38, "rows the type library and the handler establish");
+}
+
+/// The class a `Long` return declares, spelled once for the table check below.
+const LONG: ResultClass = ResultClass::Number;
+
+#[test]
+fn srpg_root_classes_match_the_decomposed_type_library() {
+    // The type library is the only source of a row's class, so every row names
+    // the FUNCDESC it came from and none is left classless.
+    let mut numbers = 0;
+    let mut booleans = 0;
+    let mut objects = 0;
+    let mut undefined = 0;
+    let mut text = 0;
+    for member in ROOT_MEMBERS {
+        assert!(
+            member.statically.contains("type library IRootItem slot "),
+            "{} names its FUNCDESC",
+            member.name
+        );
+        match member.result {
+            ResultClass::Unknown => panic!("{} is classless", member.name),
+            LONG => numbers += 1,
+            ResultClass::Boolean => booleans += 1,
+            ResultClass::Object => objects += 1,
+            ResultClass::Text => text += 1,
+            ResultClass::Undefined => undefined += 1,
+        }
+    }
+    assert!(numbers > 20, "{numbers} rows answer a long");
+    assert_eq!(
+        numbers + booleans + objects + text + undefined,
+        ROOT_MEMBERS.len()
+    );
 }
 
 #[test]
@@ -252,10 +373,17 @@ fn srpg_inventory_has_no_partial_rows() {
     // Every row states one of three statuses; `Partial` does not exist, so a
     // half-established contract cannot be published as work in progress.
     for member in ROOT_MEMBERS {
-        match member.status {
-            Status::Handled => assert_ne!(member.result, ResultClass::Unknown),
-            Status::Open => assert_eq!(member.result, ResultClass::Unknown),
-            Status::OriginalNoop => assert_eq!(member.result, ResultClass::Undefined),
+        // The decomposed type library fixes every row's class, so no row states
+        // `Unknown`: what an `Open` row lacks is the answer's source, not the
+        // shape of the answer.
+        assert_ne!(
+            member.result,
+            ResultClass::Unknown,
+            "{} states the class its FUNCDESC declares",
+            member.name
+        );
+        if member.status == Status::OriginalNoop {
+            assert_eq!(member.result, ResultClass::Undefined, "{}", member.name);
         }
         assert!(!format!("{:?}", member.status).contains("Partial"));
     }

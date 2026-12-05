@@ -33,76 +33,130 @@ entry and its references.
 [`ROOT_MEMBERS`](src/host_api.rs) table. The affected behaviour is the declared
 size of the `root.*` host surface.
 
-**Remaining work.** The surface is the embedded `MyScriptLib` type library
-(interface `IRootItem`), and its size is still unknown: the name records are
-MIDL-compressed, a record scan recovers 125 printable names, and the `FUNCDESC`
-total has not been decomposed. The table therefore states `denominator:
-unknown` and holds the exercised members of one copy as a lower bound. The 06.1
-probe's figure of 101 distinct members is too high: an exhaustive pass over the
-same store finds 98, because three matches sit in comment text —
-`// Only this function cannot refer to the root.`,
-`// root.resetConsole();` and `// Argument of root.setAppScreenMode.`. Every
-reference in the store also sits inside a function body, so no unit touches a
-member while it is being evaluated and there is no load-time member set to
-pre-register.
+**Remaining work.** The declared total is established: the embedded `MyScriptLib`
+type library parses as an MSFT library with 169 type infos, and interface
+`IRootItem` (IID `{936AF951-DAA3-40E5-B20A-16E6B0233778}`, DISPATCH kind)
+declares 131 functions, each with its DISPID, its vtable slot and its parameter
+list. `DENOMINATOR` now carries that number, and `ROOT_MEMBERS` holds the 98
+members this copy's 255 units reach. The 33 declared members the copy never
+calls have no call site to read and are deliberately **not** rows:
+`setAppScreenMode`, `setAppSoftScreenSize`, `getFullScreenModeFromGameIni`,
+`setSoftwareFullScreenInterpolationMode`, `getLanguageCode`,
+`getLocalizationFolder`, `setSystemSettings`, `watchTime`, `getElapsedTime`,
+`getCycleTime`, `getFPS`, `resetConsole`, `saveScreenShot`,
+`createStateInvocation`, `setRandomNumberSeed`, `setGlobalCustomRenderer`,
+`setMaxParameter`, `getWindowWidth`, `getWindowHeight`, `getSteamManager`,
+`getModManager`, `getUserFileManager`, `getCustomizationOptionsManager`,
+`getEventCommandIndex`, `appendBacklogCommand`, `changeInputDevice`,
+`getInputDeviceType`, `getKeyBinding`, `setKeyBinding`, `getGamepadBinding`,
+`setGamepadBinding`, `readTestFile` and `writeTestFile`. A row is added for one
+of them only when a unit's call site gives it something to answer; the declared
+shape is already in this reference.
 
-**Closure evidence.** Decompose the type library's `FUNCDESC` records, publish
-the declared member total in [`DENOMINATOR`](src/host_api.rs) with the same
-three evidence columns, and add every declared member that the scripts never
-reach as its own row. The comments the 06.1 probe counted as members must stay
-counted as comments.
+**Closure evidence.** The gap is closed for the denominator itself; what stays
+open is the row coverage of the 33 unexercised members. Delete this entry when
+either every declared member has a row or the reference states that the copy's
+exercised set is the scope.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Added the exercised inventory with the 98-member correction. | Declared total open; type library `FUNCDESC` decomposition not done. |
+| 2026-12-06 | 06.8 decomposed the type library: 169 type infos, 131 `IRootItem` functions, `DENOMINATOR` = 131. | The 33 never-called members have no rows. |
 
 ## SATD-srpgstudio-root-open
 
 **Scope and current location.** The `Status::Open` rows of
 [`ROOT_MEMBERS`](src/host_api.rs) and `call_root`. The affected behaviour is a
-script call to a member whose contract is not established: it fails by name
+script call to a member whose answer the port cannot produce: it fails by name
 instead of answering a guessed value.
 
-**Remaining work.** A row is `Handled` only when the retail scripts pin its
-whole contract: one argument shape at every call site, a result class fixed by
-an expression position that admits one class (`* - / %` on the value, or a
-`Math.*` argument), no `try`/`catch` around any call site, and a declarable
-dependency. Five members meet that today — `getGameAreaHeight`,
-`getGameAreaWidth`, `getMouseX`, `getMouseY`, `getRandomNumber` — because an
-arithmetic position fixes the value to a number. The rest answer objects,
-booleans or text whose class no call site fixes, are called with optional
-arguments (`log`, `msg`, `queryCommand`, `queryGraphicsHandle`,
-`querySoundHandle`, `queryTextUI` take 0 and 1), or are used only as an
-argument or an assignment source. Their rows carry `Unknown` and refuse calls:
+**Remaining work.** 06.8 decomposed the type library and read the handler body
+of every member, so each row now states the class its `FUNCDESC` declares and
+38 of the 98 answer. The 60 that stay `Open` have a complete shape and a handler
+step the port has no service for; each row names its own handler address and the
+reason, and the reasons group into five kinds:
+
+* **Renderer** — `drawAsyncEventData`, `drawCharChipHpGauge`,
+  `drawCharChipStateIcon`, `drawCharChipSymbol`, `drawFadeLight`, `drawMapAll`,
+  `drawWavePanel`.
+* **Scene and map driver** — `changeScene`, `openMap`, `closeMap`, `endGame`,
+  `resetGame`, `resetVisualEventObject`, `startBackgroundChange`,
+  `endEventCommand`, `getEventCommandObject`, `msg`.
+* **Object graph** — the interface getters and the decoration/query lookups:
+  `getCurrentSession`, `getMetaSession`, `getBaseData`, `getExternalData`,
+  `getConfigInfo`, `getUserExtension`, `getAnimePreference`,
+  `getStoryPreference`, `getRestPreference`, `getLoadSaveManager`,
+  `getGraphicsManager`, `getMediaManager`, `getVideoManager`,
+  `getMaterialManager`, `getSceneController`, `getDataEditor`,
+  `getScreenEffect`, `getResourceProfiler`, `getObjectGenerator`,
+  `getEventGenerator`, `getGlobalCustomRenderer`, `getHpDecoration`,
+  `getSymbolDecoration`, `getIconDecoration`, `getDefaultMessageLayout`,
+  `getChainEvent`, `getBacklogCommand`, `getBacklogCommandCount`, `queryAnime`,
+  `queryUI`, `queryTextUI`, `queryScreen`, `queryCommand`,
+  `queryGraphicsHandle`, `querySoundHandle`, `duplicateItem`.
+* **Handle table** — `createEmptyHandle`, `createResourceHandle`.
+* **Input code space** — `isInputAction`, `isInputState`, `isMouseAction`,
+  `isMouseState`, `setMousePos`: the handler forwards the script's `value` to
+  the input device at `[0x510550]`, and the port has no map from the engine's
+  input code enum to its host input.
+
+Each row also carries its handler's first foreign step, so the reason is
+verifiable without reading this list:
 
 ```
-    changeScene, closeMap, createEmptyHandle, createResourceHandle, drawAsyncEventData, drawCharChipHpGauge
-    drawCharChipStateIcon, drawCharChipSymbol, drawFadeLight, drawMapAll, drawWavePanel, duplicateItem
-    endEventCommand, endGame, getAnimePreference, getAppScreenMode, getBacklogCommand, getBacklogCommandCount
-    getBaseData, getBaseScene, getChainEvent, getChainEventCount, getCharChipHeight, getCharChipWidth
-    getConfigInfo, getCurrentScene, getCurrentSession, getDataEditor, getDefaultMessageLayout, getEventCommandObject
-    getEventCommandType, getEventExitCode, getEventGenerator, getExternalData, getGlobalCustomRenderer, getGraphicsManager
-    getHpDecoration, getIconDecoration, getIconHeight, getIconWidth, getLargeFaceHeight, getLargeFaceWidth
-    getLoadSaveManager, getMapChipHeight, getMapChipWidth, getMaterialManager, getMediaManager, getMetaSession
-    getObjectGenerator, getResourceProfiler, getRestPreference, getSceneController, getScreenEffect, getScriptVersion
-    getStoryPreference, getSymbolDecoration, getUserExtension, getVideoManager, getViewportX, getViewportY
-    isAbsoluteHit, isEventBackgroundVisible, isEventSceneActived, isEventSkipMode, isHighPerfMode, isInputAction
-    isInputState, isLargeFaceUse, isMessageBlackOutEnabled, isMessageWindowFixed, isMouseAction, isMouseState
-    isOpeningEventSkip, isSystemSettings, isTestPlay, log, msg, openMap
-    queryAnime, queryCommand, queryGraphicsHandle, queryScreen, querySoundHandle, queryTextUI
-    queryUI, resetGame, resetVisualEventObject, setEventExitCode, setEventSkipMode, setMousePos
-    setSelfSwitch, setViewportPos, startBackgroundChange
+    changeScene, closeMap, createEmptyHandle, createResourceHandle, drawAsyncEventData,
+    drawCharChipHpGauge, drawCharChipStateIcon, drawCharChipSymbol, drawFadeLight, drawMapAll,
+    drawWavePanel, duplicateItem, endEventCommand, endGame, getAnimePreference, getBacklogCommand,
+    getBacklogCommandCount, getBaseData, getChainEvent, getConfigInfo, getCurrentSession,
+    getDataEditor, getDefaultMessageLayout, getEventCommandObject, getEventGenerator,
+    getExternalData, getGlobalCustomRenderer, getGraphicsManager, getHpDecoration,
+    getIconDecoration, getLoadSaveManager, getMaterialManager, getMediaManager, getMetaSession,
+    getObjectGenerator, getResourceProfiler, getRestPreference, getSceneController, getScreenEffect,
+    getStoryPreference, getSymbolDecoration, getUserExtension, getVideoManager, isInputAction,
+    isInputState, isMouseAction, isMouseState, msg, openMap, queryAnime, queryCommand,
+    queryGraphicsHandle, queryScreen, querySoundHandle, queryTextUI, queryUI, resetGame,
+    resetVisualEventObject, setMousePos, startBackgroundChange
 ```
 
-**Closure evidence.** For each name above, establish the argument shapes and the
-result class from the type library's `FUNCDESC` or from a native call-site read,
-have the adapter answer it from the session, and flip the row to `Handled` with
-the enforcement in `call_root` covering the new class. Deleting a name from this
-list without a row change would leave a recorded gap uncovered.
+**Closure evidence.** For each name above, add the service the handler step
+needs — the renderer for the draw rows, the scene driver for the map/scene rows,
+the object graph for the interface getters, a handle table for the two
+`create*` rows and the input code map for the five input rows — have the
+adapter answer it from that service, and flip the row to `Handled`. Deleting a
+name from this list without a row change would leave a recorded gap uncovered.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded 93 members whose contract the retail scripts leave open. | Every name above: argument shapes and result class unestablished. |
+| 2026-12-06 | 06.8 established every shape from the type library and every value source from the handler bodies; 33 rows answer and 60 remain. | The five service families listed above. |
+
+## SATD-srpgstudio-project-fields
+
+**Scope and current location.** `Project` and `Session::new` in
+[`src/adapter.rs`](src/adapter.rs), and the rows of
+[`ROOT_MEMBERS`](src/host_api.rs) whose `Dependency` is
+`Dependency::ProjectRecord`.
+
+**Remaining work.** Eleven members read the project record through
+`[0x503270]+offset` (large-face `+0x6B0`/`+0x6B4`/`+0x6B8`, message black-out
+`+0x6C4`, fixed window `+0x6C8`, character chip `+0x6F8`/`+0x6FC`, icon
+`+0x700`/`+0x704`, map chip `+0x708`/`+0x70C`) and one reads its opening-skip
+flag at `+0x5F4` behind the console gate. The record itself is not decoded: it
+lives in the addressed bulk of `data.dts`, whose per-record transform 06.2
+recovered but whose record layout is unread. The port therefore answers the
+value a zeroed record would hold, so a copy whose project sets, say, a 32-pixel
+character chip is answered `0` until the record is decoded. The same gate
+applies to the session flags whose source is `game.ini` (`isTestPlay`) and to
+the engine-object flags (`isHighPerfMode`, `isAbsoluteHit`, `getAppScreenMode`).
+
+**Closure evidence.** Decode the project record, fill `Project` from it, record
+the run in [the validation notes](../../docs/validation/srpgstudio.md), and
+delete this entry. The rows themselves do not change: they already read the
+field, so the fix is one decode and no row edit.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | 06.8 added the project-record fields the handlers address and answers them from a zeroed record. | The record layout and the values of one real copy. |
 
 ## SATD-srpgstudio-hook-save
 
@@ -194,22 +248,27 @@ entry and the `parked` diagnostics field.
 [`ROOT_MEMBERS`](src/host_api.rs). The affected behaviour is the value a script
 receives from `root.getRandomNumber()`.
 
-**Remaining work.** The row's class is fixed — an arithmetic call site consumes it
-as a number — but neither the range nor the seed is established: no call site
-multiplies or bounds the result in a way that names its distribution, and the
-native stream's seed is not observable from the bytes. The port answers from a
-fixed-seed session stream in `[0, 1)`, so a run is reproducible; a script that
-expects an integer range would see a different distribution from the original.
+**Remaining work.** The step and the range are established: the handler at
+`0x426F40` advances the state at `[0x503118]` with `state = state * 0x343FD +
+0x269EC3` and answers `(state >> 16) & 0x7FFF`, which is the C library's
+linear congruential generator followed by the usual high-bit mask, so the answer
+is an integer in `[0, 32767]`. What is still open is the *seed*: the state field
+is zero-filled at load and this copy's first call was not observed, so whether
+the engine seeds it (and from what) is not established. The port starts the same
+field at a fixed seed so a run is reproducible; a script that compares a value
+across two runs, or that depends on the engine's own first draw, will differ
+until the seed source is read.
 
-**Closure evidence.** Read the native `getRandomNumber` implementation, record its
-range and its seed source in [`src/host_api.rs`](src/host_api.rs), answer
-accordingly, and add the observed distribution to
+**Closure evidence.** Read the native seeding path — whether `srand` is called
+and with what argument — start the port's `stream` from the same value, and
+record the observed distribution in
 [the validation notes](../../docs/validation/srpgstudio.md). Then delete this
-entry.
+entry. The step itself needs no change: it already mirrors the handler.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the fixed-seed `[0, 1)` answer while wiring the five answering members. | Range, seed source and distribution of the native stream. |
+| 2026-12-06 | 06.8 read the handler: the step is the C `rand()` LCG and the answer is an integer in `[0, 32767]`; the port now mirrors the step. | The seed source, and so the first value of a run. |
 
 ## SATD-srpgstudio-game-area
 
