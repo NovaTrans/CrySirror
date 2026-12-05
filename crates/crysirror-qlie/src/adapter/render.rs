@@ -2061,8 +2061,25 @@ mod tests {
             Ok(ImageProcessState::Ready(self.0.clone()))
         }
     }
+    struct DelayedComposite(u8);
+    impl ImageProcess for DelayedComposite {
+        fn poll(&mut self) -> CoreResult<ImageProcessState> {
+            if self.0 == 0 {
+                return Ok(ImageProcessState::Ready(Arc::new(TestImage([2, 2]))));
+            }
+            self.0 -= 1;
+            Ok(ImageProcessState::Pending)
+        }
+    }
     struct Images;
     impl ImageMetadata for Images {
+        fn begin_process(
+            &self,
+            _input: crysirror_core::image_processing::ImageInput,
+            _effects: Arc<[u8]>,
+        ) -> CoreResult<crysirror_core::image_processing::ImageJob> {
+            Ok(Box::new(DelayedComposite(2)))
+        }
         fn size(&self, name: &str) -> CoreResult<[u32; 2]> {
             Ok(if name.to_ascii_lowercase().contains("thumb") {
                 [20, 20]
@@ -2098,7 +2115,9 @@ mod tests {
             Ok(Vec::new())
         }
     }
+    #[derive(Default)]
     struct Host {
+        image_lookups: usize,
         now: u64,
         change: Option<f32>,
     }
@@ -2153,6 +2172,12 @@ mod tests {
         }
         fn image_metadata(&mut self, _client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
             Ok(Arc::new(Images))
+        }
+        fn published_image_resource(
+            &mut self, _client: ClientId, _path: &str,
+        ) -> CoreResult<Option<Arc<dyn ImageResource>>> {
+            self.image_lookups += 1;
+            Ok(Some(Arc::new(TestImage([2, 2]))))
         }
         fn publish_image_resource(
             &mut self,
@@ -2228,6 +2253,52 @@ mod tests {
         vm.machine = Some(machine);
     }
 
+    #[test]
+    fn static_dual_texture_publishes_after_two_pending_frames() {
+        let mut vm = vm();
+        vm.objects.clear();
+        vm.random = Some(animation_clock::RandomTable::new(1));
+        let mut key = [0; 115];
+        key[1] = 9; // Crossfade the two image members.
+        key[10] = 1;
+        key[36..39].fill(100);
+        key[48] = 0xffffff;
+        key[49] = 255;
+        key[50] = 128;
+        let mut bundle = super::frame_dirty_tests::bundle(&[key]);
+        let mut object = Object {
+            kind: "img".into(), layer: 7, created: true, visible: true,
+            ..Default::default()
+        };
+        for slot in 0..2 {
+            let name = format!("plane{slot}.png");
+            object.images.push(Some(UploadedImage {
+                path: VfsPath::new(Mount::Asset, &name).unwrap(),
+                size: [2, 2], opaque: true,
+            }));
+            bundle.images.push(resources::Member {
+                name, slot, metadata: json!({}), bytes: Arc::from([]),
+                nested: None, model: None, scene_model: None,
+            });
+        }
+        object.bundle = Some(bundle);
+        vm.objects.insert("image".into(), object);
+        let mut host = Host::default();
+        for _ in 0..2 {
+            update(&mut vm, &mut host).unwrap();
+            assert!(vm.objects["image"].published_children.is_empty());
+        }
+        update(&mut vm, &mut host).unwrap();
+        let layers = &vm.objects["image"].published_children;
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0]["paint"]["asset"], "decoded/1");
+        assert_eq!(host.image_lookups, 2, "both inputs acquired just once");
+        assert_eq!(vm.next_image, 1);
+        // Entering the animation traversal again would require its random state.
+        vm.random = None;
+        update(&mut vm, &mut host).unwrap();
+    }
+
     fn set_value(vm: &mut QlieVm, host: &mut Host, value: i32, duration: i32) {
         let mut machine = vm.machine.take().unwrap();
         vm.bar_method(
@@ -2282,7 +2353,7 @@ mod tests {
         );
         let mut host = Host {
             now: 1000,
-            change: None,
+            ..Default::default()
         };
         let mut machine = vm.machine.take().unwrap();
         machine.scope = id.into();
@@ -2380,7 +2451,7 @@ mod tests {
         );
         let mut host = Host {
             now: 1000,
-            change: None,
+            ..Default::default()
         };
         let mut machine = vm.machine.take().unwrap();
         machine.scope = input.clone();
@@ -2437,7 +2508,7 @@ mod tests {
         );
         let mut host = Host {
             now: 1000,
-            change: None,
+            ..Default::default()
         };
         vm.discard_system_objects(&mut host).unwrap();
         assert!(!vm.objects.contains_key("system/scroll"));
@@ -2459,7 +2530,7 @@ mod tests {
         );
         let mut host = Host {
             now: 1000,
-            change: None,
+            ..Default::default()
         };
         let mut machine = vm.machine.take().unwrap();
         machine.scope = id.into();
@@ -2496,7 +2567,7 @@ mod tests {
         bar.visible = false;
         let mut host = Host {
             now: 1000,
-            change: None,
+            ..Default::default()
         };
         let mut commands = Vec::new();
         let mut ui = Vec::new();
@@ -2938,12 +3009,16 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 }
             }
         }
-        let retired: Vec<_> = o
-            .draw_images
-            .iter()
-            .filter(|(_, state)| !state.used)
-            .map(|(id, _)| *id)
-            .collect();
+        let mut retired = Vec::new();
+        for (id, state) in &o.draw_images {
+            if !state.used {
+                retired.push(*id);
+            } else if state.job.is_some() {
+                // The worker cannot invalidate the frame when it finishes.
+                // Revisit this draw next tick, even with a frozen scene clock.
+                vm.frame_inputs = None;
+            }
+        }
         for id in retired {
             if let Some(state) = o.draw_images.remove(&id) {
                 if let Some(image) = state.image {
@@ -3398,7 +3473,7 @@ mod frame_dirty_tests {
     }
 
     /// One motion, one track.
-    fn bundle(keys: &[[i32; 115]]) -> Bundle {
+    pub(super) fn bundle(keys: &[[i32; 115]]) -> Bundle {
         Bundle {
             id: 0,
             animation: Animation {
