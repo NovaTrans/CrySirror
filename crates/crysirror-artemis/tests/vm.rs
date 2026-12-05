@@ -158,6 +158,9 @@ impl FontLibrary for TestFonts {
 struct Host {
     log: Log,
     playing: bool,
+    /// The virtual window's fullscreen observation; `Some(false)` is a windowed
+    /// virtual window, `None` is a host that publishes nothing.
+    fullscreen: Option<bool>,
 }
 
 impl FileSystem for Host {
@@ -183,6 +186,10 @@ impl HostServices for Host {
 
     fn now_ms(&self) -> u64 {
         NOW
+    }
+
+    fn window_fullscreen(&self, _: ClientId) -> crysirror_core::Result<Option<bool>> {
+        Ok(self.fullscreen)
     }
 
     fn upload_encoded_image(
@@ -322,6 +329,7 @@ fn host() -> Host {
     Host {
         log: Log::default(),
         playing: true,
+        fullscreen: Some(false),
     }
 }
 
@@ -715,6 +723,91 @@ fn test_real_boot_passes_persist_gate() {
         "the boot still stops at the Pluto gate: {stop}"
     );
     assert!(!stop.is_empty(), "the probe reached no stop");
+    if let Some(text) = stop.strip_prefix("error:") {
+        let located = text.contains(".lua\"")
+            || text.contains(".iet:")
+            || text.contains(".asb:")
+            || text.contains(".tbl\"");
+        let contract = text.contains(" is Open: ")
+            || text.contains(" is unsupported: ")
+            || text.contains("unknown tag");
+        assert!(
+            located || contract,
+            "the next stop names neither a script location nor a contract: {stop}"
+        );
+    }
+}
+
+/// Gated real boot that continues past the `var` system gate.
+///
+/// Leaf 07.10 recorded the stop: queued during `system_starting`, the
+/// `var` tag `system="fullscreen"` was Open. With the window observation wired
+/// through `HostServices::window_fullscreen` the boot has to advance past that
+/// tag; the next stop is printed verbatim as
+/// `boot_passed_var_gate=<label>:<executed items>:<next stop>` and the test
+/// asserts only that the fullscreen query no longer stops the boot. The same
+/// read-only double check as the earlier probes proves the game directory
+/// unchanged, and the host publishes `Some(false)` — a windowed virtual
+/// window — so the answer is an observation, not a default.
+#[test]
+fn test_real_boot_passes_var_gate() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("test_real_boot_passes_var_gate: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let stamp = std::time::SystemTime::now();
+    let before = snapshot(&root);
+
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = host();
+    let mut first_wait = None;
+    let mut stop = String::new();
+    for _ in 0..96 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) if first_wait.is_none() => {
+                first_wait = Some(machine.position().1);
+            }
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(VmYield::WaitForInput) => {
+                stop = "input".to_string();
+                break;
+            }
+            Ok(VmYield::Halted) => {
+                stop = "halted".to_string();
+                break;
+            }
+            Ok(VmYield::BudgetExhausted) => {
+                stop = "budget".to_string();
+                break;
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                stop = format!("error:{}", text.lines().next().unwrap_or(""));
+                break;
+            }
+        }
+    }
+    let (label, items) = machine.position();
+    println!("boot_passed_var_gate={label}:{items}:{stop}");
+
+    let after = snapshot(&root);
+    assert_eq!(before, after, "the probe changed the game directory");
+    for (path, _, modified) in &after {
+        assert!(
+            *modified <= stamp,
+            "{path} was written during the probe ({modified:?} > {stamp:?})"
+        );
+    }
+
+    let wait_items = first_wait.expect("the boot reaches the first `[wt]`");
+    assert_eq!(wait_items, 5, "the first `[wt]` of `system/first.iet`");
+    assert!(!stop.is_empty(), "the probe reached no stop");
+    assert!(
+        !stop.contains("fullscreen"),
+        "the boot still stops at the fullscreen system query: {stop}"
+    );
     if let Some(text) = stop.strip_prefix("error:") {
         let located = text.contains(".lua\"")
             || text.contains(".iet:")

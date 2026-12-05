@@ -362,6 +362,63 @@ pub const EXTRA_TAGS: &[Entry] = &[
     Entry { name: "skip", route: Route::Open("native skip control semantics not established") },
 ];
 
+/// The native `var` handler (RVA 0x178380); every unresolved `system=` query
+/// names it so the contract gap is locatable in the executable.
+pub const VAR_HANDLER: u32 = 0x178380;
+
+/// Native answer shape of one `system=` query of the `var` tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SystemValue {
+    /// A fixed text the handler pushes as the answer.
+    Text(&'static str),
+    /// A decimal integer read from engine state and stored under `name`.
+    Integer,
+    /// A window flag, stored as `1`/`0` because the framework compares the
+    /// variable against the strings `"1"` and `"0"`
+    /// (`system/adv/func.lua:99-108`, `system/adv/adv.lua:377-387`).
+    Flag,
+}
+
+/// One established `system=` subquery, with the handler address that proves it.
+///
+/// The handler compares the `system` attribute against key literals in this
+/// relative order (`call 0x52cc60` with the literal in `edx`); each entry
+/// records the call that performs the comparison. The answer branches read:
+///
+/// * `os` — pushes the literal `windows` (file 0x3df088).
+/// * `screen_width` / `screen_height` — call the stage extent fields, which are
+///   `0x1434d0` → `[ecx+0x90]` and `0x1434e0` → `[ecx+0x94]`.
+/// * `fullscreen` — virtual slot `+0x54` of the window object
+///   (`[this+0x10]+0x80`, vtable `0x3d6668`, RTTI COL 0x863e88 →
+///   `CMainWindow@artemis`) resolves to `0x126b90` (`mov al, [ecx+0x5c]; ret`),
+///   the flag the same vtable's `+0x50` (0x1f32f0) toggles with `WS_POPUP` and
+///   `SetWindowPos` in the `exec command="fullscreen"` path.
+///
+/// Any `system=` value outside this table stays Open: the handler's remaining
+/// comparisons are not part of this contract and must not be answered by guess.
+pub const SYSTEM_QUERIES: &[SystemQuery] = &[
+    SystemQuery { key: "os", compare: 0x17a8d6, value: SystemValue::Text("windows") },
+    SystemQuery { key: "screen_width", compare: 0x17a94b, value: SystemValue::Integer },
+    SystemQuery { key: "screen_height", compare: 0x17a9be, value: SystemValue::Integer },
+    SystemQuery { key: "fullscreen", compare: 0x17aa31, value: SystemValue::Flag },
+];
+
+/// One row of [`SYSTEM_QUERIES`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SystemQuery {
+    /// Key compared against the `system` attribute.
+    pub key: &'static str,
+    /// Address of the equality call that accepts this key.
+    pub compare: u32,
+    /// Native answer shape.
+    pub value: SystemValue,
+}
+
+/// The established answer for `key`, if the handler's proof is recorded.
+pub fn system_query(key: &str) -> Option<&'static SystemQuery> {
+    SYSTEM_QUERIES.iter().find(|query| query.key == key)
+}
+
 /// The contiguous `CLua` bound-method name table: 44 names at 0x3e0308.
 pub const CLUA_METHODS: &[Entry] = &[
     Entry { name: "include", route: Route::Control },

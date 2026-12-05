@@ -248,3 +248,17 @@ ARTEMIS_CENSUS_GAME=<游戏根> cargo test -p crysirror-artemis --release --test
 - **勘误**：07.8 节内「`pluto` 缺口登记 `SATD-artemis-lua-pluto`」——该条目已随
   07.9 前提证伪与本叶实现关闭（见 `SATD.md` 的 Closed 段），遗留分支转入
   `SATD-artemis-pluto`。
+
+- **2026-12-06（07.11 `var` 系统查询门）**：`ARTEMIS_CENSUS_GAME=… cargo test
+  --release --test vm -- --exact test_real_boot_passes_var_gate --nocapture` →
+  `boot_passed_var_gate=top:7:error:queued tag (label `top`, item 41): native tag
+  `chgmsg` is Open: message-container layout policy not established`。第 4 项
+  `system="fullscreen"` 不再失败：`var` 处理器 `0x178380` 的四条比较链已逐键落契约
+  （`os` 0x17a8d6→字面 `windows`；`screen_width` 0x17a94b / `screen_height`
+  0x17a9be → 舞台尺寸 `[ecx+0x90]/[ecx+0x94]`；`fullscreen` 0x17aa31 → 窗口对象
+  虚槽 `+0x54` → `0x126b90`，同一 vtable `+0x50` 以 `WS_POPUP`/`SetWindowPos`
+  翻转该位）。`fullscreen` 的取值来自宿主真实窗口状态
+  (`HostServices::window_fullscreen`)，未发布观察即按名 Open（不自设窗口模式）。
+  合成锚 `artemis_var_system_queries_follow_the_native_handler` 覆盖四键回答、
+  true/false 两态、无观察具名失败与未证键具名失败。下一停点为原生 tag `chgmsg`
+  （消息容器布局策略未立，`Open`）。

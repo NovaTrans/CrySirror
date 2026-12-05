@@ -309,13 +309,13 @@ wire-format gaps (references, functions, threads, userdata) are
 never set. The default is inferred from the framework's own guards — `fload_pluto`
 loads a payload only when `p ~= "0"` (`system/adv/fileio.lua:262-267`) and
 `image_sys.lua:31` seeds `s.clickskip = "0"` — not from a run of the original
-program. The `var` handler's `system=` queries are established only for `os`,
-`screen_width` and `screen_height`; every other query fails visibly
-(handler 0x178380, literals 0x1784be/0x178514/0x178599; the `writelocal` and
-`var_exist` branches are unread).
+program. The `var` handler's `system=` queries are established for `os`,
+`screen_width`, `screen_height` and `fullscreen`; every other query fails
+visibly (handler 0x178380, literals 0x1784be/0x178514/0x178599; the
+`writelocal` and `var_exist` branches are unread).
 
 **Remaining work.** Read the `var_exist`/`writelocal` branches and the remaining
-`system=` queries (`unixtime`, `fullscreen`, `get_layer_info`, `delete`,
+`system=` queries (`unixtime`, `minimize`, `get_layer_info`, `delete`,
 `file_exist`, `file_update_time`, …), and confirm the unset default in a run.
 
 **Closure evidence.** Each `system=` query answered from its native source, and

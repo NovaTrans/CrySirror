@@ -8,6 +8,12 @@
 use anyhow::{anyhow, Result};
 use crysirror_artemis::bindings::{Bindings, Census, Route, ScriptSource};
 use crysirror_artemis::host_map;
+use crysirror_artemis::pfs::{derive_pad, mount, Pack};
+use crysirror_artemis::vm::Machine;
+use crysirror_core::path::VfsPath;
+use crysirror_core::service::{FileSystem, HostServices};
+use crysirror_core::state::ClientId;
+use crysirror_core::vm::VmYield;
 use crysirror_lua::{Dialect, Lua};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -253,4 +259,186 @@ fn test_bindings_rebuild_registers_identical_surface() {
     }
     assert_eq!(first.diagnostics(), second.diagnostics());
     assert_eq!(first.queued(), second.queued());
+}
+
+// ---- the `var` tag's `system=` subqueries ----------------------------------
+
+/// One `pf8` volume from the documented record layout, enough for a synthetic
+/// boot; the real pack is only read by the gated tests in `tests/vm.rs`.
+fn build_volume(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let count = entries.len();
+    let records: usize = entries.iter().map(|(name, _)| 16 + name.len()).sum();
+    let auxiliary = (count + 1) * 8 + 8;
+    let index_size = 4 + records + auxiliary;
+    let data_start = 7 + index_size;
+    let mut offsets = Vec::with_capacity(count);
+    let mut position = data_start;
+    for (_, body) in entries {
+        offsets.push(position);
+        position += body.len();
+    }
+    let mut index = Vec::with_capacity(index_size);
+    index.extend_from_slice(&(count as u32).to_le_bytes());
+    for ((name, body), offset) in entries.iter().zip(&offsets) {
+        index.extend_from_slice(&(name.len() as u32).to_le_bytes());
+        index.extend_from_slice(name.as_bytes());
+        index.extend_from_slice(&0u32.to_le_bytes());
+        index.extend_from_slice(&(*offset as u32).to_le_bytes());
+        index.extend_from_slice(&(body.len() as u32).to_le_bytes());
+    }
+    index.resize(index_size, 0);
+    let pad = derive_pad(&index);
+    let mut volume = Vec::new();
+    volume.extend_from_slice(b"pf8");
+    volume.extend_from_slice(&(index_size as u32).to_le_bytes());
+    volume.extend_from_slice(&index);
+    for (_, body) in entries {
+        for (position, byte) in body.iter().enumerate() {
+            volume.push(byte ^ pad[position % 20]);
+        }
+    }
+    volume
+}
+
+fn mount_entries(entries: &[(&str, Vec<u8>)]) -> (tempfile::TempDir, Pack) {
+    let dir = tempfile::tempdir().unwrap();
+    let borrowed: Vec<(&str, &[u8])> = entries
+        .iter()
+        .map(|(name, body)| (*name, body.as_slice()))
+        .collect();
+    let volume = build_volume(&borrowed);
+    std::fs::write(dir.path().join("root.pfs"), volume).unwrap();
+    let pack = mount(dir.path()).expect("synthetic pack mounts");
+    (dir, pack)
+}
+
+const SYSTEM_INI: &str = "[WINDOWS]\nWIDTH = 1280\nHEIGHT = 720\nFPS = 60\n\
+                          BOOT = system/first.iet\nSAVEPATH = savedata\n";
+const CLIENT: ClientId = ClientId(7);
+
+/// Boot whose stream reads each established `system=` query into one variable;
+/// a `[lua]` block then copies the values and their Lua types into two plain
+/// strings, because `Machine::global` reads scalars and not tables.
+const SYSTEM_BOOT: &str = "*top\r\n\
+[var name=\"q.os\" system=\"os\"]\r\n\
+[var name=\"q.width\" system=\"screen_width\"]\r\n\
+[var name=\"q.height\" system=\"screen_height\"]\r\n\
+[var name=\"q.fullscreen\" system=\"fullscreen\"]\r\n\
+[lua]\r\n\
+function read_system(engine)\r\n\
+\tlocal e = engine\r\n\
+\tseen_values = e:var(\"q.os\") .. \"|\" .. e:var(\"q.width\") .. \"|\" .. e:var(\"q.height\") .. \"|\" .. e:var(\"q.fullscreen\")\r\n\
+\tseen_types = type(e:var(\"q.os\")) .. \"|\" .. type(e:var(\"q.width\")) .. \"|\" .. type(e:var(\"q.height\")) .. \"|\" .. type(e:var(\"q.fullscreen\"))\r\n\
+end\r\n\
+[/lua]\r\n\
+[calllua function=\"read_system\"]\r\n\
+[stop]\r\n";
+
+struct QueryHost {
+    fullscreen: Option<bool>,
+}
+
+impl FileSystem for QueryHost {
+    fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        Err(crysirror_core::Error::Unsupported("test read"))
+    }
+    fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+        Err(crysirror_core::Error::ReadOnly)
+    }
+}
+
+impl HostServices for QueryHost {
+    fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> crysirror_core::Result<()> {
+        Ok(())
+    }
+    fn now_ms(&self) -> u64 {
+        0
+    }
+    fn window_fullscreen(&self, _: ClientId) -> crysirror_core::Result<Option<bool>> {
+        Ok(self.fullscreen)
+    }
+}
+
+fn query_machine(script: &str) -> (tempfile::TempDir, Machine) {
+    let entries = vec![
+        ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+        ("system/first.iet", script.as_bytes().to_vec()),
+    ];
+    let (dir, pack) = mount_entries(&entries);
+    let machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
+    (dir, machine)
+}
+
+fn global(machine: &Machine, name: &str) -> String {
+    let value = machine.global(name);
+    String::from_utf8(value.as_bytes().unwrap_or_default().to_vec()).expect("UTF-8 global")
+}
+
+/// Each established `system=` query answers with the shape the native handler
+/// produces, and an unproven key fails with its name and the handler RVA.
+#[test]
+fn artemis_var_system_queries_follow_the_native_handler() {
+    // The contract table the dispatcher reads: four entries, each with the
+    // comparison address that proves it in `启动程序.exe`.
+    let keys: Vec<&str> = host_map::SYSTEM_QUERIES.iter().map(|query| query.key).collect();
+    assert_eq!(keys, ["os", "screen_width", "screen_height", "fullscreen"]);
+    for query in host_map::SYSTEM_QUERIES {
+        assert!(
+            (0x178380..0x17d778).contains(&query.compare),
+            "`{}` names a comparison inside the `var` handler",
+            query.key
+        );
+    }
+    assert_eq!(
+        host_map::system_query("os").map(|query| query.value),
+        Some(host_map::SystemValue::Text("windows"))
+    );
+
+    // Windowed virtual window: `os` is the fixed text, the extents are the
+    // stage's, and the fullscreen flag is the host observation.
+    let (_dir, mut machine) = query_machine(SYSTEM_BOOT);
+    let mut host = QueryHost {
+        fullscreen: Some(false),
+    };
+    let halt = machine.step(&mut host, Default::default(), 64).expect("the stream halts");
+    assert_eq!(halt, VmYield::Halted);
+    assert_eq!(global(&machine, "seen_values"), "windows|1280|720|0");
+    assert_eq!(global(&machine, "seen_types"), "string|string|string|string");
+
+    // The same boot with a fullscreen observation answers `1`: the value is
+    // the window state, not a constant.
+    let (_dir, mut machine) = query_machine(SYSTEM_BOOT);
+    let mut host = QueryHost {
+        fullscreen: Some(true),
+    };
+    machine.step(&mut host, Default::default(), 64).expect("the stream halts");
+    assert_eq!(global(&machine, "seen_values"), "windows|1280|720|1");
+
+    // No window observation: the query is Open and names its handler. A host
+    // without a window model must not be answered with an assumed mode.
+    let (_dir, mut machine) = query_machine(SYSTEM_BOOT);
+    let mut host = QueryHost { fullscreen: None };
+    let error = machine
+        .step(&mut host, Default::default(), 64)
+        .expect_err("an unpublished fullscreen observation fails");
+    let error = format!("{error:#}");
+    assert!(error.contains("system=\"fullscreen\""), "{error}");
+    assert!(error.contains("is Open"), "{error}");
+    assert!(error.contains("0x178380"), "{error}");
+
+    // A key the handler compares but this contract does not answer: named
+    // failure with the key and the handler RVA, never a guessed value.
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n[var name=\"q.x\" system=\"unestablished_probe\"]\r\n[stop]\r\n",
+    );
+    let mut host = QueryHost {
+        fullscreen: Some(false),
+    };
+    let error = machine
+        .step(&mut host, Default::default(), 64)
+        .expect_err("an unproven system query fails");
+    let error = format!("{error:#}");
+    assert!(error.contains("unestablished_probe"), "{error}");
+    assert!(error.contains("is Open"), "{error}");
+    assert!(error.contains("0x178380"), "{error}");
 }

@@ -520,7 +520,7 @@ though the contiguous table does not hold them.
 
 | Native API id | Purpose | Evidence | CrySirror API | Connected behaviour | Remaining gap |
 | --- | --- | --- | --- | --- | --- |
-| `var` | native tag | constructor `push` at 0x14ca36; handler RVA 0x178380; reads `name`/`data`/`system` | adapter VM state: the engine's own variable table, read back by `e:var` | Dispatched | `system=` queries other than `os`, `screen_width`, `screen_height`; `writelocal` and `var_exist` branches unread |
+| `var` | native tag | constructor `push` at 0x14ca36; handler RVA 0x178380; reads `name`/`data`/`system` | adapter VM state: the engine's own variable table, read back by `e:var` | Dispatched | `system=` queries other than `os`, `screen_width`, `screen_height`, `fullscreen`; `writelocal` and `var_exist` branches unread |
 | `skip` | native tag | constructor 0x14c9xx family; handler RVA 0x165a20 | — | Fails visibly (Open) | native skip control semantics not established |
 | `lua` | native tag | handler RVA 0xb7ee0 (the shared platform stub also used by `vibrate`/`purchase`/`trophy`) | — | Not registered | no script issues it as a tag; the `.iet` `[lua]` block is parser-level |
 | `print` | native tag | handler RVA 0x15ccb0 | — | Not registered | no script issues it as a tag |
@@ -534,6 +534,23 @@ stores a value, and `e:var(name)` reads it back (`system/init.lua:79-85`,
 default is read from the framework's own guards rather than observed
 (`fload_pluto` loads only when `p ~= "0"`, `image_sys.lua:31` seeds
 `s.clickskip = "0"`), and is recorded as a SATD question.
+
+The `system` subquery is a comparison chain inside the handler. Four entries
+have their comparison and value read from the executable
+(`crates/crysirror-artemis/src/host_map.rs` `SYSTEM_QUERIES`): `os` (compare
+0x17a8d6) stores the literal `windows` (file 0x3df088); `screen_width`
+(0x17a94b) and `screen_height` (0x17a9be) call 0x1434d0/0x1434e0, which return
+the stage extent fields `[ecx+0x90]`/`[ecx+0x94]`; `fullscreen` (0x17aa31)
+calls virtual slot +0x54 of the window object (`[this+0x10]+0x80`, vtable
+0x3d6668, RTTI COL 0x863e88 → `CMainWindow@artemis`), which resolves to
+0x126b90 (`mov al, [ecx+0x5c]; ret`); the same vtable's +0x50 (0x1f32f0)
+toggles that flag with `WS_POPUP`/`SetWindowPos` for
+`exec command="fullscreen"`. The value is the host's actual window state
+(`HostServices::window_fullscreen`), not a constant; a host that publishes no
+observation fails the query by name instead of assuming windowed mode. The
+handler's remaining comparisons (`var_exist`, `delete`, `array`, `random`, the
+string transforms, `unixtime`, `minimize`, message/backlog/layer/sound
+queries, file queries, `get_exe_parameter`, `get_font`, …) stay Open.
 
 ### The used surface (07.8)
 

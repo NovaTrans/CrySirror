@@ -686,7 +686,7 @@ impl Machine {
                 Ok(None)
             }
             "var" => {
-                self.set_variable(&tag)?;
+                self.set_variable(host, &tag)?;
                 Ok(None)
             }
             // The native `flip` (RVA 0x172810) tests the engine's stop flag and
@@ -892,35 +892,70 @@ impl Machine {
     /// (`data`/`name`/`system` literals at 0x1784be/0x178514/0x178599; the
     /// `writelocal` and `var_exist` branches are not established). A `data`
     /// attribute stores its value; a `system` attribute stores the answer of
-    /// one established system query. Any other query fails visibly instead of
-    /// inventing a value, so the framework's own setters decide what exists.
-    fn set_variable(&mut self, tag: &Tag) -> Result<()> {
+    /// one query listed in [`host_map::SYSTEM_QUERIES`], whose comparison and
+    /// value come from the handler body. Any other query fails visibly with its
+    /// key and the handler RVA instead of inventing a value.
+    fn set_variable(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
         tag.only(&["name", "data", "system", "id"])?;
         let name = tag.required_attr("name")?.to_string();
         if let Some(data) = tag.attr("data") {
             self.bindings.set_variable(&name, data);
             return Ok(());
         }
-        match tag.attr("system") {
-            Some("os") => self.bindings.set_variable(&name, "windows"),
-            Some("screen_width") => {
-                let value = self.boot.canvas[0].to_string();
-                self.bindings.set_variable(&name, &value);
-            }
-            Some("screen_height") => {
-                let value = self.boot.canvas[1].to_string();
-                self.bindings.set_variable(&name, &value);
-            }
-            Some(other) => bail!(
-                "{}: tag `var`: `system=\"{other}\"` is Open: only `os`, `screen_width` and \
-                 `screen_height` are established system queries (handler 0x178380)",
-                tag.origin()
-            ),
-            None => bail!(
-                "{}: tag `var`: one of `data` or `system` is required (handler 0x178380)",
-                tag.origin()
-            ),
-        }
+        let Some(query) = tag.attr("system") else {
+            bail!(
+                "{}: tag `var`: one of `data` or `system` is required (handler {:#x})",
+                tag.origin(),
+                host_map::VAR_HANDLER
+            )
+        };
+        let Some(entry) = host_map::system_query(query) else {
+            bail!(
+                "{}: tag `var`: `system=\"{query}\"` is Open: only `os`, `screen_width`, \
+                 `screen_height` and `fullscreen` are established system queries \
+                 (handler {:#x})",
+                tag.origin(),
+                host_map::VAR_HANDLER
+            )
+        };
+        let value = match entry.value {
+            host_map::SystemValue::Text(text) => text.to_string(),
+            host_map::SystemValue::Integer => match query {
+                "screen_width" => self.boot.canvas[0].to_string(),
+                "screen_height" => self.boot.canvas[1].to_string(),
+                other => bail!(
+                    "{}: tag `var`: `system=\"{other}\"` is recorded as an integer query but \
+                     has no dispatcher (handler {:#x})",
+                    tag.origin(),
+                    host_map::VAR_HANDLER
+                ),
+            },
+            host_map::SystemValue::Flag => match query {
+                // The native branch reads the window's fullscreen flag (vtable
+                // slot +0x54, `mov al, [ecx+0x5c]`). The host owns the window,
+                // so its observation is the value; an unpublished observation
+                // is a named failure, never an assumed windowed mode.
+                "fullscreen" => match host.window_fullscreen(self.client).with_context(|| {
+                    format!("{}: tag `var`: `system=\"fullscreen\"`", tag.origin())
+                })? {
+                    Some(true) => "1".to_string(),
+                    Some(false) => "0".to_string(),
+                    None => bail!(
+                        "{}: tag `var`: `system=\"fullscreen\"` is Open: the host publishes no \
+                         fullscreen observation (handler {:#x})",
+                        tag.origin(),
+                        host_map::VAR_HANDLER
+                    ),
+                },
+                other => bail!(
+                    "{}: tag `var`: `system=\"{other}\"` is recorded as a flag query but has \
+                     no dispatcher (handler {:#x})",
+                    tag.origin(),
+                    host_map::VAR_HANDLER
+                ),
+            },
+        };
+        self.bindings.set_variable(&name, &value);
         Ok(())
     }
 
