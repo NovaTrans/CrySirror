@@ -327,7 +327,7 @@ reproduces all 352 code sections exactly. Three statuses keep a gap visible:
 | `0x39` | `0x4041e8` | open | reopen the calling script (`0x401f90` → `0x402334`) |
 | `0x40` | `0x40428f` | open | `_AgsSoundBgmPlay@4` by track number; no asset path derivable |
 | `0x41` | `0x4042be` | handled | `_AgsSoundBgmStop@0` → `Command::StopAudio` channel 0 |
-| `0x42` | `0x4042c9` | handled | `_AgsSoundWavePlayFile@8("se%03d.wav")` → `Command::PlayAudio` channel 1 |
+| `0x42` | `0x4042c9` | handled | `_AgsSoundWavePlayFile@8("se%03d.wav")` → `Command::PlayAudio` channel 1; the mount resolves the name to its owning `__aoi/<stem>` |
 | `0x4a` | `0x40422c` | handled | copy a record into script slot `op1` (native bound 30) |
 | `0x50` | `0x404340` | open | territory create/change; operand meaning open |
 | `0x52` | `0x404415` | handled | `_AgsSpriteCreatFile@16` + `_AgsSpritePossSet@12` through `aoi/iph` |
@@ -437,7 +437,7 @@ observable (debug-only output).
 | `_AgsSoundBgmStop` | `_AgsSoundBgmStop@0` | `0x4042be` | Stop BGM | Handled | `Command::StopAudio` channel 0 | 0x41 |
 | `_AgsSoundBgmVolumeGet` | `_AgsSoundBgmVolumeGet@4` | `0x423a1c` | Read BGM volume | Open | volume state not modelled | 0x81 |
 | `_AgsSoundBgmVolumeSet` | `_AgsSoundBgmVolumeSet@8` | `0x423a1c` | Set BGM volume | Open | `Command::SetAudioGain` exists but the operand meaning is open | 0x81 |
-| `_AgsSoundWavePlayFile` | `_AgsSoundWavePlayFile@8` | `0x4042c9` | Play a wave file | Handled | `Command::PlayAudio` channel 1 with `se%03d.wav` | 0x42 |
+| `_AgsSoundWavePlayFile` | `_AgsSoundWavePlayFile@8` | `0x4042c9` | Play a wave file | Handled | `Command::PlayAudio` channel 1; a `se%03d.wav` one archive carries publishes `__aoi/<stem>/<entry>`, an unbacked name stays bare | 0x42 |
 | `_AgsSoundWavePlayPermitOff` | `_AgsSoundWavePlayPermitOff@4` | `0x423a1c` | Close the wave play gate | Open | gate state not modelled | 0x81 |
 | `_AgsSoundWavePlayPermitOn` | `_AgsSoundWavePlayPermitOn@4` | `0x423a1c` | Open the wave play gate | Open | gate state not modelled | 0x81 |
 | `_AgsSoundWaveStop` | `_AgsSoundWaveStop@4` | `0x407af0` | Stop a wave channel | Open | channel ids of the native mixer are not mapped | 0x31 |

@@ -267,6 +267,27 @@ impl Mount {
     /// miss an entry whose name the script spelled differently.
     pub fn asset_path(&self, name: &str) -> Result<VfsPath> {
         let source = self.source(name)?;
+        self.mounted_path(name, source)
+    }
+
+    /// Capability path for a name the audio opcodes synthesize (`se%03d.wav`).
+    ///
+    /// Such a name never appears in a script string heap, so it has no
+    /// established archive spelling to hand over. A name exactly one archive
+    /// carries is published under that archive's mount point, the same shape
+    /// [`Self::asset_path`] gives an archive entry. A name no archive carries
+    /// stays bare: the host's root lookup is the only place such a file could
+    /// live. A name several archives carry is refused exactly as [`Self::read`]
+    /// refuses it, because the native precedence is not established.
+    pub fn audio_path(&self, name: &str) -> Result<VfsPath> {
+        match self.single_source(name)? {
+            Some(source) => self.mounted_path(name, source),
+            None => VfsPath::new(Capability::Asset, &name.replace('\\', "/"))
+                .with_context(|| format!("audio path for {name}")),
+        }
+    }
+
+    fn mounted_path(&self, name: &str, source: &Source) -> Result<VfsPath> {
         let relative = format!(
             "{HOST_MOUNT_PREFIX}/{}/{}",
             archive_stem(&self.labels[source.archive]),
@@ -275,14 +296,15 @@ impl Mount {
         VfsPath::new(Capability::Asset, &relative).with_context(|| format!("asset path for {name}"))
     }
 
-    /// The one source [`Self::read`] accepts for `name`.
-    fn source(&self, name: &str) -> Result<&Source> {
-        let sources = self
-            .index
-            .get(&normalise(name))
-            .with_context(|| format!("{name} is not in any mounted archive"))?;
+    /// The one source any mounted archive gives `name`, or `None` when none
+    /// carries it. Several carriers are refused: which mount the native loader
+    /// prefers is not established, so no caller receives whichever sorts first.
+    fn single_source(&self, name: &str) -> Result<Option<&Source>> {
+        let Some(sources) = self.index.get(&normalise(name)) else {
+            return Ok(None);
+        };
         match sources.as_slice() {
-            [source] => Ok(source),
+            [source] => Ok(Some(source)),
             several => bail!(
                 "{name} is in {} mounted archives ({}); native precedence is not established, use read_in",
                 several.len(),
@@ -293,6 +315,12 @@ impl Mount {
                     .join(", ")
             ),
         }
+    }
+
+    /// The one source [`Self::read`] accepts for `name`.
+    fn source(&self, name: &str) -> Result<&Source> {
+        self.single_source(name)?
+            .with_context(|| format!("{name} is not in any mounted archive"))
     }
 
     /// Read `name` from one named archive (file name, case-insensitive).
@@ -565,18 +593,4 @@ fn le_u32(bytes: &[u8], at: usize) -> Result<u32> {
         .get(at..at + 4)
         .with_context(|| format!("short read at {at:#x}"))?;
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
-}
-
-/// Bare capability path for a name no archive lookup backs.
-///
-/// The BGM/SE opcodes synthesize track names (`se%03d.wav`) from a number and
-/// never consult the mount, so this is the only spelling they can publish.
-/// Archive entries use [`Mount::asset_path`], which carries the host's
-/// `__aoi/<stem>` mount point.
-pub fn asset_path(name: &str) -> Result<VfsPath> {
-    let relative = name.replace('\\', "/");
-    if relative.is_empty() {
-        bail!("empty resource name");
-    }
-    Ok(VfsPath::new(Capability::Asset, &relative)?)
 }

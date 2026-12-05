@@ -482,6 +482,127 @@ fn aoi_asset_paths_carry_the_host_mount_prefix() {
     );
 }
 
+/// `0x42` synthesizes `se%03d.wav` from a number, so the name has no script
+/// spelling to resolve. A name exactly one archive carries must publish that
+/// archive's mount point; a name no archive carries stays bare (the host root
+/// lookup is the only place it could live); a name several archives carry is
+/// refused exactly as `read` refuses it.
+#[test]
+fn aoi_audio_paths_carry_the_host_mount_prefix() {
+    let dir = fixture_dir("audio-prefix");
+    let wave = b"not decoded by 0x42";
+    fs::write(
+        dir.join("a.vfs"),
+        vfs_bytes(&[("se001.wav", wave), ("se020.wav", wave)]),
+    )
+    .expect("write archive a");
+    fs::write(
+        dir.join("b.vfs"),
+        vfs_bytes(&[("se010.wav", wave), ("se020.wav", wave)]),
+    )
+    .expect("write archive b");
+    let mount = crysirror_aoi::archive::mount_archives(&dir, CLIENT).expect("mount both archives");
+
+    // `0x42 <number>`: one wave only `a.vfs` carries, one only `b.vfs` carries,
+    // one no archive carries.
+    let mut code = vec![0x05];
+    for number in [1u32, 10, 999] {
+        code.push(0x42);
+        code.push(0x10);
+        code.extend_from_slice(&number.to_le_bytes());
+    }
+    let mut machine = Machine::load(synthetic(&code, &[])).expect("load the audio script");
+    let mut host = RecordingHost::new();
+    machine
+        .step(&mut host, NO_INPUT, 8, &mount, CLIENT)
+        .expect("the three playable waves submit");
+    let played: Vec<&str> = host
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::PlayAudio { voice, .. } => Some(voice.asset.relative()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        played,
+        ["__aoi/a/se001.wav", "__aoi/b/se010.wav", "se999.wav"],
+        "owned names carry the owning archive's mount point; an unbacked name stays bare"
+    );
+
+    // The same name in two archives: no precedence is guessed.
+    let mut code = vec![0x42, 0x10];
+    code.extend_from_slice(&20u32.to_le_bytes());
+    let mut machine = Machine::load(synthetic(&code, &[])).expect("load the ambiguous script");
+    let mut host = RecordingHost::new();
+    let error = machine
+        .step(&mut host, NO_INPUT, 8, &mount, CLIENT)
+        .expect_err("two carriers must not resolve to whichever sorts first");
+    let read_error = mount
+        .read("se020.wav")
+        .expect_err("read refuses the same name the same way");
+    assert_eq!(
+        format!("{error}"),
+        format!("{read_error}"),
+        "the audio path and read share one resolution rule"
+    );
+    let message = format!("{error}");
+    assert!(
+        message.contains("a.vfs") && message.contains("b.vfs"),
+        "the refusal names both archives: {message}"
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The retail copy's synthesized SE names resolve through the same mount.
+///
+/// Gated on `AOI_CENSUS_GAME`; the copy is read, never written. Every number
+/// the scripts can pass takes `0x42`'s exact spelling `se%03d.wav`, so this
+/// walks the addressable range and counts the three outcomes. The copy carries
+/// 178 names in that spelling (183 `se*.wav` including five suffixed variants),
+/// all inside `se.vfs`, none carried by a second archive.
+#[test]
+fn aoi_real_se_names_resolve_to_their_archive() {
+    let dir = match crysirror_aoi::census::require_game_dir(std::env::var_os("AOI_CENSUS_GAME")) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("{error}: skipping the real SE name replay");
+            return;
+        }
+    };
+    let mount =
+        crysirror_aoi::archive::mount_archives(&dir, CLIENT).expect("mount the retail copy");
+    let mut resolved = 0usize;
+    let mut unbacked = 0usize;
+    let mut ambiguous = 0usize;
+    let mut example = None;
+    for number in 0..1000 {
+        let name = format!("se{number:03}.wav");
+        match mount.audio_path(&name) {
+            Ok(path) if path.relative().starts_with("__aoi/") => {
+                assert!(
+                    path.relative().ends_with(&format!("/{name}")),
+                    "{name} resolved to {}",
+                    path.relative()
+                );
+                resolved += 1;
+                example.get_or_insert_with(|| path.relative().to_string());
+            }
+            Ok(_) => unbacked += 1,
+            Err(_) => ambiguous += 1,
+        }
+    }
+    eprintln!(
+        "se_resolved={resolved} se_unbacked={unbacked} se_ambiguous={ambiguous} example={}",
+        example.as_deref().unwrap_or("none")
+    );
+    assert!(resolved > 0, "the copy carries no addressable se%03d.wav name");
+    assert_eq!(
+        ambiguous, 0,
+        "a name two archives carry must not resolve to whichever sorts first"
+    );
+}
+
 /// The same hand-over against the retail copy, gated on `AOI_CENSUS_GAME`.
 ///
 /// The copy is read, never written: the entry script is the native boot's

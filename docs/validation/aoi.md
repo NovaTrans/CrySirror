@@ -73,6 +73,17 @@ Every entry below names the command that produced it. Measurements are from
   instead of `Halted`; the synthetic half of the same file
   (`aoi_session_reaches_title_frame_after_script_halt`) shows one `PutVisual` and
   then no second draw, so the task runs once.
+- 2026-12-06 — synthesized SE names resolve through the mount (03.10):
+  `AOI_CENSUS_GAME=<copy> cargo test -p crysirror-aoi --release --test adapter
+  -- --exact aoi_real_se_names_resolve_to_their_archive --nocapture`
+  → `se_resolved=178 se_unbacked=822 se_ambiguous=0 example=__aoi/se/se000.wav`
+  over the numbers `0x42` can spell (`se000`..`se999`). The copy carries 183
+  `se*.wav` entries (178 in the three-digit spelling, five suffixed variants),
+  all inside `se.vfs`, none carried by a second archive. `find <copy> | sort`
+  before and after the run compare equal, and no file is newer than the run
+  stamp. The synthetic half of the same file
+  (`aoi_audio_paths_carry_the_host_mount_prefix`) covers the unbacked and
+  two-archive cases this copy does not carry.
 - 2026-12-05 — unobserved: the `.agf` image path (this copy carries no `.agf`
   file) is source implemented in the shared decoder and guarded by a synthetic
   fixture; it is **not** behavior observed. `0x07`'s wait unit, `0x52`'s three

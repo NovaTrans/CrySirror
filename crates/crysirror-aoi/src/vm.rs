@@ -593,12 +593,18 @@ impl Machine {
                         Operand::Absent => 0,
                         other => other.number("the sound number", opcode, unit, pc)?.get(),
                     };
-                    let asset = format!("se{track:03}.wav");
+                    // `0x4042c9` synthesizes the name from the number; the
+                    // mount decides whether an archive carries it.
+                    let asset = mount.audio_path(&format!("se{track:03}.wav"))?;
                     host.submit(
                         client,
                         &[Command::PlayAudio {
                             channel: 1,
-                            voice: audio_voice(&asset, false)?,
+                            voice: crysirror_core::state::AudioVoice {
+                                asset,
+                                looping: false,
+                                gain_milli: 1000,
+                            },
                         }],
                     )?;
                 }
@@ -1174,14 +1180,6 @@ fn pseudo_random(low: i32, high: i32) -> i32 {
     state ^= state >> 7;
     state ^= state << 17;
     (i64::from(low) + (state % span as u64) as i64) as i32
-}
-
-fn audio_voice(name: &str, looping: bool) -> Result<crysirror_core::state::AudioVoice> {
-    Ok(crysirror_core::state::AudioVoice {
-        asset: crate::archive::asset_path(name)?,
-        looping,
-        gain_milli: 1000,
-    })
 }
 
 fn push_text(out: &mut Vec<u8>, text: &str) {

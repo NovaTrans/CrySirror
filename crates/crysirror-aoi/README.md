@@ -34,6 +34,10 @@ title screen is the task the boot chains, not a script result.
   refuses and `Mount::read_in` names the archive.
 * Image entries go to the shared `aoi/iph`/`aoi/agf` decoders, audio to the
   shared `aoi/aog` transform. No pixel or PCM decoder exists in this crate.
+* `0x42` synthesizes `se%03d.wav` from a number rather than a string. A name one
+  archive carries is published as `__aoi/<stem>/<entry>`; a name no archive
+  carries stays bare for the host root lookup; a name two archives carry is
+  refused like `read`.
 
 ## Writable namespace
 
