@@ -17,7 +17,7 @@ use crysirror_prison::{
     data::{self, SystemTable},
     rules::{
         self, BEHAVIOURS, Behaviour, CountingHook, DayLoop, GameState, OpenRecordHook, Record,
-        RecordBlock, RuleOp, Size, Status, Transcript, offset,
+        RecordBlock, RuleOp, ScreenOp, Size, Status, Transcript, offset,
     },
     save::{self, Slot},
     vm::Machine,
@@ -375,8 +375,8 @@ fn test_open_behaviour_fails_with_rva() {
             assert!(text.contains(&format!("{:#x}", row.rva)), "{text}");
         }
     }
-    // Implemented rows pass, and batch A owns exactly the day/HUD and the slot
-    // rows.
+    // Implemented rows pass, and batch A owns the day/HUD and the slot rows;
+    // batch C (08.8.3) appended its four flipped rows without renumbering.
     let implemented: Vec<&str> = BEHAVIOURS
         .iter()
         .filter(|row| !row.is_open())
@@ -384,7 +384,14 @@ fn test_open_behaviour_fails_with_rva() {
         .collect();
     assert_eq!(
         implemented,
-        vec!["day-progression-autosave-hud", "save-slot-blobs"]
+        vec![
+            "day-progression-autosave-hud",
+            "trust-screen",
+            "dark-web-items",
+            "outbreak-counters",
+            "gallery-unlock",
+            "save-slot-blobs",
+        ]
     );
     for name in &implemented {
         rules::behaviour(name)
@@ -524,3 +531,280 @@ fn test_rules_batch_a_replay_is_deterministic() {
 // --- batch B (08.8.2) appends its tests below this line ---
 
 // --- batch C (08.8.3) appends its tests below this line ---
+
+// ---------------------------------------------------------------------------
+// Batch C tests: the trust gate, the verbatim block, the screen replay
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_trust_threshold_gates_at_100() {
+    // `cmp $0x64, 0xC4BC684(%eax)` / `jl` at 0x28984–0x2898b; the same word
+    // and immediate drive `cmovge` at 0x2891a–0x28924.
+    assert_eq!(rules::trust::OFFSET, 0x28);
+    assert_eq!(rules::trust::NATIVE_ADDR, 0xC4_BC684);
+    assert_eq!(
+        rules::trust::NATIVE_ADDR,
+        rules::RECORD_BASE + rules::trust::OFFSET as u32,
+        "the word is record base + 0x28"
+    );
+    assert_eq!(rules::trust::THRESHOLD, 100);
+    assert_eq!(rules::trust::SCREEN_RVA, 0x42C9F);
+    assert_eq!(rules::trust::PANEL_RVA, 0x23000);
+    assert_eq!(rules::trust::LABELS.len(), 3);
+
+    // Signed comparison: 99 is below, 100 opens the gate, negatives never do.
+    assert!(!rules::trust::qualifies(0));
+    assert!(!rules::trust::qualifies(99));
+    assert!(rules::trust::qualifies(100));
+    assert!(rules::trust::qualifies(101));
+    assert!(rules::trust::qualifies(i32::MAX));
+    assert!(!rules::trust::qualifies(-1));
+    assert!(
+        !rules::trust::qualifies(i32::MIN),
+        "`jl` is signed, not `jb`"
+    );
+
+    let mut state = boot();
+    state
+        .records_mut()
+        .get_mut(5)
+        .unwrap()
+        .set_word(rules::trust::OFFSET, 99)
+        .unwrap();
+    let below = state.trust_view(5).unwrap();
+    assert_eq!((below.record, below.trust, below.qualifies), (5, 99, false));
+    state
+        .records_mut()
+        .get_mut(5)
+        .unwrap()
+        .set_word(rules::trust::OFFSET, 100)
+        .unwrap();
+    let at = state.trust_view(5).unwrap();
+    assert_eq!((at.trust, at.qualifies), (100, true));
+
+    // Out of range fails by name instead of reading a neighbour.
+    assert!(state.trust_view(rules::RECORD_COUNT).is_err());
+
+    // The inventory row the screen belongs to is implemented now.
+    let row = rules::behaviour("trust-screen").unwrap();
+    assert_eq!(row.rva, rules::trust::SCREEN_RVA);
+    assert_eq!(row.status, Status::Implemented);
+    row.require_implemented().unwrap();
+}
+
+#[test]
+fn test_unnamed_record_field_passes_through_verbatim() {
+    // The trust word sits at byte 0x78 of the structure: [esi+0x28] plus the
+    // 0x50 the pass's base pointer sits at (see `RECORD_BASE_OFFSET`).
+    let mut record = Record::zeroed();
+    record
+        .set_word(rules::trust::OFFSET, 0x0201_0403u32 as i32)
+        .unwrap();
+    assert_eq!(
+        &record.bytes()[0x78..0x7C],
+        &[0x03, 0x04, 0x01, 0x02],
+        "trust word lands at byte 0x78"
+    );
+    assert_eq!(
+        &record.bytes()[0x80..0x84],
+        &[0, 0, 0, 0],
+        "the step word at +0x30 is a different word"
+    );
+
+    // Batch C adds one named word and renames none: no two offsets overlap.
+    let mut offsets = vec![
+        offset::GATE,
+        offset::KIND,
+        offset::MODE,
+        offset::COOLDOWN,
+        offset::SLOT,
+        offset::RESET,
+        offset::PENDING_A,
+        offset::PENDING_B,
+        offset::TIMER,
+        offset::BRANCH,
+        offset::TRIGGER,
+        offset::COUNTER,
+        offset::HEAD,
+        offset::HEAD_NEXT,
+        offset::STEP,
+        rules::trust::OFFSET,
+    ];
+    offsets.sort_unstable();
+    for pair in offsets.windows(2) {
+        assert!(
+            pair[1] - pair[0] >= 4,
+            "offsets {} and {} overlap",
+            pair[0],
+            pair[1]
+        );
+    }
+    // The onset HUD counts the very word the batch-A pass gates on; batch C
+    // names the use, it does not rename batch A's field.
+    assert_eq!(rules::outbreak::ONSET_WORD, offset::GATE);
+    assert_eq!(rules::outbreak::ONSET_WORD + rules::RECORD_BASE_OFFSET, 0);
+
+    // A patterned block survives a whole screen script byte for byte.
+    let mut bytes = vec![0u8; rules::RECORD_BLOCK_BYTES];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = (i % 241) as u8;
+    }
+    let mut state = boot();
+    for index in 0..rules::RECORD_COUNT {
+        let start = index * rules::RECORD_STRIDE;
+        let parsed = Record::parse(&bytes[start..start + rules::RECORD_STRIDE]).unwrap();
+        *state.records_mut().get_mut(index).unwrap() = parsed;
+        // Give the onset counter a value both format branches can take.
+        state
+            .records_mut()
+            .get_mut(index)
+            .unwrap()
+            .set_word(offset::GATE, index as i32 % 12)
+            .unwrap();
+    }
+    let before = state.records().bytes();
+    let mut probe = Record::zeroed();
+    {
+        let record = state.records().get(4).unwrap();
+        for field in [0x20, 0x44, rules::trust::OFFSET] {
+            probe.set_word(field, record.word(field).unwrap()).unwrap();
+        }
+    }
+
+    let ops = [
+        ScreenOp::Trust(0),
+        ScreenOp::Trust(4),
+        ScreenOp::Trust(12),
+        ScreenOp::Onset(0),
+        ScreenOp::Onset(10),
+        ScreenOp::DarkWeb,
+        ScreenOp::Gallery,
+        ScreenOp::Outing,
+    ];
+    let transcript = rules::replay_screens(&state, &ops).unwrap();
+    assert_eq!(transcript.lines.len(), ops.len());
+
+    assert_eq!(
+        state.records().bytes(),
+        before,
+        "batch C reads the block, it never writes it"
+    );
+    let record = state.records().get(4).unwrap();
+    for field in [0x20, 0x44, rules::trust::OFFSET] {
+        assert_eq!(
+            record.word(field).unwrap(),
+            probe.word(field).unwrap(),
+            "word {field} came back verbatim"
+        );
+    }
+    // The unnamed words really carry data, so the comparison above is not a
+    // row of zeros agreeing with a row of zeros.
+    assert_ne!(record.word(0x20).unwrap(), 0);
+    assert_ne!(record.word(0x44).unwrap(), 0);
+    assert_eq!(
+        state.records().get(4).unwrap().word(offset::GATE).unwrap(),
+        4,
+        "the onset word keeps the value the test set"
+    );
+}
+
+/// Start state for the screen script: trust 80, 90, 100, 110 ... and onset
+/// counts 0..11 across the block.
+fn screen_state() -> GameState<CountingHook> {
+    let mut state = boot();
+    for index in 0..rules::RECORD_COUNT {
+        let base = index as i32;
+        let record = state.records_mut().get_mut(index).unwrap();
+        record
+            .set_word(rules::trust::OFFSET, 80 + base * 10)
+            .unwrap();
+        record.set_word(offset::GATE, base % 12).unwrap();
+    }
+    state
+}
+
+fn screen_script() -> Vec<ScreenOp> {
+    vec![
+        ScreenOp::Trust(0),
+        ScreenOp::Trust(1),
+        ScreenOp::Trust(2),
+        ScreenOp::Onset(0),
+        ScreenOp::Onset(11),
+        ScreenOp::DarkWeb,
+        ScreenOp::Gallery,
+        ScreenOp::Outing,
+        ScreenOp::Trust(12),
+    ]
+}
+
+#[test]
+fn test_rules_batch_c_replay_is_deterministic() {
+    let ops = screen_script();
+    let first = rules::replay_screens(&screen_state(), &ops).unwrap();
+    let second = rules::replay_screens(&screen_state(), &ops).unwrap();
+    assert_eq!(
+        first, second,
+        "same state and script, same screen transcript"
+    );
+    assert_eq!(first.lines.len(), ops.len());
+
+    // The trace carries the measured words, so it is not a constant.
+    let text = first.text();
+    assert!(
+        text.contains("trust record 0 value=80 qualifies=false"),
+        "{text}"
+    );
+    assert!(
+        text.contains("trust record 2 value=100 qualifies=true"),
+        "the boundary record is the one at 100: {text}"
+    );
+    // Onset: below ten the table at 0x47C208 with a 12-byte stride, at or above
+    // the format at 0x452410.
+    assert!(
+        text.contains("onset record 0 days=0 branch=table format=0x7c208"),
+        "{text}"
+    );
+    assert!(
+        text.contains("onset record 11 days=11 branch=formatted format=0x52410"),
+        "{text}"
+    );
+    // The catalogue and the gallery containers are the measured ids.
+    assert!(
+        text.contains("dark-web labels=0x4ccbc,0x4cbd0,0x4caec"),
+        "{text}"
+    );
+    assert!(
+        text.contains("gallery containers=0x76504,0x766c0"),
+        "{text}"
+    );
+    assert!(text.contains("outing stages=0>1>1>0 chosen=2"), "{text}");
+
+    // A different start state produces a different trace.
+    let mut other = screen_state();
+    other
+        .records_mut()
+        .get_mut(1)
+        .unwrap()
+        .set_word(rules::trust::OFFSET, 150)
+        .unwrap();
+    let third = rules::replay_screens(&other, &ops).unwrap();
+    assert_ne!(first, third, "a different trust word is a different trace");
+
+    // Batch C's four rows are implemented by name; the examination flow stays
+    // a named Open failure and is registered under ADR 0105.
+    for name in [
+        "trust-screen",
+        "dark-web-items",
+        "outbreak-counters",
+        "gallery-unlock",
+    ] {
+        let row = rules::behaviour(name).unwrap();
+        assert_eq!(row.status, Status::Implemented, "{name}");
+        row.require_implemented().unwrap();
+    }
+    let exam = rules::behaviour("examination-flow").unwrap();
+    assert_eq!(exam.status, Status::Open);
+    let text = format!("{:#}", exam.require_implemented().unwrap_err());
+    assert!(text.contains("0x10000a"), "{text}");
+    assert!(text.contains("examination-flow"), "{text}");
+}
