@@ -2878,6 +2878,7 @@ dependencies = [
  "anyhow",
  "crysirror-image",
  "log",
+ "sha2 0.10.9",
 ]
 
 [[package]]

@@ -375,3 +375,44 @@ behaviour observed from running the original program.
   §3 is what keeps a rejected container from yielding a sound-looking prefix.
 - Pixels decode per segment through `crysirror_image::decode_standard`; this
   crate carries no PNG or inflate code and depends on none.
+## 8. Text table (runtime rebuild)
+
+The pool is not distributed with the port and no extracted copy exists in the
+repository. `text::verify_pool_identity` compares `game.exe` against the profile
+digest above (re-measured with `shasum -a 256`; a mismatch fails by name with
+the measured digest), then `text::scan_pool` rebuilds a `TextTable` whose ids
+are segment RVAs. A different build is a new profile: the census below must be
+re-derived, never reused.
+
+Measured census (this digest), reproduced by `scan_pool`:
+
+- 3,642 segments / 51,997 characters: `.rdata` 3,545 / 50,601 and `.trstr`
+  97 / 1,396 (the fan patch).
+- 226 kana-bearing segments / 1,621 characters; zero control characters and
+  zero embedded newlines.
+- `%s` in 21 segments, `%d` in 11.
+- 3,422 segments are reachable through relocation-backed pointer slots.
+- `.data` is excluded from the scan: the same walk over its pointer and
+  constant tables yields 839 pseudo-segments (1,809 characters).
+
+Segment definition (the census contract):
+
+1. Only `.rdata` and `.trstr` raw data, walked as little-endian UTF-16 units.
+2. A candidate opens on a unit preceded by two zero bytes (or at the section
+   start) that is kana (`U+3041`–`U+30FF`) or an ideograph (`U+4E00`–`U+9FFF`,
+   `U+3400`–`U+4DBF`, `U+3005`–`U+3007`).
+3. It continues while units are kana, ideographs, CJK punctuation
+   (`U+3000`–`U+303F`, `U+FF01`–`U+FF60`, `U+2015`, `U+2018`, `U+2019`,
+   `U+201C`, `U+201D`, `U+2026`, `U+25CB`, `U+25CF`, `U+00D7`, `U+2500`,
+   `U+2501`) or ASCII `U+0020`–`U+007E`; any other unit rejects the candidate.
+4. It must terminate on a NUL inside the section and hold at least two
+   characters.
+5. Pointer slots come from `IMAGE_REL_BASED_HIGHLOW` entries of `.reloc` whose
+   32-bit target, minus the image base, equals a segment RVA.
+6. The id is the segment RVA (section virtual address plus byte offset), so ids
+   are unique and stable across rescans of the same binary.
+
+`examples/prison_extract.rs` prints a `key=value` summary (`exe_sha256`,
+`segments`, `kana_segments`, `format_s`, `format_d`, `pool_segments`,
+`pool_chars`) from the directory named by `PRISON_GAME_DIR`; an unset variable
+fails by name and no segment content is printed. The tool only reads.
