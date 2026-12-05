@@ -44,6 +44,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [N-System](#n-system) | MSD scenarios, FJSYS banks, MGD graphics, text, choices, transitions, title/option/extras screens, original saves. |
 | [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
+| [Bishop / BSXX](#bishop) | BSA archives, BSG/GSA images, `BSXScript 3.3` containers on the shared Lua VM, `.layout` panels and `*_anim_sc.txt` playlists over the shared frame clock, the 638-row native denominator (3 `Handled`) and the native save envelope. The retail boot stalls at `LoadExScript` ([crate](../crates/crysirror-bishop/README.md)). |
 
 ## KiriKiri
 
@@ -201,6 +202,30 @@ scene replay, music), backlog, skip and auto use the original screens.
 GAMEnn.SAV, CONFIG.SAV and Novel.ini keep their original formats in
 CrySirror's save directory; copy existing files there to use them. Other
 N-System builds need their own profile. See [native-api/nsystem.md](native-api/nsystem.md).
+
+## Bishop
+
+An adoption of the `BSXX` engine's own formats and Lua start-up. Detection reads
+the folder only: `bsxx.ini`, the `data/*.bsa` volumes, a `data/embed.bsa` that
+opens as `bishop/bsa` and carries its `boot.lua`, and a `data/bsxx.dat` that
+begins with `BSXScript 3.3`. The packed engine image is never named and never
+executed.
+
+Supported: BSA index reads (versions 1–3, index at the tail, three bounded
+reads), BSG and GSA pixel decoding with `BSS-Composition` layer spans, the
+`BSXScript 3.3` container, `boot.lua` on the shared Lua 5.1 VM, `.layout` panels
+and `*_anim_sc.txt` playlists over the shared frame clock, and the native save
+envelope.
+
+Not yet: the retail boot stops at `LoadExScript`, because the six unit bodies it
+requests are in no shipped `data/` file, and every BSXScript record fails by name
+with its program counter because the instruction effects are not recovered. 3 of
+the 638 native targets are `Handled` and 635 are `Open` under ten registered
+keys. The engine image is stored and read for analysis only, never run: the
+copy carries no licence file, so the packer's self-check blocks even the
+emulated runtime. See [native-api/bishop.md](native-api/bishop.md), the
+[adapter README](../crates/crysirror-bishop/README.md) and the
+[validation note](validation/bishop.md).
 
 ## Network storage
 

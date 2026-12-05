@@ -99,7 +99,7 @@ implemented yet; every entry names the shared service the adapter must call.
 | `crysirror_resource::{ArchiveFormat, Archive, FormatRegistry}` | `bishop-bsa-v3` and `bishop-bsa-v1` indexes, `.link` aliases, co-referencing entries | Archive mount order and native lookup policy (`define.bsa` maps three names to one offset, e.g. `ev01_008/009/011_3anim_sc.txt` at 0x665c). |
 | `crysirror_image::{ImageDecoder, ImageSurface, DecoderRegistry}` | `.bsg` (colour × compression modes) and `.gsa` (`g01`–`g12`, `gs1`–`gs9`) | Pixel layout only; composition spans come from `BSS-Composition` and are layered by shared operations. |
 | `crysirror_text` / GlyphRun | Message windows and the panel fonts in `.layout` | `fontface = ＭＳ 明朝`, `eudcfontface = bsxx.ttf`, size 17 in `bsxx.cfg`; native EUDC glyph choice stays here. |
-| Retained Layers and shared animation | `.layout` panels/buttons and `*_anim_sc.txt` timelines | `max_state` button images, `hit_region`, `fps`/`begin`/`end`/`continue` and per-frame `opacity`/`pos`. |
+| `crysirror_scene` retained layers and `animation::FrameSequenceClock` | `.layout` panels/buttons, the `*_anim_sc.txt` playlists | `max_state` button images, `hit_region`, `fps`/`begin`/`end`/`continue`/`count` and one `layer` index per frame; the sparse `eyecatch_*.txt` keyframes (`opacity`/`pos`, fractional `fps`) are refused by name (`SATD-bishop-layout`). |
 | `crysirror_audio` (Ogg Vorbis) | `Voice*.bsa`, `bgm.bsa`, `sesys.bsa` | Native channel family per archive; `DSOUND.dll`/`WINMM.dll` are the reference output only. |
 | `crysirror_video` (MPEG-1/2) | `data/movie/op.mpg`, `data/movie/staffroll.mpg` | Playback completion only. |
 | `crysirror_lua` | `boot.lua` and every later `LoadExScript` unit | Dialect and library surface come from the shared VM; see the opcode ownership note. |
@@ -128,41 +128,39 @@ Canvas and encoding facts used by the mapping:
 
 ### Native API denominator
 
-Denominator: 分母未知 (unknown). Three independent avenues were tried and none
-reaches the registered host-name table:
+Denominator: 分母完整 — 638 rows, enumerated in
+[`crates/crysirror-bishop/src/system.rs`](../../crates/crysirror-bishop/src/system.rs)
+(`API`), which is the single truth; this reference does not repeat the rows.
 
-1. `kkmp.exe` / `kkmp.exe.org` are packed (`bishop-packed`): six all-zero
-   section names with characteristics `0xE0000040`, entry RVA inside `.data`,
-   entropy 7.9949, one representative imported function per DLL, and zero
-   occurrences of `luaL_`, `lua_`, `LoadExScript`, `OutputData`, `InputData`,
-   `BSXScript`, `.bsa`, `.bsg`, `.gsa` or `save/` in either file. A static
-   registration table cannot be read out of this image.
-2. `data/bsxx.dat` carries 2,009 label names, 18,208 resource/object names,
-   167 `#`-prefixed variables and one `@`-prefixed object, but no host
-   function name: `LoadExScript`, `OutputData`, `InputData`, `CommonData` and
-   `PrivateData` each occur 0 times in both ASCII and UTF-16LE. The only
-   expression fragments present are `is animeted #result , 1`, `random bg`,
-   `random #w,5` and `custom map`.
-3. `data/embed.bsa` holds a single `boot.lua`, and the GARbro reference set
-   covers archives and images only; there is no script-layer reference
-   implementation to borrow a name list from.
+| Namespace | Rows | Source of the row |
+| --- | ---: | --- |
+| `native:<rva>` | 580 | distinct `op 0x60` immediate targets in the system-script program table |
+| `dynamic:<record-rva>` | 53 | `op 0x60` records whose slot 0 is a variable operand |
+| `global:` | 3 | host names `boot.lua` calls: `LoadExScript`, `OutputData`, `InputData` |
+| `expr:` | 2 | expression operators `random` and `is animeted` |
 
-The table below is therefore a **lower bound**, seeded only from call sites that
-are present in the sample. Rows are added as call sites are found; the column
-never carries a value outside `Handled`, `Open` and `OriginalNoop`.
+Status: 3 `Handled`, 0 `OriginalNoop`, 635 `Open`; every row is one of those
+three — a half-implemented row is not a status here — and no row returns nil for
+a value. The three `Handled` rows are the complete contracts
+verified byte by byte against their bodies: `native:201abc`
+(`rtl.WideStringLength`), `native:207444` (NUL-terminated length) and
+`native:229a58` (`sysutils.ExtractFilePath`).
 
-| Native API id | Purpose | Evidence | Status |
-| --- | --- | --- | --- |
-| `global:LoadExScript` | Load a named script unit into the running VM | `boot.lua`: `LoadExScript( "ScrollBar" )`, `"CHInfoWindow"`, `"territory"`, `"training"`, `"day_result"`, `"check_achievement"` | Open |
-| `global:OutputData` | Serialise a data table into an output stream | `boot.lua`: `OutputData( _out, CommonData )`, `OutputData( _out, PrivateData )` | Open |
-| `global:InputData` | Restore a data table from an input stream | `boot.lua`: `InputData( _in, CommonData )`, `InputData( _in, PrivateData )` | Open |
-| `expr:random` | Pick from a candidate set inside a script expression | `bsxx.dat` 0x18E9CE `random bg`, 0x18EA14 `random #w,5` | Open |
-| `expr:is animeted` | Test whether a result is currently animating | `bsxx.dat` 0x18E99E `is animeted #result , 1` | Open |
+The 635 `Open` rows carry ten SATD keys: `SATD-bishop-001` win32 import layer
+(148), `-002` Delphi string-header operations (222), `-003` `rtl-strscan` (4),
+`-004` managed string heap (5), `-005` virtual dispatch (11), `-006` mislabelled
+bodies (4), `-007` `ForceDirectories` (1), `-008` unmapped targets (182), `-009`
+variable targets (53) and `-010` named host entries (5). They are registered in
+[`SATD.md`](../../crates/crysirror-bishop/SATD.md).
 
-`Handled` means an executable source branch exists; `OriginalNoop` means the
-native call was confirmed to be a no-op in the original dispatch. Neither is
-claimed yet: this reference precedes the domain implementation, so every row
-starts as `Open`.
+**Provenance.** The table is static. It comes from the unpacked engine image —
+the private analysis output of 02.1b/02.1c, which stays outside every
+repository — not from a run: the copy carries no licence file, so the packer's
+self-check ends the emulated process at 491.1 M instructions with its
+"Internal Protection Error" and `ExitProcess`, before any `.bsa` open or Lua
+probe. The loader that would register the Lua surface therefore never executes,
+which is why the classes are code signatures rather than symbol names: two of
+the two rows labelled `rtl-string-hash` are `FillChar` and the `Random` LCG.
 
 ### Lua dialect and library surface
 
@@ -242,19 +240,20 @@ not CP932 source.
 
 ### Compilation
 
-The adapter crate has no `Cargo.toml` at this stage and does not join the
-workspace; this reference adds documentation only. Nothing was built, so there
-is no compilation evidence: 未观察 (not observed). The shared crates that the
-mapping depends on were not modified by this change.
+This reference records no build result of its own: the crate joined the
+workspace with 02.2, and every compilation statement belongs to
+[`docs/validation/bishop.md`](../validation/bishop.md) §编译, where it is bound
+to a command. The shared crates the mapping depends on were not modified.
 
 ### Behaviour
 
-未观察 (not observed). No CrySirror run covers this engine, and the original
-engine was not executed: dynamic analysis is not authorised by the current task
-and would require separate approval. Every `Open` row above is a contract to be
-implemented, not a claim about runtime behaviour. Behaviour evidence, when it
-exists, belongs in `docs/validation/bishop.md` with the command and date; this
-file stays a reference.
+No gameplay observation exists for this engine, and the original engine was
+never executed: the packer's self-check stops even the emulated runtime (see
+Provenance above). Every `Open` row is a contract to be implemented, not a claim
+about runtime behaviour. What has been run is the read-only census over one
+installed copy, recorded with its command and date in
+[`docs/validation/bishop.md`](../validation/bishop.md) §行为; this file stays a
+reference.
 
 ## Archive and image evidence (02.2/02.3)
 
