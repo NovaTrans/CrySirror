@@ -2877,7 +2877,9 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-core",
+ "crysirror-image",
  "log",
+ "sha2 0.10.9",
 ]
 
 [[package]]
