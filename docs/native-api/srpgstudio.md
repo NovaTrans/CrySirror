@@ -30,9 +30,9 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | --- | --- | --- |
 | `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; record payloads are RC4 under the `system.dat` key (`bulk:decryptable`, see 06.2) |
 | `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Address is record/offset driven; 1,308 PNG + 79 JPEG + 157 Ogg divisions in this copy, no MP3 division; an MP3 division would be a shared codec gap (`SATD-srpgstudio-mp3-pool`) |
-| 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | Shared `crysirror-script-js` (Boa, ADR 0005) as candidate host | Host calls go through an adapter-provided `root` object; JScript/ES3 compatibility unassessed |
-| `MyScriptLib` / `IRootItem` host API | Adapter dispatch over the shared script host | 101 distinct members exercised by this game's scripts; total declared members unknown |
-| `ScriptCall_*` engine→script hooks | Adapter callback slots (27 named hooks) | Native call sites and argument shapes recorded only from script bodies |
+| 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | The adapter's own `boa_engine` 0.20 context (`src/script_js.rs`), the workspace's single pinned interpreter | Units are decoded verbatim from UTF-16LE and evaluated in store order; 254 of 255 evaluate, the odd one is invalid JavaScript (see 06.4) |
+| `MyScriptLib` / `IRootItem` host API | Adapter dispatch over that context (`root` proxy plus `RootDispatch`) | 101 distinct `<root>.<name>` strings in this game's scripts (98 outside comments); total declared members unknown |
+| `ScriptCall_*` engine→script hooks | Adapter late-bound globals | 27 names in `game.exe`; the store defines 26 of them (`ScriptCall_Save` is engine-only) |
 | Event commands (`BaseEventCommand` cycle) | Adapter event cycle over the shared script host | 32 `eventcommand-*.js` classes in this copy; parameters come from data records |
 | `system.dat` (SDAT v0), `environment.evs`, `localization.dat`, `language.dat` | Adapter readers; scoped mounts | Unknown until the record transform is identified |
 | Saves (`save%02d.sav`, `interruption.sav`) | Client Save mount only | Format unobserved |
@@ -231,7 +231,8 @@ Recorded from static evidence only:
 
 | Shared capability | Used for | Boundary kept in the adapter |
 | --- | --- | --- |
-| `crysirror-script-js` (Boa, ADR 0005) | The 255 JS units and event "code execution" | Candidate host only. The crate is currently the authoring script host; exposing `root`/`ScriptCall_*` and matching JScript (ES3) semantics are unassessed work. |
+| Script host (`crysirror-script-js`, ADR 0005) | Not usable as this engine's host | Its `Context` is private, its natives are internal and its hook set is fixed, so `root`/`ScriptCall_*`/`sys_*` cannot be expressed through it. The adapter builds its own context on the same workspace-pinned `boa_engine` (06.4), exactly as `crysirror-tyrano` and `crysirror-cocos2d` do. |
+| `crysirror_core::service::{HostServices, FileSystem}` | The answers behind `root.*` | Member dispatch stays adapter-side; the host only supplies drawing, audio, input, files and the clock. |
 | `crysirror_image::{ImageDecoder, DecoderRegistry}` | `runtime.rts` PNG/JPEG pool and the 19 `data.dts` PNGs | Decode only; frame composition stays engine-side. |
 | `crysirror_audio` (Ogg Vorbis/Opus path) | 1,424 Ogg streams; 3 MP3 streams are a codec gap | Channel/cue policy stays native. |
 | `crysirror_text` / GlyphRun / retained UI | Message windows, menus, 320×1408 palette atlas resources | Glyph layout only; window placement is data-driven. |
@@ -254,8 +255,9 @@ is a complete catalogue:
    125 printable names (81 verb-prefixed), and a whole-file string census
    returns 1,847 printable runs whose suffix-compression artifacts are not fully
    stripped. The exact `FUNCDESC` total is therefore not asserted.
-3. The exercised surface is measurable: the 255 scripts call 101 distinct
-   `root.*` members. That is game coverage, not the declared total.
+3. The exercised surface is measurable: the 255 scripts name 101 distinct
+   `root.*` members by literal scan, 98 of them outside comments and string
+   literals (06.4). That is game coverage, not the declared total.
 
 The rows below are a lower bound seeded from this copy. Status vocabulary:
 `Handled` (executable source branch exists), `Open` (unfinished contract),
@@ -268,11 +270,11 @@ adapter source branch exists (06.2/06.3 delivered three of them).
 | `bulk:decryptable` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08`; [`src/crypto.rs`](../../crates/crysirror-srpgstudio/src/crypto.rs) | Handled: RC4 keyed by `MD5(system.dat[8..24])` (06.2) |
 | `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0x97`; loader VA `0x492E50`, runs at `0x492F20`/`0x492A40`/`0x492BF3`; [`src/archive/srts.rs`](../../crates/crysirror-srpgstudio/src/archive/srts.rs) | Handled |
 | `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17`; [`src/archive/sdat.rs`](../../crates/crysirror-srpgstudio/src/archive/sdat.rs) | Handled |
-| `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records | Open |
+| `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records; [`src/script_js.rs`](../../crates/crysirror-srpgstudio/src/script_js.rs) | Handled: decoded verbatim, evaluated in store order |
 | `store:image` | Load a named PNG resource | `data.dts` `0x230DF2B6`, 19 records | Open |
 | `lang:localization` | Load `localization.dat`/`language.dat` tables | `localization.dat` @`0x00`, `language.dat` @`0x00` | Open |
 | `host:IRootItem.*` | 101 exercised members (`getCurrentSession`, `getMetaSession`, `queryTextUI`, `getEventCommandObject`, `queryCommand`, `getGraphicsManager`, `getExternalData`, …) | Type library @`.rsrc` file `0x1457C0`; call sites in every script | Open |
-| `host:executeCode` | Evaluate script text from an event command | `.rdata` prelude `sys_executeCode`, `sys_isCondition` | Open |
+| `host:executeCode` | Evaluate script text from an event command | `.rdata` prelude `sys_executeCode`, `sys_isCondition`; [`src/script_js.rs`](../../crates/crysirror-srpgstudio/src/script_js.rs) | Handled: `eval_code` plus the prelude helpers; argument contracts unrecorded |
 | `hook:ScriptCall_*` | 27 engine→script callbacks listed under Execution | `.rdata` hook names; bodies in `executive\executive-scriptcall.js` and `OT_*` | Open |
 | `event:BaseEventCommand` | Per-command enter/move cycle and parameters | `eventcommand\eventcommand-*.js` (32 classes) | Open |
 | `save:save%02d.sav` | Native save/load slot envelope | `.rdata` `save%02d.sav`, `save%03d.sav`, `interruption.sav` | Open |
@@ -464,4 +466,104 @@ identical plaintext under one keystream, and the recovered plaintext confirms it
   missing key.
 - Behaviour, real data (gate `SRPG_CENSUS_GAME`, read only): `census::census`
   reports `sdts_store_records=274`, `sdts_js_units=255`, `sdts_png_records=19`,
-  `sdts_bulk=decryptable`, `sdts_bulk_probe=png`.
+  `sdts_bulk=decryptable`, `sdts_bulk_probe=png`, `js_root_members=101`,
+  `js_root_members_code=98`, `js_root_members_load=0`,
+  `js_hooks_in_store=26`, `js_hooks=27`.
+
+## 06.4 the script host
+
+Appended 2026-12-05 by task 06.4. The scripts are JavaScript text handed to the
+Windows script engine, so the host question is which engine runs them. ADR 0105's
+registration surface was ruled toward a self-owned context: `crysirror-script-js`
+keeps its `Context` private (`JsHost::context`, `lib.rs:233`), registers natives
+only internally (six `__cs_*` entries: `call`, `get`, `set`, `async_start`,
+`async_poll`, `async_cancel`), fixes its lifecycle hooks to eight names
+(`HOOKS`, `lib.rs:221`), caps a host at 256 pending units (`lib.rs:476`) and each
+unit at `crysirror_author::MAX_SOURCE_BYTES` (1 MiB), so `root`, `sys_*` and the
+27 `ScriptCall_*` names cannot be expressed through it. The adapter therefore
+depends on the workspace-pinned `boa_engine = "=0.20.0"` (`Cargo.lock` carries a
+single `boa_engine`) and builds its own `Context`, the pattern
+`crysirror-tyrano/src/js.rs` and `crysirror-cocos2d/src/js/mod.rs` already use.
+The Rust mirror is `crates/crysirror-srpgstudio/src/script_js.rs`; no shared crate
+changed.
+
+### The engine's prelude
+
+`game.exe` embeds its prelude as one UTF-16LE text run at file offsets
+`0xDBF80..0xDC608` (836 characters), followed by the hook name table. Four
+helpers are published as globals before any game unit:
+
+| Helper | Contract as the engine implements it |
+| --- | --- |
+| `sys_getObjectFromString` | Evaluates the argument as an expression (`new Function("return " + argument)`) and returns the value |
+| `sys_isCondition` | Evaluates the argument with `eval` and returns the value (callers use it as a condition) |
+| `sys_executeCode` | Evaluates the argument with `eval` and returns the value; this is the event "execute code" path |
+| `sys_inputArray` | Walks an object graph; each string-valued leaf takes the next element of the value array, sharing one counter stored on `array.index`, recursing into object leaves |
+
+The same run also installs `WScript = {}` and replaces `ActiveXObject` with a shim
+that only constructs XMLHTTP objects. Those are platform escapes, not script
+semantics: this host does not install them, and the 255 units never name them
+(0 uses of `ActiveXObject`, `WScript`, `uneval` or `@cc_on`). Event code that did
+would fail by name instead of silently returning an object.
+
+`defineObject` is **not** an engine helper (`game.exe` has 0 occurrences of the
+name): `base\base-top.js` defines it as `F.prototype = base; new F()` plus a
+`for in` copy of every further argument's enumerable properties, and every
+`defineObject` call in the store resolves to that global. The host presets an
+equivalent helper so text evaluated before that unit (event code) derives objects
+the same way; the store's own unit then replaces it, and a unit that runs after
+it sees its definition (asserted in
+`srpg_js_loads_all_script_units_in_definition_order`).
+
+### Dialect differences
+
+One row per measured difference between JScript 5.8 plus that prelude and
+`boa_engine` 0.20. The same table is `script_js::DIALECT` in the crate.
+
+| Feature | Original engine | Boa 0.20 | Handling here | Measured in this copy |
+| --- | --- | --- | --- | --- |
+| `Array.prototype.indexOf` | Absent from the ES3 core; `base\base-top.js` installs a `for in` shim behind `if (!Array.indexOf)` | Present (ES5) | None: the guard makes both branches agree | 8 call sites, 1 guard |
+| `forEach`, `map`, `filter`, `Object.keys`, `JSON`, `String.prototype.trim` | Absent | Present | None needed: never called | 0 uses each |
+| `parseInt` radix | ES3: a leading zero is octal, so `parseInt('08')` is 0 | ES5: decimal, 8 | Boa's reading kept; no call passes a leading-zero string | 38 calls, 0 leading-zero literals |
+| Script mode | ES3 grammar; `class`/`let` usable as names | Sloppy by default, but both words are reserved | Units run sloppy; neither word is used as a name | 51/2 occurrences, all in comments or strings |
+| Regular expression literals | ES3 expressions | ES2015+ expressions | None: only ES3 syntax occurs | 61 literals |
+| `try`/`catch` | JScript 5 supports it | Supported | None | 6 blocks |
+| `switch`, labelled `break` | Supported | Supported | None | 47 switches, 96 labels |
+| Getter/setter literals | Absent | Present | None needed: plain `function` members only | 0 uses |
+| Trailing comma in an object or array literal | ES3 grammar disallows it, JScript tolerated it | Tolerated | None | 0 in code (8 textual matches sit in comments) |
+| JScript conditional compilation (`@cc_on`) | Accepted | Absent | Not installed; a unit using it fails at load with its unit name | 0 uses |
+| `ActiveXObject`, `WScript`, `uneval` | Prelude shims, listed beside the `sys_*` table | Absent | Not installed | 0 uses |
+| `eval`, `new Function` | Prelude only | Supported | Prelude keeps the contract; `eval_code` is the event-code entry | 0 uses inside the units |
+| Line endings | CRLF | CRLF and LF | None: units are decoded verbatim, never re-encoded | 107,416 CRLF pairs |
+
+### Counts and one invalid unit
+
+| Measure | Value | Instrument |
+| --- | ---: | --- |
+| `.js` records | 255 | store walk |
+| Units that evaluate | 254 | `Js::load_store`, failures recorded per unit |
+| `<root>.<name>` strings | 101 | literal scan of the decoded text, comments included |
+| `<root>.<name>` accesses | 98 | lexical scan, comments and string literals skipped |
+| Members reached outside function bodies | 0 | same scan; nothing calls `root` while loading |
+| `ScriptCall_*` names in `game.exe` | 27 | UTF-16LE literal scan of the image |
+| `ScriptCall_*` names the store defines | 26 | unit scan; `ScriptCall_Save` is engine-only |
+
+The single failure is `ユニット一覧.js` (unit 219 of 255): line 673 reads
+`var i、unit, dataList;`, an ideographic comma where a separator belongs. No
+ECMAScript grammar accepts it, so the unit cannot load in the original engine
+either; this copy sets `ScriptErrorTerminate=0` in `game.ini`, the engine formats
+script errors as `%s Line %u: %s %s` and continues, and the 36 units after it in
+store order define and evaluate. The loader reports `(unit, error)` per unit and
+keeps going for the same reason: a broken plugin disables itself, not the game.
+
+### Compilation and behaviour
+
+- Compilation: `cargo test -p crysirror-srpgstudio --release --test script_js`
+  builds and runs (2026-12-05, host macOS arm64).
+- Behaviour, synthetic: definition order across units, the prelude present before
+  the first unit, `defineObject` replaced by a later unit, a `root` answer taken
+  from the lent `HostServices`, an unknown member failing with its name, a
+  registered member failing without a dispatch, and a reboot reaching the same
+  global state.
+- Behaviour, real data (gate `SRPG_CENSUS_GAME`, read only): 254 of 255 units
+  evaluate and the failure is the unit above, named with its line.

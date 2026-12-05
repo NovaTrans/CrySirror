@@ -3373,8 +3373,10 @@ name = "crysirror-srpgstudio"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "boa_engine",
  "cbc 0.2.1",
  "crysirror-audio",
+ "crysirror-core",
  "crysirror-image",
  "log",
  "md-5",
