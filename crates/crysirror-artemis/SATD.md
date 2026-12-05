@@ -144,20 +144,44 @@ mapped code, and the wait grammars exercised.
 **Scope and current location.** `Host::call` in `src/vm.rs`; rows
 `e:getScriptStatus`, `e:setScriptStatus`, `e:getScriptWaitReason`,
 `e:setScriptStack`, `e:getScriptStack`, `e:getScriptBlock`,
-`e:convertEncoding`, `e:setMagicPath`, `e:setEventFilter`, `e:setTagFilter`,
-`e:setLogFilter`, `e:debugSkip`.
+`e:convertEncoding`, `e:setMagicPath`, `e:setEventFilter`,
+`e:setLogFilter`, `e:debugSkip`. (`e:setTagFilter` left this row in 07.5b:
+its body is RVA 0x1c1640 and its state is the `CLua` member `+0x24`, see
+`docs/native-api/artemis.md`.)
 
 **Detail.** The script status/stack/block model, the wait-reason vocabulary,
 the native charset conversion matrix, the asset-prefix directive
-(`setMagicPath`) and the three filter hooks have no static evidence. The
-framework probes several of them, which is why an unlisted method returns nil
-and a listed `Open` method fails by name.
+(`setMagicPath`) and the two remaining filter hooks have no static evidence.
+The framework probes several of them, which is why an unlisted method returns
+nil and a listed `Open` method fails by name.
 
 **Remaining work.** Read each accessor in the executable; the wait-reason
 vocabulary is the one the `[wt]` model most needs.
 
 **Closure evidence.** Accessor semantics recorded per method, and the wait
 reason observed for each implemented wait path.
+
+## SATD-artemis-tag-handler-source
+
+**Scope and current location.** `Bindings::route` / `Bindings::lua_tag` in
+`src/bindings.rs` and `Machine::run_lua_tag` in `src/vm.rs`.
+
+**Detail.** `e:setTagFilter` (body RVA 0x1c1640) requires a table and keeps it
+on the `CLua` object at member `+0x24`; that much is read from the body. The
+matching read site inside the tag dispatcher is not established: the dispatcher
+keys its 146 names through a table built in the engine constructor (RVA
+0x148fba onwards) and no access to `+0x24` appears in that region, so the
+adapter cannot show where the native side consumes the installed table. It
+dispatches from the installed table, which is the object `system/adv/var.lua`
+installs and fills; the sample's only install (line 32) and its only `tags`
+assignment (line 31) name that one table, and the global is never rebound.
+
+**Remaining work.** Isolate the dispatcher's table read (a `+0x24` access in the
+Lua-handler branch) or observe an install in a run of the original program.
+
+**Closure evidence.** A cited instruction that reads `CLua +0x24` on the
+Lua-handler path, or an observation that the installed table differs from the
+global `tags` in effect.
 
 ## SATD-artemis-event-callbacks
 

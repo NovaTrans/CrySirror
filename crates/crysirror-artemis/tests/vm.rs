@@ -357,8 +357,11 @@ end\r\n\
 [stop]\r\n";
 
 /// The framework file defines the loading chain and the `tags.*` handler; the
-/// queued tag carries one positional argument and one named one.
+/// queued tag carries one positional argument and one named one. The table is
+/// installed the way `system/adv/var.lua` installs it, because dispatch reads
+/// the installed table and not a global.
 const INIT_LUA_BOOT: &[u8] = b"tags = {}\n\
+e:setTagFilter(tags)\n\
 function system_loadinglua()\n\
 \te:tag{\"synthetic_probe\", \"first\", id=\"1\"}\n\
 end\n\
@@ -466,6 +469,84 @@ fn test_vm_reboot_reaches_same_first_wait() {
     };
     assert_eq!(first, second, "a reboot yields the same first wait");
     assert_eq!(first, VmYield::WaitUntil(NOW));
+}
+
+// ---- 07.5b the real boot ---------------------------------------------------
+
+/// One directory snapshot: every path under `root` with its length and
+/// modification time, sorted, so two snapshots compare as text.
+fn snapshot(root: &std::path::Path) -> Vec<(String, u64, std::time::SystemTime)> {
+    fn walk(
+        base: &std::path::Path,
+        dir: &std::path::Path,
+        out: &mut Vec<(String, u64, std::time::SystemTime)>,
+    ) {
+        let mut entries: Vec<_> = std::fs::read_dir(dir)
+            .unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
+            .map(|entry| entry.expect("directory entry").path())
+            .collect();
+        entries.sort();
+        for path in entries {
+            let metadata = std::fs::metadata(&path)
+                .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+            let name = path
+                .strip_prefix(base)
+                .expect("path under the root")
+                .to_string_lossy()
+                .into_owned();
+            if metadata.is_dir() {
+                out.push((name, 0, metadata.modified().expect("mtime")));
+                walk(base, &path, out);
+            } else {
+                out.push((name, metadata.len(), metadata.modified().expect("mtime")));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(root, root, &mut out);
+    out
+}
+
+/// Gated real boot. `ARTEMIS_CENSUS_GAME` points at the installed game root;
+/// without it the sample evidence stays unverified here.
+///
+/// The probe is read-only twice over: the directory listing (paths, lengths,
+/// mtimes) is identical before and after, and no file is newer than the stamp
+/// taken before the pack was mounted.
+#[test]
+fn test_real_boot_reaches_first_wait() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("test_real_boot_reaches_first_wait: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let stamp = std::time::SystemTime::now();
+    let before = snapshot(&root);
+
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = host();
+    let first = machine
+        .step(&mut host, Default::default(), 4096)
+        .expect("the boot chain reaches its first `[wt]`");
+    let (label, items) = machine.position();
+    println!("boot_first_wait={label}:{items}");
+
+    let after = snapshot(&root);
+    assert_eq!(before, after, "the boot changed the game directory");
+    for (path, _, modified) in &after {
+        assert!(
+            *modified <= stamp,
+            "{path} was written during the boot ({modified:?} > {stamp:?})"
+        );
+    }
+
+    assert_eq!(first, VmYield::WaitUntil(NOW), "the `[wt]` yields the frame");
+    assert_eq!(label, "top", "the boot script's `*top` label");
+    assert_eq!(
+        items, 5,
+        "label, `[lua]`, two `[calllua]` and the `[wt]` of `system/first.iet`"
+    );
 }
 
 // ---- 07.5 capability dispatch and the contract inventory -------------------

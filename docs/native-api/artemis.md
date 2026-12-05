@@ -503,6 +503,26 @@ is in `crates/crysirror-artemis/src/host_map.rs`.
 | `e:writeClipboard` | CLua bound method | `exe` 0x3e0594 | Open |
 | `e:callOeAPI` | CLua bound method | `exe` 0x3e05c8 | Open |
 
+### Recovered `CLua` method semantics (07.5b)
+
+The boot chain `system/first.iet` → `system/init.lua` → `system/adv/var.lua`
+reaches the first `[wt]` with the methods below. Each row names the entry in the
+luabind registration chain and the body, and separates what the code establishes
+from what stays open.
+
+| Method | Registration entry | Body | Established |
+| --- | --- | --- | --- |
+| `e:setTagFilter` | name at `exe` 0x3e0394, pushed for `def` at RVA 0x1bc0c5 together with body 0x5c1640 at RVA 0x1bc0c0 | RVA 0x1c1640 | One argument. Its Lua type must be `LUA_TTABLE` (`cmp eax, 5`; otherwise the native message at 0x3e07ac fires). The table is kept on the `CLua` object at member `+0x24` by the luabind object assignment at RVA 0x1bb8e0. `system/adv/var.lua:31-32` installs the empty table `tags` before any handler exists and the framework fills that same table afterwards, so the object keeps a reference, not a snapshot; `tags` is assigned once in the whole script corpus and never rebound. |
+| `e:include` | name at `exe` 0x3e0308, pushed for `def` at RVA 0x1bc151 | RVA 0x1be150 | One string argument (`cmp eax, 4`). The entry is read from the pack and handed to the Lua loader; the body has no extension test, so `system/init.lua` can include `system/csv_windows.tbl` as Lua source. |
+
+**Not established.** The read site of `CLua` member `+0x24` inside the tag
+dispatcher was not isolated: the dispatcher keys its 146 names through a table
+built in the engine constructor (RVA 0x148fba onwards) and no access to `+0x24`
+appears in that region. The adapter therefore dispatches `tags.<name>` from the
+installed table — the game installs and mutates one table, so this is the same
+object the global `tags` names — and records the residual question here rather
+than in a comment that would read as proof.
+
 ### Opcode catalogue ownership
 
 - **Lua 5.1 bytecode opcodes** belong to the shared `crysirror-lua` profile
