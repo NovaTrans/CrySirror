@@ -7,7 +7,7 @@ pub mod image;
 pub mod input;
 pub mod render;
 pub mod rules;
+pub mod save;
 pub mod story;
 pub mod text;
-pub mod save;
 pub mod vm;

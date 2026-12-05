@@ -416,3 +416,19 @@ Segment definition (the census contract):
 `segments`, `kana_segments`, `format_s`, `format_d`, `pool_segments`,
 `pool_chars`) from the directory named by `PRISON_GAME_DIR`; an unset variable
 fails by name and no segment content is printed. The tool only reads.
+## 9. Port save notes (08.4)
+
+- Installed `system/system.dat`: 1,044 B, every word in `{0,1}`, slots 0–4
+  zero and slots 5–260 one — the §6 census re-confirmed on this digest.
+- Slot naming: §2.2 records 18 statically addressed slots but no name table,
+  so the port addresses slots by `u32` index and introduces no slot names.
+- The port writes its own versioned snapshot (`SaveBlob`, schema 1) into the
+  client's Save namespace, one file per numbered slot plus the autosave slot;
+  it never writes the install directory. The original `system.dat` blob
+  (`fread(..., 0x414, ...)` @ `0x40f1b`) is the only original save accepted or
+  produced.
+- Original `save.dat` import stays the named `Open` `SATD-prison-save-import`
+  (record layout at `0xc4beca8` unnamed; `fread(..., 0xFDF8, ...)` @ `0x40f56`).
+- Behaviour evidence: `tests/save.rs::test_system_table_real_file_parses_261_slots`
+  over `PRISON_GAME_DIR` (2026-12-05), plus the synthetic round trips in the
+  same file.
