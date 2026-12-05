@@ -393,7 +393,7 @@ fn test_open_behaviour_fails_with_rva() {
         implemented,
         vec![
             "day-progression-autosave-hud",
-            "day-progression-autosave-hud",
+            "trust-screen",
             "shop-economy",
             "dark-web-items",
             "outbreak-counters",
