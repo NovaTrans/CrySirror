@@ -104,7 +104,7 @@ pub const SLOT_SPANS: [SlotSpan; 5] = [
     SlotSpan {
         start: SLOT_DAY_OFFSET + 4,
         end: SLOT_RECORDS_OFFSET,
-        name: "Open: record bytes 0x00c..0x2f4 (0xc4bc324..0xc4bc60c): no statically established fields; SATD-prison-save-import",
+        name: "Open: record bytes 0x00c..0x2f4 (0xc4bc324..0xc4bc60c): no statically established meaning; SATD-prison-save-import",
         established: false,
     },
     SlotSpan {
@@ -116,7 +116,7 @@ pub const SLOT_SPANS: [SlotSpan; 5] = [
     SlotSpan {
         start: SLOT_RECORDS_OFFSET + SLOT_RECORDS_BYTES,
         end: SLOT_BLOCK_BYTES,
-        name: "Open: record bytes 0xb14..0xc18 (0xc4bce2c..0xc4bcf30): no statically established fields; SATD-prison-save-import",
+        name: "Open: record bytes 0xb14..0xc18 (0xc4bce2c..0xc4bcf30): no statically established meaning; SATD-prison-save-import",
         established: false,
     },
 ];
@@ -135,7 +135,7 @@ pub const RECORD_SPANS: [SlotSpan; 6] = [
     SlotSpan {
         start: 0x04,
         end: 0x24,
-        name: "Open: record bytes 0x004..0x024: no statically established fields; SATD-prison-save-import",
+        name: "Open: record bytes 0x004..0x024: no statically established meaning; SATD-prison-save-import",
         established: false,
     },
     SlotSpan {
@@ -147,7 +147,7 @@ pub const RECORD_SPANS: [SlotSpan; 6] = [
     SlotSpan {
         start: 0x28,
         end: 0x78,
-        name: "Open: record bytes 0x028..0x078: no statically established fields; SATD-prison-save-import",
+        name: "Open: record bytes 0x028..0x078: no statically established meaning; SATD-prison-save-import",
         established: false,
     },
     SlotSpan {
@@ -159,7 +159,7 @@ pub const RECORD_SPANS: [SlotSpan; 6] = [
     SlotSpan {
         start: 0x7C,
         end: RECORD_BYTES,
-        name: "Open: record bytes 0x07c..0x0a0: no statically established fields; SATD-prison-save-import",
+        name: "Open: record bytes 0x07c..0x0a0: no statically established meaning; SATD-prison-save-import",
         established: false,
     },
 ];
