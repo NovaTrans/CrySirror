@@ -255,3 +255,82 @@ and would require separate approval. Every `Open` row above is a contract to be
 implemented, not a claim about runtime behaviour. Behaviour evidence, when it
 exists, belongs in `docs/validation/bishop.md` with the command and date; this
 file stays a reference.
+
+## Archive and image evidence (02.2/02.3)
+
+Second read-only pass over the same installed copy (2026-12-05). The numbers
+below are the evidence behind `crates/crysirror-bishop/src/archive.rs` and
+`src/image.rs`; the algorithms come from GARbro `ArcBSA.cs`, `ArcBSC.cs`,
+`ImageBSG.cs` and `ImageGSA.cs` at commit
+`b09ee4570ccb1daf6ac56710ee8934dc0b8baeb0` (recorded with per-file SHA-256 in
+`crates/crysirror-bishop/SOURCE.json`).
+
+### BSA index census
+
+All 15 `data/*.bsa` files are version 3 (`BSArc` + `c` @4, index offset @0xC at
+the tail). Entry counts and name-area sizes:
+
+| Archive | Entries (incl. markers) | Index offset | Name area | Directory markers |
+| --- | ---: | ---: | ---: | ---: |
+| `embed.bsa` | 1 | 1,253 | 9 B | 0 |
+| `define.bsa` | 37 | 100,536 | 773 B | 0 |
+| `sesys.bsa` | 4 | 34,517 | 46 B | 0 |
+| `bgm.bsa` | 17 | 70,108,571 | 170 B | 0 |
+| `Voice01.bsa` | 2,630 | 192,626,006 | 43,835 B | 70 |
+| `Graphics.bsa` | 869 | 231,559,510 | 13,112 B | 84 |
+| `GraphicsBU.bsa` | 1,358 | 494,460,658 | 21,264 B | 190 |
+| `GraphicsEV1.bsa` | 1,547 | 1,611,324,307 | 29,496 B | 62 |
+| `GraphicsEV2.bsa` | 1,751 | 1,456,844,874 | 33,718 B | 64 |
+| `GraphicsEV3.bsa` | 804 | 732,916,361 | 15,183 B | 36 |
+
+The name area always ends exactly at the last name's NUL
+(`max(name_offset) + name length + 1 = file length - names_base`), so the
+16 MiB name-area cap is two orders of magnitude above the observed maximum.
+Markers nest: `Graphics.bsa` opens `>map` then `>bar` before `map/bar/*.bsg`,
+and every `<` closes one level. `Graphics.bsa` record 239 is
+`\x91\xce\x89\x9e\x95\\.txt`, which decodes as `対応表.txt` only under CP932.
+Co-referencing extents are common, not exceptional: `define.bsa` maps
+`ev01_008/009/011_3anim_sc.txt` to 0x665C, and the 108 `.link` units under
+`system/strip/co/*/link/` share extents in pairs
+(`co010012.link` and `co010013.link` both read `co010011`, 8 bytes each), so
+entry identity must be the reconstructed path.
+
+### BSG census
+
+Across `Graphics.bsa`, `GraphicsEV2.bsa` and `GraphicsEV3.bsa` the eight
+observed colour/compression pairs are (0,2)×4,742, (0,1)×1,321, (2,1)×810,
+(1,2)×103, (1,1)×22, (2,0)×15, (0,0)×1 and (2,2)×1 — eight of the nine
+combinations; (1,0) has no retail witness and is covered by a synthetic
+fixture only.
+
+- Compression 0 stores pixels interleaved. `museum_bgv_close.bsg`
+  (`system/museum`, 128×120, 61,440 data bytes) decodes to a single RGB value
+  under the interleaved BGRA reading (total variation 0) while a planar
+  reading yields total variation 5,159,719; its alpha plane holds 9,345 zeros,
+  5,262 opaque bytes and 60 anti-aliased 251s.
+- Compression 1/2 store one plane at a time with pixel stride 4 (indexed:
+  stride 1). For `bg/bg01001ab.bsg` the three LZ planes declare 584,422 /
+  565,185 / 545,784 bytes and each consumes exactly `declared - 5` bytes after
+  its control byte, which fixes the LZ header as control byte + i32 length
+  covering control, length and body.
+- `BSS-Composition` layer walks: `Graphics.bsa` holds 161 compositions
+  (one layer ×157, two ×1, 30 ×2, 43 ×1) and `GraphicsBU.bsa` holds 704 (one
+  ×582, two ×122). All 865 walks start at 0x20 and end exactly at the entry
+  end, each layer spanning `0x40 + i32@+0x36`; no composition carries trailing
+  bytes.
+- Indexed frames: 26 of 27 in `Graphics.bsa` carry palette offset 0 (hit
+  masks). The one with a palette, `system/talk/item0_hit.bsg` (682×40),
+  stores 1,024 palette bytes after its 432 data bytes (64 + 432 = 496); the
+  entries are BGRX with a zero fourth byte (`00 00 00 00 01 01 01 00 …`, a grey
+  ramp).
+
+### GSA
+
+No `.gsa`, `.g01`–`.g12` or `.gs1`–`.gs9` file exists in the sample tree, and
+no BSA entry uses those extensions, so GSA stays reference-only: the decoder
+follows `ImageGSA.cs` (2×2 block predictor, planes alpha-first for BGRA32,
+LSB-first bit stream, 5-6-5 expansion for `type & 0x80`) and is verified by
+synthetic fixtures. `GsaFormat.Signature` is `0x4D428E8C` compared against a
+little-endian u32, i.e. the file begins `8C 8E 42 4D`; the earlier
+`8C 8E 50 4D` note in the domain design is inconsistent with the reference
+and is not implemented.
