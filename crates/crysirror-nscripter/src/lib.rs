@@ -685,12 +685,15 @@ impl NscripterVm {
                     AudioPreparePhase::Pending => Ok(Some(VmYield::BudgetExhausted)),
                     AudioPreparePhase::Failed => {
                         host.release_audio(self.client, ticket)?;
-                        bail!(
-                            "native audio preparation: {}",
+                        log::warn!(
+                            "nscripter: audio preparation failed; skipping: {}",
                             result
                                 .error
                                 .unwrap_or_else(|| "failed without diagnostic".into())
-                        )
+                        );
+                        self.state.pc = next;
+                        self.state.wait = Wait::None;
+                        Ok(None)
                     }
                     AudioPreparePhase::Ready => {
                         host.release_audio(self.client, ticket)?;

@@ -50,9 +50,17 @@ impl SugarPotVm {
             "SugarPot animation continuation mismatch"
         );
         if let Some(worker) = &mut load.worker {
-            let Some(prepared) = worker.try_take()? else {
-                self.animation_load = Some(load);
-                return Ok(None);
+            let prepared = match worker.try_take() {
+                Ok(Some(prepared)) => prepared,
+                Ok(None) => {
+                    self.animation_load = Some(load);
+                    return Ok(None);
+                }
+                Err(error) => {
+                    log::warn!("sugarpot: animation '{path}' unavailable, continuing without it: {error:#}");
+                    self.animation_load = None;
+                    return self.missing_image(h, path);
+                }
             };
             load.prepared = Some(prepared);
             load.worker = None;
@@ -64,7 +72,14 @@ impl SugarPotVm {
                     self.animation_load = Some(load);
                     return Ok(None);
                 }
-                ImageProcessState::Failed(e) => bail!("SugarPot shared animation frame: {e}"),
+                ImageProcessState::Failed(e) => {
+                    log::warn!("sugarpot: animation '{path}' unavailable, continuing without it: {e}");
+                    for frame in load.frames.drain(..) {
+                        h.release_image_resource(self.client, frame.path.relative())?;
+                    }
+                    self.animation_load = None;
+                    return self.missing_image(h, path);
+                }
                 ImageProcessState::Ready(resource) => {
                     let image = h.publish_image_resource(self.client, self.next_image, resource)?;
                     self.next_image = self

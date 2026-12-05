@@ -277,7 +277,14 @@ impl Music {
                 .take()
                 .context("missing Midori music preparation")?;
             if status.phase == AudioPreparePhase::Failed {
-                bail!("Midori BGM preparation failed: {:?}", status.error);
+                //A track that cannot be decoded is treated as finished: the
+                //previous track keeps playing and the script continues.
+                log::warn!(
+                    "ExHibit: music '{}' unavailable, continuing without it: {}",
+                    pending.candidate.track.path()?.relative(),
+                    status.error.as_deref().unwrap_or("audio preparation failed")
+                );
+                return Ok(true);
             }
             let previous = self.audible.replace(pending.candidate);
             let track = pending.candidate.track;

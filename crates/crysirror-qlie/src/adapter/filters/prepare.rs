@@ -72,17 +72,27 @@ impl Preparation {
                         back,
                         mut task,
                     } => {
-                        let Some(bytes) = task
-                            .try_take()
-                            .with_context(|| format!("QLIE blend source {path}"))?
-                        else {
-                            self.pending = Some(Pending::Read {
-                                path,
-                                spec,
-                                back,
-                                task,
-                            });
-                            return Ok(None);
+                        let bytes = match task.try_take() {
+                            Ok(Some(bytes)) => bytes,
+                            Ok(None) => {
+                                self.pending = Some(Pending::Read {
+                                    path,
+                                    spec,
+                                    back,
+                                    task,
+                                });
+                                return Ok(None);
+                            }
+                            Err(error) => {
+                                // A missing or unreadable blend source keeps the
+                                // unfiltered image: the picture is wrong, the
+                                // story is not.
+                                log::warn!(
+                                    "QLIE blend source {path} unavailable, keeping the unfiltered image: {error:#}"
+                                );
+                                self.steps.clear();
+                                return Ok(Some(self.current.clone()));
+                            }
                         };
                         let job = h.image_metadata(client)?.begin_encoded(&path, bytes)?;
                         self.pending = Some(Pending::Decode {
@@ -108,7 +118,11 @@ impl Preparation {
                             return Ok(None);
                         }
                         ImageProcessState::Failed(error) => {
-                            bail!("QLIE blend source {path}: {error}")
+                            log::warn!(
+                                "QLIE blend source {path} failed to decode, keeping the unfiltered image: {error}"
+                            );
+                            self.steps.clear();
+                            return Ok(Some(self.current.clone()));
                         }
                         ImageProcessState::Ready(external) => {
                             //55DB28 restores the base alpha after the draw;
@@ -139,7 +153,11 @@ impl Preparation {
                             return Ok(None);
                         }
                         ImageProcessState::Failed(error) => {
-                            bail!("QLIE resource filter worker: {error}")
+                            log::warn!(
+                                "QLIE resource filter worker failed, keeping the previous image: {error}"
+                            );
+                            self.steps.clear();
+                            return Ok(Some(self.current.clone()));
                         }
                         ImageProcessState::Ready(image) => self.current = image,
                     },

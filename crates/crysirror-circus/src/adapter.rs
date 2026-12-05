@@ -194,6 +194,10 @@ enum Prepared {
     Packed(Arc<dyn Archive>),
     PackedFrame(crysirror_core::image_processing::PackedImageSpec,[u32;2]),
     SaveReadable(bool),
+    ///Asset acquisition/decode failed; the worker warned and the caller keeps
+    ///the native object in its empty/unloaded state.
+    ImageUnavailable,
+    AudioUnavailable,
 }
 struct Loading {
     work: Work,
@@ -465,13 +469,40 @@ impl Services {
                             //A241B8 before 40BB40; a draw-time stretch applies
                             //to the stamped bitmap.
                             const KEY: [u8; 3] = [255, 0, 255];
-                            let load = |name: &str| -> Result<(ImageSurface, Option<[u8; 3]>)> {
-                                let alpha = dc2_background::validate(storage.as_ref(), name)?;
-                                let image = images::load_profile_image(storage.as_ref(), client, name, native_profile)?;
-                                Ok((image, (!alpha).then_some(KEY)))
+                            //Outer Err = unreviewed CRXG display profile (a
+                            //missing capability, kept fatal); inner Err = the
+                            //source is missing/unreadable/undecodable and the
+                            //slot degrades to empty.
+                            let load = |name: &str| -> Result<
+                                std::result::Result<(ImageSurface, Option<[u8; 3]>), String>,
+                            > {
+                                let header = match dc2_background::header(storage.as_ref(), name) {
+                                    Ok(header) => header,
+                                    Err(error) => return Ok(Err(format!("{error:#}"))),
+                                };
+                                let alpha = dc2_background::validate_header(&header)?;
+                                match images::load_profile_image(storage.as_ref(), client, name, native_profile) {
+                                    Ok(image) => Ok(Ok((image, (!alpha).then_some(KEY)))),
+                                    Err(error) => Ok(Err(format!("{error:#}"))),
+                                }
                             };
-                            let (mut base, base_key) = load(&name)?;
-                            let expression = expression.as_deref().map(load).transpose()?;
+                            let (mut base, base_key) = match load(&name)? {
+                                Ok(loaded) => loaded,
+                                Err(error) => {
+                                    log::warn!("circus: portrait '{name}' unavailable, continuing without it: {error}");
+                                    return Ok(Prepared::ImageUnavailable);
+                                }
+                            };
+                            let expression = match expression.as_deref() {
+                                Some(stamp) => match load(stamp)? {
+                                    Ok(loaded) => Some(loaded),
+                                    Err(error) => {
+                                        log::warn!("circus: portrait expression '{stamp}' unavailable, drawing without it: {error}");
+                                        None
+                                    }
+                                },
+                                None => None,
+                            };
                             let size_of = |image: &ImageSurface| -> Result<[u32; 2]> {
                                 let size = [image.width, image.height].map(|v| i64::from(percent) * i64::from(v) / 100);
                                 ensure!(size.iter().all(|v| (1..=16384).contains(v)), "DC2 scaled portrait extent");
@@ -497,10 +528,30 @@ impl Services {
                         }
                         Work::Image(name) | Work::Dc2Background(name) => {
                             if dc2_background {
-                                ensure!(!dc2_background::validate(storage.as_ref(), &name)?,
-                                    "DC2 native background slot with ARGB32 CRXG is not reviewed");
+                                let alpha = match dc2_background::header(storage.as_ref(), &name) {
+                                    Ok(header) => dc2_background::validate_header(&header)?,
+                                    Err(error) => {
+                                        log::warn!("circus: background '{name}' unavailable, continuing without it: {error:#}");
+                                        return Ok(Prepared::ImageUnavailable);
+                                    }
+                                };
+                                ensure!(
+                                    !alpha,
+                                    "DC2 native background slot with ARGB32 CRXG is not reviewed"
+                                );
                             }
-                            let (decoded, origin) = images::load_profile_image_origin(storage.as_ref(), client, &name, native_profile)?;
+                            let (decoded, origin) = match images::load_profile_image_origin(
+                                storage.as_ref(),
+                                client,
+                                &name,
+                                native_profile,
+                            ) {
+                                Ok(loaded) => loaded,
+                                Err(error) => {
+                                    log::warn!("circus: image '{name}' unavailable, continuing without it: {error:#}");
+                                    return Ok(Prepared::ImageUnavailable);
+                                }
+                            };
                             let logical = [decoded.width, decoded.height];
                             // Native 44C130/44BFB0 + 44A590 allocate backing
                             // textures with independently rounded POT sides.
@@ -624,45 +675,63 @@ impl Services {
                                     .is_some_and(|s| s.eq_ignore_ascii_case("voice/")),
                                 "Circus voice resource prefix"
                             );
-                            let path = format!(
-                                "{}.PCM",
-                                native[6..]
-                                    .trim_end_matches(".PCM")
-                                    .trim_end_matches(".pcm")
-                            );
-                            let context = DecodeContext::new(client);
-                            let archive = if let Some(a) = archive {Some(a)} else {
-                                let archive_path=VfsPath::new(Mount::Asset,"Advdata/VOICE.DAT")?;
-                                if storage.metadata(Mount::Asset,archive_path.relative())?.is_some(){
-                                    Some(Arc::from(crysirror_resource::circus_pck::CircusPck.open(storage.open_read(&archive_path)?,&context)?))
-                                }else{None}
-                            };
-                            if let Some(id)=archive.as_ref().and_then(|archive|archive.resolve(&path)) {
-                                let reader=archive.as_ref().unwrap().open(id,&context)?;
-                                let bytes=crysirror_resource::read_all(reader.as_ref(),context.limits.max_entry_size)?;
-                                Ok(Prepared::Audio(bytes.into(),archive))
-                            }else{
-                                //43C390 falls back to the original loose VOICE path
-                                //when452450 cannot resolve a packed voice entry.
-                                let loose=VfsPath::new(Mount::Asset,&format!("Advdata/VOICE/{path}"))?;
-                                let reader=storage.open_read(&loose)?;
-                                let bytes=crysirror_resource::read_all(reader.as_ref(),context.limits.max_entry_size)?;
-                                Ok(Prepared::Audio(bytes.into(),archive))
+                            let loaded = (|| -> Result<Prepared> {
+                                let path = format!(
+                                    "{}.PCM",
+                                    native[6..]
+                                        .trim_end_matches(".PCM")
+                                        .trim_end_matches(".pcm")
+                                );
+                                let context = DecodeContext::new(client);
+                                let archive = if let Some(a) = archive {Some(a)} else {
+                                    let archive_path=VfsPath::new(Mount::Asset,"Advdata/VOICE.DAT")?;
+                                    if storage.metadata(Mount::Asset,archive_path.relative())?.is_some(){
+                                        Some(Arc::from(crysirror_resource::circus_pck::CircusPck.open(storage.open_read(&archive_path)?,&context)?))
+                                    }else{None}
+                                };
+                                if let Some(id)=archive.as_ref().and_then(|archive|archive.resolve(&path)) {
+                                    let reader=archive.as_ref().unwrap().open(id,&context)?;
+                                    let bytes=crysirror_resource::read_all(reader.as_ref(),context.limits.max_entry_size)?;
+                                    Ok(Prepared::Audio(bytes.into(),archive))
+                                }else{
+                                    //43C390 falls back to the original loose VOICE path
+                                    //when452450 cannot resolve a packed voice entry.
+                                    let loose=VfsPath::new(Mount::Asset,&format!("Advdata/VOICE/{path}"))?;
+                                    let reader=storage.open_read(&loose)?;
+                                    let bytes=crysirror_resource::read_all(reader.as_ref(),context.limits.max_entry_size)?;
+                                    Ok(Prepared::Audio(bytes.into(),archive))
+                                }
+                            })();
+                            match loaded {
+                                Ok(prepared) => Ok(prepared),
+                                Err(error) => {
+                                    log::warn!("circus: voice '{name}' unavailable, continuing without it: {error:#}");
+                                    Ok(Prepared::AudioUnavailable)
+                                }
                             }
                         }
                         Work::Audio(name, false) => {
-                            let path = VfsPath::new(
-                                Mount::Asset,
-                                &format!("Advdata/{}", {
-                                    let mut resource=name.replace('\\',"/");
-                                    if !resource.to_ascii_lowercase().ends_with(".pcm"){resource.push_str(".PCM");}
-                                    resource
-                                }),
-                            )?;
-                            let reader = storage.open_read(&path)?;
-                            let bytes =
-                                crysirror_resource::read_all(reader.as_ref(), 64 * 1024 * 1024)?;
-                            Ok(Prepared::Audio(bytes.into(), None))
+                            let loaded = (|| -> Result<Prepared> {
+                                let path = VfsPath::new(
+                                    Mount::Asset,
+                                    &format!("Advdata/{}", {
+                                        let mut resource=name.replace('\\',"/");
+                                        if !resource.to_ascii_lowercase().ends_with(".pcm"){resource.push_str(".PCM");}
+                                        resource
+                                    }),
+                                )?;
+                                let reader = storage.open_read(&path)?;
+                                let bytes =
+                                    crysirror_resource::read_all(reader.as_ref(), 64 * 1024 * 1024)?;
+                                Ok(Prepared::Audio(bytes.into(), None))
+                            })();
+                            match loaded {
+                                Ok(prepared) => Ok(prepared),
+                                Err(error) => {
+                                    log::warn!("circus: sound '{name}' unavailable, continuing without it: {error:#}");
+                                    Ok(Prepared::AudioUnavailable)
+                                }
+                            }
                         }
                     }
                 })();
@@ -1286,8 +1355,23 @@ impl NativeHost for Bridge<'_> {
                 else {
                     return Ok(false);
                 };
-                let Prepared::Image(image, logical, origin) = prepared else {
-                    bail!("Circus image worker type");
+                let (image, logical, origin) = match prepared {
+                    Prepared::Image(image, logical, origin) => (image, logical, origin),
+                    Prepared::ImageUnavailable => {
+                        //The worker already warned; the slot keeps the native
+                        //empty/unloaded state and nothing is drawn for it.
+                        let previous = self.services.images.remove(slot);
+                        self.services.image_extents.remove(slot);
+                        self.services.image_origins.remove(slot);
+                        self.services.image_names.remove(slot);
+                        self.services.image_scales.remove(slot);
+                        if let Some(previous)=previous.filter(|previous|!self.services.images.values().any(|image|image.path==previous.path)) {
+                            self.retire_ui_image(previous.path.relative())?;
+                            self.host.release_image_resource(self.client,previous.path.relative())?;
+                        }
+                        return Ok(true);
+                    }
+                    _ => bail!("Circus image worker type"),
                 };
                 let generation=self.services.image_generation.checked_add(1).context("Circus image generation exhausted")?;
                 let upload_id=generation.checked_mul(64).and_then(|id|id.checked_add(u32::from(*slot))).and_then(|id|id.checked_add(0x8000_0000)).context("Circus image identity exhausted")?;

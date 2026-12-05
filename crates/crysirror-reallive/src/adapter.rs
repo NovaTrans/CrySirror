@@ -481,7 +481,13 @@ impl RealLiveVm {
                     self.input_used |= cancelled;
                     true
                 } else if status.is_some_and(|s| s.phase == MediaPhase::Failed) {
-                    bail!("shared movie decoder failed")
+                    // A failed decoder ends this movie only; the shared media
+                    // layer already warned with the resource and its error.
+                    log::warn!(
+                        "RealLive movie playback failed, continuing without it: shared decoder reported a failed phase"
+                    );
+                    self.stop_movie(h)?;
+                    true
                 } else {
                     false
                 }
@@ -681,10 +687,14 @@ impl RealLiveVm {
             AudioPreparePhase::Failed => {
                 let _ = h.release_audio(self.client, ticket);
                 self.pending_audio = None;
-                bail!(
-                    "shared audio preparation failed: {}",
-                    status.error.unwrap_or_default()
-                )
+                // The sound or voice never started, so the command that asked
+                // for it completes as if it had ended.
+                log::warn!(
+                    "RealLive audio unavailable, continuing without it: {}",
+                    status.error.unwrap_or_else(|| "preparation failed".into())
+                );
+                self.api_calls += 1;
+                Ok(true)
             }
         }
     }
@@ -705,7 +715,14 @@ impl RealLiveVm {
             Ok(s) if matches!(s.phase, MediaPhase::Ended | MediaPhase::Stopped) => {
                 self.stop_movie(h)?
             }
-            Ok(s) if s.phase == MediaPhase::Failed => bail!("shared movie decoder failed"),
+            Ok(s) if s.phase == MediaPhase::Failed => {
+                // The failed movie is removed like an ended one; the shared
+                // media layer has already warned with the resource and error.
+                log::warn!(
+                    "RealLive movie playback failed, continuing without it: shared decoder reported a failed phase"
+                );
+                self.stop_movie(h)?
+            }
             Ok(_) | Err(Error::NotFound) => {}
             Err(e) => return Err(err(e)),
         }
