@@ -1,1 +1,807 @@
-//! rules (skeleton; implemented by its leaf).
+// Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
+//! Game rules: the behaviour inventory, the 160-byte record block, the day
+//! counter with its save deadline, and the save-slot labels.
+//!
+//! This module is the single truth source for the porting inventory:
+//! [`BEHAVIOURS`] lists one row per behaviour group of
+//! `docs/native-api/prison.md` §4, and the module documents every constant and
+//! branch it reproduces with the RVA that carries it. Rows whose behaviour the
+//! port does not implement are [`Status::Open`] and fail by name with their RVA
+//! instead of succeeding silently ([`Behaviour::require_implemented`]).
+//!
+//! The harness in [`replay`] drives the state over a script of [`RuleOp`]
+//! steps, injects the merged layers (`crysirror-core` host services,
+//! [`crate::save::write_slot`], [`crate::data::SystemTable`]) and returns a
+//! transcript, so the same script over the same start state always produces the
+//! same transcript. [`GameState`] also implements [`crate::vm::TickHooks`], so
+//! [`crate::vm::Machine`] is the production entry that runs a record pass.
+//!
+//! Batch layout (the later leaves append, they do not renumber):
+//! batch A (this leaf, 08.8.1) is sections A0–A4; batch B (08.8.2) appends after
+//! the `batch B` marker and batch C (08.8.3) after the `batch C` marker.
+//!
+//! Native evidence for the constants below (all from the profile build
+//! `prison-i386-2026-06`, `game.exe` SHA-256 `9c5f86d6…4bd5da67`):
+//!
+//! - Record block: the per-pass loop starts at `0x27c50` with `mov esi,
+//!   0xC4BC65C` (`0x27c4b`), steps `add esi, 0xA0` (`0x27ce8`) and stops on
+//!   `cmp esi, 0xC4BCE7C` / `jl` (`0x27cef`–`0x27cf5`), so the block is
+//!   `0xC4BCE7C - 0xC4BC65C = 0x820 = 13 x 160` bytes. The same stride appears as
+//!   index arithmetic (`lea eax,[eax+eax*4]; shl eax,5` at `0x28964`–`0x28969`,
+//!   `0x27bf6`–`0x27bfb`).
+//! - Cooldown: `[esi-0x2C]` is read, decremented when positive and stored back
+//!   (`0x27cdd`–`0x27ce5`), on the join path every record takes.
+//! - Day counter: `mov eax,[0xC4BC320]; inc eax; mov [0xC4BC320],eax` at
+//!   `0x27b17`–`0x27b22`, immediately followed by `cmp eax,0x3C` (`0x27b26`).
+//!   The same word drives the weekly flag (`cmp esi,7` / `imul 0x92492493` /
+//!   `cmp eax,1` at `0x27b67`–`0x27b8c`, i.e. `day > 7 && day % 7 == 1`), the
+//!   day-36 gate (`cmp esi,0x24` at `0x27be3`) and the day-indexed schedule
+//!   dispatch (`mov eax,0x55555556` / `imul [0xC4BC320]` at `0x7990`–`0x799a`
+//!   and the `cmp eax,{0,4,8,0xC,0x10,0x14,1,5,9,0xD,0x11}` chain after it).
+//!   The word is the day field at `+8` of the saveable state block that starts
+//!   at `0xC4BC318` (`imul eax,[ebp+8],0xC18` at `0x30ab2`, `rep movsd` of
+//!   `0x306` dwords from `0xC4BC318` at `0x30ac2`–`0x30acc`); it is not a wall
+//!   clock.
+//! - Save deadline: `cmp dword ptr [0xC4BC320], 0x3C` / `pop` / `jge`
+//!   (`0x27cfb`–`0x27d03`) skips the full-state write the block below performs
+//!   once the counter reaches `0x3C`: `fopen_s` of `system\system.dat` (path
+//!   push at `0x27d17`, call at `0x27d21`), `fwrite(0xC4CEAA0, 0x414, 1, file)`
+//!   (pushes `0x27d32`–`0x27d3e`, call `0x27d3f`) and `fclose` (push `0x27d45`,
+//!   call `0x27d4b`).
+//! - HUD and slot labels (UTF-16 literals in `.rdata`): `DAY   %d` at RVA
+//!   `0x50910`, built at `0x24e82`; `DATA  %d` at `0x508fc` and
+//!   `DATA  %d  -AUTOSAVE-` at `0x508d0`, chosen by a flag and built at
+//!   `0x24b95`–`0x24bac`; slot records are `0xC18` bytes (`imul` at `0x30ab2`,
+//!   `0x30b64`) and `save.dat` carries 21 of them (`0xFDF8 = 21 x 0xC18`, write
+//!   at `0x30ae3`, read at `0x40f56`).
+
+use crate::{
+    data::SystemTable,
+    save::{self, SaveBlob, Slot},
+    vm::Tick,
+};
+use anyhow::{Result, bail};
+use crysirror_core::{service::HostServices, state::ClientId};
+
+// ---------------------------------------------------------------------------
+// A0. Behaviour inventory: the single truth source for prison.md §4
+// ---------------------------------------------------------------------------
+
+/// Implementation size of one behaviour row, as the inventory estimates it:
+/// `S` ≤ one day of logic work, `M` a few days, `L` weeks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Size {
+    S,
+    M,
+    L,
+}
+
+/// Whether this port implements the row.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The behaviour exists in this crate and its tests pin it.
+    Implemented,
+    /// Named failure: invoking it returns the row's name and RVA.
+    Open,
+}
+
+/// One behaviour group of `docs/native-api/prison.md` §4.
+///
+/// `name` is the doc row's behaviour cell as a kebab-case slug, and `rva` is the
+/// row's first anchor, so the inventory can be checked row by row against the
+/// doc. `rva == 0` marks the two rows whose doc entry carries no code anchor
+/// (they cite a census); those rows print `no code anchor` when they fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Behaviour {
+    pub name: &'static str,
+    pub rva: u32,
+    pub size: Size,
+    pub status: Status,
+}
+
+impl Behaviour {
+    /// `true` for a row this port does not implement.
+    pub const fn is_open(&self) -> bool {
+        matches!(self.status, Status::Open)
+    }
+
+    /// Refuses an unimplemented row by name and RVA.
+    ///
+    /// Every caller that reaches a behaviour goes through this, so an `Open`
+    /// row fails visibly instead of returning a stand-in result.
+    pub fn require_implemented(&self) -> Result<()> {
+        match self.status {
+            Status::Implemented => Ok(()),
+            Status::Open if self.rva == 0 => bail!(
+                "Open: behaviour `{}` is not implemented (no code anchor; census row)",
+                self.name
+            ),
+            Status::Open => bail!(
+                "Open: behaviour `{}` at RVA {:#x} is not implemented",
+                self.name,
+                self.rva
+            ),
+        }
+    }
+}
+
+use Size::{L, M, S};
+use Status::{Implemented, Open};
+
+/// The porting inventory; one row per `docs/native-api/prison.md` §4 row, in
+/// that table's order (`§4.1`, `§4.2`, `§4.3`, `§4.4`).
+///
+/// Flipping a row to [`Implemented`] belongs to the leaf that implements it;
+/// batch B and batch C append their rows' implementations without renumbering
+/// this table.
+#[rustfmt::skip]
+pub const BEHAVIOURS: [Behaviour; 27] = [
+    // §4.1 Host and platform (replaceable by CrySirror services).
+    Behaviour { name: "window-class", rva: 0x44d50, size: S, status: Open },
+    Behaviour { name: "wm-timer-tick", rva: 0x44a610, size: S, status: Open },
+    Behaviour { name: "keyboard-polling", rva: 0x448a0, size: S, status: Open },
+    Behaviour { name: "d3d11-device-init", rva: 0x58c0, size: S, status: Open },
+    Behaviour { name: "hlsl-compile", rva: 0x5b40, size: S, status: Open },
+    Behaviour { name: "d2d1-dwrite-factory", rva: 0x44e89, size: S, status: Open },
+    // §4.2 Asset and audio.
+    Behaviour { name: "tad-header-tokeniser", rva: 0x6240, size: S, status: Open },
+    Behaviour { name: "tad-segment-upload", rva: 0x64c0, size: S, status: Open },
+    Behaviour { name: "tad-load-sites", rva: 0x5096c, size: M, status: Open },
+    Behaviour { name: "riff-wav-playback", rva: 0x6e60, size: S, status: Open },
+    Behaviour { name: "audio-trigger-sites", rva: 0x1240, size: M, status: Open },
+    // §4.3 Text and narrative.
+    Behaviour { name: "utf16-string-pool", rva: 0, size: S, status: Open },
+    Behaviour { name: "wsprintf-text-draw", rva: 0x24e33, size: S, status: Open },
+    Behaviour { name: "fixed-width-wrapping", rva: 0, size: M, status: Open },
+    Behaviour { name: "choice-menus", rva: 0x2b990, size: M, status: Open },
+    Behaviour { name: "dialogue-sequencing", rva: 0x42c9f, size: L, status: Open },
+    // §4.4 Game rules.
+    Behaviour { name: "day-progression-autosave-hud", rva: 0x24e33, size: M, status: Implemented },
+    Behaviour { name: "patient-records", rva: 0x27ce8, size: L, status: Open },
+    Behaviour { name: "trust-screen", rva: 0x42c9f, size: M, status: Open },
+    Behaviour { name: "examination-flow", rva: 0x10000a, size: L, status: Open },
+    Behaviour { name: "shop-economy", rva: 0x19520, size: M, status: Open },
+    Behaviour { name: "dark-web-items", rva: 0x4ccc8, size: M, status: Open },
+    Behaviour { name: "outbreak-counters", rva: 0x47b82, size: M, status: Open },
+    Behaviour { name: "probability-rolls", rva: 0x1240, size: M, status: Open },
+    Behaviour { name: "action-selection-navigation", rva: 0x43575, size: M, status: Open },
+    Behaviour { name: "gallery-unlock", rva: 0x76504, size: S, status: Open },
+    Behaviour { name: "save-slot-blobs", rva: 0x24270, size: M, status: Implemented },
+];
+
+/// Look one inventory row up by name. An unknown name fails with its own name,
+/// so a typo cannot be read as "no such behaviour, carry on".
+pub fn behaviour(name: &str) -> Result<Behaviour> {
+    BEHAVIOURS
+        .iter()
+        .copied()
+        .find(|row| row.name == name)
+        .ok_or_else(|| anyhow::anyhow!("unknown behaviour `{name}`: not a row of BEHAVIOURS"))
+}
+
+// ---------------------------------------------------------------------------
+// A1. The 160-byte record block
+// ---------------------------------------------------------------------------
+
+/// Bytes per patient/character record (`add esi, 0xA0` at `0x27ce8`).
+pub const RECORD_STRIDE: usize = 0xA0;
+/// Records in the block: `(0xC4BCE7C - 0xC4BC65C) / 0xA0`.
+pub const RECORD_COUNT: usize = 13;
+/// Native address of record 0 (`mov esi, 0xC4BC65C` at `0x27c4b`).
+pub const RECORD_BASE: u32 = 0xC4_BC65C;
+/// Native loop terminator (`cmp esi, 0xC4BCE7C` at `0x27cef`).
+pub const RECORD_END: u32 = 0xC4_BCE7C;
+/// Bytes of the whole block (`0x820`).
+pub const RECORD_BLOCK_BYTES: usize = RECORD_STRIDE * RECORD_COUNT;
+/// Distance from the start of one 160-byte structure to the native base pointer
+/// (`esi`).
+///
+/// The pass addresses words from `[esi-0x50]` to `[esi+0x30]` and increments
+/// `esi` by `0xA0`, so `esi` points 0x50 bytes into each structure: the
+/// structures themselves start at `0xC4BC65C - 0x50 = 0xC4BC60C` and the
+/// 13-structure block ends at `0xC4BCE2C` (0x820 bytes). Offsets below are also
+/// measured from `esi`, and [`Record::word`] maps them into the structure.
+pub const RECORD_BASE_OFFSET: i32 = 0x50;
+
+/// Offsets the batch-A pass reads or writes, relative to a record base (`esi`).
+///
+/// Only [`COOLDOWN`](Self::COOLDOWN) carries a meaning the probe established.
+/// The rest are named by their offset because the native code uses them without
+/// a recoverable name: the pass reproduces the branch structure, never a
+/// meaning, and every unnamed word is carried through verbatim.
+pub mod offset {
+    /// `[esi-0x2C]`: the cooldown the pass decrements while positive
+    /// (`0x27cdd`–`0x27ce5`).
+    pub const COOLDOWN: i32 = -0x2C;
+    /// `[esi-0x50]`: the pass gate; `<= 0` skips to the cooldown step
+    /// (`0x27c50`).
+    pub const GATE: i32 = -0x50;
+    /// `[esi-0x38]`: compared with `2` and cleared on several paths
+    /// (`0x27c65`, `0x27cab`).
+    pub const KIND: i32 = -0x38;
+    /// `[esi-0x4C]`: compared with `1` next to [`KIND`](Self::KIND)
+    /// (`0x27c6b`).
+    pub const MODE: i32 = -0x4C;
+    /// `[esi+0x30]`: incremented once per pass for a record that gets past the
+    /// gate (`0x27c78`).
+    pub const STEP: i32 = 0x30;
+    /// `[esi]` / `[esi+4]`: both must be positive to take the advance path, else
+    /// the pass clears the record (`0x27c5a`, `0x27c5f`).
+    pub const HEAD: i32 = 0x0;
+    /// See [`HEAD`](Self::HEAD).
+    pub const HEAD_NEXT: i32 = 0x4;
+    /// `[esi-0x8]`: the advance-path selector (`0x27c7b`).
+    pub const BRANCH: i32 = -0x8;
+    /// `[esi-0x10]`: compared with `1` inside the `BRANCH == 0` arm
+    /// (`0x27c82`).
+    pub const TRIGGER: i32 = -0x10;
+    /// `[esi-0xC]`: decremented and clamped to 0 in that arm (`0x27c88`).
+    pub const TIMER: i32 = -0xC;
+    /// `[esi-0x4]`: incremented or set to 1 (`0x27c9a`, `0x27ca8`).
+    pub const COUNTER: i32 = -0x4;
+    /// `[esi-0x34]`: cleared on the advance and on the clear path (`0x27ca1`,
+    /// `0x27cda`).
+    pub const SLOT: i32 = -0x34;
+    /// `[esi-0x28]` / `[esi-0x20]`: cleared on every advance path (`0x27cb3`,
+    /// `0x27cbb`).
+    pub const PENDING_A: i32 = -0x28;
+    /// See [`PENDING_A`](Self::PENDING_A).
+    pub const PENDING_B: i32 = -0x20;
+    /// `[esi-0x30]`: cleared on the clear path (`0x27cd2`).
+    pub const RESET: i32 = -0x30;
+}
+
+/// One 160-byte record. Words are little-endian `i32` in the native code
+/// (`cmp dword ptr`, `mov dword`), so they are read and written as such; every
+/// byte a field does not name stays exactly as it arrived.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record {
+    bytes: [u8; RECORD_STRIDE],
+}
+
+impl Record {
+    /// A record of zero words, as the zeroed BSS block starts.
+    pub const fn zeroed() -> Self {
+        Self {
+            bytes: [0; RECORD_STRIDE],
+        }
+    }
+
+    /// Wrap 160 bytes verbatim; any other length fails by name.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != RECORD_STRIDE {
+            bail!(
+                "record length {} != {RECORD_STRIDE} bytes (add esi,0xA0 at 0x27ce8)",
+                bytes.len()
+            );
+        }
+        let mut record = [0; RECORD_STRIDE];
+        record.copy_from_slice(bytes);
+        Ok(Self { bytes: record })
+    }
+
+    /// The record bytes, unchanged.
+    pub fn bytes(&self) -> &[u8; RECORD_STRIDE] {
+        &self.bytes
+    }
+
+    /// Read the 32-bit word at `offset`, measured from the native base pointer
+    /// (`esi`); see [`RECORD_BASE_OFFSET`].
+    pub fn word(&self, offset: i32) -> Result<i32> {
+        let at = self.index(offset)?;
+        let word = i32::from_le_bytes(self.bytes[at..at + 4].try_into().unwrap());
+        Ok(word)
+    }
+
+    /// Write the 32-bit word at `offset`, measured from the native base pointer;
+    /// every byte the field does not cover is untouched.
+    pub fn set_word(&mut self, offset: i32, value: i32) -> Result<()> {
+        let at = self.index(offset)?;
+        self.bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        Ok(())
+    }
+
+    fn index(&self, offset: i32) -> Result<usize> {
+        let at = i64::from(offset) + i64::from(RECORD_BASE_OFFSET);
+        if offset % 4 != 0 || at < 0 || at + 4 > RECORD_STRIDE as i64 {
+            bail!(
+                "record offset {offset} is not a 4-byte word inside {}..{} of the structure",
+                -RECORD_BASE_OFFSET,
+                RECORD_STRIDE as i32 - RECORD_BASE_OFFSET
+            );
+        }
+        Ok(at as usize)
+    }
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+/// Receives the per-record update the native pass calls at `0x29480`.
+///
+/// The pass has no implementation for that callee, so the default
+/// ([`OpenRecordHook`]) fails by name and RVA. A caller that owns the behaviour
+/// injects its own hook.
+pub trait RecordHook {
+    /// Called once per record that takes the advance path.
+    fn update(&mut self, index: usize, record: &mut Record) -> Result<()>;
+}
+
+/// The unimplemented per-record update.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct OpenRecordHook;
+
+impl RecordHook for OpenRecordHook {
+    fn update(&mut self, index: usize, _record: &mut Record) -> Result<()> {
+        bail!(
+            "Open: per-record update at RVA 0x29480 (called from 0x27cc1) is not \
+             implemented; record {index} needs a hook"
+        )
+    }
+}
+
+/// Counts the calls and leaves the record alone; for tests and for callers that
+/// only need the bookkeeping.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CountingHook {
+    pub calls: usize,
+}
+
+impl RecordHook for CountingHook {
+    fn update(&mut self, _index: usize, _record: &mut Record) -> Result<()> {
+        self.calls += 1;
+        Ok(())
+    }
+}
+
+/// What one record pass did.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PassReport {
+    /// Records visited (the loop always covers the whole block).
+    pub visited: usize,
+    /// Records whose [`offset::GATE`] was `<= 0`, taking only the cooldown step.
+    pub gated: usize,
+    /// Records whose [`offset::HEAD`]/[`offset::HEAD_NEXT`] sent them to the
+    /// clear path.
+    pub cleared: usize,
+    /// Records that took the advance path (and called the hook).
+    pub advanced: usize,
+    /// Records whose cooldown was positive and therefore decremented.
+    pub cooldowns: usize,
+    /// Hook calls, i.e. `advanced`.
+    pub hook_calls: usize,
+}
+
+/// The 13-record block.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordBlock {
+    records: [Record; RECORD_COUNT],
+}
+
+impl RecordBlock {
+    /// A zeroed block (the state the BSS block starts in).
+    pub const fn zeroed() -> Self {
+        Self {
+            records: [Record::zeroed(); RECORD_COUNT],
+        }
+    }
+
+    /// Wrap `RECORD_COUNT * RECORD_STRIDE` bytes verbatim; any other length
+    /// fails by name.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        if bytes.len() != RECORD_BLOCK_BYTES {
+            bail!(
+                "record block length {} != {RECORD_BLOCK_BYTES} (13 x 160, \
+                 0xC4BC65C..0xC4BCE7C)",
+                bytes.len()
+            );
+        }
+        let mut records = [Record::zeroed(); RECORD_COUNT];
+        for (record, chunk) in records.iter_mut().zip(bytes.chunks_exact(RECORD_STRIDE)) {
+            record.bytes.copy_from_slice(chunk);
+        }
+        Ok(Self { records })
+    }
+
+    /// The block bytes, each record unchanged.
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(RECORD_BLOCK_BYTES);
+        for record in &self.records {
+            out.extend_from_slice(record.bytes());
+        }
+        out
+    }
+
+    /// One record by index; out of range fails by name.
+    pub fn get(&self, index: usize) -> Result<&Record> {
+        self.records
+            .get(index)
+            .ok_or_else(|| anyhow::anyhow!("record {index} out of range 0..{RECORD_COUNT}"))
+    }
+
+    /// One record by index, for mutation.
+    pub fn get_mut(&mut self, index: usize) -> Result<&mut Record> {
+        self.records
+            .get_mut(index)
+            .ok_or_else(|| anyhow::anyhow!("record {index} out of range 0..{RECORD_COUNT}"))
+    }
+
+    /// One pass over the block, in native order (`0x27c50`–`0x27cf5`).
+    ///
+    /// Per record: gate on [`offset::GATE`]; clear the record when either head
+    /// word is not positive; otherwise reproduce the advance arm (kind/mode
+    /// clear, step increment, branch on [`offset::BRANCH`], the
+    /// [`offset::TRIGGER`]/[`offset::TIMER`] clamp, counters, the pending clears
+    /// and the `0x29480` call); finally decrement the cooldown while positive.
+    pub fn advance<H: RecordHook>(&mut self, hook: &mut H) -> Result<PassReport> {
+        let mut report = PassReport {
+            visited: RECORD_COUNT,
+            ..PassReport::default()
+        };
+        for (index, record) in self.records.iter_mut().enumerate() {
+            if record.word(offset::GATE)? <= 0 {
+                report.gated += 1;
+            } else if record.word(offset::HEAD)? <= 0 || record.word(offset::HEAD_NEXT)? <= 0 {
+                report.cleared += 1;
+                record.set_word(offset::KIND, 0)?;
+                record.set_word(offset::RESET, 0)?;
+                record.set_word(offset::SLOT, 0)?;
+            } else {
+                report.advanced += 1;
+                if record.word(offset::KIND)? == 2 && record.word(offset::MODE)? == 1 {
+                    record.set_word(offset::KIND, 0)?;
+                }
+                let step = record.word(offset::STEP)?;
+                record.set_word(offset::STEP, step.wrapping_add(1))?;
+                let branch = record.word(offset::BRANCH)?;
+                if branch == 0 {
+                    if record.word(offset::TRIGGER)? == 1 {
+                        let timer = record.word(offset::TIMER)?.wrapping_sub(1);
+                        record.set_word(offset::TIMER, timer)?;
+                        if timer <= 0 {
+                            record.set_word(offset::TIMER, 0)?;
+                            record.set_word(offset::BRANCH, 1)?;
+                            record.set_word(offset::COUNTER, 1)?;
+                            record.set_word(offset::SLOT, 0)?;
+                        }
+                    }
+                } else if branch > 0 {
+                    let counter = record.word(offset::COUNTER)?;
+                    record.set_word(offset::COUNTER, counter.wrapping_add(1))?;
+                }
+                record.set_word(offset::KIND, 0)?;
+                record.set_word(offset::PENDING_A, 0)?;
+                record.set_word(offset::PENDING_B, 0)?;
+                hook.update(index, record)?;
+                report.hook_calls += 1;
+            }
+            let cooldown = record.word(offset::COOLDOWN)?;
+            if cooldown > 0 {
+                record.set_word(offset::COOLDOWN, cooldown - 1)?;
+                report.cooldowns += 1;
+            }
+        }
+        Ok(report)
+    }
+}
+
+impl Default for RecordBlock {
+    fn default() -> Self {
+        Self::zeroed()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A2. Day counter, save deadline, HUD and slot labels
+// ---------------------------------------------------------------------------
+
+/// Native address of the day counter (`0xC4BC320`, `+8` of the state block at
+/// `0xC4BC318`).
+pub const DAY_COUNTER: u32 = 0xC4_BC320;
+/// The `0x3C` the day counter is compared against: at `0x27b26` (schedule pass)
+/// and at `0x27cfb` (full-state write deadline).
+///
+/// The operand is the day counter, so the unit is days: the same word feeds the
+/// weekly flag (`day > 7 && day % 7 == 1`, `0x27b67`–`0x27b8c`), the day-36 gate
+/// (`0x27be3`) and the day-indexed schedule dispatch (`0x7990`).
+pub const AUTOSAVE_DEADLINE: u32 = 0x3C;
+/// Days in one native week, from the `% 7` in the weekly flag (`0x27b7f`).
+pub const DAYS_PER_WEEK: u32 = 7;
+/// The day-36 milestone (`cmp esi,0x24` at `0x27be3`).
+pub const DAY_MILESTONE: u32 = 0x24;
+/// `%d` placeholders the HUD and slot labels carry.
+const HUD_DAY_FORMAT: &str = "DAY   %d";
+const SLOT_FORMAT: &str = "DATA  %d";
+const SLOT_AUTOSAVE_FORMAT: &str = "DATA  %d  -AUTOSAVE-";
+/// Byte size of one `save.dat` slot record (`imul eax,[ebp+8],0xC18` at
+/// `0x30ab2`, `0x30b64`).
+pub const SAVE_SLOT_BYTES: usize = 0xC18;
+/// Slot records `save.dat` carries (`0xFDF8 / 0xC18`).
+pub const SAVE_DAT_SLOTS: usize = 21;
+
+/// The HUD day label, formatted the way `0x24e82` does with the `DAY   %d`
+/// literal at RVA `0x50910` (three spaces).
+pub fn day_label(day: u32) -> String {
+    HUD_DAY_FORMAT.replacen("%d", &day.to_string(), 1)
+}
+
+/// A slot label: `DATA  %d  -AUTOSAVE-` (RVA `0x508d0`) when `autosave`, else
+/// `DATA  %d` (RVA `0x508fc`), as the builder at `0x24b95`–`0x24bac` chooses.
+pub fn slot_label(slot: u32, autosave: bool) -> String {
+    let format = if autosave {
+        SLOT_AUTOSAVE_FORMAT
+    } else {
+        SLOT_FORMAT
+    };
+    format.replacen("%d", &slot.to_string(), 1)
+}
+
+/// The day counter and what one advance changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayChange {
+    /// The counter after the advance.
+    pub day: u32,
+    /// `0x27b67`–`0x27b8c`: `day > 7 && day % 7 == 1`.
+    pub weekly: bool,
+    /// `0x27be3`: `day == 0x24`.
+    pub milestone: bool,
+    /// `0x27b26`: the schedule pass runs while the counter is below
+    /// [`AUTOSAVE_DEADLINE`].
+    pub scheduled: bool,
+    /// `0x27cfb`: the full-state write runs while the counter is below the
+    /// deadline, and is skipped once it is reached.
+    pub deadline_open: bool,
+    /// The HUD label for this day (`0x24e82`).
+    pub hud: String,
+}
+
+/// The day counter (`0xC4BC320`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DayLoop {
+    day: u32,
+}
+
+impl DayLoop {
+    /// Counter at boot.
+    pub const fn new() -> Self {
+        Self { day: 0 }
+    }
+
+    /// Counter value.
+    pub const fn day(self) -> u32 {
+        self.day
+    }
+
+    /// Restore a counter value taken from a snapshot.
+    pub const fn with_day(day: u32) -> Self {
+        Self { day }
+    }
+
+    /// `day + 1` (`0x27b17`–`0x27b22`) plus the branches the same word feeds.
+    pub fn advance(&mut self) -> DayChange {
+        self.day = self.day.wrapping_add(1);
+        let day = self.day;
+        DayChange {
+            day,
+            weekly: day > DAYS_PER_WEEK && day % DAYS_PER_WEEK == 1,
+            milestone: day == DAY_MILESTONE,
+            scheduled: day < AUTOSAVE_DEADLINE,
+            deadline_open: day < AUTOSAVE_DEADLINE,
+            hud: day_label(day),
+        }
+    }
+
+    /// Whether the full-state write still runs at the current counter
+    /// (`0x27cfb`: `cmp [0xC4BC320], 0x3C` / `jge` skip).
+    pub const fn deadline_open(self) -> bool {
+        self.day < AUTOSAVE_DEADLINE
+    }
+}
+
+// ---------------------------------------------------------------------------
+// A3. The rules state and the harness
+// ---------------------------------------------------------------------------
+
+/// Rules state: the day counter, the record block and the `system.dat` table the
+/// save carries.
+#[derive(Clone, Debug)]
+pub struct GameState<H: RecordHook = OpenRecordHook> {
+    day: DayLoop,
+    records: RecordBlock,
+    system: SystemTable,
+    passes: u64,
+    hook: H,
+}
+
+impl<H: RecordHook> GameState<H> {
+    /// Boot state: day counter 0, zeroed record block, and the `system.dat`
+    /// bytes the saves carry.
+    pub const fn new(system: SystemTable, hook: H) -> Self {
+        Self {
+            day: DayLoop::new(),
+            records: RecordBlock::zeroed(),
+            system,
+            passes: 0,
+            hook,
+        }
+    }
+
+    /// The counter.
+    pub const fn day(&self) -> DayLoop {
+        self.day
+    }
+
+    /// The record block.
+    pub const fn records(&self) -> &RecordBlock {
+        &self.records
+    }
+
+    /// The record block, for mutation.
+    pub const fn records_mut(&mut self) -> &mut RecordBlock {
+        &mut self.records
+    }
+
+    /// Passes run since boot.
+    pub const fn passes(&self) -> u64 {
+        self.passes
+    }
+
+    /// The injected record hook.
+    pub const fn hook_mut(&mut self) -> &mut H {
+        &mut self.hook
+    }
+
+    /// The table the save blob carries.
+    pub const fn system(&self) -> &SystemTable {
+        &self.system
+    }
+
+    /// One record pass (`0x27c50`–`0x27cf5`), in the native loop order.
+    pub fn pass(&mut self) -> Result<PassReport> {
+        let Self {
+            records,
+            hook,
+            passes,
+            ..
+        } = self;
+        *passes += 1;
+        records.advance(hook)
+    }
+
+    /// One day advance (`0x27b17`), including the full-state write the
+    /// deadline at `0x27cfb` guards.
+    ///
+    /// The native write at `0x27d12`–`0x27d47` rewrites `system\system.dat`
+    /// whole (`fwrite(0xC4CEAA0, 0x414, 1, file)`); the port writes
+    /// [`Slot::Autosave`] instead, because a [`SaveBlob`] carries that same
+    /// table plus the port's own state and the client's Save namespace is the
+    /// only writable surface (`crate::save`).
+    pub fn advance_day(
+        &mut self,
+        host: &mut dyn HostServices,
+        client: ClientId,
+    ) -> Result<(DayChange, Option<Slot>)> {
+        let change = self.day.advance();
+        if !change.deadline_open {
+            return Ok((change, None));
+        }
+        let slot = Slot::Autosave;
+        let blob = SaveBlob::new(self.system.clone(), self.port_bytes());
+        save::write_slot(host, client, slot, &blob)?;
+        Ok((change, Some(slot)))
+    }
+
+    /// The port section of a save: day counter, pass count, record block.
+    pub fn port_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(4 + 8 + RECORD_BLOCK_BYTES);
+        out.extend_from_slice(&self.day.day().to_le_bytes());
+        out.extend_from_slice(&self.passes.to_le_bytes());
+        out.extend_from_slice(&self.records.bytes());
+        out
+    }
+
+    /// Replace the rules state from a port section; a malformed section fails by
+    /// name before anything is replaced.
+    pub fn restore_port(&mut self, bytes: &[u8]) -> Result<()> {
+        let expected = 4 + 8 + RECORD_BLOCK_BYTES;
+        if bytes.len() != expected {
+            bail!("rules port section length {} != {expected}", bytes.len());
+        }
+        let day = u32::from_le_bytes(bytes[..4].try_into().unwrap());
+        let passes = u64::from_le_bytes(bytes[4..12].try_into().unwrap());
+        let records = RecordBlock::parse(&bytes[12..])?;
+        self.day = DayLoop::with_day(day);
+        self.passes = passes;
+        self.records = records;
+        Ok(())
+    }
+}
+
+impl<H: RecordHook> crate::vm::TickHooks for GameState<H> {
+    /// One admitted tick runs one record pass.
+    ///
+    /// The native cadence of the record loop is not established: the loop has no
+    /// direct caller anywhere in `.text` and is reached through the interface
+    /// dispatch of `docs/native-api/prison.md` §5, so the tick stage is where the
+    /// port places it. The pass itself is the measured code; this placement is a
+    /// port decision.
+    fn advance_rules(&mut self, _tick: &Tick) -> Result<()> {
+        self.pass()?;
+        Ok(())
+    }
+}
+
+/// One step of a replay script.
+///
+/// Batch B (08.8.2) and batch C (08.8.3) append their steps here; batch A has
+/// the record pass and the day advance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RuleOp {
+    /// One record pass.
+    Pass,
+    /// One day advance with its guarded full-state write.
+    Day,
+}
+
+/// The observable trace of a replay: one line per step, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Transcript {
+    pub lines: Vec<String>,
+}
+
+impl Transcript {
+    /// The trace as one string, for comparison and for failure messages.
+    pub fn text(&self) -> String {
+        self.lines.join("\n")
+    }
+}
+
+/// Replays `ops` over `state`, writing saves through `host`.
+///
+/// Every step appends a line built only from state the step changed, so two runs
+/// over the same start state and the same script produce the same transcript.
+pub fn replay<H: RecordHook>(
+    state: &mut GameState<H>,
+    ops: &[RuleOp],
+    host: &mut dyn HostServices,
+    client: ClientId,
+) -> Result<Transcript> {
+    let mut transcript = Transcript::default();
+    for op in ops {
+        match op {
+            RuleOp::Pass => {
+                let report = state.pass()?;
+                transcript.lines.push(format!(
+                    "pass {} advanced={} gated={} cleared={} cooldowns={}",
+                    state.passes(),
+                    report.advanced,
+                    report.gated,
+                    report.cleared,
+                    report.cooldowns
+                ));
+            }
+            RuleOp::Day => {
+                let (change, slot) = state.advance_day(host, client)?;
+                transcript.lines.push(format!(
+                    "day {} weekly={} milestone={} scheduled={} deadline={} hud={} slot={}",
+                    change.day,
+                    change.weekly,
+                    change.milestone,
+                    change.scheduled,
+                    change.deadline_open,
+                    change.hud,
+                    slot.map(|slot| slot_label(change.day, matches!(slot, Slot::Autosave)))
+                        .unwrap_or_else(|| "none".to_owned())
+                ));
+            }
+        }
+    }
+    Ok(transcript)
+}
+
+// --- batch B (08.8.2) appends its implementation below this line ---
+
+// --- batch C (08.8.3) appends its implementation below this line ---
