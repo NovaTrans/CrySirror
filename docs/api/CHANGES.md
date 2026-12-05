@@ -1,5 +1,18 @@
 # API change log
 
+## `dce9d770e7b5d7d9` (2026-12-05) — Integrated CMVS/CVNS configuration and emitter fields
+
+The `cmvs` adapter configuration exposes `root`, `profile`, `encoding`,
+`default_font`, `font_file`, `font_face_index`, `screen` and `remote`.
+For an existing project with the previous CMVS configuration, use game
+directory detection to generate the integrated adapter configuration.
+
+The regenerated reference also includes the existing `VfxEmitterSpec.explicit`
+and `VfxEmitterSpec.emitted` fields from main.
+
+The previous mainline fingerprint was `253592fcb03fdc4c`. The CMVS branch recorded
+its adapter schema under `61ea933cac9a7648` before merging main.
+
 ## `253592fcb03fdc4c` (2026-12-04) — Shadow casting modes, program skinning and shadow mask
 
 * `EntitySpec.shadow_casting` (`ShadowCasting::on` default, `off`, `only`;

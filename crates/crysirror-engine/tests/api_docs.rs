@@ -1550,6 +1550,7 @@ pub(crate) fn generate() -> api_doc::ApiDocs {
             ("tyrano", config("crates/crysirror-tyrano/src/adapter.rs")),
             ("softpal", config("crates/crysirror-softpal/src/adapter.rs")),
             ("circus", config("crates/crysirror-circus/src/adapter.rs")),
+            ("cmvs", config("crates/crysirror-cmvs-integrated/src/lib.rs")),
             (
                 "catsystem2",
                 config("crates/crysirror-catsystem2/src/adapter.rs"),
