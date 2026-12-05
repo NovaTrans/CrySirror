@@ -115,3 +115,49 @@ crate 内的 `pfs::mount` 属 07.2，本叶未依赖。`.iet` 按本作实测的
 07.1 探针一处」（称含 `/`、0 个含 `\`）相反，以字节为准；影响 07.2 的路径解析与
 07.6 的勘误方向。07.2 发布 id 时已归一化为 `/`；07.6 在
 `docs/native-api/artemis.md` 的勘误节保留该字节证据。
+
+### 07.7 真实目录消费者证据（2026-12-05）
+
+命令（本叶 worktree `/tmp/wt-art-077`；游戏根由 `ARTEMIS_CENSUS_GAME` 指定，未设
+即具名报错退出，路径不入库）。整条命令退出 0：
+
+```
+touch /tmp/p2a-art-ro.stamp
+find "$ARTEMIS_CENSUS_GAME" | LC_ALL=C sort > /tmp/p2a-art-ro.before
+ARTEMIS_CENSUS_GAME=<游戏根> \
+  cargo run --release -p crysirror-artemis --example artemis_census
+```
+
+- 挂载：`volumes=4`、`unique_names=13003`、`overridden=292`（13,295 条目录记录 −
+  13,003 个发布名），与 `docs/native-api/artemis.md` 的「4 archives，13,003 unique
+  names，292 patch overrides」逐字吻合。`pads_sha1_verified=4`：每卷按发布序最多
+  取 8 个已知格式扩展名的条目，首个解密后命中自身签名的即计证（`\x89PNG` /
+  `OggS` / `8BPS` / `RIFF` / JPEG SOI 之一），四卷全中，故
+  `pad = SHA-1(index)` 由明文而非任何常量确认；存为明文的 `.mp4` 例外不参与该
+  证明。
+- 脚本：`scripts=746`、`asb_parsed=3`（3/3 解析至末字节）。`extension=` 行给分类
+  计数：`.ast` 277 / `.ipt` 424 / `.lua` 44 / `.iet` 1 / `.asb` 3。
+- 使用面：`clua_used=28`（带 `(` 的 `clua_used_paren=24`，余 4 为
+  `e:debugSkip{…}` 一类表字面量调用）、`clua_used_off_static_table=5`（`debug` /
+  `file` / `random` / `tag` / `var`）、`tags_defined=112`（`function tags.<名>`）、
+  `tags_called=7`（`WA` / `del_cache` / `gotitle` / `loading` / `menu_on` /
+  `notify` / `title`）、`ast_commands=23`（`text` 28,240、`name` 15,518、`vo`
+  9,997 居首）、`native_tags_used=20`（`@`、`call`、`calllua`、`dialog`、`exit`、
+  `flip`、`if`、`jump`、`load`、`lyc`、`lydel`、`lyprop`、`lytweendel`、`reset`、
+  `return`、`seplay`、`sestop`、`stop`、`tag`、`wait`）；静态下界
+  `static_tables=clua:44 tags:146`，离线名即 146/44 表的 Open 项，调用可见失败。
+- boot：`canvas=1280x720 fps=60 boot=system/first.iet savepath=savedata`。
+  `Machine::boot` 依 pack 自身 `system.ini` 载入 `system/first.iet`，经
+  `[calllua system_initlua]`、`[calllua system_loadinglua]`（其中
+  `e:include("system/init.lua")`）跑到首个 `[wt]`，示例本身打印
+  `boot_first_wait=top:5`：label `top`、已执行 5 项，与 gated
+  `test_real_boot_reaches_first_wait` 的断言（`top` / 5）逐字相同。示例的
+  `now_ms` 取零时钟，故另一行报 `wait=0ms`。
+- 只读两段式：运行前后两次 `find` 清单（9 条路径，含四卷、`savedata/` 与 exe）
+  `cmp` 相同；`find -type f -newer /tmp/p2a-art-ro.stamp` 为空。探针的
+  `FileSystem::write_atomic` 恒返回 `ReadOnly`，首个 `[wt]` 前的 5 项只有 `[lua]`
+  与两个 `[calllua]`，未触达任何 host capability（`NoServices` 的拒绝均未命中）。
+- 边界：同一命令核对 `crysirror-artemis/Cargo.toml` 只引 `crysirror-lua`、无
+  `mlua` / `rlua` / `hlua` / `piccolo` 等第二套解释器；`upstream/main..HEAD` 对
+  共享 crate 零文件差异，`crysirror-lua` 恰一条
+  `lua: keep unknown string escapes in the 5.1 and LuaJIT dialects` 提交。
