@@ -1985,6 +1985,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-artemis"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "log",
+]
+
+[[package]]
 name = "crysirror-asset"
 version = "0.2.0"
 dependencies = [

@@ -1,0 +1,12 @@
+[package]
+name = "crysirror-artemis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Artemis Engine archive, script and binding adapter (adopt)"
+
+[dependencies]
+anyhow.workspace = true
+log = "0.4"
