@@ -10,14 +10,18 @@
 
 use crysirror_core::{
     path::{Mount, VfsPath},
-    service::{ClientStorage, FileSystem, HostServices, InputFrame},
+    service::{
+        ClientStorage, FileSystem, HostServices, InputFrame, SessionSeedMaterial, SessionSeedQuery,
+        SessionSeedSource, SessionSeedState,
+    },
     state::{ClientId, Command},
 };
 use crysirror_prison::{
     data::{self, SystemTable},
     rules::{
-        self, BEHAVIOURS, Behaviour, CountingHook, DayLoop, GameState, OpenRecordHook, Record,
-        RecordBlock, RuleOp, Size, Status, Transcript, offset,
+        self, BEHAVIOURS, Actions, Behaviour, CountingHook, DayLoop, DayOp, DayState, Economy,
+        GameState, Item, Navigation, OpenRecordHook, Purchase, Record, RecordBlock, Rolls, RuleOp,
+        Size, Status, Transcript, offset,
     },
     save::{self, Slot},
     vm::Machine,
@@ -375,8 +379,10 @@ fn test_open_behaviour_fails_with_rva() {
             assert!(text.contains(&format!("{:#x}", row.rva)), "{text}");
         }
     }
-    // Implemented rows pass, and batch A owns exactly the day/HUD and the slot
-    // rows.
+    // Implemented rows pass. Batch A owns the day/HUD and the slot rows; batch B
+    // (08.8.2) adds the shop, the roll and the action/navigation rows. A batch
+    // that flips a row extends this list, so no row can turn `Implemented`
+    // without its leaf showing up here.
     let implemented: Vec<&str> = BEHAVIOURS
         .iter()
         .filter(|row| !row.is_open())
@@ -384,7 +390,13 @@ fn test_open_behaviour_fails_with_rva() {
         .collect();
     assert_eq!(
         implemented,
-        vec!["day-progression-autosave-hud", "save-slot-blobs"]
+        vec![
+            "day-progression-autosave-hud",
+            "shop-economy",
+            "probability-rolls",
+            "action-selection-navigation",
+            "save-slot-blobs"
+        ]
     );
     for name in &implemented {
         rules::behaviour(name)
@@ -522,5 +534,412 @@ fn test_rules_batch_a_replay_is_deterministic() {
 }
 
 // --- batch B (08.8.2) appends its tests below this line ---
+
+// ---------------------------------------------------------------------------
+// Batch B fixtures
+// ---------------------------------------------------------------------------
+
+/// One fixed seed word for every batch-B stream.
+const SEED: u32 = 0x1234_5678;
+
+/// The batch-A host plus the session-seed service batch B draws its seed from.
+///
+/// Batch A's [`Host`] keeps the trait's default, so it is also the double for
+/// "a host with no seed service": that path must fail by name, not read a clock.
+struct SeededHost {
+    host: Host,
+    seed: u32,
+}
+
+impl SeededHost {
+    fn new(seed: u32) -> (Self, Arc<Mutex<Files>>) {
+        let (host, files) = host();
+        (Self { host, seed }, files)
+    }
+}
+
+/// One completed seed handover; the adapter's real host samples the words.
+struct FixedSeed {
+    client: ClientId,
+    seed: u32,
+}
+
+impl SessionSeedQuery for FixedSeed {
+    fn client(&self) -> ClientId {
+        self.client
+    }
+    fn poll(&mut self) -> crysirror_core::Result<SessionSeedState> {
+        Ok(SessionSeedState::Ready(SessionSeedMaterial {
+            client: self.client,
+            words: vec![self.seed],
+        }))
+    }
+    fn cancel(&mut self) {}
+}
+
+impl FileSystem for SeededHost {
+    fn read(&mut self, client: ClientId, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        self.host.read(client, path)
+    }
+    fn write_atomic(
+        &mut self,
+        client: ClientId,
+        path: &VfsPath,
+        data: &[u8],
+    ) -> crysirror_core::Result<()> {
+        self.host.write_atomic(client, path, data)
+    }
+}
+
+impl HostServices for SeededHost {
+    fn submit(&mut self, client: ClientId, commands: &[Command]) -> crysirror_core::Result<()> {
+        self.host.submit(client, commands)
+    }
+    fn now_ms(&self) -> u64 {
+        self.host.now_ms()
+    }
+    fn storage(&mut self, client: ClientId) -> crysirror_core::Result<Arc<dyn ClientStorage>> {
+        self.host.storage(client)
+    }
+    fn begin_session_seed(
+        &mut self,
+        client: ClientId,
+        source: SessionSeedSource,
+    ) -> crysirror_core::Result<Box<dyn SessionSeedQuery>> {
+        assert_eq!(
+            source,
+            SessionSeedSource::Os { words: 1 },
+            "srand takes one u32, so the port asks for one seed word"
+        );
+        Ok(Box::new(FixedSeed {
+            client,
+            seed: self.seed,
+        }))
+    }
+}
+
+/// Synthetic shop catalogue: three rows, no game data.
+fn catalogue() -> Vec<Item> {
+    vec![
+        Item {
+            unit_price: 250,
+            held: 0,
+        },
+        Item {
+            unit_price: 4_000,
+            held: 3,
+        },
+        Item {
+            unit_price: 1_200,
+            held: 7,
+        },
+    ]
+}
+
+fn day_state(rolls: Rolls) -> DayState {
+    DayState::new(
+        Economy::new(5_000, catalogue()),
+        Actions::new(vec![1, 4, 9]),
+        Navigation::new(vec![1, 2, 7], 0).unwrap(),
+        rolls,
+    )
+}
+
+/// Script for the batch-B replay: two purchases, two action choices, three rolls
+/// and three days, so every batch-B step and batch A's day path both run.
+fn day_script() -> Vec<DayOp> {
+    vec![
+        DayOp::Day,
+        DayOp::Choose { index: 0 },
+        DayOp::Buy {
+            item: 0,
+            quantity: 3,
+        },
+        DayOp::Travel { room: 7 },
+        DayOp::Roll { percent: 50 },
+        DayOp::Day,
+        DayOp::Choose { index: 2 },
+        DayOp::Buy {
+            item: 2,
+            quantity: 1,
+        },
+        DayOp::Roll { percent: 30 },
+        DayOp::Roll { percent: 80 },
+        DayOp::Travel { room: 1 },
+        DayOp::Day,
+    ]
+}
+
+fn run_day(ops: &[DayOp], rolls: Rolls) -> (Transcript, Vec<u8>, Vec<u8>, usize) {
+    let (mut host, files) = SeededHost::new(SEED);
+    let mut game = started_state();
+    let mut day = day_state(rolls);
+    let transcript = rules::replay_day(&mut day, &mut game, ops, &mut host, CLIENT).unwrap();
+    let writes = files.lock().unwrap().writes.len();
+    (transcript, day.port_bytes(), game.port_bytes(), writes)
+}
+
+// ---------------------------------------------------------------------------
+// Batch B tests
+// ---------------------------------------------------------------------------
+
+#[test]
+fn test_economy_purchase_applies_unit_price() {
+    // The shop row of §4.4: entry 0x19520, row 0x1a720, and the `%d.%dK`
+    // amount label at 0x1dfc5 (the six labels are game text; the doc spells
+    // them, this test pins the arithmetic).
+    let row = rules::behaviour("shop-economy").unwrap();
+    assert_eq!(row.status, Status::Implemented);
+    assert_eq!(row.rva, 0x19520);
+    row.require_implemented().unwrap();
+
+    let mut economy = Economy::new(5_000, catalogue());
+    assert_eq!(economy.funds(), 5_000);
+    assert_eq!(economy.held(0).unwrap(), 0);
+
+    // Cost = unit price x purchase quantity: 250 x 3 = 750, paid out of the
+    // research funds and added to the held quantity on the same row.
+    let purchase = economy.purchase(0, 3).unwrap();
+    assert_eq!(
+        purchase,
+        Purchase {
+            item: 0,
+            quantity: 3,
+            cost: 750,
+            funds: 4_250,
+            held: 3,
+        }
+    );
+    assert_eq!(economy.funds(), 4_250);
+    assert_eq!(economy.held(0).unwrap(), 3);
+
+    // The held quantity accumulates and the other rows are untouched.
+    let again = economy.purchase(0, 2).unwrap();
+    assert_eq!((again.cost, again.funds, again.held), (500, 3_750, 5));
+    assert_eq!(economy.held(1).unwrap(), 3);
+    assert_eq!(economy.held(2).unwrap(), 7);
+
+    // A row with its own unit price and held quantity buys at its own price.
+    let third = economy.purchase(2, 1).unwrap();
+    assert_eq!((third.cost, third.funds, third.held), (1_200, 2_550, 8));
+    assert_eq!(economy.held(2).unwrap(), 8);
+
+    // `%d.%dK`: whole thousands, then the hundreds digit, truncated.
+    assert_eq!(rules::funds_label(0), "0.0K");
+    assert_eq!(rules::funds_label(999), "0.9K");
+    assert_eq!(rules::funds_label(1_000), "1.0K");
+    assert_eq!(rules::funds_label(2_550), "2.5K");
+    assert_eq!(rules::funds_label(12_345), "12.3K");
+    assert_eq!(rules::funds_label(999_999), "999.9K");
+}
+
+#[test]
+fn test_rand_roll_is_reproducible_from_seed() {
+    // The census anchors and the single seed site (§4.4: 92 `rand` sites in 46
+    // bodies, `srand` at 0x41017).
+    let row = rules::behaviour("probability-rolls").unwrap();
+    assert_eq!(row.status, Status::Implemented);
+    assert_eq!(row.rva, rules::RAND_SITES[0]);
+    assert_eq!(rules::SRAND_SITE, 0x41017);
+    assert_eq!(rules::ROLL_PERCENT, 100);
+    assert_eq!(rules::RAND_SITES.len(), 7);
+    assert!(
+        rules::RAND_SITES.windows(2).all(|pair| pair[0] < pair[1]),
+        "{:?}",
+        rules::RAND_SITES
+    );
+
+    // Same seed words, same draws.
+    let mut first = Rolls::with_seed(SEED);
+    let mut second = Rolls::with_seed(SEED);
+    let mut draws = Vec::new();
+    for _ in 0..64 {
+        let draw = first.below(rules::ROLL_PERCENT).unwrap();
+        assert_eq!(second.below(rules::ROLL_PERCENT).unwrap(), draw);
+        assert!(draw < rules::ROLL_PERCENT, "draw {draw} out of range");
+        draws.push(draw);
+    }
+    assert!(
+        draws.windows(2).any(|pair| pair[0] != pair[1]),
+        "the stream is not a constant"
+    );
+
+    // A different seed draws a different stream.
+    let mut other = Rolls::with_seed(SEED ^ 1);
+    let mut differences = 0;
+    for draw in &draws {
+        if other.below(rules::ROLL_PERCENT).unwrap() != *draw {
+            differences += 1;
+        }
+    }
+    assert!(differences > 0, "a different seed draws different rolls");
+
+    // `rand() % 100 < threshold`, including both bounds and the refusals.
+    let mut rolls = Rolls::with_seed(SEED);
+    assert!(!rolls.outcome(0).unwrap().1, "a 0% gate never passes");
+    assert!(rolls.outcome(rules::ROLL_PERCENT).unwrap().1, "a 100% gate always passes");
+    assert!(
+        rolls.outcome(rules::ROLL_PERCENT + 1).is_err(),
+        "a threshold outside the roll is refused"
+    );
+    assert!(rolls.below(0).is_err(), "rand() % 0 is refused");
+
+    // Distribution: 1,000 fixed-seed rolls behind a 50% gate land near half and
+    // cover both halves of the range. Fixed seed, so this cannot flake.
+    let mut rolls = Rolls::with_seed(SEED);
+    let mut hits = 0;
+    let (mut seen_low, mut seen_high) = (false, false);
+    for _ in 0..1_000 {
+        let (drawn, outcome) = rolls.outcome(50).unwrap();
+        hits += usize::from(outcome);
+        seen_low |= drawn < 50;
+        seen_high |= drawn >= 50;
+    }
+    assert!((400..=600).contains(&hits), "a 50% gate drew {hits}/1000");
+    assert!(seen_low && seen_high, "both halves of the range appear");
+
+    // The production seed path: the host's session seed, not the tick count.
+    let (mut seeded, _) = SeededHost::new(SEED);
+    let mut from_host = Rolls::from_host(&mut seeded, CLIENT).unwrap();
+    assert!(
+        from_host.below(rules::ROLL_PERCENT).is_err(),
+        "a roll before the seed arrives fails instead of reading a clock"
+    );
+    assert!(from_host.ready().unwrap(), "the host's seed word opens the stream");
+    let mut reference = Rolls::with_seed(SEED);
+    for _ in 0..16 {
+        assert_eq!(
+            from_host.below(rules::ROLL_PERCENT).unwrap(),
+            reference.below(rules::ROLL_PERCENT).unwrap(),
+            "the session seed word is the seed"
+        );
+    }
+    // A host without the seed service fails by name, so the port can never fall
+    // back to ambient time.
+    let (mut plain, _) = host();
+    let error = Rolls::from_host(&mut plain, CLIENT)
+        .err()
+        .expect("a host without the seed service has no stream");
+    assert!(
+        format!("{error:#}").contains("session seed"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn test_purchase_beyond_funds_is_rejected() {
+    let mut economy = Economy::new(500, catalogue());
+
+    // 4,000 > 500: refused by name, and neither the funds nor the holdings move.
+    let text = format!("{:#}", economy.purchase(1, 1).unwrap_err());
+    assert!(text.contains("cost"), "{text}");
+    assert!(text.contains("research funds"), "{text}");
+    assert_eq!(economy.funds(), 500, "a refused purchase keeps the funds");
+    assert_eq!(
+        economy.held(1).unwrap(),
+        3,
+        "a refused purchase keeps the held quantity"
+    );
+
+    // The refusal is stable: nothing was written on the failed attempt.
+    assert!(economy.purchase(1, 1).is_err());
+    assert_eq!((economy.funds(), economy.held(1).unwrap()), (500, 3));
+
+    // A zero purchase quantity and an unknown row are named failures.
+    let text = format!("{:#}", economy.purchase(0, 0).unwrap_err());
+    assert!(text.contains("purchase quantity"), "{text}");
+    let text = format!("{:#}", economy.purchase(9, 1).unwrap_err());
+    assert!(text.contains("shop item 9"), "{text}");
+
+    // A cost that does not fit a word is refused before the funds move.
+    let mut huge = Economy::new(u32::MAX, vec![Item {
+        unit_price: u32::MAX,
+        held: 0,
+    }]);
+    let text = format!("{:#}", huge.purchase(0, 2).unwrap_err());
+    assert!(text.contains("cost"), "{text}");
+    assert_eq!(huge.funds(), u32::MAX, "an overflowing cost keeps the funds");
+    assert_eq!(huge.held(0).unwrap(), 0);
+
+    // A held quantity that does not fit a word is refused before the funds move.
+    let mut full = Economy::new(10, vec![Item {
+        unit_price: 1,
+        held: u32::MAX,
+    }]);
+    let text = format!("{:#}", full.purchase(0, 1).unwrap_err());
+    assert!(text.contains("held quantity"), "{text}");
+    assert_eq!(full.funds(), 10, "an overflowing held quantity keeps the funds");
+    assert_eq!(full.held(0).unwrap(), u32::MAX);
+}
+
+#[test]
+fn test_rules_batch_b_replay_is_deterministic() {
+    let ops = day_script();
+    let (first, first_bytes, _, first_writes) = run_day(&ops, Rolls::with_seed(SEED));
+    let (second, second_bytes, _, second_writes) = run_day(&ops, Rolls::with_seed(SEED));
+    assert_eq!(
+        first, second,
+        "same start state, script and seed, same transcript"
+    );
+    assert_eq!(first_bytes, second_bytes, "same state, same save section");
+    assert_eq!(first.lines.len(), ops.len());
+
+    let text = first.text();
+    assert!(text.contains("day 1 "), "{text}");
+    assert!(text.contains("buy item=0 quantity=3 cost=750"), "{text}");
+    assert!(text.contains("buy item=2 quantity=1 cost=1200"), "{text}");
+    assert!(text.contains("action index=0 id=1"), "{text}");
+    assert!(text.contains("travel room=7"), "{text}");
+    assert!(text.contains("roll "), "{text}");
+    // The day advance still runs batch A's measured autosave path, and it clears
+    // the day's action.
+    assert!(text.contains("slot=DATA  1  -AUTOSAVE-"), "{text}");
+    assert!(text.contains("action=none"), "{text}");
+    assert_eq!(
+        first_writes,
+        ops.iter().filter(|op| matches!(op, DayOp::Day)).count(),
+        "one day, one write"
+    );
+    assert_eq!(first_writes, second_writes);
+
+    // The transcript really tracks the state: a different seed draws different
+    // rolls over the same script.
+    let (other, other_bytes, _, _) = run_day(&ops, Rolls::with_seed(SEED ^ 1));
+    assert_ne!(first, other, "a different seed is a different trace");
+    assert_ne!(first_bytes, other_bytes);
+
+    // The save sections resume the run: batch B's funds, room and stream carry on
+    // where they were even though the restored state starts on another seed, and
+    // batch A's day counter comes back from its own section.
+    let split = 6;
+    let (head, head_bytes, head_game, _) = run_day(&ops[..split], Rolls::with_seed(SEED));
+    let mut resumed = day_state(Rolls::with_seed(SEED ^ 0xFFFF));
+    resumed.restore_port(&head_bytes).unwrap();
+    let (mut host, files) = SeededHost::new(SEED);
+    let mut game = started_state();
+    game.restore_port(&head_game).unwrap();
+    let tail = rules::replay_day(&mut resumed, &mut game, &ops[split..], &mut host, CLIENT).unwrap();
+    assert_eq!(head.lines, first.lines[..split], "the head replays");
+    assert_eq!(tail.lines, first.lines[split..], "the tail continues");
+    assert_eq!(resumed.port_bytes(), first_bytes, "the section round-trips");
+    assert_eq!(
+        files.lock().unwrap().writes.len(),
+        ops[split..]
+            .iter()
+            .filter(|op| matches!(op, DayOp::Day))
+            .count()
+    );
+
+    // A truncated section fails by name before anything is replaced.
+    let text = format!("{:#}", resumed.restore_port(&head_bytes[..head_bytes.len() - 1]).unwrap_err());
+    assert!(text.contains("batch-B port section"), "{text}");
+    assert_eq!(resumed.port_bytes(), first_bytes, "a refused section changes nothing");
+
+    // The §4.4 row batch B owns is no longer `Open`.
+    let row = rules::behaviour("action-selection-navigation").unwrap();
+    assert_eq!(row.status, Status::Implemented);
+    assert_eq!(row.rva, 0x43575);
+    row.require_implemented().unwrap();
+}
 
 // --- batch C (08.8.3) appends its tests below this line ---
