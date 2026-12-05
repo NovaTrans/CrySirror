@@ -35,13 +35,13 @@ struct FfiObject {
 }
 
 fn registry() -> &'static Mutex<HashMap<u64, Arc<SharedRuntime>>> {
-    RUNTIMES.get_or_init(|| Mutex::new(HashMap::new()))
+    RUNTIMES.get_or_init(|| Mutex::new(HashMap::default()))
 }
 fn objects() -> &'static Mutex<HashMap<u64, FfiObject>> {
-    OBJECTS.get_or_init(|| Mutex::new(HashMap::new()))
+    OBJECTS.get_or_init(|| Mutex::new(HashMap::default()))
 }
 fn states() -> &'static Mutex<HashMap<u64, Arc<SerializedState>>> {
-    STATES.get_or_init(|| Mutex::new(HashMap::new()))
+    STATES.get_or_init(|| Mutex::new(HashMap::default()))
 }
 
 fn field_type(vm: &mut Runtime, object: &FfiObject, name: &str) -> Result<TypeHandle, Error> {

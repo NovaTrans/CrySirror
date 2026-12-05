@@ -204,10 +204,10 @@ impl Runtime {
                 .ok_or_else(|| invalid("intrinsic metadata generic parameter outside owner"))?,
             Descriptor::Generic(name, parameters) => {
                 let mut ty = self.builtin_type(name);
-                ty.generic_args = parameters
+                ty.generic_args = (parameters
                     .iter()
                     .map(|p| self.type_descriptor(*p, args, depth + 1))
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?).into();
                 ty
             }
             Descriptor::Vector(element)
@@ -420,7 +420,7 @@ impl Runtime {
         self.type_metadata_work(1)?;
         let result = (|| {
             let mut result = Vec::new();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             if self.is_generic_parameter(ty) {
                 for constraint in self.generic_parameter_constraints(ty)? {
                     if self.type_attributes(&constraint)? & 0x20 != 0
@@ -537,6 +537,17 @@ impl Runtime {
             .collect())
     }
 
+    /// `GetNestedTypes(flags)` as Type objects (public or non-public filter).
+    pub(crate) fn reflection_nested_types(&mut self, ty: &TypeHandle, flags: u32) -> VmResult<Vec<Value>> {
+        let mut values = Vec::new();
+        for nested in self.type_nested(ty, 0)? {
+            let public = matches!(self.type_attributes(&nested)? & 7, 1 | 2);
+            if flags & if public { 16 } else { 32 } != 0 {
+                values.push(Value::Object(self.reflection_object(RuntimeToken::Type(nested))?));
+            }
+        }
+        Ok(values)
+    }
     fn type_array_result(&mut self, types: Vec<TypeHandle>) -> VmResult<Option<Value>> {
         self.type_metadata_work(types.len())?;
         let element = self.builtin_type("System.Type");
@@ -878,7 +889,7 @@ impl Runtime {
                             Some("fullname"),
                         ));
                     }
-                    let interfaces = self.type_interfaces_inner(&ty, &mut HashSet::new(), 0)?;
+                    let interfaces = self.type_interfaces_inner(&ty, &mut HashSet::default(), 0)?;
                     if name == "GetInterfaces" {
                         self.type_array_result(interfaces)
                     } else {
@@ -939,18 +950,38 @@ impl Runtime {
                         ));
                     }
                     let target = self.reflected_type(&args[1])?;
-                    let mut visited = HashSet::new();
-                    let mut current = self.type_base(&ty, 0)?;
+                    // Runtime-implemented types never derive from loaded IL types.
+                    let corlib = self.corlib_il;
+                    let core = move |t: &TypeHandle| t.is_builtin() || corlib == Some(t.assembly);
+                    if core(&ty) && !core(&target) {
+                        return boolean(false);
+                    }
+                    // Unavailable core metadata only arises from a runtime
+                    // ancestor, which cannot lead to an IL target.
+                    let step = |vm: &mut Self, t: &TypeHandle, depth: usize| -> Result<Option<Option<TypeHandle>>> {
+                        match vm.type_base(t, depth) {
+                            Ok(b) => Ok(Some(b)),
+                            Err(Error::Unsupported(_)) if !core(&target) => Ok(None),
+                            Err(err) => Err(err),
+                        }
+                    };
+                    let mut visited = HashSet::default();
+                    let Some(mut current) = step(self, &ty, 0)? else { return boolean(false) };
                     while let Some(base) = current {
                         if base == target {
                             return boolean(true);
+                        }
+                        // Above a runtime-implemented base only core types remain.
+                        if core(&base) && !core(&target) {
+                            return boolean(false);
                         }
                         if visited.len() >= 128 || !visited.insert(base.clone()) {
                             return Err(
                                 Error::TypeLoad("cyclic reflection base hierarchy".into()).into()
                             );
                         }
-                        current = self.type_base(&base, visited.len())?;
+                        let Some(next) = step(self, &base, visited.len())? else { return boolean(false) };
+                        current = next;
                     }
                     boolean(target == TypeHandle::builtin(28) && target != ty)
                 }

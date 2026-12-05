@@ -74,11 +74,11 @@ impl Metadata<'_> {
 }
 
 impl Metadata<'_> {
-    pub(crate) fn burst_literal(&self, index: u32) -> Result<&str> {
+    pub(crate) fn string_literal(&self, index: u32) -> Result<&str> {
         let table = rows::<8>(self.literals)?;
         let row = table
             .get(index as usize)
-            .context("invalid Burst string literal index")?;
+            .context("invalid string literal index")?;
         let range = row_range(u32_at(row, 4), u32_at(row, 0), self.literal_bytes.len())?;
         Ok(std::str::from_utf8(&self.literal_bytes[range])?)
     }
@@ -98,6 +98,12 @@ impl Metadata<'_> {
         Ok(token)
     }
     pub(crate) fn sole_generic_parameter(&self, owner: u32, method: bool) -> Result<u32> {
+        let range=self.generic_parameter_range(owner,method)?;
+        ensure!(range.len()==1,"expected a single generic parameter");
+        Ok(range.start as u32)
+    }
+
+    pub(crate) fn generic_parameter_range(&self,owner:u32,method:bool)->Result<Range<usize>>{
         let idx = if method {
             ensure!(
                 (owner as usize) < self.methods.len(),
@@ -112,10 +118,8 @@ impl Metadata<'_> {
                 24,
             )
         };
-        ensure!(
-            self.generic_arity(idx, owner, method)? == 1,
-            "expected a single generic parameter"
-        );
-        Ok(u32_at(&self.generic_containers[idx as usize], 12))
+        let arity=self.generic_arity(idx,owner,method)?;
+        ensure!(arity>0,"missing generic parameters");
+        row_range(u32_at(&self.generic_containers[idx as usize],12),u32::try_from(arity)?,self.generic_parameters.len())
     }
 }

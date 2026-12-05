@@ -3,7 +3,7 @@ use super::*;fn instance(vm: &mut Runtime) -> Value {
     let object =
         vm.heap.allocate(ObjectData::Instance {
                     ty,
-                    fields: HashMap::new(),
+                    fields: crate::value::FieldMap::new(),
                 }).unwrap();
     Value::Object(object)
 }
@@ -115,7 +115,7 @@ fn calendar_dev36_wrong_concrete_receiver_rejects_before_mutation() {
     let mut vm = Runtime::new();
     let ty = vm.builtin_type("System.Globalization.ThaiBuddhistCalendar");
     let value = Value::Object(vm.heap.allocate(ObjectData::Instance {
-        ty, fields: HashMap::new(),
+        ty, fields: crate::value::FieldMap::new(),
     }).unwrap());
     let _root = vm.heap.root(value.as_object().unwrap()).unwrap();
     put(&mut vm, &value, TWO_DIGIT_YEAR, 2599).unwrap();
@@ -139,7 +139,7 @@ fn calendar_dev36_era_array_budget_failure_preserves_calendar_and_recovers() {
         let mut vm = Runtime::new();
         let ty = vm.builtin_type(name);
         let value = Value::Object(vm.heap.allocate(ObjectData::Instance {
-            ty: ty.clone(), fields: HashMap::new(),
+            ty: ty.clone(), fields: crate::value::FieldMap::new(),
         }).unwrap());
         let _root = vm.heap.root(value.as_object().unwrap()).unwrap();
         let mut method = descriptor(&mut vm, "get_Eras", &[], "System.Int32[]");

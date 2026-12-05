@@ -271,7 +271,7 @@ impl Runtime {
         let CallTarget::External(e)=target else{return Ok(None);};
         let Some(offset)=self.datetime_parse_interface(e)else{return Ok(None);};
         if e.owner.generic_args.first()!=Some(constraint){return Ok(None);}
-        let p=self.external_key(e)?.parameter_types;
+        let p=self.external_key(e)?.parameter_types.clone();
         if self.datetime_parse_shape(e,&p,p.len(),offset){Ok(Some(target.clone()))}else{Ok(None)}
     }
     fn datetime_parse_shape(&mut self,e:&ExternalMethod,p:&[String],len:usize,offset:bool)->bool{
@@ -350,7 +350,7 @@ impl Runtime {
         }
     }
     pub(super) fn datetime_parse_call(&mut self,e:&ExternalMethod,args:&[Value],offset:bool)->VmResult<Option<Value>>{
-        let p=self.external_key(e)?.parameter_types;
+        let p=self.external_key(e)?.parameter_types.clone();
         if !self.datetime_parse_shape(e,&p,args.len(),offset){return Err(unsupported(e));}
         let trying=e.name.starts_with("Try");let exact=e.name.ends_with("Exact");
         let count=p.len()-usize::from(trying);let span=p[0]!="System.String";

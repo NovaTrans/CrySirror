@@ -257,7 +257,7 @@ impl Runtime {
             )
         {
             let mut result = e.clone();
-            result.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut result).owner = actual.clone();
             return Ok(Some(CallTarget::External(result)));
         }
         Ok(None)

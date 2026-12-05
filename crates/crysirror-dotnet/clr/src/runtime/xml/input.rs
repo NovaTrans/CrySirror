@@ -229,8 +229,7 @@ pub(super) fn fill(
         let ObjectData::Array { elements, .. } = vm.heap.get(block.as_object()?)? else {
             return Err(invalid("XML text input buffer").into());
         };
-        let raw: Vec<u16> = elements[used..used + n]
-            .iter()
+        let raw: Vec<u16> = elements.slice_vec(used..used + n)?.into_iter()
             .map(|v| v.as_i32().map(|c| c as u16))
             .collect::<Result<_>>()?;
         utf16(vm, r, &raw, eof)?

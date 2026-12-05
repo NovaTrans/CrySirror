@@ -63,6 +63,28 @@ impl PlayerClock {
     }
 }
 
+/// The serialized file header contains UnityEditor.BuildTarget, while guest
+/// code compares UnityEngine.RuntimePlatform. Width-specific standalone builds
+/// report the same platform. Unknown build targets may still be inspected.
+pub(crate) fn install_platform(vm: &mut Runtime, build_target: i32) {
+    vm.bind(
+        MethodKey::new("UnityEngine.Application", "get_platform", &[], true),
+        move |_, _| {
+            let runtime_platform = match build_target {
+                2 | 3 | 4 | 27 => 1, // OSXPlayer
+                5 | 19 => 2,         // WindowsPlayer
+                17 | 24 | 25 => 13,  // LinuxPlayer
+                _ => {
+                    return Err(Error::Unsupported(format!(
+                        "Unity RuntimePlatform for BuildTarget {build_target}"
+                    )));
+                }
+            };
+            Ok(Some(Value::I32(runtime_platform)))
+        },
+    );
+}
+
 /// Registers the no-argument internal calls present in the 2017.4, 2018.2,
 /// and 2019.4 player CoreModule assemblies. In 2017.4 isEditor is an
 /// internal call. Later players supply its managed method body.
@@ -126,6 +148,35 @@ pub fn install_screen(vm: &mut Runtime, canvas: [u32; 2]) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "player")]
+pub(crate) fn string_array(
+    vm: &mut Runtime,
+    items: impl ExactSizeIterator<Item = String>,
+) -> Result<Value, Error> {
+    use crysirror_dotnet::clr::{TypeHandle, value::ObjectData};
+    vm.heap.check_array_allocation_for_type(
+        &TypeHandle::builtin(14),
+        items.len(),
+        1,
+        &Value::Null,
+    )?;
+    let mut roots = Vec::with_capacity(items.len());
+    for name in items {
+        let obj = vm.string(&name)?;
+        roots.push(vm.root(obj)?);
+    }
+    let elements = roots
+        .iter()
+        .map(|r| Value::Object(r.object()))
+        .collect::<Vec<_>>();
+    Ok(Value::Object(vm.heap.allocate(ObjectData::Array {
+        element_type: TypeHandle::builtin(14),
+        lengths: vec![elements.len()],
+        lower_bounds: vec![0],
+        elements: elements.into(),
+    })?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -139,6 +190,68 @@ mod tests {
         assert_eq!(player.product_name, "Game 2");
         assert_eq!(player.unity_version, "2019.4.9f1");
         assert!(PlayerIdentity::from_app_info("2019.4.9f1", b"studio only").is_err());
+    }
+
+    #[test]
+    #[ignore = "set UNITY_DATA to the original Koikatsu Sunshine data directory"]
+    fn installed_addressables_select_the_windows_player_target() -> Result<()> {
+        use crysirror_core::service::MemoryAssetReader;
+        use std::{fs, path::PathBuf};
+        let data = PathBuf::from(std::env::var_os("UNITY_DATA").context("UNITY_DATA")?);
+        let managers = crate::SerializedFile::open(Arc::new(MemoryAssetReader(
+            fs::read(data.join("globalgamemanagers"))?.into(),
+        )))?;
+        ensure!(
+            matches!(managers.platform, 5 | 19),
+            "expected original Windows build target, found {}",
+            managers.platform
+        );
+        let mut vm = Runtime::new();
+        let managed = data.join("Managed");
+        for f in [
+            "mscorlib.dll",
+            "System.dll",
+            "System.Core.dll",
+            "netstandard.dll",
+        ] {
+            vm.load_assembly(&fs::read(managed.join(f))?)?;
+        }
+        let core = vm.load_assembly(&fs::read(managed.join("UnityEngine.CoreModule.dll"))?)?;
+        let addressables = vm.load_assembly(&fs::read(managed.join("Unity.Addressables.dll"))?)?;
+        install_platform(&mut vm, managers.platform);
+        for (name, value) in [
+            ("get_platform", 2),
+            ("get_isMobilePlatform", 0),
+            ("get_isConsolePlatform", 0),
+        ] {
+            assert_eq!(
+                vm.invoke_static(core, "UnityEngine.Application", name, &[])?,
+                Some(Value::I32(value))
+            );
+        }
+        assert_eq!(
+            vm.invoke_static(
+                addressables,
+                "UnityEngine.AddressableAssets.PlatformMappingService",
+                "GetPlatform",
+                &[]
+            )?,
+            Some(Value::I32(1))
+        );
+        assert!(data.join("StreamingAssets/aa/Windows").is_dir());
+        for (build_target, platform) in [(5, 2), (2, 1), (24, 13)] {
+            install_platform(&mut vm, build_target);
+            assert_eq!(
+                vm.invoke_static(core, "UnityEngine.Application", "get_platform", &[])?,
+                Some(Value::I32(platform))
+            );
+        }
+        install_platform(&mut vm, -2);
+        assert!(
+            vm.invoke_static(core, "UnityEngine.Application", "get_platform", &[])
+                .is_err()
+        );
+        Ok(())
     }
 
     #[test]

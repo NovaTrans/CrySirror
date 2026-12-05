@@ -33,7 +33,7 @@ fn unsupported(e: &ExternalMethod) -> Trap {
 }
 fn named(vm: &mut Runtime, name: &str, args: &[TypeHandle]) -> TypeHandle {
     let mut ty = vm.builtin_type(name);
-    ty.generic_args = args.to_vec();
+    ty.generic_args = (args.to_vec()).into();
     ty
 }
 fn get(vm: &Runtime, object: ObjectRef, token: u32) -> Result<Value> {
@@ -220,7 +220,7 @@ fn array_values(vm: &Runtime, value: &Value) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     match vm.heap.get(value.as_object()?)? {
-        ObjectData::Array { elements, .. } => Ok(elements.clone()),
+        ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
         _ => Err(invalid("notification listener array")),
     }
 }

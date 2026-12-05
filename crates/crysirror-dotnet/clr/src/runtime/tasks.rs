@@ -648,7 +648,7 @@ impl Runtime {
             element_type,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
 
@@ -656,7 +656,7 @@ impl Runtime {
         match self.async_get(receiver, token)? {
             Value::Null => Ok(vec![]),
             Value::Object(o) => match self.heap.get(o)? {
-                ObjectData::Array { elements, .. } => Ok(elements.clone()),
+                ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
                 _ => Err(invalid("async list storage is not an array")),
             },
             _ => Err(invalid("async list storage is not an object")),
@@ -877,7 +877,7 @@ impl Runtime {
             }
         }
         self.task_scheduler.timers = timers;
-        let mut callbacks = HashMap::new();
+        let mut callbacks = HashMap::default();
         for (object, root) in std::mem::take(&mut self.task_scheduler.pool_timer_callbacks) {
             let receiver = Value::Object(object);
             if self.async_get(&receiver, PAYLOAD)? == *payload {
@@ -1031,7 +1031,7 @@ impl Runtime {
         } else {
             "The operation was canceled."
         })?;
-        let fields = HashMap::from([
+        let fields = HashMap::from_iter([
             (field(&ty, EXCEPTION_MESSAGE), Value::Object(message)),
             (field(&ty, CANCELLATION_TOKEN), token),
             (
@@ -1039,7 +1039,7 @@ impl Runtime {
                 task.map(Value::Object).unwrap_or(Value::Null),
             ),
         ]);
-        self.heap.allocate(ObjectData::Instance { ty, fields })
+        self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
     }
 
     fn async_task_canceled_error(&mut self, task: ObjectRef) -> Result<ObjectRef> {
@@ -1238,7 +1238,7 @@ impl Runtime {
             exception,
             errors.iter().copied().map(Value::Object).collect(),
         )?;
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         fields.insert(field(&ty, EXCEPTION_MESSAGE), Value::Object(message));
         fields.insert(
             field(&ty, EXCEPTION_INNER),
@@ -1249,7 +1249,7 @@ impl Runtime {
                 .unwrap_or(Value::Null),
         );
         fields.insert(field(&ty, ERRORS), Value::Object(array));
-        self.heap.allocate(ObjectData::Instance { ty, fields })
+        self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
     }
 
     fn async_errors(&mut self, task: ObjectRef) -> Result<Vec<ObjectRef>> {
@@ -1334,7 +1334,7 @@ impl Runtime {
     pub fn poll_tasks(&mut self, max_callbacks: usize) -> Result<usize> {
         let top = self.frames.is_empty();
         if top {
-            self.steps = 0;
+            self.reset_step_budget();
         }
         let result = self.async_poll_inner(max_callbacks);
         let result = result.map_err(|trap| self.public_error(trap));
@@ -1350,7 +1350,7 @@ impl Runtime {
     pub fn run_task(&mut self, task: ObjectRef) -> Result<Option<Value>> {
         let top = self.frames.is_empty();
         if top {
-            self.steps = 0;
+            self.reset_step_budget();
         }
         let result = (|| {
             let task = self.async_task_object(&Value::Object(task))?;
@@ -1592,9 +1592,9 @@ impl Runtime {
             token,
             WAIT_TIMER_BRIDGE | DELAY_TIMER_BRIDGE | CTS_TIMER_BRIDGE
         ) {
-            owner.generic_args = type_args.to_vec();
+            owner.generic_args = (type_args.to_vec()).into();
         }
-        Some(CallTarget::External(ExternalMethod {
+        Some(CallTarget::External(std::sync::Arc::new(ExternalMethod {
             owner,
             name: "Invoke".into(),
             signature: MethodSig {
@@ -1613,7 +1613,7 @@ impl Runtime {
             assembly: 0,
             method_args: vec![],
             method_token: None,
-        }))
+        })))
     }
 
     fn async_capture_synchronization_context(
@@ -1652,7 +1652,7 @@ impl Runtime {
                 "async signature bridge requires an internal non-generic descriptor",
             ));
         }
-        let mut target = self.virtual_target(CallTarget::External(method), receiver)?;
+        let mut target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), receiver)?;
         if let CallTarget::Managed(managed) = &mut target {
             if self
                 .assembly(managed.assembly)?
@@ -2181,7 +2181,7 @@ impl Runtime {
         match (e.name.as_str(), args.len()) {
             ("FromResult", 1) if !e.signature.has_this => {
                 let mut ty = self.builtin_type("System.Threading.Tasks.ValueTask`1");
-                ty.generic_args = e.method_args.clone();
+                ty.generic_args = (e.method_args.clone()).into();
                 if ty.generic_args.len() != 1 {
                     return Err(unsupported(e));
                 }
@@ -2198,7 +2198,7 @@ impl Runtime {
                 } else {
                     "System.Threading.Tasks.ValueTask`1"
                 });
-                ty.generic_args = e.method_args.clone();
+                ty.generic_args = (e.method_args.clone()).into();
                 Ok(Some(self.async_struct(ty, &[(TASK, task)])))
             }
             (".ctor", 2) => {
@@ -2328,13 +2328,13 @@ impl Runtime {
             return Ok(());
         }
         let inputs = match self.heap.get(array.as_object()?)? {
-            ObjectData::Array { elements, .. } => elements.clone(),
+            ObjectData::Array { elements, .. } => elements.to_vec(),
             _ => return Err(invalid("WhenAll inputs must be array").into()),
         };
         let mut results = vec![];
         let mut faults = Vec::new();
         let mut cancel = None;
-        for input in inputs {
+        for input in inputs.iter() {
             let input = self.async_task_object(&input)?;
             let status = self.async_status(input)?;
             if status < SUCCEEDED {
@@ -2446,13 +2446,14 @@ impl Runtime {
             return Err(null_error("sequence").into());
         }
         if let ObjectData::Array { elements, .. } = self.heap.get(source.as_object()?)? {
-            let values = elements.clone();
+            let values = elements.to_vec();
             if let Some(validate) = validate {
-                for value in &values {
-                    validate(self, value)?;
+                for value in values.iter() {
+                    validate(self, &value)?;
+
                 }
             }
-            return Ok(values);
+            return Ok(values.to_vec());
         }
         let mut enumerable = self.builtin_type("System.Collections.Generic.IEnumerable`1");
         enumerable.generic_args.push(element.clone());
@@ -2689,7 +2690,7 @@ impl Runtime {
                     && self.base_type_name(element_type)?
                         == "System.Threading.CancellationToken" =>
                 {
-                    elements.clone()
+                    elements.to_vec()
                 }
                 _ => return Err(unsupported(method)),
             }
@@ -3220,7 +3221,7 @@ impl Runtime {
                             let object = args[0].as_object()?;
                             let (ty, mut fields) = match self.heap.get(object)?.clone() {
                                 ObjectData::Instance { ty, fields } => (ty, fields),
-                                ObjectData::Exception { ty, .. } => (ty, HashMap::new()),
+                                ObjectData::Exception { ty, .. } => (ty, crate::value::FieldMap::new()),
                                 _ => {
                                     return Err(invalid(
                                         "cancellation exception constructor receiver",
@@ -3286,7 +3287,7 @@ impl Runtime {
                 let errors = self.async_aggregate_items(args[0].as_object()?)?;
                 if e.name == "GetBaseException" {
                     let mut current = args[0].as_object()?;
-                    let mut seen = HashSet::new();
+                    let mut seen = HashSet::default();
                     loop {
                         if !seen.insert(current) {
                             return Err(invalid("cyclic AggregateException chain").into());
@@ -3354,7 +3355,7 @@ impl Runtime {
                 return Some((|| {
                     let array = self.async_get(&args[0], ERRORS)?;
                     let elements = match self.heap.get(array.as_object()?)? {
-                        ObjectData::Array { elements, .. } => elements.clone(),
+                        ObjectData::Array { elements, .. } => elements.to_vec(),
                         _ => {
                             return Err(invalid("exception collection storage is not array").into())
                         }
@@ -3715,11 +3716,11 @@ impl Runtime {
                     }
                     self.async_check_cancellation(options.cancellation.as_ref())?;
                     let inputs = match self.heap.get(args[0].as_object()?)? {
-                        ObjectData::Array { elements, .. } => elements.clone(),
+                        ObjectData::Array { elements, .. } => elements.to_vec(),
                         _ => return Err(unsupported(e)),
                     };
                     let mut tasks = Vec::new();
-                    for input in inputs {
+                    for input in inputs.iter() {
                         if matches!(input, Value::Null) {
                             return Err(arg_error("tasks contains null").into());
                         }

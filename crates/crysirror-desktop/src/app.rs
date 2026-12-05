@@ -309,7 +309,7 @@ pub fn movie_on(
     Ok(
         serde_json::json!({"movie_frames": frames, "movie_dir": dir, "step_ms": step_ms,
         "hardware_rt_report":renderer.gpu.hardware_rt_report(),
-        "hardware_rt_stats":renderer.hardware_rt_stats(),"vfx":renderer.pbr().map(|p|p.vfx_stats()),"frame_samples":frame_samples,"frame_samples_dropped":frames.saturating_sub(256),"profile":renderer.profile_report_offline()?}),
+        "hardware_rt_stats":renderer.hardware_rt_stats(),"vfx":renderer.pbr().map(|p|p.vfx_stats()),"programs":renderer.pbr().map(|p|p.program_stats()),"frame_samples":frame_samples,"frame_samples_dropped":frames.saturating_sub(256),"profile":renderer.profile_report_offline()?}),
     )
 }
 /// Explicit capture fence on the live renderer, retaining GPU simulation state.
@@ -369,6 +369,7 @@ fn capture_ready_with_renderer(
                 "virtual_shadows": {"requested": v.requested, "resident": v.resident, "rendered": v.rendered, "dropped": v.dropped, "invalidations": v.invalidations},
                 "irradiance_volume": {"probes": g.probes, "refreshed": g.refreshed, "total_refreshed": g.total_refreshed, "sweeps": g.sweeps, "converged": g.converged},
                 "vfx": p.vfx_stats(),
+                "programs": p.program_stats(),
             })
         }
         None => serde_json::json!({}),

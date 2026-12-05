@@ -1,5 +1,47 @@
 # API change log
 
+## `253592fcb03fdc4c` (2026-12-04) — Shadow casting modes, program skinning and shadow mask
+
+* `EntitySpec.shadow_casting` (`ShadowCasting::on` default, `off`, `only`;
+  scripts: `shadowCasting`): whether an entity's geometry is drawn for
+  cameras and probe captures, into shadow maps, or both. `PbrInstance`
+  carries it.
+* `ProgramPackage.skin` (`ProgramSkin`: deformed position/normal/tangent
+  streams, joint and weight ranges, blend-shape delta ranges of
+  `MORPH_DELTA_BYTES` records) and `ProgramSpec.skin` (`SkinPose`: joint
+  palette and active blend-shape weights): blend shapes then linear blend
+  skinning before the vertex stage.
+* `SceneTexture::shadow_mask`: the sun shadow visibility of the opaque
+  depth, bound for every program draw. `SceneTexture::reversed_depth` is now
+  stored bottom row first, as `shadow_mask` is.
+
+New fields default to the previous behaviour. Rust struct literals need
+`shadow_casting` (`EntitySpec`, `PbrInstance`), `skin: None`
+(`ProgramPackage`, `ProgramSpec`); exhaustive matches on `SceneTexture` need
+the new arm. The prior fingerprint was `9b88c25315803508`.
+
+## `9b88c25315803508` (2026-12-04) — Program draws, particle ranges and delays
+
+* `Geometry::Program` (`crysirror_scene::program::ProgramSpec`) and the
+  world command `set_program`: an entity drawn by client shader programs
+  (WGSL vertex/fragment pair, vertex streams and bind layouts in a GLB
+  program package; per-entity constants, textures, samplers, raster state
+  and a render queue). Queue ≤ 2500 draws in the opaque stage and writes the
+  prepass depth; later queues draw after it in queue order.
+* `TextureData.scene` (`SceneTexture::color`, `reversed_depth`): draws after
+  the opaque stage may sample the opaque colour or the opaque depth stored
+  reversed (near 1). `TextureData.bottom_up` stores an image bottom row
+  first. `encode_texture`/`decode_texture`: an encoded image as a program
+  texture asset (generated GLB).
+* `VfxInitSpec.color_max`, `size_max`, `radial`; `VfxSpawnSpec.delay`;
+  update modules `velocity` and `limit_speed` (CPU target only).
+
+New fields default to the previous behaviour. Rust struct literals need
+`scene: None, bottom_up: false` (`TextureData`), `delay` (`VfxSpawnSpec`)
+and the `VfxInitSpec` fields; exhaustive matches on `Geometry`,
+`PbrDrawable` and `VfxModule` need the new arms. The prior fingerprint was
+`7fd94ad2ac7009e1`.
+
 ## `7fd94ad2ac7009e1` (2026-12-02) — World lines, orthographic cameras, material effects, distance laws
 
 * `Geometry::lines` (`positions`, `colors`, `overlay`): unlit one-pixel line

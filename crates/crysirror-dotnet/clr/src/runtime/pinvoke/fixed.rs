@@ -225,7 +225,7 @@ impl Runtime {
                         field.assembly,
                         subtype,
                         wide,
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                     )?;
                     let object = value.as_object()?;
                     self.array_typed_element_check(object, &element, true, false)?;
@@ -238,7 +238,7 @@ impl Runtime {
                             "Array is too small for the specified SizeConst.",
                         ));
                     }
-                    let elements = elements[..count].to_vec();
+                    let elements = elements.slice_vec(..count)?;
                     for (index, mut item) in elements.into_iter().enumerate() {
                         self.pinvoke_normalize_values(&element, &mut item, false)?;
                         if subtype == Some(37) {
@@ -312,7 +312,7 @@ impl Runtime {
                         field.assembly,
                         subtype,
                         wide,
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                     )?;
                     let default = self.default_value(&element)?;
                     self.heap
@@ -337,7 +337,7 @@ impl Runtime {
                         element_type: element,
                         lengths: vec![count],
                         lower_bounds: vec![0],
-                        elements,
+                        elements: elements.into(),
                     })?);
                 }
                 self.transient_roots.push(dst.clone());

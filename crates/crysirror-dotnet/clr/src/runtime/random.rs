@@ -126,14 +126,14 @@ fn compat_next(vm: &mut Runtime, object: ObjectRef) -> Result<i32> {
     if elements.len() != 56 {
         return Err(invalid("Random seed storage length"));
     }
-    let mut result = elements[i].as_i32()?.wrapping_sub(elements[j].as_i32()?);
+    let mut result = elements.at(i).as_i32()?.wrapping_sub(elements.at(j).as_i32()?);
     if result == i32::MAX {
         result -= 1;
     }
     if result < 0 {
         result = result.wrapping_add(i32::MAX);
     }
-    elements[i] = Value::I32(result);
+    elements.set(i, Value::I32(result))?;
     put(vm, object, INDEX, Value::I32(i as i32))?;
     put(vm, object, PARTNER, Value::I32(j as i32))?;
     Ok(result)
@@ -162,7 +162,7 @@ fn new_state(vm: &mut Runtime) -> VmResult<ObjectRef> {
     let ty = vm.builtin_type("System.Random+XoshiroImpl");
     let object = vm.heap.allocate(ObjectData::Instance {
         ty,
-        fields: HashMap::new(),
+        fields: crate::value::FieldMap::new(),
     })?;
     let _root = vm.heap.root(object)?;
     initialize_xoshiro(vm, object)?;
@@ -177,7 +177,7 @@ fn shared(vm: &mut Runtime) -> Result<Value> {
     let ty = vm.builtin_type(SHARED_TYPE);
     let object = vm.heap.allocate(ObjectData::Instance {
         ty,
-        fields: HashMap::new(),
+        fields: crate::value::FieldMap::new(),
     })?;
     put(vm, object, MODE, Value::I32(THREAD_SAFE))?;
     let value = Value::Object(object);
@@ -233,7 +233,7 @@ fn virtual_call(
     arguments: &[Value],
 ) -> VmResult<Value> {
     let owner = vm.builtin_type(RANDOM);
-    let target = CallTarget::External(ExternalMethod {
+    let target = CallTarget::External(std::sync::Arc::new(ExternalMethod {
         owner,
         name: name.into(),
         signature: MethodSig {
@@ -248,7 +248,7 @@ fn virtual_call(
         assembly: 0,
         method_args: vec![],
         method_token: None,
-    });
+    }));
     let receiver = Value::Object(object);
     let target = vm.virtual_target(target, &receiver)?;
     let mut args = Vec::with_capacity(arguments.len() + 1);
@@ -453,7 +453,7 @@ fn floating(
 }
 fn byte_buffer(vm: &mut Runtime, object: ObjectRef, value: &Value, is_span: bool) -> VmResult<()> {
     let mut span_ty = vm.builtin_type("System.Span`1");
-    span_ty.generic_args = vec![TypeHandle::builtin(5)];
+    span_ty.generic_args = (vec![TypeHandle::builtin(5)]).into();
     let span = if is_span {
         vm.deref(value)?
     } else {
@@ -535,9 +535,9 @@ fn generic(
     let element = e.method_args[0].clone();
     let name = vm.type_name(&element)?;
     let mut read_ty = vm.builtin_type("System.ReadOnlySpan`1");
-    read_ty.generic_args = vec![element.clone()];
+    read_ty.generic_args = (vec![element.clone()]).into();
     let mut write_ty = vm.builtin_type("System.Span`1");
-    write_ty.generic_args = vec![element.clone()];
+    write_ty.generic_args = (vec![element.clone()]).into();
     let read_name = vm.type_name(&read_ty)?;
     let write_name = vm.type_name(&write_ty)?;
     let array_name = format!("{name}[]");
@@ -719,7 +719,7 @@ pub(super) fn call(
                 return Err(missing());
             }
         }
-        let p = vm.external_key(e)?.parameter_types;
+        let p = vm.external_key(e)?.parameter_types.clone();
         let ret_ty = vm.resolve_sig(e.assembly, &e.signature.return_type, &[], &e.method_args)?;
         let ret = vm.type_name(&ret_ty)?;
         if !e.signature.has_this {

@@ -147,7 +147,7 @@ impl Runtime {
             }
             if e.name == "get_CurrentId" {
                 let mut nullable = self.builtin_type("System.Nullable`1");
-                nullable.generic_args = vec![TypeHandle::builtin(8)];
+                nullable.generic_args = (vec![TypeHandle::builtin(8)]).into();
                 if owner != "System.Threading.Tasks.Task"
                     || !self.async_signature_shape(e, args, false, 0, &[], &nullable)
                 {
@@ -225,7 +225,7 @@ impl Runtime {
         } else {
             "System.Action`1"
         });
-        with_state.generic_args = vec![TypeHandle::builtin(28)];
+        with_state.generic_args = (vec![TypeHandle::builtin(28)]).into();
         with_state.generic_args.extend(result_type);
         let has_state = callback_type == with_state;
         if !has_state && callback_type != no_state {

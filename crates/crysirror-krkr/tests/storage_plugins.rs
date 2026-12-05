@@ -48,8 +48,8 @@ fn save2_old_and_new_arrays_encode_exactly_and_publish_before_resume() {
         var split = new Array(); split.split(",", "a,b"); split.save2("savedata/split.cfu", 1, 1);
         var bad = false; try { ["😀"].save2("savedata/bad.cfu"); } catch(e) {bad=true;}
         if(!bad) throw new Exception("lossy ACP conversion");
-        bad=false;try{["bad"].save2("../escape.cfu");}catch(e){bad=true;}
-        if(!bad)throw new Exception("root escaped");
+        ["up"].save2("../escape.cfu");
+        if(!Storages.isExistentStorage("../escape.cfu")) throw new Exception("up-level write vanished");
         bad=false;try{[123].save2("savedata/number.cfu");}catch(e){bad=true;}
         if(!bad)throw new Exception("coercion mismatch");
         Debug.message("storage-save-complete");
@@ -76,6 +76,11 @@ fn save2_old_and_new_arrays_encode_exactly_and_publish_before_resume() {
         b"a\nb\n"
     );
     assert!(!storage.exists(&VfsPath::new(Mount::Save, "bad.cfu").unwrap()));
+    // Up-level names are virtualised into the private overlay, never the host.
+    assert_eq!(
+        storage.read(&VfsPath::new(Mount::Save, "escape.cfu").unwrap()).unwrap(),
+        b"up\r\n"
+    );
 }
 #[test]
 fn fstat_metadata_listing_and_explicit_unsupported_operations() {
@@ -136,5 +141,86 @@ fn save2_worker_failure_does_not_resume_as_success() {
                 std::thread::yield_now();
             }
         }
+    }
+}
+
+#[test]
+fn custom_save_folders_write_into_the_private_overlay_and_reject_asset_aliases() {
+    // KAG-style system variables land beside a game-defined save folder
+    // (saveDataLocation override). The sandboxed write overlay must accept the
+    // relative folder, persist it across the VM boundary, list it, and shadow
+    // read-only assets of the same name, while OS paths and traversal stay out.
+    let (dir, mut runtime) = fixture(
+        r#"
+        Plugins.link("savestruct.dll");Plugins.link("fstat.dll");
+        var sc = %[speed: 30, full: true];
+        (Dictionary.saveStruct incontextof sc)("file://./save//syssc.ksd");
+        if(!Storages.isExistentStorage("save/syssc.ksd")) throw new Exception("custom save missing");
+        var back = Scripts.evalStorage("save/syssc.ksd");
+        if(back.speed != 30) throw new Exception("custom save roundtrip");
+        var items = Storages.dirlist("save/");
+        if(items.count != 1 || items[0] != "syssc.ksd") throw new Exception("custom save dirlist");
+        if(!Storages.createDirectory("save/")) throw new Exception("virtual directory");
+        var stat = Storages.fstat("save/syssc.ksd");
+        if(stat.size <= 0) throw new Exception("custom save metadata");
+        var shadowed = false; try { (Dictionary.saveStruct incontextof sc)("folder/tiny.bin"); } catch(e) { shadowed = true; }
+        if(!shadowed) throw new Exception("asset write admitted");
+        var listing = Storages.dirlist("folder/");
+        if(listing.count != 1 || listing[0] != "tiny.bin") throw new Exception("asset listing");
+        (Dictionary.saveStruct incontextof sc)("C:/evil.ksd");
+        var drive = Scripts.evalStorage("C:/evil.ksd");
+        if(drive.speed != 30) throw new Exception("drive path virtualised roundtrip");
+        (Dictionary.saveStruct incontextof sc)("../escape.ksd");
+        var escape = Scripts.evalStorage("../escape.ksd");
+        if(escape.speed != 30) throw new Exception("up-level name virtualised roundtrip");
+        Debug.message("storage-overlay-complete");
+    "#,
+    );
+    std::fs::create_dir_all(dir.path().join("assets/folder")).unwrap();
+    std::fs::write(dir.path().join("assets/folder/tiny.bin"), b"abc").unwrap();
+    finish(&mut runtime, "storage-overlay-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "save/syssc.ksd").unwrap()));
+    assert!(!storage.exists(&VfsPath::new(Mount::Save, "folder/tiny.bin").unwrap()));
+    // Absolute and up-level names resolve inside the overlay: no host path
+    // is ever written, and the game's own read finds the entry again.
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "C_/evil.ksd").unwrap()));
+    assert!(storage.exists(&VfsPath::new(Mount::Save, "escape.ksd").unwrap()));
+    assert!(storage
+        .read(&VfsPath::new(Mount::Save, "absent.ksd").unwrap())
+        .is_err());
+}
+
+#[test]
+fn moving_a_save_to_an_alias_of_itself_preserves_its_bytes() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        Plugins.link("savestruct.dll"); Plugins.link("fstat.dll");
+        ["original"].save2("C:/slot.cfu", 1, 1);
+        if (!Storages.moveFile("C:/slot.cfu", "C_/slot.cfu"))
+            throw new Exception("existing save alias rejected");
+        if (!Storages.isExistentStorage("C:/slot.cfu"))
+            throw new Exception("moving to an alias deleted the save");
+        if (Storages.moveFile("C:/missing.cfu", "C_/missing.cfu"))
+            throw new Exception("moving a missing save reported success");
+        ["replace me"].save2("savedata/other.cfu", 1, 1);
+        ["move me"].save2("savedata/source.cfu", 1, 1);
+        if (!Storages.moveFile("savedata/source.cfu", "savedata/other.cfu"))
+            throw new Exception("moving to a distinct path failed");
+        if (Storages.isExistentStorage("savedata/source.cfu"))
+            throw new Exception("the distinct move left its source behind");
+        Debug.message("storage-move-complete");
+        "#,
+    );
+    finish(&mut runtime, "storage-move-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    for (path, bytes) in [
+        ("C_/slot.cfu", b"original\n".as_slice()),
+        ("other.cfu", b"move me\n".as_slice()),
+    ] {
+        assert_eq!(
+            storage.read(&VfsPath::new(Mount::Save, path).unwrap()).unwrap(),
+            bytes
+        );
     }
 }

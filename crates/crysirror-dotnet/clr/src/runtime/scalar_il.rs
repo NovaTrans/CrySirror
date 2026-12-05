@@ -11,12 +11,12 @@ const MAX_DOMAIN_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Storage {
-    pub(super) image: Option<Box<Assembly>>,
+    pub(super) image: Option<std::sync::Arc<Assembly>>,
     pub(super) bytes: usize,
     pub(super) intrinsics: HashMap<u32, HostCallback>,
 }
 
-fn new_image() -> Box<Assembly> {
+fn new_image() -> std::sync::Arc<Assembly> {
     let mut image = Assembly::empty_metadata();
     image.name = "CrySirror.ScalarIL".into();
     image.cli_flags = 1; // IL only
@@ -30,7 +30,7 @@ fn new_image() -> Box<Assembly> {
         methods: Vec::new(),
         interfaces: Vec::new(),
     });
-    Box::new(image)
+    std::sync::Arc::new(image)
 }
 
 fn merge_depth(depths: &mut [Option<u16>], offset: usize, depth: u16) -> Result<()> {
@@ -209,17 +209,18 @@ impl Runtime {
             (0, vec![0x2a])
         };
         let method = self.define_scalar_il(args, returns, depth, body)?;
-        let def = self
+        let def = std::sync::Arc::make_mut(self
             .scalar_il
             .image
             .as_mut()
-            .expect("registered scalar image")
+            .expect("registered scalar image"))
             .methods
             .last_mut()
             .expect("registered scalar action");
         def.impl_flags = 0x1000; // InternalCall
         def.body = None;
         self.scalar_il.intrinsics.insert(method.token, callback);
+        self.prepared_calls.remove(&method);
         Ok(method)
     }
 
@@ -280,7 +281,7 @@ impl Runtime {
             constant: Some(constant),
             rva: None,
         };
-        let image = self.scalar_il.image.get_or_insert_with(new_image);
+        let image = std::sync::Arc::make_mut(self.scalar_il.image.get_or_insert_with(new_image));
         image
             .fields
             .try_reserve(1)
@@ -378,7 +379,7 @@ impl Runtime {
                 exception_clauses: vec![],
             }),
         };
-        let image = self.scalar_il.image.get_or_insert_with(new_image);
+        let image = std::sync::Arc::make_mut(self.scalar_il.image.get_or_insert_with(new_image));
         image
             .methods
             .try_reserve(1)

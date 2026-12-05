@@ -11,6 +11,10 @@ pub(super) struct Animation {
     pub depth: u32,
     pub motions: Vec<Motion>,
     pub capture_both: bool,
+    /// `*value[n]` defaults in the same raw units the script writes through
+    /// `exv`; the third field is the display scale applied by the value bank.
+    pub external: [f32; 32],
+    pub external_scale: [f32; 32],
     /// Header memo (TABMPData+3C), assigned to a list by `mem`.
     pub memo: String,
 }
@@ -97,6 +101,45 @@ impl Animation {
         let capture_both = metadata
             .lines()
             .any(|line| line.trim().eq_ignore_ascii_case("*CaptureFadein=1"));
+        // `*value[n]=default[,unused][,scale]` declares the initial raw value
+        // written through `exv` and the scale the animation applies to it.
+        let mut external = [0.; 32];
+        let mut external_scale = [1.; 32];
+        for line in metadata.lines().map(str::trim) {
+            let Some(rest) = line.strip_prefix("*value[") else {
+                continue;
+            };
+            let Some((index, rest)) = rest.split_once(']') else {
+                continue;
+            };
+            let Some(rest) = rest.strip_prefix('=') else {
+                continue;
+            };
+            let Ok(index) = index.trim().parse::<usize>() else {
+                continue;
+            };
+            if index >= external.len() {
+                continue;
+            }
+            let fields = rest.split(',').map(str::trim).collect::<Vec<_>>();
+            let default = fields[0]
+                .parse::<f32>()
+                .with_context(|| format!("ABMP external default {line}"))?;
+            let scale = fields
+                .get(2)
+                .filter(|value| !value.is_empty())
+                .map_or(Ok(1.), |value| {
+                    value
+                        .parse::<f32>()
+                        .with_context(|| format!("ABMP external scale {line}"))
+                })?;
+            ensure!(
+                default.is_finite() && scale.is_finite(),
+                "ABMP external value is not finite"
+            );
+            external[index] = default;
+            external_scale[index] = scale;
+        }
         let count = r.byte()?;
         let mut motions = Vec::new();
         let mut total = 0;
@@ -241,6 +284,8 @@ impl Animation {
             depth,
             motions,
             capture_both,
+            external,
+            external_scale,
             memo: metadata,
         })
     }
@@ -587,4 +632,41 @@ pub(super) fn blend(native:u8)->crysirror_scene::layer::Blend {
         _=>B::Normal,
     };
     crysirror_scene::layer::Blend::StoredByte{mode,force_source_opaque:false,force_output_opaque:true}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(out: &mut Vec<u8>, value: &str) {
+        let units = value.encode_utf16().collect::<Vec<_>>();
+        out.extend((units.len() as u16).to_le_bytes());
+        for unit in units {
+            out.extend(unit.to_le_bytes());
+        }
+    }
+
+    #[test]
+    fn external_value_metadata_defaults_and_scales() {
+        let mut bytes = Vec::new();
+        text(&mut bytes, "dump");
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(1280u32.to_le_bytes());
+        bytes.extend(720u32.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        text(
+            &mut bytes,
+            "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n",
+        );
+        bytes.push(0);
+        let animation = Animation::parse(&bytes, true).expect("metadata");
+        assert_eq!(animation.external[0], 6400.);
+        assert_eq!(animation.external_scale[0], 0.1);
+        assert_eq!(animation.external[1], 3100.);
+        assert_eq!(animation.external[2], 1.);
+        assert_eq!(animation.external_scale[2], 1.);
+        assert_eq!(animation.external[3], 0.);
+        assert_eq!(animation.external_scale[3], 1.);
+        assert!(animation.motions.is_empty());
+    }
 }

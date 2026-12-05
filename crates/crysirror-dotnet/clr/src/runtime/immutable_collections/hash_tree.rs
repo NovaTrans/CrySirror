@@ -37,7 +37,7 @@ fn bucket(
     let element = element(vm, ty, kind);
     let ty = generic(vm, "UnityClr.ImmutableHashBucket`1", &[element]);
     Value::Struct(Box::new(StructValue {
-        fields: HashMap::from([
+        fields: crate::value::FieldMap::from_iter([
             (field(&ty, HASH), Value::I32(hash)),
             (field(&ty, FIRST), first),
             (field(&ty, REST), rest),
@@ -212,7 +212,7 @@ fn found_value(vm: &mut Runtime, entry: Value, ty: &TypeHandle, kind: Family) ->
     let element = element(vm, ty, kind);
     let ty = generic(vm, "UnityClr.ImmutableHashLookup`1", &[element]);
     Ok(Value::Struct(Box::new(StructValue {
-        fields: HashMap::from([
+        fields: crate::value::FieldMap::from_iter([
             (field(&ty, tree::ITEM), entry),
             (field(&ty, tree::VALUE), value),
         ]),

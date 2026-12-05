@@ -56,7 +56,7 @@ impl Runtime {
         }
         let object = self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?;
         let mark = self.transient_roots.len();
         self.transient_roots
@@ -340,7 +340,7 @@ impl Runtime {
         let ty = self.object_type_data(self.heap.get(object)?);
         self.dict_insert(object, &ty, key, value, 0).map(|_| ())
     }
-    pub(super) fn dict_insert(
+    pub(crate) fn dict_insert(
         &mut self,
         object: ObjectRef,
         ty: &TypeHandle,

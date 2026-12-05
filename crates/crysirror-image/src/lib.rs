@@ -2,6 +2,9 @@
 //! CPU-only image surfaces and decoder dispatch. No GPU, window or VM policy.
 #![forbid(unsafe_code)]
 pub mod block_compressed;
+pub mod gradient_noise;
+pub mod clip_triangle;
+pub mod mip_sampler;
 pub mod label_image;
 pub mod matte_span;
 pub mod lens;
@@ -370,6 +373,36 @@ pub fn encode_png(surface: &ImageSurface) -> Result<Vec<u8>> {
         surface.width,
         surface.height,
         image::ColorType::Rgba8,
+    )?;
+    Ok(out)
+}
+
+mod exr;
+pub use exr::encode_exr;
+
+/// Uncompressed 32-bit TGA of an RGBA surface.
+pub fn encode_tga(surface: &ImageSurface) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    surface.validate()?;
+    let mut out = Vec::new();
+    image::codecs::tga::TgaEncoder::new(&mut out).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
+    Ok(out)
+}
+
+/// PNG encoding for transient engine-to-engine images (for example model
+/// textures handed to the asset importer): fast compression with the single
+/// `Up` row filter instead of per-row adaptive filter selection, trading a
+/// slightly larger file for several times less encoding work.
+pub fn encode_png_quick(surface: &ImageSurface) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    surface.validate()?;
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Up).write_image(
+        &surface.rgba,
+        surface.width,
+        surface.height,
+        image::ColorType::Rgba8.into(),
     )?;
     Ok(out)
 }

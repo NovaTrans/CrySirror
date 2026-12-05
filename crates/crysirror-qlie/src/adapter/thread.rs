@@ -461,8 +461,9 @@ impl QlieVm {
             .map(|(id, _)| id.clone())
             .collect::<Vec<_>>();
         for id in ids {
-            let object = self.objects.remove(&id).unwrap();
-            self.free_object(h, object)?;
+            if let Some(object) = self.objects.remove(&id) {
+                self.free_object(h, object)?;
+            }
         }
         let captures = [
             self.capture.then_some(self.capture_id(0)),

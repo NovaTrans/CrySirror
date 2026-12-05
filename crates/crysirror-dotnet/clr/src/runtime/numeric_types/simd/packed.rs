@@ -565,7 +565,7 @@ pub(super) fn read_slice(vm: &Runtime, view: &Slice, count: usize) -> Result<Vec
     let ObjectData::Array { elements, .. } = vm.heap.get(view.owner.as_object()?)? else {
         return Err(invalid("vector slice owner"));
     };
-    Ok(elements[view.start..view.start + count].to_vec())
+    Ok(elements.slice_vec(view.start..view.start + count)?)
 }
 pub(super) fn write_slice(vm: &mut Runtime, view: &Slice, values: Vec<Value>) -> Result<()> {
     if view.length < values.len() {
@@ -577,7 +577,7 @@ pub(super) fn write_slice(vm: &mut Runtime, view: &Slice, values: Vec<Value>) ->
     let ObjectData::Array { elements, .. } = vm.heap.get_mut(view.owner.as_object()?)? else {
         return Err(invalid("vector slice owner"));
     };
-    elements[view.start..view.start + values.len()].clone_from_slice(&values);
+    elements.write_range(view.start, &values)?;
     Ok(())
 }
 fn index(value: &Value, count: usize) -> Result<usize> {

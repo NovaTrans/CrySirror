@@ -4,6 +4,8 @@
 mod joints;
 mod queries;
 mod shapes;
+mod shape_query;
+pub use shape_query::{ShapeQuery, SurfaceHit};
 mod types;
 mod world;
 pub use types::*;

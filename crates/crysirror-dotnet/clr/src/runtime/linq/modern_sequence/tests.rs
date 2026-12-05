@@ -25,7 +25,7 @@ fn collection_and_comparer_interfaces_reject_members_from_other_slots() {
             .heap
             .allocate(ObjectData::Instance {
                 ty: owner,
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap(),
     );

@@ -319,7 +319,7 @@ impl Runtime {
                         Some(LeaseResource::Mirror(existing.address)),
                     ));
                 }
-                let mut frames = HashSet::new();
+                let mut frames = HashSet::default();
                 if explicit {
                     frames
                         .try_reserve(1)
@@ -478,7 +478,7 @@ impl Runtime {
             })
             .collect::<Vec<_>>();
         let mut pending = Vec::new();
-        let mut heap_updates = HashMap::new();
+        let mut heap_updates = HashMap::default();
         for (address, source, element) in mirrors {
             let layout = self.reference_free_value_layout(&element)?;
             let mut value = self.read_byref(&source)?;

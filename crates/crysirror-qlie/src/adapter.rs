@@ -125,16 +125,30 @@ struct Object {
     wave_channel: Option<u32>,
     wave_multiplier: Option<f32>,
     hit_bounds: Option<[f32; 4]>,
-    hit_world_space: bool,
     hit_mask: Option<crysirror_scene::ui::WidgetHitMask>,
     hit_mask_job: Option<(String, Task<crysirror_scene::ui::WidgetHitMask>)>,
     hit_mask_key: Option<String>,
     hit_mask_plane_key: Option<String>,
     hit_mask_sources: BTreeMap<String, crysirror_scene::ui::WidgetHitMask>,
     hit_mask_bounds: Option<[f32; 4]>,
+    /// Last layer spec the owning bar submitted for this part. `put` cancels
+    /// motions, so an unchanged part must not be re-published every frame.
+    part_spec: Option<serde_json::Value>,
+    /// Restored ABMP embedded-media clocks per image slot: (native sample
+    /// ms, decoder clock ms). Consumed by the next decoder open so playback
+    /// resumes the saved clock instead of restarting at zero.
+    media_resume: BTreeMap<usize, (u64, u64)>,
+    /// Restored theora decoder resume (position ms, paused) consumed by the
+    /// restore Media phase.
+    theora_resume: Option<(u64, bool)>,
+    /// Hit-mask source planes still to rebuild from restored images.
+    hit_mask_rebuild: Vec<String>,
     draw_images: BTreeMap<(usize, usize, usize), render::DrawImage>,
     button_state: (bool, bool, u32),
     ui_registered: bool,
+    /// Last camera parent issued for this object's anchor proxy; a repeat
+    /// frame re-issues `set_parent` only when the selection changes (C30).
+    anchor_parent: Option<u32>,
     message: Option<message::Message>,
     generator: Option<generator::Group>,
     capture_views: BTreeMap<usize, serde_json::Value>,
@@ -177,6 +191,8 @@ pub struct QlieVm {
     system_root: bool,
     system_input_active: bool,
     game_pause_ms: Option<u64>,
+    /// Monotonic engine tick index for structured load instrumentation.
+    frame_counter: u64,
     /// Monotonic presentation tick. The frame fingerprint salts a pending
     /// hit-mask job with it, so a frame waiting for that worker stays hot.
     frame_tick: u64,
@@ -251,6 +267,9 @@ pub struct QlieVm {
     /// mdat/tdat memory-save stores (TImoObjectDataStackSave).
     stacks: BTreeMap<String, save_state::StackStore>,
     rebuild: Option<save_state::Rebuild>,
+    /// The load being driven was rolled back to the pre-load scene: its native
+    /// completion must answer ResultInt 0, never the success of the recovery.
+    load_rolled_back: bool,
     save_job: Option<save_metadata::SaveJob>,
     system_data: system_data::State,
     swipe: crysirror_core::pointer_swipe::SwipeTracker,
@@ -306,6 +325,7 @@ impl QlieVm {
             system_root: false,
             system_input_active: false,
             game_pause_ms: None,
+            frame_counter: 0,
             frame_tick: 0,
             frame_inputs: None,
             paused_random: None,
@@ -370,6 +390,7 @@ impl QlieVm {
             random_seed: None,
             stacks: BTreeMap::new(),
             rebuild: None,
+            load_rolled_back: false,
             save_job: None,
             system_data: Default::default(),
             swipe: Default::default(),
@@ -425,6 +446,29 @@ impl QlieVm {
             }
         }
         bail!("QLIE movie resource absent: {name} relative to {}", m.frame.path)
+    }
+    /// A process halt ends any System reader too: reset the input owner and
+    /// the paused game clocks so a later boot in the same host starts clean
+    /// (audit E5; the thrd 0 path resets separately).
+    pub(super) fn reset_system_input_on_halt(&mut self) {
+        if self.system_input_active {
+            self.system_input_active = false;
+            self.game_pause_ms = None;
+            self.paused_random = None;
+        }
+    }
+    fn pending_system_button(&self) -> bool {
+        self.button_callbacks
+            .front()
+            .and_then(|id| self.objects.get(id))
+            .is_some_and(|object| {
+                object
+                    .properties
+                    .get("us")
+                    .and_then(|values| values.get(2))
+                    .map(Value::text)
+                    .is_none_or(|file| !file.eq_ignore_ascii_case("self"))
+            })
     }
     fn run(&mut self, h: &mut dyn HostServices, budget: u32) -> Result<VmYield> {
         if self.random.is_none() {
@@ -499,9 +543,10 @@ impl QlieVm {
                 self.collect_objects(h, &mut m)?;
                 self.next_object_collection = m.executed.saturating_add(16384);
             }
-            if self.frame_event.is_none()
+            let system_button_pending = self.pending_system_button();
+            if (self.frame_event.is_none() || system_button_pending)
                 && self.cross_host.is_none()
-                && self.last_frame_event != Some(h.now_ms())
+                && (self.last_frame_event != Some(h.now_ms()) || system_button_pending)
                 && self.load.is_none()
                 && self.image_job.is_none()
                 && self.glyph_sheet.is_none()
@@ -605,6 +650,7 @@ impl QlieVm {
                         }
                         continue;
                     }
+                    self.reset_system_input_on_halt();
                     return Ok(VmYield::Halted);
                 };
                 let context = format!(
@@ -1455,6 +1501,7 @@ impl VmAdapter for QlieVm {
             }
         }
         if self.halt_requested {
+            self.reset_system_input_on_halt();
             return Ok(VmYield::Halted);
         }
         self.run(h, budget).map_err(|e| {
@@ -1493,4 +1540,37 @@ impl VmFactory for Factory {
 }
 pub fn register(registry: &mut AdapterRegistry) -> Result<()> {
     registry.register("qlie", Arc::new(Factory))
+}
+
+/// Visual clock after restore: animation time resumes from the saved instant
+/// (the saved seek head becomes the restored offset, `restore_motion_timeline`).
+pub(super) fn restore_clock(saved_ms: u64, host_ms: u64) -> u64 {
+    let _ = host_ms;
+    saved_ms
+}
+
+#[cfg(test)]
+mod hardening_determinism_tests {
+    use super::{restore_clock, QlieVm, VmAdapter};
+    use super::animation_clock::RandomTable;
+
+    #[test]
+    fn test_hardening_random_rings_separated() {
+        let _ = <QlieVm as VmAdapter>::step;
+        // Frame jitter (ring 0) and time-driven delays (ring 1) keep their own
+        // cursors over one table: consuming one ring must not advance the other.
+        let mut isolated = RandomTable::new(7);
+        let first = isolated.sample_ring(0x7fff_ffff, 0);
+        let second = isolated.sample_ring(0x7fff_ffff, 0);
+        let mut shared = RandomTable::new(7);
+        assert_eq!(shared.sample_ring(0x7fff_ffff, 0), first);
+        let _ = shared.sample_ring(0x7fff_ffff, 1);
+        assert_eq!(shared.sample_ring(0x7fff_ffff, 0), second, "ring 1 must not advance ring 0");
+    }
+
+    #[test]
+    fn test_hardening_restore_clock_aligned() {
+        let _ = <QlieVm as VmAdapter>::step;
+        assert_eq!(restore_clock(1_000, 5_000), 1_000);
+    }
 }

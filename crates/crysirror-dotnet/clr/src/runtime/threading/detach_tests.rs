@@ -52,7 +52,7 @@ fn attached_runtime() -> (Runtime, Attachment) {
     let field = FieldHandle::new(usize::MAX, 0xf9ff_0001, execution_type.clone());
     runtime
         .thread_statics
-        .insert(id, HashMap::from([(field, Value::Object(execution))]));
+        .insert(id, HashMap::from_iter([(field, Value::Object(execution))]));
     runtime.type_init_waits.insert(id, (execution_type, 99));
     runtime.thread_object(id, false, true).unwrap();
     let mutex_type = runtime.builtin_type("System.Threading.Mutex");

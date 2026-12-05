@@ -13,15 +13,15 @@ impl Runtime {
         let ty = self.builtin_type("System.ArgumentOutOfRangeException");
         let parameter = self.string("state")?;
         let message = self.string("Unexpected state supplied to the ValueTask source callback")?;
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         fields.insert(field(&ty, EXCEPTION_MESSAGE), Value::Object(message));
         fields.insert(field(&ty, 0xff00_0024), Value::Object(parameter));
-        self.heap.allocate(ObjectData::Instance { ty, fields })
+        self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
     }
 
     pub(super) fn async_named_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
 
@@ -992,7 +992,7 @@ mod tests {
             .heap
             .allocate(ObjectData::Instance {
                 ty: TypeHandle::builtin(28),
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap();
         let value = runtime.async_struct(ty.clone(), &[(SOURCE, Value::Object(fake))]);

@@ -48,12 +48,12 @@ impl Runtime {
             element_type: ty,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })?))
     }
     pub(super) fn linq_items(&self, value: &Value) -> Result<Vec<Value>> {
         match self.heap.get(value.as_object()?)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => Err(invalid("LINQ buffer is not an array")),
         }
     }
@@ -67,7 +67,7 @@ impl Runtime {
         match self.heap.get(value.as_object()?)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("LINQ buffer index is invalid")),
             _ => Err(invalid("LINQ buffer is not an array")),
         }
@@ -75,9 +75,7 @@ impl Runtime {
     pub(super) fn linq_set(&mut self, value: &Value, index: usize, item: Value) -> Result<()> {
         match self.heap.get_mut(value.as_object()?)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("LINQ buffer index is invalid"))? = item;
+                elements.set(index, item).map_err(|_| invalid("LINQ buffer index is invalid"))?;
                 Ok(())
             }
             _ => Err(invalid("LINQ buffer is not an array")),
@@ -94,7 +92,7 @@ impl Runtime {
                         "LINQ buffer allocation failed",
                     )
                 })?;
-                elements.push(value);
+                elements.push(value)?;
                 lengths[0] = elements.len();
                 Ok(())
             }
@@ -108,7 +106,7 @@ impl Runtime {
         values: Vec<(u32, Value)>,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = type_args;
+        ty.generic_args = (type_args).into();
         let fields = values
             .into_iter()
             .map(|(k, v)| (field(&ty, k), v))
@@ -212,7 +210,7 @@ impl Runtime {
         self.transient_roots.extend([left.clone(), right.clone()]);
         let result = (|| {
             let mut comparable = self.builtin_type("System.IComparable`1");
-            comparable.generic_args = vec![ty.clone()];
+            comparable.generic_args = (vec![ty.clone()]).into();
             let receiver = self.box_for_type(left.clone(), ty)?;
             self.transient_roots.push(receiver.clone());
             if self.type_assignable(ty, &comparable)? {
@@ -385,7 +383,7 @@ impl Runtime {
                         )
                     } else {
                         let mut owner = self.builtin_type("System.Linq.IOrderedEnumerable`1");
-                        owner.generic_args = vec![input];
+                        owner.generic_args = (vec![input]).into();
                         fn remap(t: &TypeSig) -> TypeSig {
                             match t {
                                 TypeSig::MVar(0) => TypeSig::Var(0),
@@ -434,7 +432,7 @@ impl Runtime {
                             method_args: vec![key],
                             method_token: None,
                         };
-                        let target = self.virtual_target(CallTarget::External(method), &args[0])?;
+                        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &args[0])?;
                         self.invoke_target(
                             target,
                             vec![
@@ -507,7 +505,7 @@ impl Runtime {
                 }
                 let output = if matches!(result_selector, Value::Null) {
                     let mut t = self.builtin_type("System.Linq.IGrouping`2");
-                    t.generic_args = vec![key.clone(), element.clone()];
+                    t.generic_args = (vec![key.clone(), element.clone()]).into();
                     t
                 } else {
                     e.method_args
@@ -615,7 +613,7 @@ impl Runtime {
         join: bool,
     ) -> VmResult<Value> {
         let mut grouping_type = self.builtin_type("System.Linq.IGrouping`2");
-        grouping_type.generic_args = vec![key_type.clone(), element.clone()];
+        grouping_type.generic_args = (vec![key_type.clone(), element.clone()]).into();
         let groups = self.linq_array(grouping_type, vec![])?;
         let buckets = self.linq_array(TypeHandle::builtin(28), vec![Value::Null; 7])?;
         let lookup = self.linq_advanced_instance(
@@ -920,7 +918,7 @@ impl Runtime {
                 REVERSE => {
                     let a = self.linq_materialize(self.linq_get(plan, SOURCE)?, input)?;
                     if let ObjectData::Array { elements, .. } = self.heap.get_mut(a.as_object()?)? {
-                        elements.reverse();
+                        elements.reverse(0, elements.len())?;
                     }
                     a
                 }

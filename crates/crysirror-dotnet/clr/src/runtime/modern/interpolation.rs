@@ -8,7 +8,7 @@ impl Runtime {
     pub(super) fn interpolation_default_value(&self, ty: &TypeHandle) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(ty, HANDLER_TEXT), Value::Null)]),
+            fields: crate::value::FieldMap::from_iter([(field(ty, HANDLER_TEXT), Value::Null)]),
         }))
     }
 

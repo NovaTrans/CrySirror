@@ -108,7 +108,12 @@ impl QlieVm {
             commands.push(json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::Game),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}));
             let old_thread = self.host_thread;
             self.host_thread = ThreadKind::Game;
-            let ready = self.capture_scene(h, commands, priority);
+            let ready = self.capture_scene(
+                h,
+                commands,
+                priority,
+                capture::single_thread_capture(ThreadKind::Game),
+            );
             self.host_thread = old_thread;
             if !ready? {
                 return Ok(false);
@@ -625,10 +630,14 @@ impl QlieVm {
         let parent = self.camera_parent(a.thread, a.position[2]);
         let [w, height] = self.config.canvas;
         self.submit(h, json!({"layers":[{"op":"put","layer":{"id":proxy,"parent":parent,"rect":[a.position[0],a.position[1],w,height],"order":[a.position[2],0],"paint":{"kind":"group"}}},{"op":"set_depth","id":proxy,"depth":null}]}))?;
+        self.objects.get_mut(anchor).unwrap().anchor_parent = Some(parent);
         self.anchor_proxies.insert(anchor.into(), proxy);
         Ok(proxy)
     }
     /// Copy each anchor's sampled rect/transform to its proxy this frame.
+    /// The parent edge is re-issued when the anchor's current camera differs
+    /// from the one the proxy already sits in (single-valued camera
+    /// authority, C30): a priority migration cannot leave it on a stale group.
     pub(super) fn update_anchor_proxies(&mut self, h: &mut dyn HostServices) -> Result<()> {
         let mut commands = Vec::new();
         for (anchor, proxy) in &self.anchor_proxies {
@@ -636,12 +645,23 @@ impl QlieVm {
             let Some(a) = self.objects.get(anchor).filter(|a| a.created) else {
                 continue;
             };
-            let Ok(bytes) = h.query_engine(self.client, EngineQuery::Layer(a.layer)) else {
+            let (layer, thread, priority) = (a.layer, a.thread, a.position[2]);
+            let Ok(bytes) = h.query_engine(self.client, EngineQuery::Layer(layer)) else {
                 continue;
             };
             let spec: serde_json::Value = serde_json::from_slice(&bytes)?;
             if spec.is_null() {
                 continue;
+            }
+            // Reattach to the anchor's current camera so a priority migration
+            // cannot leave the proxy on a stale camera group (audit E3).
+            let parent = self.camera_parent(thread, priority);
+            let stored = self.objects.get(anchor).and_then(|o| o.anchor_parent);
+            if super::save_state::anchor_needs_reattach(stored, parent) {
+                commands.push(json!({"op":"set_parent","id":proxy,"parent":parent}));
+                if let Some(o) = self.objects.get_mut(anchor) {
+                    o.anchor_parent = Some(parent);
+                }
             }
             commands.push(json!({"op":"set_rect","id":proxy,"rect":spec["rect"]}));
             if !spec["transform"].is_null() {
@@ -840,7 +860,12 @@ impl QlieVm {
                 commands.push(json!({"op":"clear","id":capture,"color":[0,0,0,255]}));
                 commands.push(json!({"op":"copy_subtree","source":root,"destination":capture,"rect":[0,0,w,height],"position":[0,0]}));
                 let priority = a.first().map(Value::integer).transpose()?.unwrap_or(60000);
-                if !self.capture_scene(h, commands, priority)? {
+                if !self.capture_scene(
+                    h,
+                    commands,
+                    priority,
+                    capture::single_thread_capture(self.host_thread),
+                )? {
                     return Ok(false);
                 }
                 // Native Draw6B9010 case1 presents the frozen old scene while

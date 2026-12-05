@@ -134,7 +134,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = attribute;
+        std::sync::Arc::make_mut(&mut forwarded).owner = attribute;
         Ok(Some(CallTarget::External(forwarded)))
     }
 
@@ -297,8 +297,8 @@ impl Runtime {
                     if a.len() != b.len() {
                         return Ok(false);
                     }
-                    for (a, b) in a.iter().zip(&b) {
-                        if !self.ca_attribute_equal(a, b, depth + 1)? {
+                    for (a, b) in a.iter().zip(b.iter()) {
+                        if !self.ca_attribute_equal(&a, &b, depth + 1)? {
                             return Ok(false);
                         }
                     }

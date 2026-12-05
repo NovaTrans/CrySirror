@@ -73,7 +73,7 @@ impl<'a> ClassLayout<'a> {
 }
 
 impl<'m> RegisteredTypes<'m, '_> {
-    fn layout_sizes(&self, owner: u32) -> Result<(u32, u32, u32)> {
+    pub(crate) fn layout_sizes(&self, owner: u32) -> Result<(u32, u32, u32)> {
         let (count, address) = self.registration_pair(6)?;
         let ptr = table(&self.pe, self.arch, count, address)?
             .get(owner as usize)
@@ -100,7 +100,7 @@ impl<'m> RegisteredTypes<'m, '_> {
 
     pub fn class_initializer(&self, owner: u32) -> Result<Option<ClassInitializer>> {
         ensure!(
-            self.arch == Architecture::Amd64 && self.metadata.version() == 27,
+            self.arch == Architecture::Amd64 && matches!(self.metadata.version(), 27 | 29),
             "unsupported static class layout ABI"
         );
         ensure!(
@@ -128,6 +128,16 @@ impl<'m> RegisteredTypes<'m, '_> {
         }))
     }
 
+    // In v29 the top bit denotes an inline value, separately from the
+    // byref, pinned, and custom modifier bits. Reference types keep all bits.
+    fn storage_modifiers(&self, tag: u8, flags: u8) -> u8 {
+        if self.metadata.version() == 29 && matches!(tag, 0x02..=0x0d | 0x11 | 0x18 | 0x19) {
+            flags & 0x7f
+        } else {
+            flags
+        }
+    }
+
     fn field_width(&self, tag: u8, modifiers: u8, payload: u64) -> Result<Option<u32>> {
         if modifiers != 0 {
             // Preserve unusual modifier forms for diagnostics. A caller that
@@ -142,7 +152,9 @@ impl<'m> RegisteredTypes<'m, '_> {
                 .context("missing canonical field type")?;
             let canonical = data(&self.pe, self.arch, address, 16)?;
             ensure!(
-                self.arch.word(canonical) == payload && canonical[10] == tag && canonical[11] == 0,
+                self.arch.word(canonical) == payload
+                    && canonical[10] == tag
+                    && self.storage_modifiers(tag, canonical[11]) == 0,
                 "field type disagrees with canonical IL2CPP definition"
             );
         }
@@ -178,12 +190,55 @@ impl<'m> RegisteredTypes<'m, '_> {
         })
     }
 
+    /// A scalar qword copy may carry an inline value only if its complete
+    /// payload reduces to one I8/U8. In particular, a same-size aggregate
+    /// or a struct containing an object reference needs its own storage model.
+    pub(crate) fn integral_qword(&self, field: &FieldLayout<'_>) -> Result<bool> {
+        let mut field = field.clone();
+        let mut owners = HashSet::new();
+        loop {
+            if field.width != Some(8) || field.type_modifiers != 0 {
+                return Ok(false);
+            }
+            match field.type_tag {
+                0x0a | 0x0b => return Ok(true),
+                0x11 => (),
+                _ => return Ok(false),
+            }
+            let owner = self.class_definition(field.type_index)?;
+            ensure!(
+                owners.len() < 32 && owners.insert(owner),
+                "recursive inline qword layout"
+            );
+            let (flags, features) = self.metadata.object_flags(owner)?;
+            // A fixed scalar payload needs no marshaling or explicit-layout overlays.
+            if features & 1 == 0 || flags & 0x18 == 0x10 {
+                return Ok(false);
+            }
+            let layout = self.class_layout(owner)?;
+            let mut members = layout
+                .fields
+                .into_iter()
+                .filter(|f| matches!(f.storage, FieldStorage::Instance { .. }));
+            let Some(inner) = members.next() else {
+                return Ok(false);
+            };
+            if layout.instance_size != 24
+                || inner.storage != (FieldStorage::Instance { offset: 16 })
+                || members.next().is_some()
+            {
+                return Ok(false);
+            }
+            field = inner;
+        }
+    }
+
     /// V27 Windows IL2CPP preserves separate class, instance and thread
     /// static storage. The sign bit of an offset selects the per-thread block.
     /// A literal resolves through the metadata constant tables instead.
     pub fn class_layout(&self, owner: u32) -> Result<ClassLayout<'m>> {
         ensure!(
-            self.arch == Architecture::Amd64 && self.metadata.version() == 27,
+            self.arch == Architecture::Amd64 && matches!(self.metadata.version(), 27 | 29),
             "unsupported static class layout ABI"
         );
         ensure!(
@@ -204,7 +259,7 @@ impl<'m> RegisteredTypes<'m, '_> {
             let row = data(&self.pe, self.arch, va, 16)?;
             let attributes = u16::from_le_bytes(row[8..10].try_into()?);
             let type_tag = row[10];
-            let type_modifiers = row[11];
+            let type_modifiers = self.storage_modifiers(type_tag, row[11]);
             let width = self.field_width(type_tag, type_modifiers, self.arch.word(row))?;
             let storage = if attributes & 0x40 != 0 {
                 ensure!(attributes & 0x10 != 0, "literal field must be static");
@@ -356,6 +411,34 @@ mod tests {
                 )
                 .is_err()
         );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires ROOM_GIRL_ROOT"]
+    fn inline_qwords_distinguish_unsigned_wrappers_aggregates_and_managed_references() -> Result<()>
+    {
+        let (pe, bytes) = original()?;
+        let md = Metadata::parse(&bytes)?;
+        let types = RegisteredTypes::parse(&md, &pe)?;
+        for (image, ns, class, offset, expected) in [
+            ("mscorlib", "System", "DateTime", 16, true),
+            ("mscorlib", "System", "TimeSpan", 0, true),
+            ("UnityEngine.CoreModule", "UnityEngine", "Vector2", 0, false),
+            (
+                "Unity.RenderPipelines.HighDefinition.Runtime",
+                "UnityEngine.Rendering.HighDefinition",
+                "ScalableSettingSchemaId",
+                0,
+                false,
+            ),
+        ] {
+            let owner = md.by_value_type_index(image, ns, class)?.0;
+            let layout = types.class_layout(owner)?;
+            let field = layout.static_field_at(offset)?;
+            assert_eq!(field.width, Some(8));
+            assert_eq!(types.integral_qword(field)?, expected, "{class}");
+        }
         Ok(())
     }
 

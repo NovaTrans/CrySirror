@@ -284,7 +284,7 @@ fn start_new(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<O
     } else {
         "System.Action`1"
     });
-    stateful.generic_args = vec![TypeHandle::builtin(28)];
+    stateful.generic_args = (vec![TypeHandle::builtin(28)]).into();
     stateful.generic_args.extend(result.clone());
     let Some(first) = e.signature.params.first() else {
         return Err(unsupported(e));

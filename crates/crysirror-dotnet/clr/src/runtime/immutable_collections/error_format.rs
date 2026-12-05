@@ -65,7 +65,7 @@ impl Buffer {
             let ObjectData::Array { elements, .. } = vm.heap.get_mut(owner)? else {
                 unreachable!()
             };
-            elements[index] = value;
+            elements.set(index, value)?;
         }
         charge(vm, self.length)?;
         self.owner = owner;
@@ -88,8 +88,8 @@ impl Buffer {
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(self.owner)? else {
             unreachable!()
         };
-        for (slot, unit) in elements[self.length..length].iter_mut().zip(text) {
-            *slot = Value::I32(i32::from(*unit));
+        for (k, unit) in text.iter().take(length - self.length).enumerate() {
+            elements.set(self.length + k, Value::I32(i32::from(*unit)))?;
         }
         self.length = length;
         Ok(())
@@ -104,8 +104,7 @@ impl Buffer {
         let ObjectData::Array { elements, .. } = vm.heap.get(self.owner)? else {
             return Err(invalid("collection formatter buffer is not an array"));
         };
-        elements[..self.length]
-            .iter()
+        elements.slice_vec(..self.length)?.into_iter()
             .map(|value| Ok(value.as_i32()? as u16))
             .collect()
     }
@@ -244,7 +243,7 @@ fn array_item(vm: &Runtime, object: ObjectRef, index: usize) -> Result<Value> {
     };
     elements
         .get(index)
-        .cloned()
+        
         .ok_or_else(|| invalid("collection formatter storage index"))
 }
 
@@ -321,7 +320,7 @@ fn argument_exception(vm: &mut Runtime, text: Vec<u16>) -> Trap {
         // never be converted through the host diagnostic String representation.
         vm.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, 0xff00_0021), Value::Object(message)),
                 (field(&ty, 0xff00_0024), Value::Null),
             ]),

@@ -204,7 +204,7 @@ fn get_bytes(vm: &mut Runtime, receiver: &Value, count: i32) -> VmResult<Option<
 fn clear_array(vm: &mut Runtime, value: &Value) -> Result<()> {
     if matches!(value,Value::Null) {return Ok(())}
     let ObjectData::Array{elements,..}=vm.heap.get_mut(value.as_object()?)? else {return Err(invalid("KDF state array required"));};
-    for element in elements {*element=Value::I32(0);}
+    elements.fill(0,elements.len(),&Value::I32(0))?;
     Ok(())
 }
 fn dispose(vm: &mut Runtime, receiver: &Value) -> VmResult<()> {

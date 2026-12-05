@@ -534,7 +534,7 @@ fn with_collator<T>(
 ) -> Result<T> {
     let key = (name.to_owned(), options & 31);
     let mut cache = COLLATIONS
-        .get_or_init(|| Mutex::new(HashMap::new()))
+        .get_or_init(|| Mutex::new(HashMap::default()))
         .lock()
         .map_err(|_| Error::Host("ICU cache lock poisoned".into()))?;
     if !cache.contains_key(&key) {

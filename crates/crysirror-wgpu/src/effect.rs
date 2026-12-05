@@ -3,7 +3,7 @@
 use anyhow::{ensure, Context, Result};
 pub const SURFACE_ABI: &str = crysirror_shaders::wgsl::SURFACE_ABI;
 pub(crate) const PRESETS: &str = crysirror_shaders::wgsl::SURFACE_PRESETS;
-fn validate(source: &str, label: &str) -> Result<naga::Module> {
+pub(crate) fn validate(source: &str, label: &str) -> Result<naga::Module> {
     let module = naga::front::wgsl::parse_str(source)
         .map_err(|e| anyhow::anyhow!("{label}: {}", e.emit_to_string(source)))?;
     naga::valid::Validator::new(

@@ -90,7 +90,7 @@ pub(crate) fn parents(
     }
     if let Some(equal) = family(name) {
         if name != ORDER && name != EQUAL && ty.generic_args.len() == 1 {
-            return vec![(if equal { EQUAL } else { ORDER }, ty.generic_args.clone())];
+            return vec![(if equal { EQUAL } else { ORDER }, (ty.generic_args.clone()).into())];
         }
     }
     match name {
@@ -150,7 +150,7 @@ impl Runtime {
             return false;
         };
         let mut owner = TypeHandle::builtin(*token);
-        owner.generic_args = vec![element.clone()];
+        owner.generic_args = (vec![element.clone()]).into();
         self.statics.get(&field(&owner, DEFAULT)) == Some(value)
     }
     fn comparer_instance(
@@ -160,7 +160,7 @@ impl Runtime {
         fields: Vec<(u32, Value)>,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args;
+        ty.generic_args = (args).into();
         let fields = fields
             .into_iter()
             .map(|(k, v)| (field(&ty, k), v))
@@ -171,7 +171,7 @@ impl Runtime {
     }
     fn comparer_base(&mut self, ty: &TypeHandle) -> Result<Option<(TypeHandle, bool)>> {
         let mut current = ty.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         loop {
             if current.is_builtin() {
                 return Ok(family(&self.base_type_name(&current)?).map(|equal| (current, equal)));
@@ -239,9 +239,9 @@ impl Runtime {
                         == Some(ty)
             })
     }
-    fn comparer_default(&mut self, element: &TypeHandle, equal: bool) -> Result<Value> {
+    pub(super) fn comparer_default(&mut self, element: &TypeHandle, equal: bool) -> Result<Value> {
         let mut base = self.builtin_type(if equal { EQUAL } else { ORDER });
-        base.generic_args = vec![element.clone()];
+        base.generic_args = (vec![element.clone()]).into();
         let key = field(&base, DEFAULT);
         if let Some(value) = self.statics.get(&key) {
             return Ok(value.clone());
@@ -251,7 +251,7 @@ impl Runtime {
         } else {
             "System.IComparable`1"
         });
-        contract.generic_args = vec![element.clone()];
+        contract.generic_args = (vec![element.clone()]).into();
         let (kind, argument) = if self.type_assignable(element, &contract)? {
             (
                 if equal {
@@ -372,7 +372,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), left)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), left)?;
         let actual = self.value_type(left)?;
         if matches!(&target,CallTarget::External(e) if e.owner==TypeHandle::builtin(28)) {
             if !actual.is_builtin() && !self.is_value_type(&actual)? {
@@ -424,7 +424,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         let legacy_override = match &target {
             CallTarget::External(e) => {
                 e.owner.is_builtin()
@@ -579,14 +579,14 @@ impl Runtime {
                     "System.Comparison`1"
                 });
                 function.generic_args = if equal {
-                    vec![element.clone(), element.clone(), boolean]
+                    (vec![element.clone(), element.clone(), boolean]).into()
                 } else {
-                    vec![element.clone()]
+                    (vec![element.clone()]).into()
                 };
                 let mut params = vec![function];
                 if equal {
                     let mut hash = self.builtin_type("System.Func`2");
-                    hash.generic_args = vec![element.clone(), int];
+                    hash.generic_args = (vec![element.clone(), int]).into();
                     params.push(hash);
                 }
                 if !self.comparer_signature(e, args, false, &params, &e.owner) {

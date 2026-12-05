@@ -4,6 +4,7 @@ use super::*;
 mod algorithms;
 mod copying;
 mod interfaces;
+mod mono;
 mod sorting;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,14 @@ const ENUMERATOR: &str = "UnityClr.TypedArrayEnumerator`1";
 const OWNER: u32 = 0xf870_0001;
 const POSITION: u32 = 0xf870_0002;
 const EMPTY: u32 = 0xf870_0003;
+
+pub(crate) enum ArrayCreationShape {
+    Scalar,
+    Lengths,
+    LongLengths,
+    ExplicitBounds,
+    MonoInternal,
+}
 
 fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
     FieldHandle::new(usize::MAX, token, ty.clone())
@@ -259,7 +268,7 @@ impl Runtime {
 
     fn arr_type(&mut self, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
         let mut result = self.builtin_type(name);
-        result.generic_args = arguments.to_vec();
+        result.generic_args = (arguments.to_vec()).into();
         result
     }
     fn arr_signature(
@@ -390,11 +399,18 @@ impl Runtime {
     fn arr_get(&mut self, array: ObjectRef, index: usize, element: &TypeHandle) -> Result<Value> {
         let value = match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => {
-                elements.get(index).cloned().ok_or_else(bounds)?
+                elements.get(index).ok_or_else(bounds)?
             }
             _ => return Err(argument()),
         };
         self.array_reinterpret_value(value, element)
+    }
+
+    fn arr_check_boxable_element(&self, element: &TypeHandle) -> Result<()> {
+        if matches!(self.compound_elements.get(element), Some((_, CompoundTypeKind::Pointer))) {
+            return Err(managed("System.NotSupportedException", "pointer array elements cannot be boxed"));
+        }
+        Ok(())
     }
     fn arr_put(&mut self, array: ObjectRef, index: usize, value: Value) -> Result<()> {
         let element = self.arr_info_object(array)?.element;
@@ -403,7 +419,8 @@ impl Runtime {
         }
         let value = self.array_reinterpret_value(value, &element)?;
         if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-            *elements.get_mut(index).ok_or_else(bounds)? = value;
+            elements.set(index, value).map_err(|_| bounds())?;
+
         }
         Ok(())
     }

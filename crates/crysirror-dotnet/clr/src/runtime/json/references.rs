@@ -65,8 +65,8 @@ fn generic_resolver(vm: &mut Runtime, handler: &TypeHandle) -> VmResult<Value> {
         MethodHandle {
             assembly: ty.assembly,
             token,
-            type_args: ty.generic_args,
-            method_args: vec![],
+            type_args: (ty.generic_args).into(),
+            method_args: (vec![]).into(),
         },
         vec![value.clone()],
     )?;
@@ -219,10 +219,10 @@ impl State {
         };
         Ok(Self {
             mode,
-            written: HashMap::new(),
-            read: HashMap::new(),
-            active: HashSet::new(),
-            pending: HashSet::new(),
+            written: HashMap::default(),
+            read: HashMap::default(),
+            active: HashSet::default(),
+            pending: HashSet::default(),
         })
     }
 

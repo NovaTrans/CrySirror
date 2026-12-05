@@ -150,6 +150,9 @@ pub struct ColliderDesc {
     pub groups: CollisionGroups,
     pub enabled: bool,
     pub contact_force_threshold: Option<f32>,
+    /// Caller identity of this collider for pair filtering (0: untagged).
+    #[serde(default)]
+    pub tag: u32,
 }
 impl Default for ColliderDesc {
     fn default() -> Self {
@@ -163,6 +166,7 @@ impl Default for ColliderDesc {
             groups: CollisionGroups::default(),
             enabled: true,
             contact_force_threshold: None,
+            tag: 0,
         }
     }
 }

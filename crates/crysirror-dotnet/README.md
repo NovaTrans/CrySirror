@@ -22,6 +22,86 @@ corpus, reference toolchains, previous versions and compiled tools remain in
 the download. The focused workspace suite uses the author's small managed test
 assemblies and includes their C# sources.
 
+## Portable DLL components
+
+A game CLR domain resolves registered native imports using the caller's
+ECMA-335 ImplMap library, entry point and signature. DLL names are compared
+case-insensitively with an optional Windows suffix. Export names are exact.
+`Runtime::register_native_component` installs additional Rust scalar exports
+in one domain. The CLR also links validated IL2CPP import wrappers through
+`Runtime::bind_component_i32`. The bundled libOni exports include `MakePhase`,
+`GetGroupFromPhase`, `GetFlagsFromPhase` and `GetMaxSystemConcurrency`.
+The processor count uses the host’s available parallelism for a Windows
+processor group. Phase operations accept the original
+32-bit enum parameter in the shipped Obi assembly. Other plugin functions
+require their own implementations. The standalone CLR keeps its existing
+native import policy.
+
+## Managed base library
+
+Standalone and embedded CLR domains share implementations for weak references,
+conditional weak tables, reference tuples, packed bit arrays, Unicode
+normalization and Base64. Both domains implement the classic `Nullable<T>`
+value operations and `Nullable.Compare`, `Equals` and `GetUnderlyingType`.
+The fixture checks boxing, missing values, the open generic type, and
+comparison and equality supplied by a managed struct.
+The embedded domain also dispatches managed arrays,
+sorted collections, encodings, bit conversion, decimal arithmetic, TimeSpan,
+GC controls and synchronous MemoryStream operations to the core runtime.
+Member signatures and host capabilities still determine which calls can run.
+
+The heap is generational. Every mutable access path (`get_mut`,
+`replace_data`, native mirror write-back) is a write barrier that adds an
+old object to a remembered set. A minor collection marks only objects
+allocated since the last collection, from the VM roots, registered roots and
+remembered objects. It reclaims the unreachable ones and promotes the rest.
+Weak targets, ephemeron entries, GC handles, pinned objects, finalizable
+objects and loader-owned values survive a minor collection, so weak clearing
+and finalization keep full-collection semantics. At interpreter safe points
+a minor collection runs after 65,536 young objects or 64 MiB of young payload.
+A full collection runs when the old generation doubled since the last full
+one (objects, or payload from 256 MiB), and always for `GC.Collect`; GC
+stress runs a minor then a full collection. Arrays of primitive or
+reference-free value types (the runtime records element types as arrays are
+created) are not traced, and reclaimed storage is freed on a worker thread
+when native threads exist.
+
+`CRYSIRROR_CLR_METHOD_PROFILE=<file>` records per-method call counts and
+inclusive/self wall time of interpreted frames and writes the table, sorted
+by self time, when the domain is dropped.
+
+Hosts construct
+and enumerate `Queue<T>`, `Stack<T>` and `HashSet<T>` through
+`Runtime::new_collection`/`collection_values`, and DateTime/TimeSpan and
+Version values through `new_time_value`/`time_value_parts`/
+`datetime_utc_ticks` and `parse_version`/`version_string`.
+
+The [managed fixture](tests/fixtures/ManagedFoundation.cs) exercises target
+replacement and collection, weak table key removal, packed bits, endianness,
+malformed Base64, UTF-8 fallback, Unicode normalization, tuple access,
+overflow, ordered collection duplicates, overlapping array copies and stream
+lifetime. The [CLR regression](clr/tests/managed_foundation.rs) executes the
+same IL in both host profiles. It also checks that a rejected MemoryStream
+allocation preserves the previous capacity. To exercise assembly identity
+with installed Mono profile metadata as well, use a profile directory
+containing `mscorlib.dll`, `System.dll` and `System.Core.dll`.
+
+```sh
+CLR_REFERENCE_PROFILE=/path/to/mono/4.5 cargo test --release -p crysirror-clr --test managed_foundation -- --include-ignored
+```
+
+The [sequence and exception fixture](tests/fixtures/ManagedSequences.cs)
+compares lazy and indexed iteration, disposal on early return and on a
+throwing callback, grouping, joins, aggregation and sequence ordering.
+It also exercises the integer compare/exchange used by compiled C# iterators,
+bitwise floating-point compare/exchange, volatile storage, and exception
+messages and chains. The [runner](clr/tests/managed_sequences.rs) invokes
+the same assembly in both CLR modes, under GC stress, and with installed
+Mono framework metadata. Its CIL references 39 distinct Enumerable overloads
+across 34 operator names and 13 Interlocked overloads. These counts describe
+the fixture. It can be run alongside the foundation suite by
+adding `--test managed_sequences` before `--` in the command above.
+
 ## Execution
 
 ```sh

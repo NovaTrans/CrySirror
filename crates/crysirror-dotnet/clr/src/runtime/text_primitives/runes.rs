@@ -5,7 +5,7 @@ impl Runtime {
         let ty = self.builtin_type(RUNE);
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(&ty, SCALAR), Value::I32(point as i32))]),
+            fields: crate::value::FieldMap::from_iter([(field(&ty, SCALAR), Value::I32(point as i32))]),
         }))
     }
     fn rune_point(&self, value: &Value) -> Result<u32> {

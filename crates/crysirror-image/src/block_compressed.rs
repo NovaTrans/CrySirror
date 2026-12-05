@@ -76,7 +76,7 @@ fn decode_bc2(data: &[u8], w: usize, h: usize, out: &mut [u32]) {
 pub fn decode(kind: Block, width: u32, height: u32, data: &[u8]) -> Result<ImageSurface> {
     ensure!(width > 0 && height > 0, "empty block-compressed texture");
     let pixels = (width as usize).checked_mul(height as usize).context("texture size")?;
-    ensure!(pixels * 4 <= MAX_DECODED_BYTES, "block-compressed texture exceeds the decode limit");
+    ensure!(pixels <= MAX_DECODED_BYTES / 4, "block-compressed texture exceeds the decode limit");
     let need = kind.level_bytes(width, height);
     ensure!(data.len() >= need, "truncated {kind:?} data: {} of {need} bytes", data.len());
     let mut out = vec![0u32; pixels];
@@ -129,6 +129,14 @@ mod tests {
         let s = decode(Block::Bc2, 4, 4, &block).unwrap();
         assert_eq!(&s.rgba[..8], &[255, 255, 255, 0, 170, 170, 170, 255]);
     }
+
+    #[test]
+    fn byte_size_overflow_is_rejected_before_reading_a_block() {
+        let error = decode(Block::Bc3, 1 << 31, 1 << 31, &[]).unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("decode limit") || message.contains("texture size"));
+    }
+
 
     #[test]
     fn truncated_data_fails() {

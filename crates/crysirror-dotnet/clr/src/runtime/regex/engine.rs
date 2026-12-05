@@ -1241,7 +1241,7 @@ impl Program {
             let mut pending = active;
             pending.reverse();
             let mut next = Vec::new();
-            let mut seen = HashSet::new();
+            let mut seen = HashSet::default();
             'closure: while let Some(mut state) = pending.pop() {
                 loop {
                     budget.tick()?;

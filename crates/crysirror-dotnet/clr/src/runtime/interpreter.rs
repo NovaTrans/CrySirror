@@ -1,6 +1,7 @@
 use super::*;
 use crate::heap::NativeScalar;
 pub(crate) mod managed_size;
+pub(crate) mod fast;
 use std::sync::atomic::{fence, Ordering};
 #[derive(Debug)]
 enum Step {
@@ -21,7 +22,7 @@ enum Step {
 pub(super) fn validate_code(body: &MethodBody) -> Result<HashSet<usize>> {
     let code = &body.code;
     let mut pc = 0usize;
-    let mut starts = HashSet::new();
+    let mut starts = HashSet::default();
     let mut targets = Vec::new();
     while pc < code.len() {
         let start = pc;
@@ -229,7 +230,7 @@ impl Runtime {
                 .last()
                 .ok_or_else(|| invalid("empty interpreter call stack"))?
                 .id;
-            let outcome: VmResult<()> = match self.step(id) {
+            let outcome: VmResult<()> = match self.run_fast(id).and_then(|()| self.step(id)) {
                 Ok(Step::Continue) => continue,
                 Ok(Step::Return(value)) => {
                     let result = self.finish_frame(id, Ok(value));
@@ -263,6 +264,21 @@ impl Runtime {
                 },
                 Ok(Step::EndFinally) | Ok(Step::EndFilter(_)) => {
                     Err(invalid("handler terminator outside handler execution").into())
+                }
+                Err(Trap::Error(Error::InvalidProgram(m))) if !m.contains("\n  at ") => {
+                    Err(Trap::Error(Error::InvalidProgram(format!("{m}{}", self.frame_summary(12)))))
+                }
+                Err(Trap::Error(Error::MissingField(m))) if !m.contains("\n  at ") => {
+                    Err(Trap::Error(Error::MissingField(format!("{m}{}", self.frame_summary(12)))))
+                }
+                Err(Trap::Error(Error::MissingMethod(m))) if !m.contains("\n  at ") => {
+                    Err(Trap::Error(Error::MissingMethod(format!("{m}{}", self.frame_summary(12)))))
+                }
+                Err(Trap::Error(Error::TypeLoad(m))) if !m.contains("\n  at ") => {
+                    Err(Trap::Error(Error::TypeLoad(format!("{m}{}", self.frame_summary(12)))))
+                }
+                Err(Trap::Error(Error::Unsupported(m))) if !m.contains("\n  at ") => {
+                    Err(Trap::Error(Error::Unsupported(format!("{m}{}", self.frame_summary(12)))))
                 }
                 Err(error) => Err(error),
             };
@@ -703,7 +719,10 @@ impl Runtime {
         } else {
             u16::from(first)
         };
-        let method = self.frame(id)?.method.clone();
+        let (method, serial) = {
+            let f = self.frame(id)?;
+            (f.method.clone(), f.serial)
+        };
         let a = method.assembly;
         let prefix_op = matches!(op, 0xfe12..=0xfe16 | 0xfe1e);
         let prefix = if prefix_op {
@@ -843,10 +862,11 @@ impl Runtime {
             0x28 | 0x6f => {
                 let token = self.u32(id)?;
                 let mut target =
-                    self.resolve_method(a, token, &method.type_args, &method.method_args)?;
-                let sig = self.target_signature(&target)?;
-                let n = sig.params.len() + usize::from(sig.has_this);
-                let mut args = Vec::with_capacity(n);
+                    self.site_method(serial, &method, token)?;
+                let (param_count, has_this, returns) = self.target_shape(&target)?;
+                let n = param_count + usize::from(has_this);
+                let mut args = self.pooled_values();
+                args.reserve(n);
                 for _ in 0..n {
                     args.push(self.pop(id)?);
                 }
@@ -854,7 +874,7 @@ impl Runtime {
                 let constraint = prefix
                     .constrained
                     .map(|token| {
-                        self.resolve_type(a, token, &method.type_args, &method.method_args)
+                        self.site_type(serial, &method, token)
                     })
                     .transpose()?;
                 if op == 0x6f {
@@ -871,14 +891,16 @@ impl Runtime {
                     };
                     target = if let Some(scalar) = scalar {
                         scalar
+                    } else if constraint.is_none() {
+                        self.virtual_target_at(serial, token, target, receiver)?
                     } else {
                         self.virtual_target(target, receiver)?
                     };
                 }
                 if let Some(constraint) = constraint {
-                    if op == 0x28 && !sig.has_this {
+                    if op == 0x28 && !has_this {
                         target = self.constrained_static_target(target, &constraint)?;
-                    } else if op != 0x6f || !sig.has_this {
+                    } else if op != 0x6f || !has_this {
                         return Err(
                             invalid("constrained prefix requires an instance callvirt or static interface call").into()
                         );
@@ -895,7 +917,7 @@ impl Runtime {
                         args[0] = self.deref(&args[0])?;
                     }
                 }
-                if sig.has_this {
+                if has_this {
                     let owner = self.target_owner(&target)?;
                     if self.is_value_type(&owner)? {
                         if let Value::NativeInt(pointer) = args[0] {
@@ -917,7 +939,7 @@ impl Runtime {
                 return Ok(Step::Invoke {
                     target,
                     args,
-                    continuation: CallContinuation::ReturnValue(!sig.return_type.is_void()),
+                    continuation: CallContinuation::ReturnValue(returns),
                 });
             }
             0x29 => {
@@ -954,8 +976,8 @@ impl Runtime {
                 });
             }
             0x2a => {
-                let sig = self.assembly(a)?.method(method.token)?.signature.clone();
-                let v = if sig.return_type.is_void() {
+                let void = self.assembly(a)?.method(method.token)?.signature.return_type.is_void();
+                let v = if void {
                     None
                 } else {
                     Some(self.pop(id)?)
@@ -1112,14 +1134,23 @@ impl Runtime {
             0x67..=0x6e | 0x76 | 0x82..=0x8b | 0xb3..=0xba | 0xd1..=0xd5 | 0xe0 => {
                 let v = self.pop(id)?;
                 let value = if matches!(op,0xd3|0xe0) {
-                    if let Value::ByRef(address)=&v {Value::NativeInt(self.byref_to_native(address)? as isize)}
-                    else {numeric::convert(op,v)?}
+                    match &v {
+                        Value::ByRef(address) => Value::NativeInt(self.byref_to_native(address)? as isize),
+                        // `fixed (char* p = s)`: a pinned string reference converts
+                        // to the address OffsetToStringData bytes before its chars.
+                        Value::Null => Value::NativeInt(0),
+                        Value::Object(o) if matches!(self.heap.get(*o)?, ObjectData::String(_)) => {
+                            let chars = self.byref_to_native(&ManagedByRef::StringElement { string: *o, index: 0 })?;
+                            Value::NativeInt(chars.wrapping_sub(STRING_DATA_OFFSET as usize) as isize)
+                        }
+                        _ => numeric::convert(op,v)?,
+                    }
                 } else {numeric::convert(op,v)?};
                 self.push(id,value)?;
             }
             0x70 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let src = self.pop(id)?;
                 let dst = self.pop(id)?;
                 let value = match src {
@@ -1133,7 +1164,7 @@ impl Runtime {
             }
             0x71 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let address = self.pop(id)?;
                 let v = match address {
                     Value::NativeInt(address) => self.native_typed_read(address as usize, &ty)?,
@@ -1156,11 +1187,11 @@ impl Runtime {
             0x73 => {
                 let token = self.u32(id)?;
                 let target =
-                    self.resolve_method(a, token, &method.type_args, &method.method_args)?;
-                let sig = self.target_signature(&target)?;
+                    self.site_method(serial, &method, token)?;
+                let (param_count, _, _) = self.target_shape(&target)?;
                 let owner = self.target_owner(&target)?;
-                let mut args = Vec::new();
-                for _ in 0..sig.params.len() {
+                let mut args = Vec::with_capacity(param_count + 1);
+                for _ in 0..param_count {
                     args.push(self.pop(id)?);
                 }
                 args.reverse();
@@ -1195,7 +1226,7 @@ impl Runtime {
             }
             0x74 | 0x75 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 if matches!(value, Value::Null) || self.assignable(&value, &ty)? {
                     self.push(id, value)?;
@@ -1211,7 +1242,7 @@ impl Runtime {
             }
             0x79 | 0xa5 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let v = self.pop(id)?;
                 if self.nullable_inner(&ty)?.is_some() {
                     if op == 0x79 {
@@ -1273,7 +1304,7 @@ impl Runtime {
             }
             0x7b..=0x80 => {
                 let token = self.u32(id)?;
-                let field = self.resolve_field(a, token, &method.type_args, &method.method_args)?;
+                let field = self.site_field(serial, &method, token)?;
                 if field.owner.is_builtin() {
                     let is_static = self.statics.contains_key(&field);
                     if is_static != (op >= 0x7e) || is_static && op == 0x80 {
@@ -1320,7 +1351,7 @@ impl Runtime {
             }
             0x81 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 let address = self.pop(id)?;
                 match address {
@@ -1330,28 +1361,38 @@ impl Runtime {
             }
             0x8c => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let value = self.pop(id)?;
                 let value = self.box_for_type(value, &ty)?;
                 self.push(id, value)?;
             }
             0x8d => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let len = as_length(self.pop(id)?)?;
+                self.note_array_elements(&ty)?;
                 let value = self.default_value(&ty)?;
                 self.heap
                     .check_array_allocation_for_type(&ty, len, 1, &value)?;
-                let mut elements = Vec::new();
-                elements.try_reserve_exact(len).map_err(|_| {
-                    managed("System.OutOfMemoryException", "array allocation failed")
-                })?;
-                elements.resize(len, value);
+                let elements = match self.heap.packed_layout(&ty) {
+                    Some(layout) => Elements::zeroed(layout, len).map_err(|_| {
+                        managed("System.OutOfMemoryException", "array allocation failed")
+                    })?,
+                    None => {
+                        let mut elements = Vec::new();
+                        elements.try_reserve_exact(len).map_err(|_| {
+                            managed("System.OutOfMemoryException", "array allocation failed")
+                        })?;
+                        elements.resize(len, value);
+                        elements.into()
+                    }
+                };
                 let object = self.heap.allocate(ObjectData::Array {
+
                     element_type: ty,
                     lengths: vec![len],
                     lower_bounds: vec![0],
-                    elements,
+                    elements: elements.into(),
                 })?;
                 self.push(id, Value::Object(object))?;
             }
@@ -1365,7 +1406,7 @@ impl Runtime {
             }
             0x8f => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let index = as_index(self.pop(id)?)?;
                 let array = self.pop(id)?.as_object()?;
                 self.array_check(array, index)?;
@@ -1378,7 +1419,7 @@ impl Runtime {
             0x90..=0x9a | 0xa3 => {
                 let requested = if op == 0xa3 {
                     let token = self.u32(id)?;
-                    Some(self.resolve_type(a, token, &method.type_args, &method.method_args)?)
+                    Some(self.site_type(serial, &method, token)?)
                 } else {
                     None
                 };
@@ -1411,7 +1452,7 @@ impl Runtime {
             0x9b..=0xa2 | 0xa4 => {
                 let requested = if op == 0xa4 {
                     let token = self.u32(id)?;
-                    Some(self.resolve_type(a, token, &method.type_args, &method.method_args)?)
+                    Some(self.site_type(serial, &method, token)?)
                 } else {
                     None
                 };
@@ -1451,7 +1492,7 @@ impl Runtime {
             }
             0xc2 => {
                 let token=self.u32(id)?;
-                let expected=self.resolve_type(a,token,&method.type_args,&method.method_args)?;
+                let expected=self.site_type(serial, &method, token)?;
                 let value=self.pop(id)?;
                 let (address,actual)=self.typed_reference_parts(&value)?;
                 if actual!=expected {return Err(managed("System.InvalidCastException","typed reference target type mismatch").into());}
@@ -1459,7 +1500,7 @@ impl Runtime {
             }
             0xc6 => {
                 let token=self.u32(id)?;
-                let element=self.resolve_type(a,token,&method.type_args,&method.method_args)?;
+                let element=self.site_type(serial, &method, token)?;
                 let address=as_byref(self.pop(id)?)?;
                 let value=self.make_typed_reference(address,element)?;
                 self.push(id,value)?;
@@ -1545,14 +1586,14 @@ impl Runtime {
             0xfe06 | 0xfe07 => {
                 let token = self.u32(id)?;
                 let mut target =
-                    self.resolve_method(a, token, &method.type_args, &method.method_args)?;
+                    self.site_method(serial, &method, token)?;
                 if op == 0xfe07 {
                     let r = self.pop(id)?;
                     target = self.virtual_target(target, &r)?;
                 }
                 if let Some(constraint) = prefix.constrained {
                     let constraint =
-                        self.resolve_type(a, constraint, &method.type_args, &method.method_args)?;
+                        self.site_type(serial, &method, constraint)?;
                     target = self.constrained_static_target(target, &constraint)?;
                 }
                 let m = match target {
@@ -1591,7 +1632,7 @@ impl Runtime {
             0xfe14 => self.frame_mut(id)?.prefixes.tail = true,
             0xfe15 => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let address = self.pop(id)?;
                 let v = self.default_value(&ty)?;
                 match address {
@@ -1631,7 +1672,7 @@ impl Runtime {
             }
             0xfe1c => {
                 let token = self.u32(id)?;
-                let ty = self.resolve_type(a, token, &method.type_args, &method.method_args)?;
+                let ty = self.site_type(serial, &method, token)?;
                 let size = managed_size::of(self, &ty)?;
                 self.push(id, Value::I32(size))?;
             }
@@ -1660,7 +1701,23 @@ impl Runtime {
             _ => Err(invalid("array instruction on non-array")),
         }
     }
+    pub(crate) fn read_instance_field_value(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        self.read_instance_field(receiver, field)
+    }
+    pub(crate) fn field_address_value(&self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
+        self.field_address(receiver, field)
+    }
     fn read_instance_field(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        // A struct reached through plain storage is read in place.
+        if let Value::ByRef(r) = receiver
+            && let Some(Value::Struct(s)) = self.byref_slot(r)?
+        {
+            return s
+                .fields
+                .get(field)
+                .cloned()
+                .ok_or_else(|| Error::MissingField(format!("{:08x}", field.token)));
+        }
         let receiver = self.deref(receiver)?;
         match receiver {
             Value::Object(o) => match self.heap.get(o)? {
@@ -1688,6 +1745,9 @@ impl Runtime {
                 self.heap.get(*o)?;
                 Ok(ManagedByRef::Field { object: *o, field })
             }
+            Value::ByRef(r) if matches!(self.byref_slot(r)?, Some(Value::Struct(_))) => {
+                Ok(ManagedByRef::StructField { parent: Box::new(r.clone()), field })
+            }
             Value::ByRef(r) => match self.read_byref(r)? {
                 Value::Object(o) => Ok(ManagedByRef::Field { object: o, field }),
                 Value::Struct(_) => Ok(ManagedByRef::StructField {
@@ -1708,6 +1768,9 @@ impl Runtime {
         }
     }
 }
+/// `RuntimeHelpers.OffsetToStringData`: Mono's 64-bit MonoString places the
+/// characters after the object header (16 bytes) and the length (4 bytes).
+pub(crate) const STRING_DATA_OFFSET: i32 = 20;
 fn inside(pc: usize, start: u32, len: u32) -> bool {
     pc >= start as usize && (pc - start as usize) < len as usize
 }

@@ -117,7 +117,7 @@ impl Runtime {
         self.timezone_work(zone.table.transitions.len()+zone.table.kinds.len()+zone.id.len())?;
         self.time_zone_state.objects.try_reserve(1).map_err(|e|Error::ResourceLimit(e.to_string()))?;
         let ty=self.builtin_type(ZONE);
-        let object=self.heap.allocate(ObjectData::Instance{ty,fields:HashMap::new()})?;
+        let object=self.heap.allocate(ObjectData::Instance{ty,fields:crate::value::FieldMap::new()})?;
         self.time_zone_state.objects.insert(object,Arc::new(zone));
         Ok(Value::Object(object))
     }
@@ -179,7 +179,7 @@ fn shape(vm:&mut Runtime,e:&ExternalMethod,args:&[Value])->Result<bool>{
         ||args.len()!=e.signature.params.len()+usize::from(e.signature.has_this)
         ||!e.signature.params.iter().all(|sig|vm.linq_signature_type_kind(e,sig,0))
         ||!vm.linq_signature_type_kind(e,&e.signature.return_type,0){return Ok(false);}
-    let p=vm.external_key(e)?.parameter_types;
+    let p=vm.external_key(e)?.parameter_types.clone();
     let ret=vm.resolve_sig(e.assembly,&e.signature.return_type,&e.owner.generic_args,&e.method_args)?;
     let ret=vm.type_name(&ret)?;
     let static_method=!e.signature.has_this;

@@ -17,11 +17,11 @@ pub(in super::super) fn parents(
         vec![
             (
                 "System.Collections.Generic.IEnumerable`1",
-                ty.generic_args.clone(),
+                (ty.generic_args.clone()).into(),
             ),
             (
                 "System.Collections.Generic.IEnumerator`1",
-                ty.generic_args.clone(),
+                (ty.generic_args.clone()).into(),
             ),
         ]
     } else {

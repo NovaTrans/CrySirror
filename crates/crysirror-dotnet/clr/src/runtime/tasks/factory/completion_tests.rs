@@ -15,7 +15,7 @@ fn methods(vm: &mut Runtime) -> Vec<ExternalMethod> {
         .chain(image.method_specs.iter().map(|r| r.token))
         .collect();
     let mut result = Vec::new();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for token in tokens {
         let Ok(CallTarget::External(method)) = vm.resolve_method(assembly, token, &[], &[]) else {
             continue;

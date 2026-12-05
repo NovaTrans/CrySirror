@@ -175,7 +175,7 @@ impl Runtime {
         result
     }
 
-    fn io_text_constructor(&mut self, args: &[Value], object: ObjectRef, writing: bool, p: &[String])
+    pub(super) fn io_text_constructor(&mut self, args: &[Value], object: ObjectRef, writing: bool, p: &[String])
         -> VmResult<Option<Value>> {
         let path_based = p[0] == "System.String";
         let mut index = 2;
@@ -278,7 +278,7 @@ impl Runtime {
         let array = self.io_field(object, TEXT)?.as_object()?;
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } if start <= elements.len() && count <= elements.len() - start => {
-                elements[start..start + count].iter().map(|v| Ok(v.as_i32()? as u16)).collect()
+                elements.slice_vec(start..start + count)?.into_iter().map(|v| Ok(v.as_i32()? as u16)).collect()
             }
             _ => Err(invalid("text character buffer bounds")),
         }
@@ -288,8 +288,8 @@ impl Runtime {
         let array = self.io_field(object, TEXT)?.as_object()?;
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } if start <= elements.len() && units.len() <= elements.len() - start => {
-                for (to, from) in elements[start..start + units.len()].iter_mut().zip(units) {
-                    *to = Value::I32(i32::from(*from));
+                for (k, from) in units.iter().enumerate() {
+                    elements.set(start + k, Value::I32(i32::from(*from)))?;
                 }
                 Ok(())
             }
@@ -512,7 +512,7 @@ impl Runtime {
                     let part = self.io_text_units(object, position, n)?;
                     self.io_text_work(n)?;
                     if let ObjectData::Array { elements, .. } = self.heap.get_mut(buffer)? {
-                        for (v, unit) in elements[offset + copied..offset + copied + n].iter_mut().zip(part) { *v = Value::I32(i32::from(unit)); }
+                        for (k, unit) in part.into_iter().take(n).enumerate() { elements.set(offset + copied + k, Value::I32(i32::from(unit)))?; }
                     }
                     copied += n;
                     self.io_set_field(object, POSITION, Value::I64((position + n) as i64))?;
@@ -635,7 +635,7 @@ impl Runtime {
                                     let n = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { elements, .. } => elements.len(), _ => 0 };
                                     self.io_char_buffer(&args[1], &Value::I32(0), &Value::I32(n as i32))?
                                 };
-                            match self.heap.get(array)? { ObjectData::Array { elements, .. } => elements[start..start + count].iter().map(|v| Ok(v.as_i32()? as u16)).collect::<Result<Vec<_>>>()?, _ => unreachable!() }
+                            match self.heap.get(array)? { ObjectData::Array { elements, .. } => elements.slice_vec(start..start + count)?.into_iter().map(|v| Ok(v.as_i32()? as u16)).collect::<Result<Vec<_>>>()?, _ => unreachable!() }
                         }
                     }
                     _ => return Err(unsupported(e)),

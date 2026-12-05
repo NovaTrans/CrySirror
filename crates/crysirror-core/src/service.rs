@@ -2487,6 +2487,16 @@ pub trait HostServices: FileSystem {
     fn upload_model(&mut self, _client: ClientId, _id: u32, _glb: &[u8]) -> Result<VfsPath> {
         Err(crate::Error::Unsupported("model upload"))
     }
+    /// Register encoded PNG/JPEG bytes that adapter-built GLBs reference by
+    /// URI, under a content-addressed path in the directory of uploaded
+    /// models (the returned file name is the URI). Models sharing a texture
+    /// then store and decode it once. The host keeps the image while a
+    /// registered model references it and drops it with the last such model;
+    /// an image no model references is dropped when its upload batch is
+    /// published. `extension` is `png` or `jpg`.
+    fn upload_model_image(&mut self, _client: ClientId, _encoded: &[u8], _extension: &str) -> Result<VfsPath> {
+        Err(crate::Error::Unsupported("model image upload"))
+    }
     /// Register an adapter-built linear-RGB equirectangular environment
     /// (`width = 2 × height`, rows from +Y down) as a Radiance `.hdr` asset
     /// under a host-minted client-scoped path, for `Environment.hdr` (for

@@ -325,7 +325,7 @@ pub(super) fn call(
         vm.transient_roots.push(Value::Object(array));
         let result = vm.heap.allocate(ObjectData::Instance {
             ty: returned.clone(),
-            fields: HashMap::from([(field(&returned, CONTENTS), Value::Object(array))]),
+            fields: crate::value::FieldMap::from_iter([(field(&returned, CONTENTS), Value::Object(array))]),
         });
         vm.transient_roots.truncate(roots);
         return Ok(Some(Value::Object(result?)));

@@ -62,7 +62,7 @@ pub(super) fn call(
     let mut method_arguments = if typed_input {
         element.generic_args.clone()
     } else {
-        vec![]
+        (vec![]).into()
     };
     if e.owner.generic_args.is_empty() {
         method_arguments.extend(result.clone());
@@ -127,7 +127,7 @@ pub(super) fn call(
             let mut copy = Vec::new();
             copy.try_reserve_exact(elements.len())
                 .map_err(|error| Error::ResourceLimit(error.to_string()))?;
-            copy.extend(elements.iter().cloned());
+            copy.extend(elements.iter());
             copy
         }
         _ => return Err(unsupported(e)),

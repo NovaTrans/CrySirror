@@ -154,6 +154,16 @@ pub(super) fn call(
                 (true, "System.UIntPtr", TypeSig::U8) => {
                     Value::I64(native(&args[0])? as usize as u64 as i64)
                 }
+                // A managed interior reference can be passed as void* by CIL.
+                // Materialize it through the CLR's frame/pin ownership rules.
+                (_, _, TypeSig::I | TypeSig::U) if p[0].ends_with('*') => {
+                    let address = match &args[0] {
+                        Value::ByRef(reference) => vm.byref_to_native(reference)? as isize,
+                        other => native(other)?,
+                    };
+                    Value::NativeInt(address)
+                }
+                (_, _, TypeSig::Ptr(_)) if p[0] == name => Value::NativeInt(native(&args[0])?),
                 _ => return Err(unsupported(e)),
             };
             return Ok(Some(value));

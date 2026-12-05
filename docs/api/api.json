@@ -22797,6 +22797,12 @@
           "doc": "Dynamic diffuse GI volume (ADR 0028).",
           "name": "irradiance_volume",
           "rust_type": "Option<crate::components::IrradianceVolumeSpec>"
+        },
+        {
+          "default": null,
+          "doc": "Camera and shadow-map participation of the geometry.",
+          "name": "shadow_casting",
+          "rust_type": "crate::components::ShadowCasting"
         }
       ],
       "name": "EntitySpec",
@@ -24580,6 +24586,7 @@
                   1.0,
                   1.0
                 ],
+                "color_max": null,
                 "color_parameter": null,
                 "direction": [
                   0.0,
@@ -24590,6 +24597,7 @@
                   1.0,
                   2.0
                 ],
+                "radial": false,
                 "ribbon_id": 0,
                 "rotation": [
                   0.0,
@@ -24602,6 +24610,7 @@
                   0.1,
                   0.1
                 ],
+                "size_max": null,
                 "size_parameter": null,
                 "speed": [
                   1.0,
@@ -24633,6 +24642,7 @@
                 "auto_start": true,
                 "burst_looping": true,
                 "bursts": [],
+                "delay": 0.0,
                 "duration": 5.0,
                 "looping": true,
                 "rate": 20.0
@@ -24759,6 +24769,7 @@
             "auto_start": true,
             "burst_looping": true,
             "bursts": [],
+            "delay": 0.0,
             "duration": 5.0,
             "looping": true,
             "rate": 20.0
@@ -24775,6 +24786,7 @@
               1.0,
               1.0
             ],
+            "color_max": null,
             "color_parameter": null,
             "direction": [
               0.0,
@@ -24785,6 +24797,7 @@
               1.0,
               2.0
             ],
+            "radial": false,
             "ribbon_id": 0,
             "rotation": [
               0.0,
@@ -24797,6 +24810,7 @@
               0.1,
               0.1
             ],
+            "size_max": null,
             "size_parameter": null,
             "speed": [
               1.0,
@@ -25543,6 +25557,12 @@
           "rust_type": "bool"
         },
         {
+          "default": 0.0,
+          "doc": "Seconds before the schedule starts; bursts and cycles count from it.",
+          "name": "delay",
+          "rust_type": "f32"
+        },
+        {
           "default": true,
           "doc": "Repeat burst schedules per cycle, independently of continuous emission.",
           "name": "burst_looping",
@@ -25659,6 +25679,24 @@
         },
         {
           "default": null,
+          "doc": "Birth color is uniformly mixed between `color` and this color.",
+          "name": "color_max",
+          "rust_type": "Option<[f32; 4]>"
+        },
+        {
+          "default": null,
+          "doc": "Birth size is uniformly mixed between `size` and this size.",
+          "name": "size_max",
+          "rust_type": "Option<[f32; 2]>"
+        },
+        {
+          "default": false,
+          "doc": "Emit away from the shape origin through the spawn position (sphere and disc shells); `direction` and spread apply at the origin only.",
+          "name": "radial",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
           "doc": "Optional typed user color binding sampled at birth.",
           "name": "color_parameter",
           "rust_type": "Option<String>"
@@ -25772,6 +25810,18 @@
           "doc": "",
           "name": "collision_sphere",
           "rust_type": "center: VfxVectorValue, radius: VfxScalarValue, restitution: f32, kill: bool"
+        },
+        {
+          "default": null,
+          "doc": "Displacement added each tick on top of the integrated velocity, which it does not change (an animated velocity field).",
+          "name": "velocity",
+          "rust_type": "value: VfxVectorValue"
+        },
+        {
+          "default": null,
+          "doc": "Speed above `max` is reduced; `dampen` is the excess fraction removed per tick (1 clamps exactly).",
+          "name": "limit_speed",
+          "rust_type": "max: VfxScalarValue, dampen: f32"
         }
       ],
       "name": "VfxModule",
@@ -29404,6 +29454,12 @@
         },
         {
           "default": null,
+          "doc": "Replace the per-entity part of a program draw (constant data, textures, samplers, state); the entity's geometry becomes it.",
+          "name": "set_program",
+          "rust_type": "id: u32, program: crate::program::ProgramSpec"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "set_light",
           "rust_type": "id: u32, light: Option<crate::components::LightSpec>"
@@ -30914,7 +30970,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "7fd94ad2ac7009e1",
+  "fingerprint": "253592fcb03fdc4c",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

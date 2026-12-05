@@ -140,7 +140,7 @@ impl Runtime {
                 if matches!(value, Value::Null) {
                     value = Value::Object(self.heap.allocate(ObjectData::Instance {
                         ty: view.clone(),
-                        fields: HashMap::from([(field(&view, OWNER), Value::Object(dictionary))]),
+                        fields: crate::value::FieldMap::from_iter([(field(&view, OWNER), Value::Object(dictionary))]),
                     })?);
                     self.dict_put(dictionary, token, value.clone())?;
                 }
@@ -363,7 +363,10 @@ impl Runtime {
             .signature
             .params
             .iter()
-            .map(|s| self.resolve_sig(e.assembly, s, &e.owner.generic_args, &[]))
+            .map(|s| {
+                let ty = self.resolve_sig(e.assembly, s, &e.owner.generic_args, &[])?;
+                self.canonical_corlib_type(&ty)
+            })
             .collect::<Result<Vec<_>>>()?;
         if !self.dict_signature(e, args, &parameters, &void) {
             return Err(unsupported(e));

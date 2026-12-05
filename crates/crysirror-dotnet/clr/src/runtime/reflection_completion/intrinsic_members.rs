@@ -56,7 +56,7 @@ impl Runtime {
         Some(Ok(indexes.into_iter().map(|index| MethodHandle {
             assembly: usize::MAX,
             token: COLLECTION_TOKEN_BASE + (index - FIRST_COLLECTION) as u32,
-            type_args: context.clone(), method_args: Vec::new(),
+            type_args: (context.clone()).into(), method_args: (Vec::new()).into(),
         }).collect()))
     }
 

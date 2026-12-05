@@ -14,7 +14,7 @@ impl Runtime {
     fn span_value(&self, ty: &TypeHandle, array: Value, start: i32, length: i32) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(ty, SPAN_ARRAY), array),
                 (field(ty, SPAN_START), Value::I32(start)),
                 (field(ty, SPAN_LENGTH), Value::I32(length)),
@@ -159,9 +159,8 @@ impl Runtime {
             .ok_or_else(|| invalid("span bounds corrupt"))?;
         let values = match self.heap.get(array.as_object()?)? {
             ObjectData::Array { elements, .. } => elements
-                .get(start as usize..end)
-                .ok_or_else(|| invalid("span bounds corrupt"))?
-                .to_vec(),
+                .get_range(start as usize..end)
+                .ok_or_else(|| invalid("span bounds corrupt"))?,
             ObjectData::String(text) => text
                 .get(start as usize..end)
                 .ok_or_else(|| invalid("span bounds corrupt"))?
@@ -336,7 +335,7 @@ impl Runtime {
                         element_type: element,
                         lengths: vec![elements.len()],
                         lower_bounds: vec![0],
-                        elements,
+                        elements: elements.into(),
                     },
                 )?)))
             }
@@ -368,7 +367,7 @@ impl Runtime {
                         else {
                             return Err(invalid("invalid span storage").into());
                         };
-                        elements[start as usize..(start + length) as usize].fill(value);
+                        elements.fill(start as usize, length as usize, &value)?;
                     }
                 }
                 Ok(None)
@@ -424,7 +423,7 @@ impl Runtime {
             actual_destination
         };
         let mut source_type = self.builtin_type("System.ReadOnlySpan`1");
-        source_type.generic_args = e.method_args.clone();
+        source_type.generic_args = (e.method_args.clone()).into();
         let source = self.span_from_array(&source_type, args[0].clone(), 0, None)?;
         self.copy_span_values(&source, &destination, false)
     }
@@ -478,12 +477,12 @@ impl Runtime {
         let (ty, array) =
             if key.parameter_types.first().map(String::as_str) == Some("System.String") {
                 let mut ty = self.builtin_type("System.ReadOnlySpan`1");
-                ty.generic_args = vec![TypeHandle::builtin(3)];
+                ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                 let array = args[0].clone();
                 (ty, array)
             } else if e.method_args.len() == 1 {
                 let mut ty = self.builtin_type("System.Span`1");
-                ty.generic_args = e.method_args.clone();
+                ty.generic_args = (e.method_args.clone()).into();
                 (ty, args[0].clone())
             } else {
                 return Err(unsupported(e));
@@ -503,7 +502,7 @@ impl Runtime {
         let element = e.method_args[0].clone();
         let (array, count) = self.rva_span_array(field_token, &element)?;
         let mut ty = self.builtin_type("System.ReadOnlySpan`1");
-        ty.generic_args = vec![element];
+        ty.generic_args = (vec![element]).into();
         Ok(Some(self.span_value(
             &ty,
             Value::Object(array),
@@ -565,7 +564,7 @@ impl Runtime {
         // Preserve alias identity for repeated uses of one immutable RVA blob.
         // The full assembly/field identity and element type are part of the key.
         let mut cache_owner = self.builtin_type("UnityClr.RvaSpanData");
-        cache_owner.generic_args = vec![field_token.owner.clone(), element.clone()];
+        cache_owner.generic_args = (vec![field_token.owner.clone(), element.clone()]).into();
         let cache_key = FieldHandle::new(field_token.assembly, field_token.token, cache_owner);
         if let Some(value) = self.statics.get(&cache_key) {
             return Ok((value.as_object()?, count));
@@ -575,7 +574,7 @@ impl Runtime {
             element_type: element.clone(),
             lengths: vec![count],
             lower_bounds: vec![0],
-            elements: vec![value; count],
+            elements: vec![value; count].into(),
         })?;
         self.initialize_array(
             &Value::Object(array),

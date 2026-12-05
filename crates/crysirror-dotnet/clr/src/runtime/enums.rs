@@ -22,7 +22,7 @@ fn unsupported(e: &ExternalMethod) -> Trap {
 
 fn named_type(vm: &mut Runtime, name: &str, args: &[TypeHandle]) -> TypeHandle {
     let mut ty = vm.builtin_type(name);
-    ty.generic_args = args.to_vec();
+    ty.generic_args = (args.to_vec()).into();
     ty
 }
 
@@ -295,7 +295,7 @@ fn name_value(vm: &mut Runtime, info: &Info, index: usize) -> Result<Value> {
     match vm.heap.get(array.as_object()?)? {
         ObjectData::Array { elements, .. } => elements
             .get(index)
-            .cloned()
+            
             .ok_or_else(|| invalid("Enum cached name bounds")),
         _ => Err(invalid("Enum cached names must be an array")),
     }

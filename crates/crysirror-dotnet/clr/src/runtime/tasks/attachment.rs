@@ -28,9 +28,10 @@ fn reserve_fields(vm: &mut Runtime, task: ObjectRef, entries: &[(u32, Value)]) -
             .try_reserve(entries.len())
             .map_err(|error| Error::ResourceLimit(error.to_string()))?;
         for (token, value) in entries {
-            fields
-                .entry(field(ty, *token))
-                .or_insert_with(|| value.clone());
+            let key = field(ty, *token);
+            if !fields.contains_key(&key) {
+                fields.insert(key, value.clone());
+            }
         }
         Ok(())
     })

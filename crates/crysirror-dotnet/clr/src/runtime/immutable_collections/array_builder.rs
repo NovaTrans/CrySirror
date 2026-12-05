@@ -67,10 +67,10 @@ pub(super) fn commit(
         let default = vm.default_value(&ty.generic_args[0])?;
         charge(vm, old_count.max(values.len()))?;
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(current)? {
-            elements[..values.len()].clone_from_slice(values);
-            for value in &mut elements[values.len()..old_count.max(values.len())] {
-                *value = default.clone();
-            }
+            elements.write_range(0, values)?;
+            let tail = old_count.max(values.len()) - values.len();
+            elements.fill(values.len(), tail, &default)?;
+
         }
         current
     };

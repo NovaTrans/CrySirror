@@ -276,8 +276,8 @@ pub(crate) fn save_layer_image(rt:&mut Rt,t:Option<ObjectHandle>,args:Vec<Varian
     };
     let layer=rt.host().layer(h)?.clone();
     if !layer.has_image{return Err(TjsError::runtime("not a drawable layer type"));}
-    if crate::storage::save_path(&name).map_err(|e|TjsError::runtime(e.to_string()))?.is_none(){
-        return Err(TjsError::runtime(format!("{M}: {name:?} is outside the save capability root")));
+    if crate::storage::overlay_path(&name).map_err(|e|TjsError::runtime(e.to_string()))?.is_none(){
+        return Err(TjsError::runtime(format!("{M}: {name:?} escapes the sandboxed savedata overlay")));
     }
     rt.host_mut().image_save=Some(LayerImageSave{layer:h.0,destination:LayerImageDestination::File(name),format,input:layer.image_source,job:None});
     rt.request_suspend();Ok(Variant::Void)

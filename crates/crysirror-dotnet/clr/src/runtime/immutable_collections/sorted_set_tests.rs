@@ -26,7 +26,7 @@ fn sorted_set_refill_builds_one_balanced_frozen_tree() {
     let result = sorted_set::from_values(&mut vm, ty.clone(), values, Value::Null).unwrap();
     let _keep = vm.heap.root(result.as_object().unwrap()).unwrap();
     let root = tree::root(&vm, &result).unwrap();
-    let mut ids = HashSet::new();
+    let mut ids = HashSet::default();
     assert_eq!(inspect(&vm, &root, &mut ids), (13, 4096));
     assert_eq!(ids.len(), 4096);
     let steps = vm.steps;

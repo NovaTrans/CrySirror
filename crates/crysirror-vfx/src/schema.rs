@@ -352,6 +352,8 @@ pub struct SpawnSpec {
     pub bursts: Vec<Burst>,
     pub duration: f32,
     pub looping: bool,
+    /// Seconds before the schedule starts; bursts and cycles count from it.
+    pub delay: f32,
     /// Repeat burst schedules per cycle, independently of continuous emission.
     pub burst_looping: bool,
     /// Event-only emitters do not create automatic births.
@@ -364,6 +366,7 @@ impl Default for SpawnSpec {
             bursts: vec![],
             duration: 5.,
             looping: true,
+            delay: 0.,
             burst_looping: true,
             auto_start: true,
         }
@@ -382,6 +385,13 @@ pub struct InitSpec {
     pub size: [f32; 2],
     pub rotation: [f32; 2],
     pub ribbon_id: u32,
+    /// Birth color is uniformly mixed between `color` and this color.
+    pub color_max: Option<[f32; 4]>,
+    /// Birth size is uniformly mixed between `size` and this size.
+    pub size_max: Option<[f32; 2]>,
+    /// Emit away from the shape origin through the spawn position (sphere and
+    /// disc shells); `direction` and spread apply at the origin only.
+    pub radial: bool,
     /// Optional typed user color binding sampled at birth.
     pub color_parameter: Option<String>,
     /// Optional vector parameter whose XY components define full birth width/height.
@@ -399,6 +409,9 @@ impl Default for InitSpec {
             size: [0.1; 2],
             rotation: [0.; 2],
             ribbon_id: 0,
+            color_max: None,
+            size_max: None,
+            radial: false,
             color_parameter: None,
             size_parameter: None,
         }
@@ -448,6 +461,17 @@ pub enum Module {
         radius: ScalarValue,
         restitution: f32,
         kill: bool,
+    },
+    /// Displacement added each tick on top of the integrated velocity, which
+    /// it does not change (an animated velocity field).
+    Velocity {
+        value: VectorValue,
+    },
+    /// Speed above `max` is reduced; `dampen` is the excess fraction removed
+    /// per tick (1 clamps exactly).
+    LimitSpeed {
+        max: ScalarValue,
+        dampen: f32,
     },
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -609,6 +633,19 @@ pub struct EmitterSpec {
     /// Optional explicitly clocked elliptical atlas particles.
     pub orbit_atlas: Option<crate::orbit_atlas::OrbitAtlasSpec>,
     pub events: Vec<EventHandler>,
+    /// Particles set by the client (in `space`), drawn as given in place of
+    /// this emitter's own spawning and update (CPU target only). Replacing
+    /// the list keeps the emitter's pool and identity.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub explicit: Option<Vec<crate::simulation::Particle>>,
+    /// Cumulative particles requested by the client (scripted emission);
+    /// each increase spawns the difference at the next tick, independent of
+    /// the schedule and of `enabled`. A decrease only rebases the counter.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub emitted: u64,
+}
+fn is_zero(v: &u64) -> bool {
+    *v == 0
 }
 impl Default for EmitterSpec {
     fn default() -> Self {
@@ -632,6 +669,8 @@ impl Default for EmitterSpec {
             drifting_atlas: None,
             orbit_atlas: None,
             events: vec![],
+            explicit: None,
+            emitted: 0,
         }
     }
 }
@@ -803,6 +842,14 @@ impl EmitterSpec {
         if self.target == SimulationTarget::Gpu {
             validate_gpu_profile(self)?;
         }
+        if let Some(list) = &self.explicit {
+            ensure!(self.target == SimulationTarget::Cpu, "explicit VFX particles need the CPU target");
+            ensure!(list.len() <= self.capacity as usize, "explicit VFX particles exceed the emitter capacity");
+            ensure!(
+                list.iter().all(|p| p.position.iter().chain(&p.velocity).chain(&p.color).chain(&p.size).all(|v| v.is_finite()) && p.age.is_finite() && p.lifetime.is_finite() && p.rotation.is_finite()),
+                "explicit VFX particles must be finite"
+            );
+        }
         name(&self.id)?;
         ensure!(
             (1..=200_000).contains(&self.capacity),
@@ -832,7 +879,19 @@ impl EmitterSpec {
                 "VFX burst bounds"
             );
         }
+        ensure!(
+            self.spawn.delay.is_finite() && (0.0..=86400.).contains(&self.spawn.delay),
+            "VFX start delay"
+        );
         let s = &self.initialize;
+        if let Some(c) = &s.color_max {
+            finite(c)?;
+            ensure!(c[..3].iter().all(|x| *x >= 0.) && (0.0..=1.).contains(&c[3]), "VFX birth color range");
+        }
+        if let Some(v) = &s.size_max {
+            finite(v)?;
+            ensure!(v.iter().all(|x| *x >= 0.), "VFX birth size range");
+        }
         finite(&s.lifetime)?;
         finite(&s.speed)?;
         finite(&s.color)?;
@@ -950,6 +1009,13 @@ impl EmitterSpec {
                 }
                 Module::Rotate { radians_per_second } => {
                     radians_per_second.resolve(parameters)?;
+                }
+                Module::Velocity { value } => {
+                    value.resolve(parameters)?;
+                }
+                Module::LimitSpeed { max, dampen } => {
+                    ensure!(max.resolve(parameters)? >= 0., "VFX negative speed limit");
+                    ensure!(dampen.is_finite() && (0.0..=1.).contains(dampen), "VFX speed limit dampen");
                 }
                 Module::ColorOverLife { curve } => curve.validate()?,
                 Module::SizeOverLife { curve } => curve.validate()?,
@@ -1083,6 +1149,14 @@ pub fn validate_gpu_profile(spec: &EmitterSpec) -> Result<()> {
     ensure!(
         !matches!(spec.render, RenderSpec::Ribbon { .. }),
         "GPU ribbons require resident trail history; choose CPU explicitly"
+    );
+    ensure!(
+        spec.initialize.color_max.is_none()
+            && spec.initialize.size_max.is_none()
+            && !spec.initialize.radial
+            && spec.spawn.delay == 0.
+            && !spec.update.iter().any(|m| matches!(m, Module::Velocity { .. } | Module::LimitSpeed { .. })),
+        "GPU VFX lacks birth ranges, radial emission, start delay, velocity and speed-limit modules; choose CPU explicitly"
     );
     Ok(())
 }
@@ -1274,6 +1348,8 @@ impl CompiledEmitter {
                     scalar(speed, p)?;
                 }
                 Module::Rotate { radians_per_second } => scalar(radians_per_second, p)?,
+                Module::Velocity { value } => vector(value, p)?,
+                Module::LimitSpeed { max, .. } => scalar(max, p)?,
                 Module::CollisionPlane { normal, offset, .. } => {
                     vector(normal, p)?;
                     scalar(offset, p)?;

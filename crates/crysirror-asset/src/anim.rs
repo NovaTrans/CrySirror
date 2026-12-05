@@ -340,6 +340,20 @@ pub fn palette(model: &PbrModel, skin: usize, mesh_node: usize, global: &[Mat4])
         .collect()
 }
 
+/// Linear-blend transform for one vertex. CPU mesh consumers use the
+/// same four weighted joint matrices as the PBR and ray-geometry shaders.
+pub fn skin_matrix(palette: &[Mat4], joints: [u16; 4], weights: [f32; 4]) -> Option<Mat4> {
+    let mut blended = Mat4::ZERO;
+    let mut used = false;
+    for (joint, weight) in joints.into_iter().zip(weights) {
+        if weight == 0. { continue; }
+        if !weight.is_finite() || weight < 0. { return None; }
+        blended += *palette.get(usize::from(joint))? * weight;
+        used = true;
+    }
+    used.then_some(blended)
+}
+
 pub fn clip_index(model: &PbrModel, name: &str) -> Option<usize> {
     model.animations.iter().position(|c| c.name == name)
 }

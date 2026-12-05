@@ -91,7 +91,7 @@ impl Runtime {
 
     fn reflection_binding_type_depth(&mut self, owner: &TypeHandle) -> Result<usize> {
         let mut current = Some(owner.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(ty) = current {
             self.reflection_binding_work(1)?;
             if visited.len() >= 128 || !visited.insert(ty.clone()) {

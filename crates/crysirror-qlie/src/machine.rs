@@ -14,6 +14,18 @@ mod checkpoint;
 mod context;
 pub use context::{ExecutionContext, ThreadKind};
 
+/// Every object kind the reader factory declares (6E6AD0). The save/restore
+/// coverage matrix is derived from this list: a kind the factory can declare
+/// but restore cannot rebuild would silently drop saved fields, so both sides
+/// read the same set.
+pub(crate) const DECLARED_KINDS: &[&str] = &[
+    "int", "str", "obj", "null", "img", "msg", "btn", "bar", "simg", "sbtn", "file",
+    "list", "table", "theora", "timer", "sys", "dat", "sdat", "snd", "dsnd", "eff",
+    "scsr", "csr", "log", "cam", "camex", "rep", "path", "mdat", "tdat", "slog",
+    "flog", "math", "cfg", "misc", "inp", "skey", "clip", "dlgs", "reg", "twitter",
+    "ppngpool", "ext",
+];
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Frame {
     pub path: String,
@@ -479,16 +491,9 @@ impl Machine {
             .context("QLIE variable type")?
             .to_ascii_lowercase();
         ensure!(
-            [
-                //6E6AD0's original built-in factory is also available to
-                //declarations, not just startup's pre-created managers.
-                "int", "str", "obj", "null", "img", "msg", "btn", "bar", "simg", "sbtn", "file",
-                "list", "table", "theora", "timer", "sys", "dat", "sdat", "snd", "dsnd", "eff",
-                "scsr", "csr", "log", "cam", "camex", "rep", "path", "mdat", "tdat", "slog",
-                "flog", "math", "cfg", "misc", "inp", "skey", "clip", "dlgs", "reg", "twitter",
-                "ppngpool", "ext"
-            ]
-            .contains(&kind.as_str()),
+            //6E6AD0's original built-in factory is also available to
+            //declarations, not just startup's pre-created managers.
+            DECLARED_KINDS.contains(&kind.as_str()),
             "unsupported QLIE variable type {kind}"
         );
         let global = op != "var";

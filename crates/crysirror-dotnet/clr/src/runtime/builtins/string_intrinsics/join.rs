@@ -186,7 +186,7 @@ fn item(vm: &Runtime, array: ObjectRef, index: usize) -> Result<Value> {
     match vm.heap.get(array)? {
         ObjectData::Array { elements, .. } => elements
             .get(index)
-            .cloned()
+            
             .ok_or_else(|| invalid("String.Join array index exceeds its owner")),
         _ => Err(invalid("String.Join array owner changed")),
     }
@@ -249,12 +249,12 @@ fn text(vm: &mut Runtime, value: Value) -> VmResult<Value> {
         method_args: Vec::new(),
         method_token: None,
     };
-    let target = vm.virtual_target(CallTarget::External(method), &value)?;
+    let target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &value)?;
     let receiver = if let CallTarget::Managed(method) = &target {
         let owner = TypeHandle {
             assembly: method.assembly,
             token: vm.assembly(method.assembly)?.method(method.token)?.owner,
-            generic_args: method.type_args.clone(),
+            generic_args: (method.type_args.clone()).into(),
         };
         if vm.is_value_type(&owner)? {
             match &value {
@@ -390,7 +390,7 @@ impl FormatBuffer {
             let ObjectData::Array { elements, .. } = vm.heap.get_mut(owner)? else {
                 unreachable!()
             };
-            elements[index] = value;
+            elements.set(index, value)?;
         }
         charge(vm, self.length)?;
         self.owner = owner;
@@ -412,8 +412,8 @@ impl FormatBuffer {
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(self.owner)? else {
             unreachable!()
         };
-        for (slot, unit) in elements[self.length..count].iter_mut().zip(units) {
-            *slot = Value::I32(i32::from(*unit));
+        for (k, unit) in units.iter().take(count - self.length).enumerate() {
+            elements.set(self.length + k, Value::I32(i32::from(*unit)))?;
         }
         self.length = count;
         Ok(())
@@ -435,7 +435,7 @@ impl FormatBuffer {
             let ObjectData::Array { elements, .. } = vm.heap.get_mut(self.owner)? else {
                 unreachable!()
             };
-            elements[self.length + index] = Value::I32(i32::from(unit));
+            elements.set(self.length + index, Value::I32(i32::from(unit)))?;
         }
         self.length = count;
         Ok(())
@@ -467,9 +467,9 @@ impl FormatBuffer {
                 return Ok(self.append_string(vm, &result)?);
             }
             let mut span_type = vm.builtin_type("System.Span`1");
-            span_type.generic_args = vec![TypeHandle::builtin(3)];
+            span_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
             let mut format_type = vm.builtin_type("System.ReadOnlySpan`1");
-            format_type.generic_args = vec![TypeHandle::builtin(3)];
+            format_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
             let provider_type = vm.builtin_type("System.IFormatProvider");
             let format = vm.span_from_array(&format_type, Value::Null, 0, None)?;
             let count = vm.make_array(TypeHandle::builtin(8), vec![Value::I32(0)])?;
@@ -494,7 +494,7 @@ impl FormatBuffer {
                 method_args: vec![span_type.clone(), format_type, provider_type],
                 method_token: None,
             };
-            let mut target = vm.virtual_target(CallTarget::External(method), &value)?;
+            let mut target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &value)?;
             let value_receiver;
             let mut receiver = match &mut target {
                 CallTarget::Managed(method) => {
@@ -502,7 +502,7 @@ impl FormatBuffer {
                     let owner = TypeHandle {
                         assembly: method.assembly,
                         token: vm.assembly(method.assembly)?.method(method.token)?.owner,
-                        generic_args: method.type_args.clone(),
+                        generic_args: (method.type_args.clone()).into(),
                     };
                     value_receiver = vm.is_value_type(&owner)?;
                     if value_receiver {

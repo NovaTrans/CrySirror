@@ -510,7 +510,7 @@ pub(super) fn callback_target(vm: &mut Runtime, assembly: usize, token: u32) -> 
     }
     let owner = vm.builtin_type("UnityClr.ApmCallback");
     let iar = vm.builtin_type("System.IAsyncResult");
-    Some(CallTarget::External(ExternalMethod {
+    Some(CallTarget::External(std::sync::Arc::new(ExternalMethod {
         owner,
         name: "Invoke".into(),
         assembly: usize::MAX,
@@ -525,7 +525,7 @@ pub(super) fn callback_target(vm: &mut Runtime, assembly: usize, token: u32) -> 
             calling_convention: 0,
             sentinel: None,
         },
-    }))
+    })))
 }
 
 pub(super) fn callback(

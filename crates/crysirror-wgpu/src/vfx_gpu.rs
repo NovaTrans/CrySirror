@@ -257,6 +257,9 @@ impl PackedProgram {
                         0.,
                     ]);
                 }
+                Module::Velocity { .. } | Module::LimitSpeed { .. } => {
+                    anyhow::bail!("GPU VFX has no velocity or speed-limit module; choose CPU explicitly")
+                }
             }
         }
         Ok(Self {

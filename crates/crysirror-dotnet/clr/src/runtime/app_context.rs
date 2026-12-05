@@ -9,6 +9,7 @@ const BASE_DIRECTORY_DATA: &str = "APP_CONTEXT_BASE_DIRECTORY";
 
 #[derive(Default)]
 pub(super) struct HostState {
+    pub(super) mono_string_hash: Option<(usize, usize, fn(&[u16]) -> i32)>,
     pub(super) locations: HashMap<usize, std::path::PathBuf>,
     entry_assembly: Option<usize>,
     entry_was_selected: bool,
@@ -21,6 +22,16 @@ impl Runtime {
         if self.binding_frozen {
             return Err(Error::Host("host AppContext properties must be configured before managed execution or typed state creation".into()));
         }
+        self.set_app_domain_value(name, value)
+    }
+
+    /// Read the same GC-traced slot used by AppDomain.GetData in this runtime.
+    pub fn app_domain_value(&mut self, name: &str) -> Result<Value> {
+        get_data(self, &name.encode_utf16().collect::<Vec<_>>())
+    }
+
+    /// Execute AppDomain.SetData for translated guest code, including after initialization.
+    pub fn set_app_domain_value(&mut self, name: &str, value: Value) -> Result<()> {
         match &value {
             Value::Null => (),
             Value::Object(object) => {
@@ -355,7 +366,7 @@ fn lookup(vm: &mut Runtime, token: u32, name: &[u16]) -> Result<Option<Value>> {
     let ObjectData::Array { elements, .. } = vm.heap.get(*array)? else {
         return Err(invalid("AppContext data store is not an array"));
     };
-    for pair in elements.chunks_exact(2) {
+    for pair in elements.to_vec().chunks_exact(2) {
         if let ObjectData::String(text) = vm.heap.get(pair[0].as_object()?)? {
             if text == name {
                 return Ok(Some(pair[1].clone()));
