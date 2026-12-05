@@ -380,7 +380,10 @@ fn is_text_unit(unit: u16) -> bool {
 }
 
 /// The PE sections this profile needs; anything else is a foreign layout.
-struct PeImage {
+///
+/// Shared with [`crate::render`], which reads the `pic\*.tad` literals out of
+/// the same `.rdata` snapshot instead of embedding them.
+pub(crate) struct PeImage {
     image_base: u32,
     sections: Vec<Section>,
 }
@@ -393,7 +396,7 @@ struct Section {
 }
 
 impl PeImage {
-    fn parse(exe_bytes: &[u8]) -> Result<Self> {
+    pub(crate) fn parse(exe_bytes: &[u8]) -> Result<Self> {
         let dos_header = exe_bytes
             .get(..0x40)
             .context("game.exe is not a PE image: DOS header truncated")?;
@@ -458,7 +461,11 @@ impl PeImage {
         })
     }
 
-    fn section_data<'a>(&self, exe_bytes: &'a [u8], name: &str) -> Result<(u32, &'a [u8])> {
+    pub(crate) fn section_data<'a>(
+        &self,
+        exe_bytes: &'a [u8],
+        name: &str,
+    ) -> Result<(u32, &'a [u8])> {
         let section = self
             .sections
             .iter()
