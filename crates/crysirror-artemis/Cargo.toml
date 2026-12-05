@@ -9,4 +9,5 @@ description = "Artemis Engine archive, script and binding adapter (adopt)"
 
 [dependencies]
 anyhow.workspace = true
+crysirror-lua.workspace = true
 log = "0.4"

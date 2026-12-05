@@ -1989,6 +1989,7 @@ name = "crysirror-artemis"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "crysirror-lua",
  "log",
 ]
 
