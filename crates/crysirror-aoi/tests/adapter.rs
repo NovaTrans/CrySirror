@@ -422,6 +422,16 @@ fn aoi_asset_paths_carry_the_host_mount_prefix() {
     fs::write(dir.join("a.vfs"), vfs_bytes(&[("ta.iph", &image_a)])).expect("write archive a");
     fs::write(dir.join("b.vfs"), vfs_bytes(&[("tb.iph", &image_b)])).expect("write archive b");
     let mount = crysirror_aoi::archive::mount_archives(&dir, CLIENT).expect("mount both archives");
+    assert_eq!(
+        mount.owner_stem("ta.iph").expect("a.vfs owns ta.iph"),
+        "a",
+        "the owning archive is the one the entry actually lives in"
+    );
+    assert_eq!(
+        mount.owner_stem("tb.iph").expect("b.vfs owns tb.iph"),
+        "b",
+        "the owning archive is the one the entry actually lives in"
+    );
 
     // `0x05` (advance), two `0x52 <text n> <x> <y> <z>` draws, `0x07` wait.
     let mut code = vec![0x05];
