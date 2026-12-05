@@ -52,9 +52,21 @@ pub fn derive_pad(index: &[u8]) -> [u8; PAD_LEN] {
 /// Directory limits use [`DecodeLimits::default`]; entry bytes are checked
 /// against the caller's [`DecodeContext`] on read.
 pub fn mount(dir: &Path) -> Result<Pack> {
-    let mut pack = Pack::empty();
+    let mut volumes = Vec::new();
     for name in discover(dir)? {
-        let source = open_volume(&dir.join(&name))?;
+        volumes.push((name.clone(), open_volume(&dir.join(&name))?));
+    }
+    mount_readers(volumes)
+}
+
+/// Mounts volumes the caller already opened, in the given order.
+///
+/// The player reaches the pack through the client's asset capability, where
+/// every volume is a ranged [`AssetReader`] rather than an ambient file; this
+/// keeps the same override order without copying payloads.
+pub fn mount_readers(volumes: Vec<(String, Arc<dyn AssetReader>)>) -> Result<Pack> {
+    let mut pack = Pack::empty();
+    for (name, source) in volumes {
         let (volume, records) = parse_volume(&name, source, &DecodeLimits::default())?;
         pack.add(volume, records)?;
     }

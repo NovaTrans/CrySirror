@@ -276,3 +276,51 @@ the adapter intentionally reports rather than works around it.
 
 **Closure evidence.** The shared crate accepts the retail file under
 `Dialect::Lua51`, and the census compiles 746/746 scripts.
+
+**Update 2026-12-05 (leaf 07.6).** ADR 0105's shared fix
+(`lua: keep unknown string escapes in the 5.1 and LuaJIT dialects`) is part of
+this branch's single `crysirror-lua` commit, so the lexer now accepts the
+escape. This record is not deleted: its closure evidence is the census re-run
+(746/746), which belongs to leaf 07.7, and the adapter-side message stays as
+the visible failure for any other shared rejection.
+
+## SATD-artemis-adapter-snapshot
+
+**Scope and current location.** `src/adapter.rs` `ArtemisVm::snapshot` and
+`ArtemisVm::restore`; both return `Error::Unsupported`.
+
+**Detail.** No native snapshot strategy is established. The original save path
+is `BOWG`/`BOWX` plus a zlib-inflated Pluto payload, which is neither a raw VM
+serialization nor a documented intermediate state; `snapshot_schema` is 1 so a
+future format is versioned. `restore_resources` is not implemented because a
+restore cannot succeed yet, and the host's native save import/export stays at
+its default refusal (see `SATD-artemis-native-save`).
+
+**Remaining work.** Establish the Pluto payload's field order (variables,
+layers, queue position) and a resource-rebuild path after restore. Until then
+snapshot/restore fail visibly instead of writing a partial state that would
+look like a save.
+
+**Closure evidence.** A snapshot/restore round trip that reaches the same first
+wait as a fresh boot, with generated images rebuilt and no raw device handle in
+the payload.
+
+## SATD-artemis-deferred-volume-mount
+
+**Scope and current location.** `src/adapter.rs` `ArtemisVm::step` — the pack is
+mounted on the first `step`, not in `VmFactory::create`.
+
+**Detail.** `create` receives only the client spec, so the four volumes can be
+opened only through the client asset capability, which the host delivers to
+`step`. The consequence is a boot failure that surfaces at the first tick
+instead of at client creation. It is deliberate: an ambient filesystem path in
+the project config would break network game directories and duplicate the
+capability root.
+
+**Remaining work.** None for the current host contract; if the runtime ever
+passes a capability handle to factories, the mount can move back to `create`
+without changing `Config`.
+
+**Closure evidence.** A host-side factory contract that delivers the capability
+handle, plus a test that asserts the boot error is reported at creation.
+

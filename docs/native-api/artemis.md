@@ -4,10 +4,11 @@
 
 Mode: `adopt`.
 
-Hand-maintained reference. There is no generated dispatch section here: this
-file records a W0 static probe of one installed title and the adapter has no
-source yet. Nothing below is a behaviour claim from execution; every `Open` row
-is a contract to be implemented. The crate directory name `crysirror-artemis`
+Hand-maintained reference. There is no generated dispatch section here: the
+tables record a static probe of one installed title plus the contract the
+adapter enforces per name. An `Open` row is a contract that fails visibly, not
+a behaviour claim; executed behaviour evidence lives in
+`docs/validation/artemis.md`. The crate directory name `crysirror-artemis`
 follows the pack format; the engine itself is Artemis (see below), and a crate
 rename is proposed separately.
 
@@ -196,8 +197,8 @@ Static boot chain (no execution observed):
 
 ## Shared services
 
-Nothing is implemented yet; every row names the shared service the adapter must
-call, and the boundary that stays in the adapter.
+Each row names the shared service the adapter calls and the boundary that stays
+in the adapter; per-name state is in the implementation tables below.
 
 | Shared capability | Used for | Boundary kept in the adapter |
 | --- | --- | --- |
@@ -240,10 +241,11 @@ and none yields the complete registered surface:
 3. No original binary was executed (see Evidence), so registration loops cannot
    be observed.
 
-The rows below are the static lower bounds, and their `Status` column records
-that W0 probe state, not an implementation claim. The per-name contract the
-adapter enforces lives in `crates/crysirror-artemis/src/host_map.rs`, where each
-row is exactly one of:
+The rows below are the static lower bounds: 218 rows = 146 native tag names +
+49 `CLua` bound methods (44 static + 5 the static table omits) + 23 `.ast`
+commands. The `Connected behaviour` and `Remaining gap` columns come from the
+row's route in `crates/crysirror-artemis/src/host_map.rs` (backfilled
+2026-12-05 with leaf 07.6), where each row is exactly one of:
 
 | Adapter state | Meaning | Call behaviour |
 | --- | --- | --- |
@@ -270,238 +272,241 @@ The capability mapping is per route:
 | native save | `export_original_save` / `import_original_save`, both left at their default `Unsupported` |
 
 
-| Native API id | Purpose | Evidence (file offset) | Status |
-| --- | --- | --- | --- |
-| `backlog` | native tag | `exe` 0x3d7058 | Open |
-| `goto` | native tag | `exe` 0x3d7061 | Open |
-| `tag` | native tag | `exe` 0x3d7068 | Open |
-| `stop` | native tag | `exe` 0x3d706c | Open |
-| `jump` | native tag | `exe` 0x3d7074 | Open |
-| `call` | native tag | `exe` 0x3d707c | Open |
-| `return` | native tag | `exe` 0x3d7084 | Open |
-| `exit` | native tag | `exe` 0x3d708c | Open |
-| `calllua` | native tag | `exe` 0x3d7094 | Open |
-| `callnative` | native tag | `exe` 0x3d709c | Open |
-| `debug` | native tag | `exe` 0x3d70a8 | Open |
-| `debugprint` | native tag | `exe` 0x3d70b0 | Open |
-| `debugreload` | native tag | `exe` 0x3d70bc | Open |
-| `dialog` | native tag | `exe` 0x3d70c8 | Open |
-| `caption` | native tag | `exe` 0x3d70d0 | Open |
-| `statusbar` | native tag | `exe` 0x3d70d8 | Open |
-| `openbrowser` | native tag | `exe` 0x3d70e4 | Open |
-| `keyconfig` | native tag | `exe` 0x3d70f0 | Open |
-| `mouse` | native tag | `exe` 0x3d70fc | Open |
-| `rclick` | native tag | `exe` 0x3d7104 | Open |
-| `avoid` | native tag | `exe` 0x3d710c | Open |
-| `autosave` | native tag | `exe` 0x3d7114 | Open |
-| `save` | native tag | `exe` 0x3d7120 | Open |
-| `load` | native tag | `exe` 0x3d7128 | Open |
-| `unison` | native tag | `exe` 0x3d7130 | Open |
-| `reset` | native tag | `exe` 0x3d7138 | Open |
-| `slider` | native tag | `exe` 0x3d7140 | Open |
-| `uidel` | native tag | `exe` 0x3d7148 | Open |
-| `@` | native tag | `exe` 0x3d7150 | Open |
-| `wait` | native tag | `exe` 0x3d7154 | Open |
-| `rt` | native tag | `exe` 0x3d715c | Open |
-| `scein` | native tag | `exe` 0x3d7160 | Open |
-| `sceout` | native tag | `exe` 0x3d7168 | Open |
-| `fontdefault` | native tag | `exe` 0x3d7170 | Open |
-| `fontinit` | native tag | `exe` 0x3d717c | Open |
-| `/font` | native tag | `exe` 0x3d7188 | Open |
-| `scetween` | native tag | `exe` 0x3d7190 | Open |
-| `prohibit` | native tag | `exe` 0x3d719c | Open |
-| `indent` | native tag | `exe` 0x3d71a8 | Open |
-| `wordparts` | native tag | `exe` 0x3d71b0 | Open |
-| `ruby` | native tag | `exe` 0x3d71bc | Open |
-| `/ruby` | native tag | `exe` 0x3d71c4 | Open |
-| `link` | native tag | `exe` 0x3d71cc | Open |
-| `/link` | native tag | `exe` 0x3d71d4 | Open |
-| `linkreset` | native tag | `exe` 0x3d71dc | Open |
-| `linkenable` | native tag | `exe` 0x3d71e8 | Open |
-| `linkdisable` | native tag | `exe` 0x3d71f4 | Open |
-| `chgmsg` | native tag | `exe` 0x3d7200 | Open |
-| `/chgmsg` | native tag | `exe` 0x3d7208 | Open |
-| `backloglayer` | native tag | `exe` 0x3d7210 | Open |
-| `writebacklog` | native tag | `exe` 0x3d7220 | Open |
-| `glyph` | native tag | `exe` 0x3d7230 | Open |
-| `ime` | native tag | `exe` 0x3d7238 | Open |
-| `automode` | native tag | `exe` 0x3d723c | Open |
-| `alreadyread` | native tag | `exe` 0x3d7248 | Open |
-| `hide` | native tag | `exe` 0x3d7254 | Open |
-| `exec` | native tag | `exe` 0x3d725c | Open |
-| `lyc` | native tag | `exe` 0x3d7264 | Open |
-| `lydel` | native tag | `exe` 0x3d7268 | Open |
-| `lyrename` | native tag | `exe` 0x3d7270 | Open |
-| `lyprop` | native tag | `exe` 0x3d727c | Open |
-| `lyshader` | native tag | `exe` 0x3d7284 | Open |
-| `lyevent` | native tag | `exe` 0x3d7290 | Open |
-| `lydrag` | native tag | `exe` 0x3d7298 | Open |
-| `lyedit` | native tag | `exe` 0x3d72a0 | Open |
-| `lysave` | native tag | `exe` 0x3d72a8 | Open |
-| `lytween` | native tag | `exe` 0x3d72b0 | Open |
-| `lytweendel` | native tag | `exe` 0x3d72b8 | Open |
-| `tweenset` | native tag | `exe` 0x3d72c4 | Open |
-| `/tweenset` | native tag | `exe` 0x3d72d0 | Open |
-| `anime` | native tag | `exe` 0x3d72dc | Open |
-| `animedel` | native tag | `exe` 0x3d72e4 | Open |
-| `setonclick` | native tag | `exe` 0x3d72f0 | Open |
-| `delonclick` | native tag | `exe` 0x3d72fc | Open |
-| `setonrollover` | native tag | `exe` 0x3d7308 | Open |
-| `delonrollover` | native tag | `exe` 0x3d7318 | Open |
-| `setonrollout` | native tag | `exe` 0x3d7328 | Open |
-| `delonrollout` | native tag | `exe` 0x3d7338 | Open |
-| `setondragin` | native tag | `exe` 0x3d7348 | Open |
-| `delondragin` | native tag | `exe` 0x3d7354 | Open |
-| `setondrag` | native tag | `exe` 0x3d7360 | Open |
-| `delondrag` | native tag | `exe` 0x3d736c | Open |
-| `setondragout` | native tag | `exe` 0x3d7378 | Open |
-| `delondragout` | native tag | `exe` 0x3d7388 | Open |
-| `setonpush` | native tag | `exe` 0x3d7398 | Open |
-| `delonpush` | native tag | `exe` 0x3d73a4 | Open |
-| `setonautomodein` | native tag | `exe` 0x3d73b0 | Open |
-| `delonautomodein` | native tag | `exe` 0x3d73c0 | Open |
-| `setonautomodeout` | native tag | `exe` 0x3d73d0 | Open |
-| `delonautomodeout` | native tag | `exe` 0x3d73e4 | Open |
-| `setoncommandskipin` | native tag | `exe` 0x3d73f8 | Open |
-| `deloncommandskipin` | native tag | `exe` 0x3d740c | Open |
-| `setoncommandskipout` | native tag | `exe` 0x3d7420 | Open |
-| `deloncommandskipout` | native tag | `exe` 0x3d7434 | Open |
-| `setoncontrolskipin` | native tag | `exe` 0x3d7448 | Open |
-| `deloncontrolskipin` | native tag | `exe` 0x3d745c | Open |
-| `setoncontrolskipout` | native tag | `exe` 0x3d7470 | Open |
-| `deloncontrolskipout` | native tag | `exe` 0x3d7484 | Open |
-| `setonhidein` | native tag | `exe` 0x3d7498 | Open |
-| `delonhidein` | native tag | `exe` 0x3d74a4 | Open |
-| `setonhideout` | native tag | `exe` 0x3d74b0 | Open |
-| `delonhideout` | native tag | `exe` 0x3d74c0 | Open |
-| `setonbacklogin` | native tag | `exe` 0x3d74d0 | Open |
-| `delonbacklogin` | native tag | `exe` 0x3d74e0 | Open |
-| `setonbacklogout` | native tag | `exe` 0x3d74f0 | Open |
-| `delonbacklogout` | native tag | `exe` 0x3d7500 | Open |
-| `setonwindowbutton` | native tag | `exe` 0x3d7510 | Open |
-| `delonwindowbutton` | native tag | `exe` 0x3d7524 | Open |
-| `setondirchg` | native tag | `exe` 0x3d7538 | Open |
-| `delondirchg` | native tag | `exe` 0x3d7544 | Open |
-| `setonvideofinish` | native tag | `exe` 0x3d7550 | Open |
-| `delonvideofinish` | native tag | `exe` 0x3d7564 | Open |
-| `setonsoundfinish` | native tag | `exe` 0x3d7578 | Open |
-| `delonsoundfinish` | native tag | `exe` 0x3d758c | Open |
-| `flip` | native tag | `exe` 0x3d75a0 | Open |
-| `trans` | native tag | `exe` 0x3d75a8 | Open |
-| `takess` | native tag | `exe` 0x3d75b0 | Open |
-| `savess` | native tag | `exe` 0x3d75b8 | Open |
-| `splay` | native tag | `exe` 0x3d75c0 | Open |
-| `sfadein` | native tag | `exe` 0x3d75c8 | Open |
-| `sfadeout` | native tag | `exe` 0x3d75d0 | Open |
-| `sstop` | native tag | `exe` 0x3d75dc | Open |
-| `sxfade` | native tag | `exe` 0x3d75e4 | Open |
-| `sfade` | native tag | `exe` 0x3d75ec | Open |
-| `span` | native tag | `exe` 0x3d75f4 | Open |
-| `seplay` | native tag | `exe` 0x3d75fc | Open |
-| `sefadein` | native tag | `exe` 0x3d7604 | Open |
-| `sefadeout` | native tag | `exe` 0x3d7610 | Open |
-| `sestop` | native tag | `exe` 0x3d761c | Open |
-| `sefade` | native tag | `exe` 0x3d7624 | Open |
-| `sepan` | native tag | `exe` 0x3d762c | Open |
-| `voice` | native tag | `exe` 0x3d7634 | Open |
-| `/voice` | native tag | `exe` 0x3d763c | Open |
-| `video` | native tag | `exe` 0x3d7644 | Open |
-| `vibrate` | native tag | `exe` 0x3d764c | Open |
-| `if` | native tag | `exe` 0x3d7654 | Open |
-| `elseif` | native tag | `exe` 0x3d7658 | Open |
-| `loop` | native tag | `exe` 0x3d7660 | Open |
-| `file` | native tag | `exe` 0x3d7668 | Open |
-| `httpget` | native tag | `exe` 0x3d7670 | Open |
-| `httppost` | native tag | `exe` 0x3d7678 | Open |
-| `purchase` | native tag | `exe` 0x3d7684 | Open |
-| `trophy` | native tag | `exe` 0x3d7690 | Open |
-| `macroadd` | native tag | `exe` 0x3d7698 | Open |
-| `macrodel` | native tag | `exe` 0x3d76a4 | Open |
-| `EXIT` | native tag | `exe` 0x3d76b0 | Open |
-
-The `.ast` command vocabulary the sample actually exercises (23 distinct names,
+| Native API id | Purpose | Profile | Evidence | CrySirror API | Connected behaviour | Remaining gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| `backlog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7058 | — | Fails visibly (Open) | backlog storage model not established |
+| `goto` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7061 | — | Fails visibly (Open) | `goto` vs `jump` distinction not established |
+| `tag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7068 | — | Fails visibly (Open) | native `tag` vs `e:tag` relationship not established |
+| `stop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d706c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `jump` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7074 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `call` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d707c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `return` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7084 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `exit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d708c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `calllua` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7094 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `callnative` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d709c | — | Fails visibly (Open) | native function registry lives in .data and cannot be separated statically |
+| `debug` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70a8 | — | Fails visibly (Open) | debug channel semantics not established |
+| `debugprint` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70b0 | — | Fails visibly (Open) | debug channel semantics not established |
+| `debugreload` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70bc | — | Fails visibly (Open) | debug channel semantics not established |
+| `dialog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70c8 | — | Fails visibly (Open) | dialog host surface not established |
+| `caption` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d0 | — | Fails visibly (Open) | window caption ownership not established |
+| `statusbar` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d8 | — | Fails visibly (Open) | status-bar host surface not established |
+| `openbrowser` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70e4 | — | Refused visibly | external browser process |
+| `keyconfig` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70f0 | — | Fails visibly (Open) | key configuration model not established |
+| `mouse` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70fc | — | Fails visibly (Open) | pointer mode model not established |
+| `rclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7104 | — | Fails visibly (Open) | pointer mode model not established |
+| `avoid` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d710c | — | Fails visibly (Open) | native input-wait grammar not established |
+| `autosave` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7114 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
+| `save` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7120 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
+| `load` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7128 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
+| `unison` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7130 | — | Fails visibly (Open) | native input-wait grammar not established |
+| `reset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7138 | — | Fails visibly (Open) | native reset semantics not established |
+| `slider` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7140 | — | Fails visibly (Open) | UI widget model not established |
+| `uidel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7148 | — | Fails visibly (Open) | UI widget model not established |
+| `@` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7150 | — | Fails visibly (Open) | click-wait grammar not established |
+| `wait` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7154 | `InputFrame` | Dispatched | — |
+| `rt` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d715c | — | Fails visibly (Open) | real-time wait grammar not established |
+| `scein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7160 | — | Refused visibly | PS Vita SCE platform API |
+| `sceout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7168 | — | Refused visibly | PS Vita SCE platform API |
+| `fontdefault` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7170 | — | Fails visibly (Open) | default-face binding not established |
+| `fontinit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d717c | `font_library` / `text_measurement` | Dispatched | — |
+| `/font` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7188 | — | Fails visibly (Open) | font stack model not established |
+| `scetween` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7190 | — | Fails visibly (Open) | message-container layout policy not established |
+| `prohibit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d719c | — | Fails visibly (Open) | message-container layout policy not established |
+| `indent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71a8 | — | Fails visibly (Open) | message-container layout policy not established |
+| `wordparts` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71b0 | — | Fails visibly (Open) | message-container layout policy not established |
+| `ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71bc | — | Fails visibly (Open) | ruby layout model not established |
+| `/ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71c4 | — | Fails visibly (Open) | ruby layout model not established |
+| `link` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71cc | — | Fails visibly (Open) | link/hotspot model not established |
+| `/link` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71d4 | — | Fails visibly (Open) | link/hotspot model not established |
+| `linkreset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71dc | — | Fails visibly (Open) | link/hotspot model not established |
+| `linkenable` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71e8 | — | Fails visibly (Open) | link/hotspot model not established |
+| `linkdisable` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71f4 | — | Fails visibly (Open) | link/hotspot model not established |
+| `chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7200 | — | Fails visibly (Open) | message-container layout policy not established |
+| `/chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7208 | — | Fails visibly (Open) | message-container layout policy not established |
+| `backloglayer` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7210 | — | Fails visibly (Open) | backlog storage model not established |
+| `writebacklog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7220 | — | Fails visibly (Open) | backlog storage model not established |
+| `glyph` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7230 | — | Fails visibly (Open) | glyph cache model not established |
+| `ime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7238 | — | Fails visibly (Open) | IME session binding not established |
+| `automode` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d723c | — | Fails visibly (Open) | mode flag model not established |
+| `alreadyread` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7248 | — | Fails visibly (Open) | mode flag model not established |
+| `hide` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7254 | — | Fails visibly (Open) | mode flag model not established |
+| `exec` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d725c | — | Refused visibly | external process |
+| `lyc` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7264 | `upload_encoded_image` + `HostServices::submit` | Dispatched | — |
+| `lydel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7268 | `upload_encoded_image` + `HostServices::submit` | Dispatched | — |
+| `lyrename` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7270 | — | Fails visibly (Open) | attribute naming the new layer id not established |
+| `lyprop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d727c | — | Fails visibly (Open) | layer property vocabulary has no shared mapping yet |
+| `lyshader` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7284 | — | Refused visibly | D3DX9 custom shader profile has no shared shader path |
+| `lyevent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7290 | — | Fails visibly (Open) | native editor model not established |
+| `lydrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7298 | — | Fails visibly (Open) | native editor model not established |
+| `lyedit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72a0 | — | Fails visibly (Open) | native editor model not established |
+| `lysave` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72a8 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
+| `lytween` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b0 | — | Fails visibly (Open) | tween model has no shared mapping yet |
+| `lytweendel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b8 | — | Fails visibly (Open) | tween model has no shared mapping yet |
+| `tweenset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72c4 | — | Fails visibly (Open) | tween model has no shared mapping yet |
+| `/tweenset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72d0 | — | Fails visibly (Open) | tween model has no shared mapping yet |
+| `anime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72dc | — | Fails visibly (Open) | animation model has no shared mapping yet |
+| `animedel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72e4 | — | Fails visibly (Open) | animation model has no shared mapping yet |
+| `setonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72f0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72fc | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7308 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7318 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7328 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7338 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7348 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7354 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7360 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d736c | — | Fails visibly (Open) | event-callback registration model not established |
+| `setondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7378 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7388 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7398 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73a4 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73b0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73c0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73d0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73e4 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setoncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73f8 | — | Fails visibly (Open) | event-callback registration model not established |
+| `deloncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d740c | — | Fails visibly (Open) | event-callback registration model not established |
+| `setoncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7420 | — | Fails visibly (Open) | event-callback registration model not established |
+| `deloncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7434 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setoncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7448 | — | Fails visibly (Open) | event-callback registration model not established |
+| `deloncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d745c | — | Fails visibly (Open) | event-callback registration model not established |
+| `setoncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7470 | — | Fails visibly (Open) | event-callback registration model not established |
+| `deloncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7484 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7498 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74a4 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74b0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74c0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74d0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74e0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74f0 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7500 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7510 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7524 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7538 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7544 | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonvideofinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7550 | — | Refused visibly | video completion callback has no shared decoder frame path |
+| `delonvideofinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7564 | — | Refused visibly | video completion callback has no shared decoder frame path |
+| `setonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7578 | — | Fails visibly (Open) | event-callback registration model not established |
+| `delonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d758c | — | Fails visibly (Open) | event-callback registration model not established |
+| `flip` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a0 | — | Fails visibly (Open) | screen transition API not established |
+| `trans` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a8 | — | Fails visibly (Open) | screen transition API not established |
+| `takess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b0 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
+| `savess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b8 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
+| `splay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c0 | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `sfadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c8 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sfadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75d0 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sstop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75dc | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `sxfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75e4 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75ec | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `span` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75f4 | — | Fails visibly (Open) | pan has no shared channel property |
+| `seplay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75fc | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `sefadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7604 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sefadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7610 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sestop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d761c | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `sefade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7624 | — | Fails visibly (Open) | volume unit and fade curve not established |
+| `sepan` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d762c | — | Fails visibly (Open) | pan has no shared channel property |
+| `voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7634 | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `/voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d763c | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
+| `video` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7644 | — | Refused visibly | video frame presentation has no shared decoder frame path |
+| `vibrate` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d764c | — | Refused visibly | device vibration outside the host contract |
+| `if` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7654 | — | Fails visibly (Open) | `estimate=` expression language not established |
+| `elseif` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7658 | — | Fails visibly (Open) | `estimate=` expression language not established |
+| `loop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7660 | — | Fails visibly (Open) | `loop` grammar not established |
+| `file` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7668 | — | Fails visibly (Open) | script-file switching by a native tag not established |
+| `httpget` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7670 | — | Refused visibly | network request |
+| `httppost` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7678 | — | Refused visibly | network request |
+| `purchase` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7684 | — | Refused visibly | storefront platform service |
+| `trophy` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7690 | — | Refused visibly | trophy platform service |
+| `macroadd` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7698 | — | Fails visibly (Open) | macro registration grammar not established |
+| `macrodel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d76a4 | — | Fails visibly (Open) | macro registration grammar not established |
+| `EXIT` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d76b0 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 counts over 277 scripts) is Lua-side, not native, and is listed here to size the
-porting work. Each one is a `tags.<name>` handler the adapter dispatches to the
-game's own Lua, so the `Status` column below is the handler's native backing,
-not an adapter route:
+porting work. Each one is a `tags.<name>` handler the adapter dispatches to the game's own
+Lua, so its `Connected behaviour` is that dispatch, not a native route:
 
-| Command | Occurrences | Handler evidence | Status |
-| --- | ---: | --- | --- |
-| `text` | 28,240 | `tags.text` in `system/extend/script.lua` | Open |
-| `name` | 15,518 | `tags.name` | Open |
-| `vo` | 9,997 | `tags.vo` (`voice`/`/voice` native tags) | Open |
-| `fg` | 4,443 | `tags.fg` (`extend/image_fg.lua`) | Open |
-| `rt2` | 4,408 | `tags.rt2` | Open |
-| `msgoff` | 3,311 | `tags.msgoff` | Open |
-| `bg` | 3,193 | `tags.bg` (`extend/image_bg.lua`) | Open |
-| `se` | 1,272 | `tags.se` (`media/se.lua`) | Open |
-| `ex` | 1,222 | `tags.ex` | Open |
-| `lvo` | 820 | `tags.lvo` | Open |
-| `bgm` | 799 | `tags.bgm` (`media/bgm.lua`) | Open |
-| `cgdel` | 758 | `tags.cgdel` | Open |
-| `extrans` | 679 | `tags.extrans` | Open |
-| `excall` | 405 | `tags.excall` | Open |
-| `layer_reset` | 270 | `tags.layer_reset` (native `lydel`) | Open |
-| `sceneend` | 197 | `tags.sceneend` | Open |
-| `scenestart` | 191 | `tags.scenestart` | Open |
-| `eval` | 35 | `tags.eval` | Open |
-| `gotitle` | 19 | `tags.gotitle` | Open |
-| `select` | 17 | `tags.select` (`adv/select.lua`) | Open |
-| `movie` | 11 | `tags.movie` (`media/movie.lua`) | Open |
-| `quake2` | 5 | `tags.quake2` | Open |
-| `msgon` | 1 | `tags.msgon` | Open |
+| Native API id | Purpose | Profile | Evidence | CrySirror API | Connected behaviour | Remaining gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| `text` | `.ast` command | `artemis-ast-lua51` | 28,240 uses; `tags.text` in `system/extend/script.lua` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `name` | `.ast` command | `artemis-ast-lua51` | 15,518 uses; `tags.name` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `vo` | `.ast` command | `artemis-ast-lua51` | 9,997 uses; `tags.vo` (`voice`/`/voice` native tags) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `fg` | `.ast` command | `artemis-ast-lua51` | 4,443 uses; `tags.fg` (`extend/image_fg.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `rt2` | `.ast` command | `artemis-ast-lua51` | 4,408 uses; `tags.rt2` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `msgoff` | `.ast` command | `artemis-ast-lua51` | 3,311 uses; `tags.msgoff` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `bg` | `.ast` command | `artemis-ast-lua51` | 3,193 uses; `tags.bg` (`extend/image_bg.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `se` | `.ast` command | `artemis-ast-lua51` | 1,272 uses; `tags.se` (`media/se.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `ex` | `.ast` command | `artemis-ast-lua51` | 1,222 uses; `tags.ex` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `lvo` | `.ast` command | `artemis-ast-lua51` | 820 uses; `tags.lvo` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `bgm` | `.ast` command | `artemis-ast-lua51` | 799 uses; `tags.bgm` (`media/bgm.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `cgdel` | `.ast` command | `artemis-ast-lua51` | 758 uses; `tags.cgdel` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `extrans` | `.ast` command | `artemis-ast-lua51` | 679 uses; `tags.extrans` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `excall` | `.ast` command | `artemis-ast-lua51` | 405 uses; `tags.excall` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `layer_reset` | `.ast` command | `artemis-ast-lua51` | 270 uses; `tags.layer_reset` (native `lydel`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `sceneend` | `.ast` command | `artemis-ast-lua51` | 197 uses; `tags.sceneend` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `scenestart` | `.ast` command | `artemis-ast-lua51` | 191 uses; `tags.scenestart` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `eval` | `.ast` command | `artemis-ast-lua51` | 35 uses; `tags.eval` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `gotitle` | `.ast` command | `artemis-ast-lua51` | 19 uses; `tags.gotitle` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `select` | `.ast` command | `artemis-ast-lua51` | 17 uses; `tags.select` (`adv/select.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `movie` | `.ast` command | `artemis-ast-lua51` | 11 uses; `tags.movie` (`media/movie.lua`) | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `quake2` | `.ast` command | `artemis-ast-lua51` | 5 uses; `tags.quake2` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
+| `msgon` | `.ast` command | `artemis-ast-lua51` | 1 uses; `tags.msgon` | game framework `tags.<name>` on shared `crysirror-lua` | Dispatched to the game Lua | — |
 
-`CLua` bound methods seen in the executable's contiguous name table (44). The
-Lua framework calls 28 of these on the `e` object; the rest exist only in the
-table. The `Status` column is the W0 probe state; the enforced contract per name
-is in `crates/crysirror-artemis/src/host_map.rs`.
+`CLua` bound methods: the executable's contiguous name table (44) plus the five
+names the scripts call that the table omits (`var`, `tag`, `file`, `random`,
+`debug`). The Lua framework calls 28 of the static names on the `e` object; the
+rest exist only in the table. `Connected behaviour` and `Remaining gap` are the
+enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 
-| Native API id | Purpose | Evidence (file offset) | Status |
-| --- | --- | --- | --- |
-| `e:include` | CLua bound method | `exe` 0x3e0308 | Open |
-| `e:setHttpResponse` | CLua bound method | `exe` 0x3e0318 | Open |
-| `e:debugSkip` | CLua bound method | `exe` 0x3e0328 | Open |
-| `e:now` | CLua bound method | `exe` 0x3e0334 | Open |
-| `e:getFrameNumber` | CLua bound method | `exe` 0x3e0338 | Open |
-| `e:isFileExists` | CLua bound method | `exe` 0x3e0348 | Open |
-| `e:convertEncoding` | CLua bound method | `exe` 0x3e0358 | Open |
-| `e:enqueueTag` | CLua bound method | `exe` 0x3e0368 | Open |
-| `e:setMagicPath` | CLua bound method | `exe` 0x3e0374 | Open |
-| `e:setEventFilter` | CLua bound method | `exe` 0x3e0384 | Open |
-| `e:setTagFilter` | CLua bound method | `exe` 0x3e0394 | Open |
-| `e:getScriptStatus` | CLua bound method | `exe` 0x3e03a4 | Open |
-| `e:setLogFilter` | CLua bound method | `exe` 0x3e03b4 | Open |
-| `e:getScriptWaitReason` | CLua bound method | `exe` 0x3e03c4 | Open |
-| `e:setScriptStatus` | CLua bound method | `exe` 0x3e03d8 | Open |
-| `e:setScriptStack` | CLua bound method | `exe` 0x3e03e8 | Open |
-| `e:getScriptStack` | CLua bound method | `exe` 0x3e03f8 | Open |
-| `e:restoreFontCache` | CLua bound method | `exe` 0x3e0408 | Open |
-| `e:getScriptBlock` | CLua bound method | `exe` 0x3e041c | Open |
-| `e:bindSurface` | CLua bound method | `exe` 0x3e042c | Open |
-| `e:setEventHandler` | CLua bound method | `exe` 0x3e0438 | Open |
-| `e:unbindSurface` | CLua bound method | `exe` 0x3e0448 | Open |
-| `e:bindSurfaceAsync` | CLua bound method | `exe` 0x3e0458 | Open |
-| `e:isLoadingSurface` | CLua bound method | `exe` 0x3e046c | Open |
-| `e:clearSurfaceLoadQueue` | CLua bound method | `exe` 0x3e0480 | Open |
-| `e:isPush` | CLua bound method | `exe` 0x3e0498 | Open |
-| `e:loadPngComments` | CLua bound method | `exe` 0x3e04a0 | Open |
-| `e:isDownEdge` | CLua bound method | `exe` 0x3e04b0 | Open |
-| `e:isDown` | CLua bound method | `exe` 0x3e04bc | Open |
-| `e:isDecide` | CLua bound method | `exe` 0x3e04c4 | Open |
-| `e:isUpEdge` | CLua bound method | `exe` 0x3e04d0 | Open |
-| `e:getTouchCount` | CLua bound method | `exe` 0x3e04dc | Open |
-| `e:getMousePoint` | CLua bound method | `exe` 0x3e04ec | Open |
-| `e:setUseMultiTouch` | CLua bound method | `exe` 0x3e04fc | Open |
-| `e:getTouchPoint` | CLua bound method | `exe` 0x3e0510 | Open |
-| `e:setFlickSensitivity` | CLua bound method | `exe` 0x3e0520 | Open |
-| `e:setUseTouchHold` | CLua bound method | `exe` 0x3e0534 | Open |
-| `e:setUseGlobalCapture` | CLua bound method | `exe` 0x3e0544 | Open |
-| `e:overrideKey` | CLua bound method | `exe` 0x3e0558 | Open |
-| `e:callShellExecute` | CLua bound method | `exe` 0x3e0564 | Open |
-| `e:initNis` | CLua bound method | `exe` 0x3e0578 | Open |
-| `e:dumpMemoryStatus` | CLua bound method | `exe` 0x3e0580 | Open |
-| `e:writeClipboard` | CLua bound method | `exe` 0x3e0594 | Open |
-| `e:callOeAPI` | CLua bound method | `exe` 0x3e05c8 | Open |
+| Native API id | Purpose | Profile | Evidence | CrySirror API | Connected behaviour | Remaining gap |
+| --- | --- | --- | --- | --- | --- | --- |
+| `e:include` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0308 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:setHttpResponse` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0318 | — | Refused visibly | network response injection |
+| `e:debugSkip` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0328 | — | Fails visibly (Open) | debug channel semantics not established |
+| `e:now` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0334 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:getFrameNumber` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0338 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:isFileExists` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0348 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:convertEncoding` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0358 | — | Fails visibly (Open) | charset conversion matrix not established |
+| `e:enqueueTag` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0368 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:setMagicPath` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0374 | — | Fails visibly (Open) | asset-prefix directive semantics not established |
+| `e:setEventFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0384 | — | Fails visibly (Open) | filter semantics not established |
+| `e:setTagFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0394 | — | Fails visibly (Open) | filter semantics not established |
+| `e:getScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03a4 | — | Fails visibly (Open) | script status model not established |
+| `e:setLogFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03b4 | — | Fails visibly (Open) | filter semantics not established |
+| `e:getScriptWaitReason` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03c4 | — | Fails visibly (Open) | wait-reason vocabulary not established |
+| `e:setScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03d8 | — | Fails visibly (Open) | script status model not established |
+| `e:setScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03e8 | — | Fails visibly (Open) | script stack model not established |
+| `e:getScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03f8 | — | Fails visibly (Open) | script stack model not established |
+| `e:restoreFontCache` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0408 | — | Fails visibly (Open) | native font cache container not established |
+| `e:getScriptBlock` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e041c | — | Fails visibly (Open) | script block model not established |
+| `e:bindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e042c | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:setEventHandler` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0438 | — | Fails visibly (Open) | event handler model not established |
+| `e:unbindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0448 | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:bindSurfaceAsync` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0458 | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:isLoadingSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e046c | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:clearSurfaceLoadQueue` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0480 | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:isPush` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0498 | `InputFrame` | Dispatched | — |
+| `e:loadPngComments` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04a0 | — | Fails visibly (Open) | native PNG comment container not established |
+| `e:isDownEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04b0 | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:isDown` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04bc | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:isDecide` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04c4 | `InputFrame` | Dispatched | — |
+| `e:isUpEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04d0 | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:getTouchCount` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04dc | `InputFrame` | Dispatched | — |
+| `e:getMousePoint` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04ec | `InputFrame` | Dispatched | — |
+| `e:setUseMultiTouch` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04fc | `InputFrame` | Dispatched | — |
+| `e:getTouchPoint` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0510 | `InputFrame` | Dispatched | — |
+| `e:setFlickSensitivity` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0520 | `InputFrame` | Dispatched | — |
+| `e:setUseTouchHold` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0534 | `InputFrame` | Dispatched | — |
+| `e:setUseGlobalCapture` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0544 | `InputFrame` | Dispatched | — |
+| `e:overrideKey` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0558 | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:callShellExecute` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0564 | — | Refused visibly | external process |
+| `e:initNis` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0578 | — | Refused visibly | NIS middleware |
+| `e:dumpMemoryStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0580 | — | Fails visibly (Open) | native memory report not established |
+| `e:writeClipboard` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0594 | — | Refused visibly | host clipboard write outside the service contract |
+| `e:callOeAPI` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e05c8 | — | Refused visibly | platform API |
+| `e:var` | CLua bound method | `artemis-lua51-luabind` | script usage only; the static table omits it | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:tag` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7068 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:file` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7668 | — | Fails visibly (Open) | `e:file` path resolution not established |
+| `e:random` | CLua bound method | `artemis-lua51-luabind` | script usage only; the static table omits it | — | Fails visibly (Open) | native random stream and range not established |
+| `e:debug` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d70a8 | — | Fails visibly (Open) | debug channel semantics not established |
 
 ### Recovered `CLua` method semantics (07.5b)
 
@@ -605,11 +610,12 @@ and pads, and `.002` is a pure override volume.
 
 ### Compilation
 
-The crate exists (`crates/crysirror-artemis`, workspace member) and its W2
-layers are merged: `cargo test -p crysirror-artemis --release` passes 25 tests
-(2026-12-05, pf8 12 + script 13). The shared crates it consumes
-(`crysirror-lua` in particular) are unmodified. Runtime behaviour is still
-unobserved.
+The crate exists (`crates/crysirror-artemis`, workspace member) and its layers
+are merged: `cargo test -p crysirror-artemis --release` passes 43 tests
+(2026-12-05: pf8 12, script 13, bindings 5, vm 8, adapter 3, readme 2). The
+shared crates it consumes are unmodified, except the ADR 0105 Lua 5.1 escape
+fix that ships with this branch as the single `crysirror-lua` commit. Runtime
+behaviour beyond the synthetic boot is still unobserved.
 
 ### Behaviour
 
@@ -617,10 +623,12 @@ Not observed (未观察). No CrySirror run covers this engine and the original
 program was not executed; dynamic analysis is not authorised by the current
 task. Every `Open` row above is a contract to be implemented, not a claim about
 runtime behaviour. Future behaviour evidence belongs in
-`docs/validation/pfs.md` with the command and date; this file stays a reference.
+`docs/validation/artemis.md` with the command and date; this file stays a
+reference.
 
 ## Corrections (2026-12-05, domain planning re-check; Ω verified)
 
 - **Pad derivation**: for every `pf8` volume the 20-byte XOR pad equals `SHA-1(index[7 : 7 + index_size])`, where `index_size` is the `u32` at offset 3 (the same rule as GARbro `ArcPFS.cs`). All four volumes match; the `.002` value equals the pad previously confirmed by decrypting a TTF to `OTTO` and a PNG to `\x89PNG`. The pad is therefore derived at run time; nothing is hard-coded.
-- **`.ipt` is Lua 5.1 source** (424/424 parse), not a separate "Artemis script text" format. Entry names use `\` (backslash) as the separator: 13,002 of 13,003 unique names carry it and none carries `/`; only `system.ini` has no directory (Ω 2026-12-05 byte-level recount of all four volumes). The archive reader normalizes `\` to `/` when it publishes entry ids.
+- **Entry-name separator errata**: an earlier probe summary in this file said entry names use `/`; the byte evidence says the opposite. Entry names use `\` (backslash): 13,002 of 13,003 unique names carry it and none carries `/`; only `system.ini` has no directory (Ω 2026-12-05 byte-level recount of all four volumes). The archive reader normalizes `\` to `/` when it publishes entry ids, so scripts address `system/first.iet` while the pack stores `system\first.iet`.
+- **`.ipt` is Lua 5.1 source** (424/424 parse), not a separate "Artemis script text" format.
 - **`.asb`** has a published grammar (VNTranslationTools `Scripts/Artemis`, MIT); all three samples parse to their last byte with it.

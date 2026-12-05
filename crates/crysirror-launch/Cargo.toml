@@ -47,6 +47,7 @@ crysirror-system4 = {path="../crysirror-system4",features=["runtime"]}
 crysirror-core.workspace = true
 crysirror-tasks.workspace = true
 crysirror-willplus.workspace = true
+crysirror-artemis.workspace = true
 crysirror-resource.workspace = true
 crysirror-network = { workspace = true, default-features = false, features = ["http"] }
 crysirror-formats-arc.workspace = true

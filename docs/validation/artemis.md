@@ -1,10 +1,45 @@
 # Artemis 适配器验证
 
 2026-12-05。真实游戏目录与四卷归档均在仓外，只读访问；解出的脚本字节只落在
-`/tmp`，不入库。本轮记录 07.3 脚本层；`pfs` 挂载（07.2）、绑定面（07.4）、VM
-契约（07.5）、注册与文档（07.6）各自另有验证记录。
+`/tmp`，不入库。本记录按证据类别分列：实现（写了什么、边界在哪）、编译（构建与
+测试跑出什么）、行为（观察到什么）。`pfs` 挂载（07.2）、脚本层（07.3）、绑定与
+VM 契约（07.4/07.5）、注册与文档（07.6）各自的命令与结果均在对应节内。
+
+## 实现
+
+2026-12-05（07.6）。
+
+- `src/adapter.rs`：`Config { profile, boot, canvas, fps, save_path, volumes }` +
+  `Config::validate`（只接受 `artemis-pf8-v1`；`BOOT`/`SAVEPATH` 经
+  `VfsPath::new` 规范化，拒绝对路径与 `..`；`volumes` 必须以 `root.pfs` 起头、
+  `root.pfs.NNN` 严格升序——挂载顺序决定覆盖关系，乱序会静默读到另一份内容）；
+  `ArtemisVm`（`engine_id` = `"artemis"`、`snapshot_schema` = 1、
+  `preparation_pending`、`step`、`snapshot`/`restore` 可见拒绝、`diagnostics`）；
+  `Factory`（`impl VmFactory`）；`register` 向 `AdapterRegistry` 注册 `artemis`。
+- **挂载时点**：`VmFactory::create` 不持有 host，只能拿 ambient 路径，故四个卷在
+  首次 `step` 经 `HostServices::storage(client)` 的 `open_read` 打开——每卷保持为
+  分段的 capability 流（样本包 3 GB，不复制进内存），远端目录与本地目录同路；
+  `preparation_pending` 覆盖这段 dormant boot，`Machine::boot_with` 之后的下一次
+  tick 才开始执行流。设计文中「create 时 mount + Machine::boot」据此改为延迟挂载，
+  理由与代价见偏离记录。
+- `src/pfs.rs` 新增 `mount_readers(Vec<(String, Arc<dyn AssetReader>)>)`：
+  `mount(dir)` 改为发现卷后转调它，行为不变；运行时路径必须从 capability 流挂载，
+  而不是 ambient 文件。
+- 宿主注册（自含）：`crysirror-launch` 的 `core.rs`（`register` 调用 +
+  `Config::validate` 分支）、`detect.rs`（`mod artemis;` + 分派）、
+  `detect/artemis.rs`（`root.pfs` 魔数 `pf8` + pack 内 `system.ini` 读
+  `WIDTH`/`HEIGHT`/`FPS`/`BOOT`/`SAVEPATH`，卷序按数值升序）、
+  `crysirror-launch/Cargo.toml` 依赖行。
+- 文档：`docs/NATIVE_ADAPTERS.md` Artemis 段、`docs/native-api/README.md` 索引行
+  （手工同步，Ω 裁决 2026-12-05 晚）、`docs/native-api/artemis.md` API 表补齐、
+  crate `README.md`、`SOURCE_NOTES.md`。
+- 共享 crate 零改动（`crysirror-core/-runtime/-text/-lua/-resource/-image/-audio/`
+  `-video/-formats-arc`），`crysirror-lua` 唯一的差异是 ADR 0105 的 Lua 5.1 转义
+  修复（本分支一次具名提交）。
 
 ## 编译
+
+2026-12-05（07.3 脚本层；07.6 追加注册与文档用例）。
 
 命令（`/tmp/wt-art-073` 为本域 worktree）：
 
@@ -31,13 +66,21 @@ ARTEMIS_SAMPLE_DIR=/tmp/artemis-scripts \
   按字面字符接受（`\!` → `!`），5.3 才报错。共享
   `crysirror-lua` 的词法 `string()` 无方言分支，`\x`/`\z`/`\u{}` 与拒绝行为均按
   5.3，故这是共享 crate 的 Lua 5.1 profile 缺口（在本域 T 之外，未改），已报 Ω；
-  适配器不越界改写源码。
+  适配器不越界改写源码。该缺口由 ADR 0105 修复随本支提交
+  （`lua: keep unknown string escapes in the 5.1 and LuaJIT dialects`）；
+  修复后的真样本复跑不在本叶命令内，故这里只记修复随支，不记新的样本通过数。
 - 字节码头路由由合成用例钉住：`\x1bLua\x53…` / `\x1bLua\x51…` / `\x1bLJ…` 首字节
   经共享 `load_any`，报格式加载器错误（`LUAC_DATA`、`not a Lua 5.1 binary
   chunk`、`truncated LuaJIT dump`），不落入源码编译器。真样本零字节码（0 个
   `\x1b` 首字节），与 07.1 探针一致。
+- 07.6：`cargo test -p crysirror-artemis --release --test adapter` 3 passed
+  （注册、非法配置拒绝、工厂重复构造一致）；`--test readme` 2 passed
+  （README 契约、验证记录三类证据分段）；`cargo check --release -p
+  crysirror-launch` Finished（含 Artemis 注册行与探测分支）。
 
 ## 行为
+
+2026-12-05（07.3 脚本层；07.6 注册与配置语义，非整局行为）。
 
 - `.asb` 3/3 解析至末字节（尾部剩余字节检查生效）：`system/save.asb` 12 项
   （2 label / 10 tag）、`system/script.asb` 185 项（42 / 143）、`system/ui.asb`
@@ -51,6 +94,11 @@ ARTEMIS_SAMPLE_DIR=/tmp/artemis-scripts \
 - 幂等：同输入重复解析逐项相同，失败输入不产出部分标签流。
 - 只读：两次目录清单 `cmp` 相同，且无文件新于时间戳
   （`READONLY_TREE_IDENTICAL=yes`、`READONLY_NO_NEW_FILES=yes`）。
+- 07.6：`register` 后注册表含 `artemis`，重复注册被拒；`Factory::create` 两次
+  产出的 `engine_id`/`snapshot_schema`/`diagnostics` 逐字节相同（未挂载时为
+  `booted=false` 的 boot 契约，不继承前一次状态）；`snapshot` 返回
+  `Unsupported` 而非空成功。整局行为（真实目录 boot 至首个 `[wt]`）由 07.7 的
+  消费者证据承担，本记录不代其声明。
 
 ### 输入路径
 
@@ -65,4 +113,5 @@ crate 内的 `pfs::mount` 属 07.2，本叶未依赖。`.iet` 按本作实测的
 四卷共 13,295 条记录，其中 13,294 条 name 字段含 `0x5C`（反斜杠），0 条含
 `0x2F`（正斜杠），唯一无分隔符者是不带目录的 `system.ini`。这与 proposal「更正
 07.1 探针一处」（称含 `/`、0 个含 `\`）相反，以字节为准；影响 07.2 的路径解析与
-07.6 的勘误方向，本叶未改这两处，报 Ω。
+07.6 的勘误方向。07.2 发布 id 时已归一化为 `/`；07.6 在
+`docs/native-api/artemis.md` 的勘误节保留该字节证据。
