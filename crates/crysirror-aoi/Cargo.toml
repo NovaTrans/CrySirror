@@ -9,3 +9,7 @@ description = "Aoi/AGS native inventory and adapter surface (adopt)"
 
 [dependencies]
 anyhow.workspace = true
+crysirror-core.workspace = true
+crysirror-image.workspace = true
+crysirror-resource.workspace = true
+crysirror-formats-arc.workspace = true

@@ -15,10 +15,10 @@ runtime behaviour claim: no game has been booted from this crate yet.
 
 | Native area | CrySirror service / implementation | Return / completion |
 | --- | --- | --- |
-| VFS archives (`*.vfs`, version `0x0101`) | 未知 — mounting lands in `archive::mount_archives` (03.2), reusing the shared `aoi/vfs` reader | 未知 |
-| BOX8 containers (`AOIBOX8\0`, 16-byte header, 24-byte index entries) | `census::read_box` reads them; adapter-level open/XOR 未知 (03.2) | 未知 |
-| Event scripts (`AOIEV8`) | `census` verifies the magic and segments the code section; the VM is 未知 (03.4) | 未知 |
-| Syscall surface | 未知 — mapping to `HostServices` lands in `syscalls`/`adapter` (03.5) | 未知 |
+| VFS archives (`*.vfs`, version `0x0101`) | `archive::mount_archives` over the shared `aoi/vfs` reader; 19 archives / 10,599 rows mounted on the retail copy | `open` returns the whole entry body, bounded by `ENTRY_LIMIT` |
+| BOX8 containers (`AOIBOX8\0`, 16-byte header, 24-byte index entries) | `archive::BoxArchive`; the XOR `0x5F` also has a native witness at `0x4026b1`/`0x4026ed` | `open` returns the decrypted body; out-of-range rows fail |
+| Event scripts (`AOIEV8`) | `archive::Script` splits code and string heap; `vm::Machine` executes the 21 opcodes whose handler was read | named error carries opcode, unit and pc |
+| Syscall surface | `syscalls::draw_image` for `0x52`/`0x53` (shared `aoi/iph`), BGM/SE for `0x40`–`0x42`; territory `0x50`/`0x51` recorded as unmapped | draw returns a decoded `ImageSurface`; unmapped calls are listed, never dropped |
 | Native save (`dragon.sav/dragon.dat`, `dragon.sav/dragon.red`) | 未知 — only size and head bytes are recorded | 未知 |
 
 ### Denominators
@@ -61,9 +61,11 @@ could not be obtained statically is written as 未知.
 ### Compilation versus behaviour
 
 Compilation is `cargo test -p crysirror-aoi --release` on the local desktop
-toolchain. Behaviour is the `census` run over one local retail copy. They are
-separate claims: a green build says nothing about the game, and the census
-numbers say nothing about a playable adapter. Real-device evidence: 未知.
+toolchain. Behaviour is the `census` run plus the sparrow replay over one local
+retail copy (read-only; the directory is byte-identical before and after). They
+are separate claims: a green build says nothing about the game, the census
+numbers say nothing about a playable adapter, and one decoded draw says nothing
+about a playable title screen. Real-device evidence: 未知.
 
 ### Unknowns
 
@@ -75,8 +77,139 @@ numbers say nothing about a playable adapter. Real-device evidence: 未知.
 - 未知: `iv50` (Indeo 5) frame decoding, a shared-capability gap (ADR 0105).
 - 未知: BOX variants other than `OX8\0` and VFS version `0x200`.
 
-Source/provenance: [crate](../../crates/crysirror-aoi/), static analysis of
-`Dragon.exe` and `AGS.dll` from the retail copy. Generation establishes
-documentation consistency, not a platform/game run.
+## Sparrow replay: entry script, instruction subset, stop point
+
+The first script-to-screen attempt (SP.1) ran a real directory through
+`archive::mount_archives` + `vm::Machine` with a recording host. Evidence
+classes are marked: **static** = read out of `Dragon.exe`/`AGS.dll`,
+**behaviour** = produced by running this crate over the retail copy,
+**unknown** = not established.
+
+### The title frame is not a script draw (static)
+
+- The title is a native task: `0x409d32` → `0x409d51` calls
+  `_AgsTaskAllocChild@20(work, "Title", 0x60, 0x409d74, &out)` with a 96-byte
+  work block; `0x409d74` deletes a territory and calls
+  `_AgsTerritoryChangeEffect@8(0xb, 0xffff)`.
+- The title images live in that routine's literal pool
+  (`0x469b4`–`0x46b44`): `tit_a00.iph` … `tit_a05.iph`, `tit_b00.iph` …
+  `tit_b21.iph`, `logoani.iph`, `NC0101.aog`, `se003.wav`, `se004a.wav`,
+  `#FFFFFF`, `CharaRogo`, `Title`.
+- Across all 352 scripts, the string heaps contain **zero** references to
+  `tit_*`, `logo*` or `Title`. The only `open`-like hit is `pro00.txt` naming
+  `open.box`. Scripts therefore cannot draw the title frame; the chain
+  `archive → script → title` is falsified at its last step, not at its first.
+- `chip.vfs` does contain `tit_a00.iph` (320,336 bytes, `RIFF…IPH\0`) and
+  `logoani.iph`, so the native routine loads them by name — the assets exist,
+  the script reference does not.
+
+### Entry script (static)
+
+- `0x422ce0` allocates a task: `_AgsTaskAllocChild@20(…, "GameStart", 4, 0x422d0e, &handle)`.
+- `0x422d72` (that task's body) calls `0x402334(work, "pro.box", 0, 0)`, the
+  shared script-open helper. So the first executed script is
+  `box.vfs/pro.box`, entry `pro00.txt`. Recorded as **推断** for the ordering
+  ("pro.box runs first because the GameStart task starts it"), not for the
+  call itself, which is direct.
+
+### Script loader shape (static, matches the census)
+
+`0x4024b7` reads one BOX8 entry: 16-byte header (`AOIBOX8\0`, count u32, 4 zero
+bytes), `count × 24`-byte rows (16-byte name XOR `0x5F`, offset u32, size u32),
+body XOR `0x5F`, then `code = body + 16` (`0x40282f`), string heap from
+`code + code_len`, and a `char*` table with `strcnt` entries filled at
+`0x4028a0`. The XOR `0x5F` therefore has a native witness in addition to the
+352/352 plaintext magic.
+
+### Value tags (static, `0x40562d`, map `0x405c57`, table `0x405c3b`)
+
+| Tag | Payload | Meaning | Handler |
+| --- | --- | --- | --- |
+| `0x01` | none | absent; the instruction substitutes its default | `0x405be3` |
+| `0x04` | u16 | string table index (bound `ctx->0x28`, base `ctx->0x34`) | `0x405b6b` |
+| `0x10` | u32 | immediate | `0x405b1e` |
+| `0x20`, `0x22` | u16 (+index) | variable slot; `0x22` adds `value * 4` | `0x40596c` |
+| `0x80`, `0x82` | u16 (+index) | variable slot, bank bits `0x8000`/`0x4000` | `0x40570c` |
+| `0x40` | selector u8 | label/flag selector; a following u32 is the branch target | `0x405901` |
+
+Every other tag reaches the dispatcher's error branch. `0x04` resolving to the
+*string table* (not a variable bank) is what makes `0x52 <string>` a draw call.
+
+### Implemented opcode subset (static evidence per handler)
+
+| Opcode | Handler | Native effect |
+| --- | --- | --- |
+| `0x01` `0x05` `0x06` | `0x4031c1` `0x40332c` `0x403320` | advance only (accumulator/wait-flag resets) |
+| `0x02` `0x0b` | `0x4031c6` `0x403686` | read u32, jump |
+| `0x03` / `0x04` | `0x40321b` / `0x4032a2` | push `pc + 4` + jump / pop and jump |
+| `0x07` | `0x403338` | evaluate one value, `_CTaskWait@16` (unit: unknown, ms assumed) |
+| `0x20` | `0x4036ea` | `*op1 = *op2`, op1 must resolve to a slot |
+| `0x40` `0x41` `0x42` | `0x40428f` `0x4042be` `0x4042c9` | `_AgsSoundBgmPlay` / `_AgsSoundBgmStop` / `_AgsSoundWavePlayFile("se%03d.wav")` |
+| `0x4a` | `0x40422c` → `0x405589` | copy a 24-byte record into script slot `op1` (bound 30, table `gw+0x3204`) |
+| `0x50` `0x51` | `0x404340` `0x4043c5` → `0x402c9f` | territory create/change (argument meaning unknown) |
+| `0x52` `0x53` | `0x404415` `0x40454e` → `0x405fec` | `_AgsSpriteCreatFile@16` + `_AgsSpritePossSet@12` (draw) |
+| `0x30` `0x32` `0x35` `0x81` | `0x403d7c` … → `0x405d08` | `_AgsSpriteCreatFile@16` (load a sprite by name) |
+
+### Stop point (behaviour)
+
+`pro.box/pro00.txt`, 32 instructions, stops at **opcode `0x0a`, pc `0x010d`**:
+
+```
+aoi sparrow: mounted 19 archives, 10599 rows (10394 distinct names), 40 boxes, 352 scripts
+aoi sparrow: executed 32 instructions, 16 script slots, 1 unmapped syscalls
+aoi sparrow: stop opcode 0x0a at unit 32 (pc 0x010d) is a conditional branch
+whose operand form is not established: the handler at 0x403370 compares either
+two label selectors or an immediate against a 0..=5 operator, and the bytes
+here fit neither, so the machine refuses to guess
+```
+
+Before the stop the run is real work: `0x50 <string 0> 10` — the first
+operand resolves to `ev901a0.iph`, so the entry script does name a real image,
+for the territory/background syscall (argument meaning still unknown);
+`0x40 2` (BGM track 2, recorded, no asset path derivable);
+16 × `0x4a imm(slot) str(index)` registering `ev0000.box` … `ev1800.box`
+(slots 0–6 and 10–18); and 11 × `0x20` slot writes (`10`, `300`–`305`, `309`–
+`311`, `321` zeroed, `286 ← 8`). The two unmapped syscalls are recorded, not
+dropped:
+
+```
+(0x50, "territory set: name ev901a0.iph value Immediate(10)")
+(0x40, "bgm play: track 2 (asset resolution unknown)")
+```
+
+Why `0x0a` is not guessed: the handler needs either a `0x40` label first
+operand (then compares two selectors) or a `0x10` immediate followed by an
+operator byte in `0..=5` then a second value; here the first operand resolves
+to a variable slot and the next byte is `0x40`, which is not an operator. Two
+readings are possible (variable-bank index `0x3380` versus a mis-aligned
+operand), and picking either would fabricate control flow for 143 scripts that
+branch this way.
+
+### Draw syscall proven on real data (behaviour)
+
+`setu000.box/setu001.txt` starts `05 52 <string 0> 04 05 12`; string 0 is
+`ta06a00.iph`. Two instructions reach a real draw:
+
+```
+aoi sparrow: drawn ta06a00.iph 449x480 colours=65 args=[4, 5, 12]
+```
+
+The bytes come from `st.vfs`, the surface from the shared `aoi/iph` decoder,
+and the recording host receives one `PutVisual`. This proves
+`archive → script → image decode → scene command` on retail data; it does not
+prove the title, which the section above rules out for scripts.
+
+### Still unknown
+
+- 未知: `0x0a` conditional form (two readings, no discriminating evidence).
+- 未知: `0x38`/`0x39` script-call convention — `0x4040dc` passes an integer
+  where `0x402334` dereferences a `char*`, so a slot index and a name pointer
+  are both plausible.
+- 未知: `0x50`/`0x51` territory operand meaning, and the three integers `0x52`
+  carries (recorded verbatim, not interpreted).
+- 未知: the unit of the `0x07` wait value (handed straight to `CTaskWait`).
+- 未知: the 24-byte script-slot record layout beyond its leading name pointer.
+- 未知: text encoding of the string heap (raw bytes are preserved; Shift-JIS
+  and GBK both decode the retail copy partially).
 
 <!-- BEGIN GENERATED DISPATCH TABLES -->

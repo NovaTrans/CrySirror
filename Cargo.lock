@@ -1989,6 +1989,10 @@ name = "crysirror-aoi"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "crysirror-core",
+ "crysirror-formats-arc",
+ "crysirror-image",
+ "crysirror-resource",
 ]
 
 [[package]]

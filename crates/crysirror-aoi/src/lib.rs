@@ -5,12 +5,28 @@
 //! syscall table and the `dragon.sav` save files. Image, audio, text and
 //! composition mechanisms stay in the shared CrySirror services.
 //!
-//! The first landed piece is [`census`]: a read-only inventory that measures
-//! the denominators (archives, entry classes, script counts, instruction
-//! units, opcode histogram, save headers) before any adapter claim is made.
+//! Landed pieces:
+//!
+//! * [`census`] — read-only inventory of the denominators (archives, entry
+//!   classes, script counts, instruction units, opcode histogram, save
+//!   headers) before any adapter claim is made;
+//! * [`archive`] — mounts `*.vfs` through the shared `aoi/vfs` reader, opens
+//!   BOX8 containers and splits `AOIEV8` bodies into code and string heap;
+//! * [`vm`] — the instruction machine restricted to the opcodes whose native
+//!   handler body was read, with named failures for the rest;
+//! * [`syscalls`] — the image draw path, decoded by the shared `aoi/iph`;
+//! * [`recording`] — a headless `HostServices` double for replay.
 
 #![forbid(unsafe_code)]
 
+pub mod archive;
 pub mod census;
+pub mod recording;
+pub mod syscalls;
+pub mod vm;
 
+pub use archive::{BoxArchive, Mount, Script, mount_archives};
 pub use census::{BOX8_MAGIC, BOX8_XOR_KEY, Census, OPCODE_DEFINED, SCRIPT_MAGIC};
+pub use recording::RecordingHost;
+pub use syscalls::DrawCall;
+pub use vm::{Machine, VmYield};
