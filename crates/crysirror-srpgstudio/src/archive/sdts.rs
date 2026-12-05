@@ -35,6 +35,10 @@
 //! record := u32 name_len, UTF-16LE name + NUL, u32 index, u32 flag, u32 parts,
 //!           parts x u32 part_len, parts x part_len bytes of payload
 //! ```
+//!
+//! Past the store run the file continues with the game's own data section
+//! (`payload_end` to the file end), one RC4 region under the `_dynamic` key
+//! ([`read_data_section`]); its record grammar belongs to [`crate::event`].
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -394,6 +398,50 @@ pub fn read_group<R: Read + Seek>(r: &mut R, offset: u64, end_limit: u64) -> Res
         end: end_limit,
         records,
     })
+}
+
+/// Read and decrypt the data section that follows the store run.
+///
+/// The native reader maps `header[0x14] + 0xA8 = payload_end` to the end of the
+/// file (`0x45CD04`..`0x45CD18`: `filesize - header[0x14] - 0xA8`) and decrypts
+/// that one region in place under the `_dynamic` key
+/// (`0x45CD93`..`0x45CDCA`), so the plaintext is one keystream from
+/// `payload_end`. The region's own grammar belongs to [`crate::event`]; this
+/// function only establishes its extent and its plaintext.
+///
+/// Without a schedule the read is a named error: the stored bytes are a
+/// keystream and must never be passed off as plaintext.
+pub fn read_data_section<R: Read + Seek>(
+    r: &mut R,
+    header: &Sdts,
+    schedule: Option<&KeySchedule>,
+) -> Result<Vec<u8>> {
+    let end = r.seek(SeekFrom::End(0))?;
+    if end < header.payload_end {
+        bail!(
+            "sdts: the file ends at {end:#x}, before the data section could start at {:#x}",
+            header.payload_end
+        );
+    }
+    let len = end - header.payload_end;
+    if len == 0 {
+        bail!(
+            "sdts: the data section after the store run is empty ({:#x} is the file end)",
+            header.payload_end
+        );
+    }
+    let Some(schedule) = schedule else {
+        bail!(
+            "sdts: the {len}-byte data section at {:#x} is encrypted and no key schedule was \
+             supplied",
+            header.payload_end
+        );
+    };
+    let mut stored = vec![0u8; usize::try_from(len).context("sdts: data section too large")?];
+    r.seek(SeekFrom::Start(header.payload_end))?;
+    r.read_exact(&mut stored)
+        .context("sdts: data section truncated")?;
+    crypto::decrypt_record(schedule, &stored).context("sdts: data section")
 }
 
 /// Read one record's payload.

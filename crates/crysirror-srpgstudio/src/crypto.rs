@@ -32,8 +32,11 @@
 //!   (`push -1`, `push [0x503270][0..16]`) is called from the media loaders and
 //!   turns each payload into PNG, JPEG, MPEG audio or font bytes; the part
 //!   lengths of a record line up exactly with those media blobs.
+//! * the `data.dts` data section after the store run: RC4 keyed by the name
+//!   literal `_dynamic` (`CreateKey(selector = -1, name = "_dynamic")` at
+//!   `0x45CD93`..`0x45CDCA`), one keystream over the whole region.
 //!
-//! Both key materials ship with the game, so neither depends on runtime-only
+//! All three key materials ship with the game, so none depends on runtime-only
 //! state.
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -69,6 +72,10 @@ pub const MASK_B: [u8; 16] = [
 /// UTF-16 literal `_dummy` (`lstrlenW` returns characters, `CryptHashData` takes
 /// bytes, so only half of the literal is hashed).
 pub const MATERIAL_DUMMY: [u8; 6] = [0x5F, 0x00, 0x64, 0x00, 0x75, 0x00];
+/// Material hashed for the data section: the first eight bytes of the UTF-16
+/// literal `_dynamic` (VA `0x4DC6E4`), under the same rule as
+/// [`MATERIAL_DUMMY`]. The digest is `004e8ec9234705fbaeb7452cab2e70e5`.
+pub const MATERIAL_DYNAMIC: [u8; 8] = [0x5F, 0x00, 0x64, 0x00, 0x79, 0x00, 0x6E, 0x00];
 /// Magic of the file whose body keys every `data.dts` record payload.
 pub const SYSTEM_MAGIC: [u8; 4] = *b"SDAT";
 
@@ -162,6 +169,15 @@ pub fn record_material(system_dat: &[u8]) -> Result<[u8; KEY_LEN]> {
 /// Derive the schedule of the `data.dts` record payloads (RC4, no mask).
 pub fn derive_record_schedule(material: &[u8]) -> KeySchedule {
     derive(material, KeyAlg::Rc4, None)
+}
+
+/// Derive the schedule of the `data.dts` data section (`_dynamic`, RC4, no mask).
+///
+/// The native reader decrypts that whole region in one `CryptDecrypt` under a key
+/// created from the name literal, with the selector `-1` that resolves to RC4
+/// (`0x45CD93`..`0x45CDCA`), so a section is one keystream from its first byte.
+pub fn derive_data_schedule() -> KeySchedule {
+    derive(&MATERIAL_DYNAMIC, KeyAlg::Rc4, None)
 }
 
 /// Apply an envelope mask to the first 16 bytes of a buffer (self-inverse).

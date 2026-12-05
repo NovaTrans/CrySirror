@@ -24,7 +24,8 @@ that pins it; no entry here is a claim about the installed copy.
 | Script host: 255 UTF-16LE units, definition order, the four `sys_*` prelude globals, `defineObject`, the `root` proxy, late-bound `ScriptCall_*` | `crates/crysirror-srpgstudio/src/script_js.rs` | Fixture stores whose units record their own evaluation order; one unknown member that must fail with its name; a single `boa_engine` in `Cargo.lock` |
 | `root.*` rows (98) and `ScriptCall_*` hooks (27) with three evidence columns and `Handled`/`Open`/`OriginalNoop` states | `crates/crysirror-srpgstudio/src/host_api.rs` | Per-row evidence columns, an unlisted member that fails with its name, an inventory without `Partial` rows and the debt ids registered in `SATD.md` |
 | 32 `BaseEventCommand` classes and their enter/move cycle | `crates/crysirror-srpgstudio/src/event.rs` | The retail vocabulary (`OK`/`NOTENTER`, `SELECT`/`CANCEL`/`CONTINUE`/`END`) and a named failure for any other move answer |
-| Port: engine id `srpgstudio`, config validation, two bounded boot phases, the frame boundary and the parked session, the five answering `root` members | `crates/crysirror-srpgstudio/src/adapter.rs` | `tests/adapter.rs` and the module's own unit test: registration and duplicate refusal, five invalid configs, two dormant sessions from one spec, the session-state answers and an unlisted member's named failure |
+| Data section past the store run (`_dynamic` keystream), the record grammar, the five command classes whose `load` was read, and the frame machine | `crates/crysirror-srpgstudio/src/crypto.rs`, `src/archive/sdts.rs`, `src/event.rs` | Hand-built sections: a whole container whose section decrypts back to the plaintext, the key copy checked against `system.dat[8..24]`, one list of each decoded class walking to the next list's first byte, the `0xFF` lead skipping a word, and a named failure per unread id, truncated text and phase mismatch. `tests/event.rs` drives two commands through their cycles twice and compares the frame traces |
+| Port: engine id `srpgstudio`, config validation, three bounded boot phases, the frame boundary and the parked session, the five answering `root` members | `crates/crysirror-srpgstudio/src/adapter.rs` | `tests/adapter.rs` and the module's own unit test: registration and duplicate refusal, five invalid configs, two dormant sessions from one spec, the session-state answers and an unlisted member's named failure; `tests/event.rs` boots a retail copy and reads the section's size out of `diagnostics` |
 
 Implemented but not observed on any copy (the fixtures are the only evidence):
 
@@ -32,9 +33,15 @@ Implemented but not observed on any copy (the fixtures are the only evidence):
 - `root.getRandomNumber` answers from a fixed-seed session stream; the retail
   range and seed are unestablished (`SATD-srpgstudio-random-number`).
 - The 27 hooks are declared and dispatched, but the port calls none of them: the
-  native driver that would is missing (`SATD-srpgstudio-scenario-driver`).
-- The 32 event-command classes are described; no record is turned into a command
-  instance yet, so no cycle has ever run.
+  driver that would needs a command object the `Open` rows do not answer yet
+  (`SATD-srpgstudio-event-container`).
+- The frame machine runs only on hand-built lists: no list of the installed copy
+  is addressed, because the container that maps a list to its class is unread
+  (`SATD-srpgstudio-event-container`), and types `0`, the ids without a read
+  `load` and the tail of `ChoiceShow` fail by name
+  (`SATD-srpgstudio-event-params`).
+- Command classes read their parameters from `root.getEventCommandObject()`, which
+  is `Open`.
 - MP3 divisions are addressed but not decoded (`SATD-srpgstudio-mp3-pool`).
 - Original saves are refused in both directions; snapshots are `Unsupported`.
 - The game area is the launch plan's placeholder
@@ -67,6 +74,16 @@ $ cargo test -p crysirror-srpgstudio --release --test adapter
 running 5 tests
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
+
+```
+$ cargo test -p crysirror-srpgstudio --release --test event
+running 9 tests
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+Seven of those nine are hand-built sections and lists; the other two are the
+gated real-copy cases below, which print `skip ...: SRPG_CENSUS_GAME is not set`
+and return when the variable is absent.
 
 ```
 $ cargo check --release -p crysirror-launch
@@ -122,9 +139,39 @@ comma no JavaScript grammar accepts; the store's remaining 36 units still
 evaluated. The load-time `root.*` set of this store is empty, so the surface was
 not exercised by the load.
 
-未观察（not observed）: any frame, playback, rendering, audio mixing, save
-access, host-API answer at run time, hook call and event-command cycle. 未观察:
-the detection of this copy by the launch path, and every cell of the platform
-matrix other than the macOS desktop host. The port registers and boots; it does
-not play. `system.dat` was parsed only for its envelope; its
-16-byte body is carried verbatim and its role stays open.
+Data section, run 2026-12-06 against the same copy, read only:
+
+```
+$ SRPG_CENSUS_GAME="$HOME/Downloads/新说魔法少女/L2217/L2217/新説魔法少女" \
+    cargo run --release -p crysirror-srpgstudio --example srpg_census
+sdts_store_end=0x2312da2e
+sdts_data_bytes=21919990
+sdts_data_lead=238
+
+$ SRPG_CENSUS_GAME="$HOME/Downloads/新说魔法少女/L2217/L2217/新説魔法少女" \
+    cargo test -p crysirror-srpgstudio --release --test event -- --nocapture
+srpg_event_driver_retail_section_matches_evidence: 21919990 plaintext bytes, lead 238, \
+  loaders start at 0x14; the container that maps a list to its class is not read, so no \
+  retail list is addressed
+test srpg_event_driver_retail_section_matches_evidence ... ok
+test srpg_event_driver_port_boots_the_retail_section_when_gated ... ok
+test result: ok. 8 passed; 0 failed
+```
+
+Observed: the `21,919,990`-byte tail (`610,358,052 - 588,437,894 - 168`) decrypts
+under the `_dynamic` key, and its first 16 bytes are `system.dat[8..24]`, so the
+section boundary and the key are confirmed by the bytes themselves. The leading
+word is `238` (not `0xFF`, so no extra skipped word) and the per-class loaders
+start at `0x14`. The plaintext carries `新規マップ`, `新規スイッチ` and
+`新規イベント`. Through the port's own `step`, boot reaches `WaitForInput` with
+`data_section_bytes: 21919990`, `data_lead: 238`, `data_cursor: 20` and
+`parked: true` in `diagnostics`.
+
+未观察 (not observed): which list of that section is which class (the container is
+unread), so no command of the copy is decoded and no cycle of it runs; also any
+frame, playback, rendering, audio mixing, save access, host-API answer at run
+time, and hook call. 未观察: the detection of this copy by the launch path, and
+every cell of the platform matrix other than the macOS desktop host. The port
+registers, boots and decodes the data section; it does not play. `system.dat` was
+parsed only for its envelope and its 16-byte body; the rest of its role stays
+open.

@@ -12,9 +12,12 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::sdts::{Store, read_group, read_header, read_record, read_store_run};
+use crate::archive::sdts::{
+    Store, read_data_section, read_group, read_header, read_record, read_store_run,
+};
 use crate::archive::srts;
-use crate::crypto::{derive_record_schedule, record_material};
+use crate::crypto::{derive_data_schedule, derive_record_schedule, record_material};
+use crate::event::DataSection;
 use crate::media::MediaKind;
 use crate::script_js::{ScriptInventory, engine_hooks, inventory};
 
@@ -36,6 +39,10 @@ pub struct Census {
     pub sdts_bulk_probe: &'static str,
     /// Absolute end of the store run, as declared by the header.
     pub sdts_store_end: u64,
+    /// Plaintext length of the data section that follows the store run.
+    pub sdts_data_bytes: usize,
+    /// Leading word of that section (`0xFF` there selects one more skipped word).
+    pub sdts_data_lead: u32,
     /// PNG divisions of the `runtime.rts` media pool.
     pub rts_png: usize,
     /// Ogg audio streams of that pool. This is the division count, not the
@@ -63,6 +70,8 @@ impl Census {
             format!("sdts_bulk={}", self.sdts_bulk),
             format!("sdts_bulk_probe={}", self.sdts_bulk_probe),
             format!("sdts_store_end={:#x}", self.sdts_store_end),
+            format!("sdts_data_bytes={}", self.sdts_data_bytes),
+            format!("sdts_data_lead={}", self.sdts_data_lead),
             format!("rts_png={}", self.rts_png),
             format!("rts_ogg={}", self.rts_ogg),
             format!("js_root_members={}", self.js_root_members),
@@ -106,7 +115,8 @@ pub fn census(dir: &Path) -> Result<Census> {
     let system_path = dir.join("system.dat");
     let system_dat = fs::read(&system_path)
         .with_context(|| format!("census: cannot read {} (read only)", system_path.display()))?;
-    let schedule = derive_record_schedule(&record_material(&system_dat)?);
+    let material = record_material(&system_dat)?;
+    let schedule = derive_record_schedule(&material);
 
     let path = dir.join("data.dts");
     let mut file = File::open(&path)
@@ -149,6 +159,13 @@ pub fn census(dir: &Path) -> Result<Census> {
         .context("census: first group is empty")?;
     let plain = read_record(&mut file, &first.as_record(), Some(&schedule))
         .with_context(|| format!("census: first bulk record {} does not decrypt", first.name))?;
+
+    // The data section past the store run: one `_dynamic` keystream whose first
+    // 16 bytes are the material above, so this also re-proves the record key.
+    let section = read_data_section(&mut file, &header, Some(&derive_data_schedule()))
+        .context("census: the data section after the store run does not decrypt")?;
+    let section = DataSection::open(section, &material)
+        .context("census: the data section's key copy does not match system.dat")?;
 
     let scripts = script_store(&stores);
     let ScriptInventory {
@@ -196,6 +213,8 @@ pub fn census(dir: &Path) -> Result<Census> {
         sdts_bulk: "decryptable",
         sdts_bulk_probe: media_form(&plain),
         sdts_store_end: header.payload_end,
+        sdts_data_bytes: section.bytes().len(),
+        sdts_data_lead: section.lead(),
         rts_png,
         rts_ogg,
         js_root_members: root_members_literal,

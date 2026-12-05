@@ -127,54 +127,65 @@ global with no argument. Do not infer the shape from the name `Save`.
 
 ## SATD-srpgstudio-event-params
 
-**Scope and current location.** [`event.rs`](src/event.rs): `EVENT_COMMANDS`,
-`Cycle` and `SATD_EVENT_PARAMS`. The affected behaviour is an event command
-reading its parameters out of a data record.
+**Scope and current location.** [`event.rs`](src/event.rs): `COMMAND_CLASSES`,
+`command_class`, `decode_record_list` and `SATD_EVENT_PARAMS`. The affected
+behaviour is a command record whose class layout is not established: it fails by
+name instead of borrowing a neighbour's field order.
 
-**Remaining work.** The 32 classes, their `enterEventCommandCycle` /
-`moveEventCommandCycle` overrides and the `EnterResult`/`MoveResult` vocabulary
-are read from the store, and `Cycle` drives them. How a class reads its
-parameters is established only as an access path: the body calls
-`root.getEventCommandObject()` and pulls named accessors off that object
-(`isTwoLines()`, `getMessage(i)`, `getIconResourceHandle(i)`,
-`getSelfSwitchId(i)` in `eventcommand\eventcommand-choiceshow.js`). The record
-layout behind those accessors — per command type, and which part of a record
-carries it — is not read, so no row states a parameter list.
+**Remaining work.** Five command classes now state their record layout, read out
+of their `load` — `MessageErase` (1), `StillMessage` (3), `MessageScroll` (100),
+`MessageTitle` (101) and the first two words of `ChoiceShow` (103). What is still
+unread is type `0` (`MessageShow`, the command every scenario starts with and the
+one id the factory at `0x485690` has no case for), the ids the factory builds
+without a read `load` (`2`, `0x64`..`0x67`, `0xC8`..`0xCC`, `0x12C`..`0x130`,
+`0x190`..`0x195`, `0x1F4`..`0x1FF`, `0x3E8`..`0x3EB`, `0x44C`..`0x44F`,
+`0x4B0`..`0x4B3`, `0x514`/`0x515`, `0x578`..`0x57C`, `0x5DC`..`0x5E0`,
+`0x640`..`0x648`, `0x6A5`, `0x708`), and the tail of `ChoiceShow`'s `load` after
+its second word. `MessageErase` has no class among the 32 the store ships, so its
+cycle side is open too: whether `game.exe` implements it alone was not read.
 
-**Closure evidence.** Read one command's accessors against the record that feeds
-them, publish the per-class parameter list in `EVENT_COMMANDS`, and pass it
-through `Cycle` with a test that drives a record-fed command end to end. Then
+**Closure evidence.** Read those `load` bodies, publish each field order in
+`COMMAND_CLASSES` (or state the class the EXE implements alone), and extend
+`tests/event.rs` so one record of each decoded class drives its cycle. Then
 delete this entry.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the 32-class cycle and the parameter access path. | Per-class parameter layout inside the data record. |
+| 2026-12-06 | Published five record layouts (`load` addresses and field orders) and the factory's case spans; every other id now fails by name with its type and offset. | Type `0`, the ids without a read `load`, the tail of `ChoiceShow`, and `MessageErase`'s cycle. |
 
-## SATD-srpgstudio-scenario-driver
+## SATD-srpgstudio-event-container
 
-**Scope and current location.** `SATD_DRIVER` and `SrpgVm::present` in
-[`src/adapter.rs`](src/adapter.rs). The affected behaviour is the session's frame
-work: turning decrypted `data.dts` records into `BaseEventCommand` instances,
-calling the 27 `ScriptCall_*` hooks the way the native layer does, and consuming
-the player's commands.
+**Scope and current location.** `SATD_CONTAINER`, `SrpgVm::read_data` and
+`SrpgVm::present` in [`src/adapter.rs`](src/adapter.rs). The affected behaviour is
+addressing an installed copy's event commands.
 
-**Remaining work.** Nothing advances the scenario. Boot opens the store and runs
-the 255 units, hands the host one frame boundary and then parks at
-`WaitForInput`; the boundary is reported once at error level with this id instead
-of drawing an empty scene or advancing records whose layout is unread. A driver
-cannot be built before [`SATD-srpgstudio-event-params`](#satd-srpgstudio-event-params)
-closes, and the members it would need are among the 93 `Open` rows of
-[`SATD-srpgstudio-root-open`](#satd-srpgstudio-root-open).
+**Remaining work.** The data section and its records decode: the `_dynamic` key
+is established, the section's key copy is checked against `system.dat[8..24]`,
+the list grammar (`u32 count`, then `count × { u32 index, <fields> }`) is
+implemented, five command classes state their field order, and
+[`src/event.rs`](src/event.rs)'s `Machine` runs the enter/move cycle one frame at
+a time. Two things are still missing before a copy can advance a scenario. First,
+the container that maps a list to its class: the class is fixed for a whole list
+and the factory keys by command type, but the structure that orders those lists —
+a type tag before each record, or a page index into per-type lists — was not
+located, so nothing says which list is a command list or which record a page
+starts at. Second, `root.getEventCommandObject()` is one of the `Open` rows of
+[`SATD-srpgstudio-root-open`](#satd-srpgstudio-root-open), so a decoded record
+cannot yet be handed to its class body for an answer. Until both exist the
+session boots, decodes the section, hands the host one frame boundary and parks
+at `WaitForInput`, reporting that by name instead of drawing an empty scene.
 
-**Closure evidence.** Read the record layout that feeds one event command, build
-its instance from a real record, call the hooks in the engine's own order, and
-observe the copy reaching a frame in
+**Closure evidence.** Read the container in `game.exe`, address one page's
+commands out of a real record list, build the command object a class body reads,
+and observe that copy reaching a frame in
 [the validation notes](../../docs/validation/srpgstudio.md). Then delete this
 entry and the `parked` diagnostics field.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the boundary while implementing the port: the session boots and parks, and says so once instead of pretending to run. | The whole driver: record layout, command instances, hook order, input consumption. |
+| 2026-12-06 | Narrowed it: the data section decrypts through the port, its key copy is checked, the record grammar and five command layouts are decoded, and the frame machine runs; the boundary is now the list-to-class container and the command object. | The container that orders the lists, and `root.getEventCommandObject()`'s answers. |
 
 ## SATD-srpgstudio-random-number
 

@@ -256,9 +256,11 @@ fixtures but no run on a copy.
 | `boot:store` | Open `data.dts` and walk its store run | `srpg-dts-v1` | `archive::sdts::{read_header, read_store_run}` in boot phase 1 | Observed on the retail copy: 274 records, exact end alignment | Bulk records are not turned into game data |
 | `boot:scripts` | Evaluate every `.js` unit in definition order | `srpg-script-store-v1` | `script_js::Js` on the pinned `boa_engine`, boot phase 2 | Observed: 255 units, 254 evaluated, one named invalid unit | The JScript/ES3 edges the store needs are recorded under 06.4, not re-verified here |
 | `root:surface` | Answer `root.<member>` calls | `srpg-js-host` | `host_api::ROOT_MEMBERS` with `host_api::call_root`, published by `script_js::Js` | 5 rows answer from session state (pointer, game area, random stream); the other 93 fail by name | Those 93 rows are `Open`; the drawing/text/audio members reach no host service yet (`SATD-srpgstudio-root-open`) |
-| `hook:ScriptCall_*` | Call the engine→script hooks | `srpg-js-host` | `host_api::HOOKS` with `host_api::call_hook`, `script_js::Js::call_hook` | Declared and dispatchable; the port calls none of them | The native driver that would call them is missing (`SATD-srpgstudio-scenario-driver`) |
-| `event:BaseEventCommand` | Enter/move cycle per command | `srpg-script-store-v1` | `event::{EVENT_COMMANDS, Cycle}` | 32 classes described; no instance has run | The per-class record layout is unread (`SATD-srpgstudio-event-params`) |
-| `frame:boundary` | Hand the host one frame, then park | — | `adapter::SrpgVm::step` (`BudgetExhausted` → `WaitUntil` → `WaitForInput`) | Source implemented, release compiled; not observed on a copy | No frame is drawn (`SATD-srpgstudio-scenario-driver`) |
+| `hook:ScriptCall_*` | Call the engine→script hooks | `srpg-js-host` | `host_api::HOOKS` with `host_api::call_hook`, `script_js::Js::call_hook` | Declared and dispatchable; the port calls none of them | The driver that would call them needs a command object the `Open` rows do not answer (`SATD-srpgstudio-event-container`) |
+| `data:section` | Read and decrypt the data section after the store run | `srpg-dts-v1` + `srpg-crypto-dynamic` | `archive::sdts::read_data_section`, `crypto::derive_data_schedule`, `event::DataSection` (boot phase 3) | Observed on the retail copy: 21,919,990 plaintext bytes, the section's first 16 bytes equal `system.dat[8..24]`, leading word 238, loaders at `0x14` | Nothing maps a list to its class, so no list of a copy is addressed (`SATD-srpgstudio-event-container`) |
+| `event:records` | Decode a command class's records | `srpg-dts-v1` | `event::{COMMAND_CLASSES, decode_record_list}` | Five classes (`MessageErase` 1, `StillMessage` 3, `MessageScroll` 100, `MessageTitle` 101, `ChoiceShow` 103 prefix) decoded from fixtures; an unread or unknown type fails by name with its id and offset | Type `0` and every id without a read `load` (`SATD-srpgstudio-event-params`) |
+| `event:BaseEventCommand` | Enter/move cycle per command | `srpg-script-store-v1` | `event::{EVENT_COMMANDS, Cycle, Machine}` | 32 classes described; `Machine` runs one cycle call per frame over a decoded list, deterministically | Only hand-built lists run: no copy's list is addressable yet (`SATD-srpgstudio-event-container`) |
+| `frame:boundary` | Hand the host one frame, then park | — | `adapter::SrpgVm::step` (`BudgetExhausted` → `WaitUntil` → `WaitForInput`) | Observed through the port on the retail copy: boot decrypts the section and reaches `WaitForInput` with `data_section_bytes: 21919990` | No frame is drawn (`SATD-srpgstudio-event-container`) |
 | `save:original` | Native save envelope | — | `VmAdapter::{export,import}_original_save`, client `Save` mount | Both directions report `Unsupported` | `save%02d.sav` is unread |
 | `media:mp3` | Decode pooled MPEG audio | `srpg-rts-v10` | `media::open_audio` into `crysirror-audio` | Divisions are addressed and copied; no decoder accepts one | Shared codec gap (`SATD-srpgstudio-mp3-pool`) |
 | `root:random` | `root.getRandomNumber` stream | `srpg-js-host` | `adapter::Session::random` | A fixed-seed session stream in `[0, 1)` | Range and seed unestablished (`SATD-srpgstudio-random-number`) |
@@ -592,3 +594,124 @@ keeps going for the same reason: a broken plugin disables itself, not the game.
   global state.
 - Behaviour, real data (gate `SRPG_CENSUS_GAME`, read only): 254 of 255 units
   evaluate and the failure is the unit above, named with its line.
+
+## 06.7 the data section after the store run
+
+Appended 2026-12-06 by task 06.7. `game.exe` and the data files are only read;
+nothing is executed and nothing under the game root is written. Addresses are
+virtual addresses (image base `0x400000`). The read-only probes live outside the
+repository (`~/.pc2android/analysis/srpgstudio-scenario/`), as the design's
+"static analysis scripts stay outside the repository" ruling requires.
+
+The ≈21.9 MB that 06.2 left as "no header entry, so its form stays open" is the
+game's own data. It decrypts as one RC4 buffer and carries the project's records:
+default data names, scenario text, and one record list per data class.
+
+### Where it sits and how the loader reaches it
+
+| Step | Evidence | Reading |
+| --- | --- | --- |
+| Store-run pointer | `0x45C9A2`..`0x45C9AD` | `reader+0x1C = mapped base + 0xA8 + group[34]`; the 35th header entry addresses the plaintext store run |
+| Region length | `0x45CD04`..`0x45CD18` | `filesize - header[0x14] - 0xA8`: `reader+0x44` is the `GetFileSize` result (`0x45C93D`), `reader+0x60` is header `0x14` (the header copy starts at `reader+0x4C`) |
+| Decision to read it | `0x45CBC8`..`0x45CBD4`, `0x45CBF7` | The section is mapped when `(flags & 0x10) != 0 || version == 1`; the length is the value above. This copy is version 1 and its flag word is `0x3F` |
+| Long region path | `0x45CBF7`..`0x45CC47`, `0x45CC60` | Aligned second `MapViewOfFile` from `payload_end` to the file end; the same reader object serves the short path |
+| Decryption | `0x45CD93`..`0x45CDCA` | The region is copied out and decrypted in place through the provider's `CreateKey(selector = -1, name = "_dynamic")` and `CryptDecrypt`, then the key is destroyed |
+| Plaintext hand-off | `0x45CE23`..`0x45CE57` | The first 16 bytes are copied to `[0x503270]`; a `u32` record/class count follows, one more word is skipped when that value is `0xFF`, and the cursor is handed to the per-class loaders |
+
+For this copy: `610,358,052 - 588,437,894 - 168 = 21,919,990 B` (`0x14E78F6`),
+i.e. `filesize - 0x2312DA2E`.
+
+`_dynamic` sits at `0x4DC6E4` as a UTF-16LE literal. The provider's string path
+hashes `lstrlenW` *characters* as a byte count (06.2), so the key is
+`MD5(5f 00 64 00 79 00 6e 00) = 004e8ec9234705fbaeb7452cab2e70e5`. The `_dummy`
+envelope key obeys the same rule (`MD5(5f 00 64 00 75 00) = 5d18c0f6…`, 06.2),
+which is the cross-check that the rule and not the name is what is being hashed.
+
+### Plaintext self-proof (this copy, read only)
+
+Decrypting `0x2312DA2E..0x24615324` with that key yields:
+
+| Offset | Bytes / value | Reading |
+| --- | --- | --- |
+| `0x00` | `b70ad216c0ac8360c78bc3c3ca238425` | `system.dat[8..24]` exactly — the material that `MD5`s to the 06.2 record key ✅ |
+| `0x10` | `238, 169, 149, 20, 15, 5, 0, 0` | leading record counts, one per data class ⚠️ |
+| `0x0A20` | `新規マップ` | the copy's default map record ✅ |
+| `0x0A7C` | `新規スイッチ` | default switch record ✅ |
+| `0x0B0E` | `新規イベント` | default event record ✅ |
+| `0x4366` | `！？　あれは！！` | scenario message text ✅ |
+| `0x458C` | `警察官の身体は瞬く間に赤い霧へと変わった` | scenario message text ✅ |
+
+The section is therefore not opaque and not compressed: it is a record stream in
+plaintext once the `_dynamic` keystream is removed.
+
+### Record grammar
+
+A class list is `u32 count` followed by `count × { u32 index, <class fields> }`.
+`loadDataList` at `0x48F120` reads the count, then per record reads one `u32`
+into the object's `+8` (`0x48F18B`..`0x48F199`) and calls the object's vtable slot
+2 = `load` (`0x48F19F`). The class is fixed for the whole list; the factory comes
+from the class id through `0x45D7C0`.
+
+Command classes are keyed by the *command type*: the script-visible factory at
+`0x485690` switches on the type id and builds a per-type object with its own
+vtable and its own `load`. Cases read from the switch: `0x01`, `0x02`, `0x03`,
+`0x64`..`0x67`, `0xC8`..`0xCC`, `0x12C`..`0x130`, `0x190`..`0x195`,
+`0x1F4`..`0x1FF`, `0x3E8`..`0x3EB`, `0x44C`..`0x44F`, `0x4B0`..`0x4B3`,
+`0x514`/`0x515`, `0x578`..`0x57C`, `0x5DC`..`0x5E0`, `0x640`..`0x648`, `0x6A5`,
+`0x708`. An id outside the cases leaves the factory at `0x486A1B` with the
+literal `no command %d` (`0x4E0D44`) — the named failure the port already quotes.
+
+The per-type field order is that class's `load`. Five were read in full:
+
+| Type | Class | `load` | Fields, in read order |
+| ---: | --- | --- | --- |
+| 1 | `MessageErase` | `0x486B80` | three `u32`, no text |
+| 3 | `StillMessage` | `0x486C50` | two `u32`, one more `u32` when `[0x503268] >= 0x40F`, then one text |
+| 100 | `MessageScroll` | `0x486A60` | four `u32`, then one text |
+| 101 | `MessageTitle` | `0x486AF0` | two `u32`, then one text |
+| 103 | `ChoiceShow` | `0x486DC0` | see the unit body for the accessor set; the read order starts with two `u32` |
+
+A text field is `u32 byte length` followed by that many UTF-16LE bytes
+(`0x48EFD0`: it frees the previous pointer, reads the length, allocates and
+copies). `[0x503268]` is the tag from header `0x08` (`0x524` in this copy), so
+the third field of type 3 is version-gated, not unconditional.
+
+### The command vocabulary comes from the store
+
+`executive\executive-eventcommandmanager.js` declares `EventCommandType` (68
+named ids, `0`..`1701`) and `_getEventCommandContainer`, which maps every id to
+its script class or to `null` for the ids the EXE implements alone. ⚠️ No native
+copy of the numbering was found in the image, so the numbers are the store's own;
+`game.exe` is consistent with them (the factory's case ids are exactly the
+store's ids for the classes it builds) but does not print them.
+
+`executive\executive-scriptcall.js` shows the engine's own frame order:
+`ScriptCall_Enter(sceneType, commandType)` → enter,
+`ScriptCall_Move(sceneType, commandType)` → move, with
+`root.getEventCommandType()` deciding enter versus back,
+`ScriptCall_Draw(sceneType, layerNumber, commandType)` → draw at
+`layerNumber > 1`, and `ScriptCall_CheckInput(reason)` → input detection with
+`reason` 0 select, 1 system, 2 start.
+
+### What stays open
+
+- ❓ The page-level command list: how an event page orders and references command
+  records. The class `load` above consumes its own fields only; the container
+  that carries a type tag before each record (or an index list into per-type
+  lists) was not located, so a record stream cannot be turned into a sequence.
+- ❓ The field order of type `0` (`MessageShow`), the command every scenario
+  starts with. The factory at `0x485690` has cases for `1`, `2`, `3`, `100`..`103`
+  and the rest, but none for `0`, so `MessageShow` is built on a path that was not
+  found. The bytes show the message text preceded by a `u32` byte length and
+  followed by seven to ten words (e.g. the record at `0x4480`: `0x00030002`,
+  `0`, `20`, the 20-byte text, then `9`, `1`, `1`, `0`, `0`…), but no boundary in
+  that tail is established, and `0x486C50`'s shape is type 3, not type 0.
+
+### Corrections to earlier readings
+
+- Header `0x10` (`0x3F` here) is not an "unassigned count": it is the flag word
+  that selects which section tables the reader parses (`test byte ptr [esi+0x10]`
+  against `1`, `2`, `4`, `8`, `0x20` at `0x45CAA5`, `0x45CABB`, `0x45CB1A`,
+  `0x45CB5C`, `0x45CB92`).
+- The ≈20 MB after the store run is not "open": it is the data section described
+  above. 06.2's statement stands only as the record of what was known then.

@@ -11,17 +11,24 @@
 //!
 //! Boot runs in bounded phases so the owner never loses a frame to an unbounded
 //! read: one phase opens `data.dts` and walks its store run, the next evaluates
-//! every `.js` unit on the workspace's pinned Boa. A phase that outlives the
-//! tick's allowance yields [`VmYield::BudgetExhausted`].
+//! every `.js` unit on the workspace's pinned Boa, and the last decrypts the data
+//! section that follows the store run. A phase that outlives the tick's
+//! allowance yields [`VmYield::BudgetExhausted`].
 //!
 //! The native event/data driver — the layer that turns decrypted data records
 //! into `BaseEventCommand` instances, calls the hooks and consumes the player's
-//! commands — is not implemented ([`SATD_DRIVER`], registered in `SATD.md`). The
-//! session therefore has no frame work after boot: it hands the host one frame
-//! boundary ([`VmYield::WaitUntil`]) and then parks at
-//! [`VmYield::WaitForInput`], reporting the boundary once at error level instead
-//! of advancing a scenario it cannot read. `docs/validation/srpgstudio.md`
-//! records what is observed and what stays unobserved.
+//! commands — is implemented as far as its input is established: the data
+//! section after the store run is decrypted and its key copy checked
+//! ([`crate::event::DataSection`]), the record grammar and the five command
+//! classes whose `load` was read are decoded ([`crate::event::COMMAND_CLASSES`]),
+//! and [`crate::event::Machine`] runs one cycle call per frame. What is still
+//! missing is the container that maps a list to its class, so no command of an
+//! installed copy can be addressed ([`SATD_CONTAINER`], registered in `SATD.md`).
+//! The session therefore hands the host one frame boundary ([`VmYield::WaitUntil`])
+//! and then parks at [`VmYield::WaitForInput`], reporting the boundary once at
+//! error level instead of advancing a scenario it cannot address.
+//! `docs/validation/srpgstudio.md` records what is observed and what stays
+//! unobserved.
 
 use std::{
     cell::RefCell,
@@ -43,7 +50,9 @@ use crysirror_runtime::{AdapterRegistry, model::ClientSpec, runtime::VmFactory};
 use serde::Deserialize;
 
 use crate::{
-    archive::sdts::{Store, read_header, read_store_run},
+    archive::sdts::{Store, read_data_section, read_header, read_store_run},
+    crypto::{derive_data_schedule, record_material},
+    event::DataSection,
     host_api::{self, RootMember, Variant},
     script_js::{Js, JsString, JsValue, LoadReport, RootDispatch, SRPG_STUDIO_JS},
 };
@@ -51,8 +60,9 @@ use crate::{
 /// Engine id of this port, as the launch plan and the registry spell it.
 pub const ENGINE_ID: &str = "srpgstudio";
 
-/// Debt id: the native event/data driver that would run the scenario.
-pub const SATD_DRIVER: &str = "SATD-srpgstudio-scenario-driver";
+/// Debt id: the command container that maps a record list to its class, which is
+/// what would let an installed copy's commands be addressed.
+pub const SATD_CONTAINER: &str = "SATD-srpgstudio-event-container";
 
 /// Debt id: the range and seed of `root.getRandomNumber`'s stream.
 pub const SATD_RANDOM: &str = "SATD-srpgstudio-random-number";
@@ -181,9 +191,12 @@ pub struct SrpgVm {
     boot: Boot,
     session: Rc<RefCell<Session>>,
     js: Option<Js>,
+    /// The decrypted data section after the store run, once its key copy checks
+    /// out against `system.dat`'s body.
+    data: Option<DataSection>,
     /// The frame boundary handed to the host after boot.
     frame_due: Option<u64>,
-    /// Set once the boundary passed and the session has no frame work.
+    /// Set once the boundary passed and the session has no addressable command.
     parked: bool,
 }
 
@@ -197,6 +210,7 @@ impl SrpgVm {
             boot: Boot::Closed,
             session: Rc::new(RefCell::new(session)),
             js: None,
+            data: None,
             frame_due: None,
             parked: false,
         }
@@ -265,6 +279,46 @@ impl SrpgVm {
         Ok(())
     }
 
+    /// Decrypt the data section after the store run and check its self-proof.
+    ///
+    /// The section is the game's own data (`crypto::derive_data_schedule`); its
+    /// first 16 bytes are `system.dat[8..24]`, so a wrong key or boundary fails
+    /// by name here instead of decoding a keystream.
+    fn read_data(&mut self) -> Result<()> {
+        let path = self.config.game_dir.join("data.dts");
+        let mut file = File::open(&path)
+            .with_context(|| format!("srpgstudio: cannot open {} read-only", path.display()))?;
+        let header = read_header(&mut file)
+            .with_context(|| format!("srpgstudio: {} is not an SDTS v1 container", path.display()))?;
+        let system_path = self.config.game_dir.join("system.dat");
+        let system = std::fs::read(&system_path).with_context(|| {
+            format!(
+                "srpgstudio: cannot read {} (the data section's key travels in it)",
+                system_path.display()
+            )
+        })?;
+        let material = record_material(&system)
+            .with_context(|| format!("srpgstudio: {} is not an SDAT file", system_path.display()))?;
+        let plaintext = read_data_section(&mut file, &header, Some(&derive_data_schedule()))
+            .with_context(|| {
+                format!(
+                    "srpgstudio: the data section of {} cannot be decrypted",
+                    path.display()
+                )
+            })?;
+        let section = DataSection::open(plaintext, &material)?;
+        log::info!(
+            "srpgstudio: {} data section bytes decrypted from {:#x}, leading word {}, per-class \
+             loaders at {:#x}",
+            section.bytes().len(),
+            header.payload_end,
+            section.lead(),
+            section.cursor()
+        );
+        self.data = Some(section);
+        Ok(())
+    }
+
     /// Run the next boot phase.
     fn boot_phase(&mut self, host: &mut dyn HostServices) -> Result<()> {
         match std::mem::replace(&mut self.boot, Boot::Closed) {
@@ -272,13 +326,16 @@ impl SrpgVm {
             Boot::Opened { file, store } => self.load(host, file, store),
             Boot::Loaded(report) => {
                 self.boot = Boot::Loaded(report);
+                if self.data.is_none() {
+                    return self.read_data();
+                }
                 Ok(())
             }
         }
     }
 
     fn ready(&self) -> bool {
-        matches!(self.boot, Boot::Loaded(_))
+        matches!(self.boot, Boot::Loaded(_)) && self.data.is_some()
     }
 
     /// Boot within the tick's allowance: phases run while the budget and the
@@ -313,11 +370,16 @@ impl SrpgVm {
                     Boot::Loaded(report) => (report.units, report.evaluated),
                     _ => (0, 0),
                 };
+                let (bytes, lead, cursor) = match &self.data {
+                    Some(section) => (section.bytes().len(), section.lead(), section.cursor()),
+                    None => (0, 0, 0),
+                };
                 log::error!(
-                    "srpgstudio: {evaluated}/{units} script units are loaded, but the native \
-                     event/data driver that turns the decrypted records into event commands \
-                     is not implemented ({SATD_DRIVER}); the session has no frame work and \
-                     waits for the player"
+                    "srpgstudio: {evaluated}/{units} script units and the {bytes}-byte data \
+                     section are loaded (leading word {lead}, loaders at {cursor:#x}), but the \
+                     command container that maps a record list to its class is not read \
+                     ({SATD_CONTAINER}); no event command can be addressed, so the session has \
+                     no frame work and waits for the player"
                 );
                 Ok(VmYield::WaitForInput)
             }
@@ -390,9 +452,12 @@ impl VmAdapter for SrpgVm {
             "evaluated": report.map_or(0, |report| report.evaluated),
             "failed": report.map(|report| report.failed.clone()).unwrap_or_default(),
             "root_members": host_api::ROOT_MEMBERS.len(),
+            "data_section_bytes": self.data.as_ref().map_or(0, |section| section.bytes().len()),
+            "data_lead": self.data.as_ref().map(|section| section.lead()),
+            "data_cursor": self.data.as_ref().map(|section| section.cursor()),
             "parked": self.parked,
             "frame_due": self.frame_due,
-            "satd": SATD_DRIVER,
+            "satd": SATD_CONTAINER,
         });
         serde_json::to_vec(&value).unwrap_or_default()
     }

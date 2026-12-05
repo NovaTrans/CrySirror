@@ -66,9 +66,12 @@ tables (`localization.dat`, `language.dat`) are not read yet.
 
 ## Remaining limits
 
-- The native event/data driver is not implemented
-  (`SATD-srpgstudio-scenario-driver`): the session boots, hands one frame
-  boundary and parks. Nothing is drawn and no scenario advances.
+- No scenario advances (`SATD-srpgstudio-event-container`). Boot decrypts the
+  data section after the store run, checks its key copy against
+  `system.dat[8..24]`, decodes command records and can run the frame machine, but
+  nothing maps a list to its command class yet and `root.getEventCommandObject()`
+  is `Open`, so no command of an installed copy can be addressed. The session
+  hands one frame boundary and parks; nothing is drawn.
 - `root.*` keeps its declared surface but 93 of the 98 rows are `Open`
   (`SATD-srpgstudio-root-open`): those calls fail by name. The five answering
   rows read session state (pointer, game area, random stream) — the drawing, text

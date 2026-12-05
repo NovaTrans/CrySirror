@@ -213,9 +213,12 @@ workspace's pinned Boa context with the `sys_*` prelude and the declared `root.*
 surface.
 
 Engine id `srpgstudio` registers with the player, and the folder is recognised
-from the two container headers. The native event/data driver that would turn the
-decrypted records into event commands is not implemented
-(`SATD-srpgstudio-scenario-driver`), so a session boots, hands one frame boundary
+from the two container headers. The data section after the store run decrypts
+under its `_dynamic` key, its key copy is checked against `system.dat`, and the
+command-record grammar and five command classes are decoded; the frame machine
+runs the enter/move cycle over a decoded list. Nothing maps a list to its command
+class and `root.getEventCommandObject()` is `Open`
+(`SATD-srpgstudio-event-container`), so a session boots, hands one frame boundary
 and waits; 93 of the 98 exercised `root.*` members are `Open` and fail by name.
 Saves are refused in both directions. See
 [native-api/srpgstudio.md](native-api/srpgstudio.md) for the contract and
