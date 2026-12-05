@@ -13,8 +13,8 @@ use crysirror_aoi::census::{BOX8_XOR_KEY, SCRIPT_MAGIC};
 use crysirror_aoi::syscalls::{INVENTORY, Status};
 use crysirror_aoi::vm::{Machine, OpenSyscall};
 use crysirror_core::service::InputFrame;
-use crysirror_core::state::{ClientId, Command};
-use crysirror_core::vm::VmAdapter;
+use crysirror_core::state::{ClientId, Command, Sprite, Visual};
+use crysirror_core::vm::{VmAdapter, VmYield};
 use crysirror_runtime::AdapterRegistry;
 
 const CLIENT: ClientId = ClientId(1);
@@ -46,6 +46,40 @@ fn synthetic(code: &[u8], strings: &[&str]) -> Script {
     Script::parse("synthetic", &script_body(code, strings)).expect("parse the synthetic script")
 }
 
+/// Minimal uncompressed IPH: `RIFF` + `IPH\0` magic, the `bmp ` subtype marker
+/// at `0x38`, width/height at `0x40`, 16-bit Bgr555 rows from `0x58`.
+fn iph_body(width: u16, height: u16, pixels: &[u16]) -> Vec<u8> {
+    let mut out = vec![0u8; 0x58];
+    out[..4].copy_from_slice(b"RIFF");
+    out[8..12].copy_from_slice(b"IPH\0");
+    out[0x38..0x3c].copy_from_slice(b"bmp ");
+    out[0x40..0x42].copy_from_slice(&width.to_le_bytes());
+    out[0x42..0x44].copy_from_slice(&height.to_le_bytes());
+    out[0x50..0x52].copy_from_slice(&16u16.to_le_bytes());
+    for pixel in pixels {
+        out.extend_from_slice(&pixel.to_le_bytes());
+    }
+    out
+}
+
+/// Every submitted sprite that names one of the `Title` task's entries.
+fn title_sprites(commands: &[Command]) -> Vec<&Sprite> {
+    commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::PutVisual { node, .. } => match &node.visual {
+                Visual::Sprite(sprite)
+                    if crysirror_aoi::native::TITLE_ENTRIES.contains(&sprite.asset.relative()) =>
+                {
+                    Some(sprite)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
 fn fixture_dir(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "crysirror-aoi-adapter-{tag}-{}",
@@ -56,8 +90,9 @@ fn fixture_dir(tag: &str) -> PathBuf {
     dir
 }
 
-/// A mounted game directory holding `t.box/t0.txt` with the given code.
-fn game_dir(tag: &str, code: &[u8], strings: &[&str]) -> PathBuf {
+/// A mounted game directory holding `t.box/t0.txt` with the given code, plus
+/// every extra top-level entry the test needs.
+fn game_dir_with(tag: &str, code: &[u8], strings: &[&str], extra: &[(&str, &[u8])]) -> PathBuf {
     let dir = fixture_dir(tag);
     let mut script = script_body(code, strings)
         .iter()
@@ -74,26 +109,41 @@ fn game_dir(tag: &str, code: &[u8], strings: &[&str]) -> PathBuf {
     put_u32(&mut container, script.len() as u32);
     container.append(&mut script);
 
+    let mut entries: Vec<(&str, &[u8])> = vec![("t.box", &container)];
+    entries.extend_from_slice(extra);
+    let data = 16 + 32 * entries.len();
     let mut vfs = Vec::new();
     vfs.extend_from_slice(b"VF");
     vfs.extend_from_slice(&0x0101u16.to_le_bytes());
-    vfs.extend_from_slice(&1u16.to_le_bytes());
+    vfs.extend_from_slice(&(entries.len() as u16).to_le_bytes());
     vfs.extend_from_slice(&32u16.to_le_bytes());
-    put_u32(&mut vfs, 48);
+    put_u32(&mut vfs, data as u32);
     put_u32(&mut vfs, 0);
-    let mut row = [0u8; 19];
-    row[..5].copy_from_slice(b"t.box");
-    vfs.extend_from_slice(&row);
-    put_u32(&mut vfs, 48);
-    put_u32(&mut vfs, container.len() as u32);
-    put_u32(&mut vfs, container.len() as u32);
-    vfs.push(0);
-    vfs.truncate(48);
-    vfs.extend_from_slice(&container);
+    let mut offset = data;
+    for (name, body) in &entries {
+        assert!(name.len() < 19, "the 19-byte VFS row holds {name}");
+        let mut row = [0u8; 19];
+        row[..name.len()].copy_from_slice(name.as_bytes());
+        vfs.extend_from_slice(&row);
+        put_u32(&mut vfs, offset as u32);
+        put_u32(&mut vfs, body.len() as u32);
+        put_u32(&mut vfs, body.len() as u32);
+        vfs.push(0);
+        offset += body.len();
+    }
+    assert_eq!(vfs.len(), data, "the row table fills the header gap");
+    for (_, body) in &entries {
+        vfs.extend_from_slice(body);
+    }
     let len = vfs.len() as u32;
     vfs[12..16].copy_from_slice(&len.to_le_bytes());
     fs::write(dir.join("test.vfs"), vfs).expect("write the fixture archive");
     dir
+}
+
+/// A mounted game directory holding `t.box/t0.txt` with the given code.
+fn game_dir(tag: &str, code: &[u8], strings: &[&str]) -> PathBuf {
+    game_dir_with(tag, code, strings, &[])
 }
 
 #[test]
@@ -289,5 +339,129 @@ fn test_native_boot_reaches_title_task() {
         script.label,
         crysirror_aoi::native::TITLE_ENTRIES.len(),
         frame.entry
+    );
+}
+
+/// `0x409d51`: the `Title` task owns the session once the boot script halts.
+///
+/// The fixture's entry script is one `0x01` (advance only), so it runs off its
+/// code section on the second instruction: exactly the halt a real boot ends
+/// with. The title entry is a synthetic IPH, so the frame can only reach the
+/// host if the shared decoder produced it.
+#[test]
+fn aoi_session_reaches_title_frame_after_script_halt() {
+    let code = [0x01u8];
+    let title = iph_body(2, 3, &[0x7c00u16; 6]);
+    let dir = game_dir_with("title", &code, &[], &[("tit_a00.iph", &title)]);
+    let config = Config {
+        root: dir.display().to_string(),
+        container: "t.box".to_string(),
+        entry: "t0.txt".to_string(),
+    };
+    let mut vm = crysirror_aoi::AoiVm::new(CLIENT, &config).expect("boot the fixture");
+    let mut host = RecordingHost::new();
+    let yielded = vm
+        .step(&mut host, NO_INPUT, 8)
+        .expect("the halting entry script hands over to the title task");
+    assert_eq!(
+        yielded,
+        VmYield::WaitForInput,
+        "the session stays on the title, not {:?}",
+        yielded
+    );
+    let drawn = title_sprites(host.commands());
+    assert_eq!(drawn.len(), 1, "the title task draws once: {drawn:?}");
+    assert_eq!(drawn[0].asset.relative(), "tit_a00.iph");
+    assert_eq!(
+        (drawn[0].bounds.width, drawn[0].bounds.height),
+        (2, 3),
+        "the bounds are the shared decoder's surface, not a guess: {:?}",
+        drawn[0]
+    );
+
+    // The title task runs once: the next step keeps the session up and does not
+    // draw the frame again.
+    let yielded = vm.step(&mut host, NO_INPUT, 8).expect("the title step");
+    assert_eq!(yielded, VmYield::WaitForInput);
+    assert_eq!(
+        host.commands().len(),
+        1,
+        "the title is drawn exactly once: {:?}",
+        host.commands()
+    );
+    assert_eq!(vm.last_error(), None);
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// The same hand-over against the retail copy, gated on `AOI_CENSUS_GAME`.
+///
+/// The copy is read, never written: the entry script is the native boot's
+/// `pro.box/pro00.txt` (`0x422d72`) and the title entry is the first of the
+/// `Title` task's literal pool (`0x469b4`). Recorded dimensions:
+/// `docs/validation/aoi.md` — `tit_a00.iph`, 640x1440.
+#[test]
+fn aoi_native_title_after_real_entry_halt() {
+    let dir = match crysirror_aoi::census::require_game_dir(std::env::var_os("AOI_CENSUS_GAME")) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("{error}: skipping the real-entry halt replay");
+            return;
+        }
+    };
+    let config = Config {
+        root: dir.display().to_string(),
+        container: crysirror_aoi::native::BOOT_CONTAINER.to_string(),
+        entry: crysirror_aoi::native::BOOT_ENTRY.to_string(),
+    };
+    let mut vm = crysirror_aoi::AoiVm::new(CLIENT, &config).expect("boot the retail copy");
+    let mut host = RecordingHost::new();
+    let mut steps = 0;
+    let yielded = loop {
+        assert!(
+            steps < 200,
+            "the entry script has not halted after {steps} steps (pc {:#x}, {} executed)",
+            vm.machine().pc(),
+            vm.machine().executed()
+        );
+        steps += 1;
+        let yielded = vm
+            .step(&mut host, NO_INPUT, 100_000)
+            .expect("the retail entry script runs without an unsupported call");
+        if yielded == VmYield::WaitForInput {
+            break yielded;
+        }
+        assert!(
+            matches!(yielded, VmYield::WaitUntil(_) | VmYield::BudgetExhausted),
+            "the entry script must halt, not yield {yielded:?}"
+        );
+    };
+    let drawn = title_sprites(host.commands());
+    assert_eq!(
+        yielded,
+        VmYield::WaitForInput,
+        "the title task took over after {} steps",
+        steps
+    );
+    assert_eq!(
+        drawn.len(),
+        1,
+        "one title frame after the halt: {drawn:?}"
+    );
+    assert_eq!(
+        drawn[0].asset.relative(),
+        "tit_a00.iph",
+        "the first entry of the literal pool (0x469b4)"
+    );
+    assert_eq!(
+        (drawn[0].bounds.width, drawn[0].bounds.height),
+        (640, 1440),
+        "the decoded title surface: {:?}",
+        drawn[0]
+    );
+    eprintln!(
+        "aoi native: title {} {}x{} after the entry script halted in {steps} steps",
+        drawn[0].asset.relative(),
+        drawn[0].bounds.width,
+        drawn[0].bounds.height
     );
 }

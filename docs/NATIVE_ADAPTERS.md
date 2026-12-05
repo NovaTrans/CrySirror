@@ -216,7 +216,8 @@ ciphertext, `AOIEV8` event scripts. The crate is
   `aoi/aog` transform. The adapter owns no decoder, renderer or mixer.
 * The title frame is a native task (`0x409d51`), not a script draw; scripts
   never reference a `tit_*` entry. `native::boot_title` reproduces that task over
-  the shared decoder.
+  the shared decoder, and the adapter runs it once when `GameStart` ends and then
+  waits for input instead of ending the session.
 * The syscall surface is the 63 `AGS.dll` exports the instruction handlers
   reach, each with one status: 9 handled, 48 recorded, 1 open (Indeo 5 movies,
   ADR 0105), 5 original no-ops.

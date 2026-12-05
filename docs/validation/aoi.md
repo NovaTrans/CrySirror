@@ -24,7 +24,9 @@ Source implemented in this crate (nothing below is a behavior claim):
   each; `adapter::{AoiVm, register}` and the host registration in
   `crysirror-launch`.
 - `native::game_start` and `native::boot_title`: the `GameStart` and `Title`
-  native tasks above the scripts.
+  native tasks above the scripts; `adapter::AoiVm::step` runs the `Title` task
+  once when the boot script halts and then yields `WaitForInput`, so the end of
+  the script is the start of the title screen rather than the end of the session.
 
 Not implemented, and registered as such: Indeo 5 movie frames (ADR 0105),
 `dragon.sav` field layout, UI menu state (`0x60`..`0x77`, `0x80`, `0x81`),
@@ -63,6 +65,14 @@ Every entry below names the command that produced it. Measurements are from
   `cargo test -p crysirror-aoi --release --test adapter test_native_boot_reaches_title_task`
   → `aoi native: title drawn tit_a00.iph 640x1440` with one `PutVisual` recorded,
   and `aoi native: GameStart opened pro.box/pro00.txt, 29 title entries listed`.
+- 2026-12-05 — runtime title hand-off (03.7):
+  `AOI_CENSUS_GAME=<copy> cargo test -p crysirror-aoi --release --test adapter`
+  → `aoi native: title tit_a00.iph 640x1440 after the entry script halted in 1
+  steps`, i.e. `adapter::AoiVm` runs the retail `pro.box/pro00.txt` to its halt,
+  draws the title frame through the shared decoder and yields `WaitForInput`
+  instead of `Halted`; the synthetic half of the same file
+  (`aoi_session_reaches_title_frame_after_script_halt`) shows one `PutVisual` and
+  then no second draw, so the task runs once.
 - 2026-12-05 — unobserved: the `.agf` image path (this copy carries no `.agf`
   file) is source implemented in the shared decoder and guarded by a synthetic
   fixture; it is **not** behavior observed. `0x07`'s wait unit, `0x52`'s three

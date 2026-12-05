@@ -10,8 +10,10 @@
 //! The boot path is the native one measured for SP.1: `0x422ce0` allocates the
 //! `GameStart` task and `0x422d72` calls `0x402334(work, "pro.box", 0, 0)`, so
 //! the configured container/entry pair is what a `crysirror play` boot opens.
-//! The title frame is a native task (`0x409d51`), not a script draw, so this
-//! adapter does not claim it.
+//! The title frame is a native task (`0x409d51`), not a script draw: once that
+//! script runs off its code section, [`AoiVm::step`] hands the session to
+//! [`crate::native::boot_title`] once and waits for input there instead of
+//! ending the session.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -102,6 +104,20 @@ impl AoiVm {
     pub fn last_error(&self) -> Option<&str> {
         self.last_error.as_deref()
     }
+
+    /// `0x409d51`: the `Title` task the boot allocates as a child of `GameStart`
+    /// draws the first present title entry. It is not a script draw, so it runs
+    /// here rather than in [`Machine`]. A copy that carries none of the
+    /// literal-pool entries fails by name instead of drawing nothing.
+    fn draw_title(&mut self, host: &mut dyn HostServices) -> crysirror_core::Result<()> {
+        crate::native::boot_title(&self.mount, host, self.client)
+            .map(|_frame| ())
+            .map_err(|error| {
+                let text = format!("{error:#}");
+                self.last_error = Some(text);
+                vm_error(error)
+            })
+    }
 }
 
 fn vm_error(error: anyhow::Error) -> crysirror_core::Error {
@@ -126,6 +142,12 @@ impl VmAdapter for AoiVm {
         input: InputFrame,
         budget: u32,
     ) -> crysirror_core::Result<VmYield> {
+        // The `GameStart` script is over and the `Title` task already ran: the
+        // session stays on the title screen, which waits for input. Stepping the
+        // halted machine again is not a second boot.
+        if self.machine.halted() {
+            return Ok(VmYield::WaitForInput);
+        }
         let outcome = self
             .machine
             .step(host, input, budget.max(1), &self.mount, self.client)
@@ -133,8 +155,14 @@ impl VmAdapter for AoiVm {
                 let text = format!("{error:#}");
                 self.last_error = Some(text);
                 vm_error(error)
-            });
-        outcome
+            })?;
+        if outcome != VmYield::Halted {
+            return Ok(outcome);
+        }
+        // `GameStart` ended where the native boot chains the next task, so this
+        // is the one hand-over: the title frame goes out, the session stays up.
+        self.draw_title(host)?;
+        Ok(VmYield::WaitForInput)
     }
 
     fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {

@@ -423,6 +423,13 @@ impl Machine {
         self.frames.len()
     }
 
+    /// True once the outermost frame ran off its code section, exactly as the
+    /// native `GameStart` task ends: the script is over and the session belongs
+    /// to whichever native task the boot allocated next.
+    pub fn halted(&self) -> bool {
+        self.halted
+    }
+
     /// Instructions executed across every frame.
     pub fn executed(&self) -> u64 {
         self.executed

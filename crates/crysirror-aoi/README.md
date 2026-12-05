@@ -19,7 +19,9 @@ The title frame is **not** a script draw: `0x409d32` allocates a native `Title`
 task whose body `0x409d74` loads `tit_a00..a05.iph`, `tit_b00..b21.iph` and
 `logoani.iph` from its literal pool, and no script string heap references any of
 them. `native::boot_title` reproduces that task minimally through the shared
-`aoi/iph` decoder.
+`aoi/iph` decoder. `adapter::AoiVm::step` runs it once, on the step that ends
+the boot script, and then waits for input instead of ending the session — the
+title screen is the task the boot chains, not a script result.
 
 ## Mounts
 
