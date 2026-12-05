@@ -19,3 +19,7 @@ md-5 = "=0.11.0"
 rc2 = "=0.9.0"
 rc4 = "=0.2.0"
 cbc = "=0.2.1"
+# The pool carries pictures and Ogg streams; `media` routes them to the shared
+# decoders instead of holding codec code here.
+crysirror-image.workspace = true
+crysirror-audio.workspace = true

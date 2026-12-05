@@ -4,11 +4,13 @@
 
 Mode: `adopt`.
 
-Status: W0 static probe. No adapter code exists; every table below is a static
-reading of one retail copy and is a contract to implement, not a claim of
-connected behaviour. The header/offset fields marked ✅ were read from the bytes;
-marked ⚠️ are the most plausible reading and remain unverified until the loader
-code is reversed.
+Status: W0 static probe plus the container readers. The adapter does not exist
+yet; the tables below are readings of one retail copy, and the container rows
+marked `Handled` are backed by the readers under
+[`crates/crysirror-srpgstudio/src/archive`](../../crates/crysirror-srpgstudio/src/archive)
+with the real-copy run in [the validation notes](../validation/srpgstudio.md).
+Fields marked ✅ were read from the bytes or the loader; marked ⚠️ are the most
+plausible reading and remain unverified; marked ❓ are open.
 
 ## ABI and host contract
 
@@ -27,7 +29,7 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | Native area | CrySirror service / implementation | Return / completion |
 | --- | --- | --- |
 | `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; record payloads are RC4 under the `system.dat` key (`bulk:decryptable`, see 06.2) |
-| `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Decode is index/offset driven; 1,308 PNG + 122 JPEG + 1,424 Ogg + 3 MP3 in this copy |
+| `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Address is record/offset driven; 1,308 PNG + 79 JPEG + 157 Ogg divisions in this copy, no MP3 division; an MP3 division would be a shared codec gap (`SATD-srpgstudio-mp3-pool`) |
 | 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | Shared `crysirror-script-js` (Boa, ADR 0005) as candidate host | Host calls go through an adapter-provided `root` object; JScript/ES3 compatibility unassessed |
 | `MyScriptLib` / `IRootItem` host API | Adapter dispatch over the shared script host | 101 distinct members exercised by this game's scripts; total declared members unknown |
 | `ScriptCall_*` engine→script hooks | Adapter callback slots (27 named hooks) | Native call sites and argument shapes recorded only from script bodies |
@@ -42,7 +44,7 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | --- | --- | --- | --- |
 | `srpg-exe-1.316` | PE32 i386, 5 sections (`.text/.rdata/.data/.rsrc/.reloc`), entry RVA `0x9B31E` inside `.text`, 252 imports from 14 DLLs, no exports, no CLR directory, whole-file entropy 6.4257, RT_VERSION strings above | `game.exe` 1,558,600 B, SHA-256 `af4038e9dcc53dd9fd0ef2055c4312337453060f7dfd1989327ffabb4f40d23e` | Recognised ✅ (not packed) |
 | `srpg-dts-v1` | `SDTS` @0, version u32 1 @4, field table below | `data.dts` 610,358,052 B, SHA-256 `07da783eb66fdc9fcd3d9da13e4dacb238566c665b41bbeee07c85ee0bf35d38` | Header/store walk verified ✅; bulk transform recovered ✅ (RC4, 06.2) |
-| `srpg-rts-v10` | `SRTS` @0, version u32 `0xA` @4, index @8 `0x378A01C`, table pointer `0x98` @0xC | `runtime.rts` 58,236,960 B, SHA-256 `ce72039deb7b152b65900b1f44d16abaadb36b71672377ee520956a08e8b1286` | Container recognised ✅; index semantics open ❓ |
+| `srpg-rts-v10` | `SRTS` @0, version u32 `0xA` @4, end u32 `0x378A01C` @8, 33 pool pointers `0x0C..=0x8F` in three runs | `runtime.rts` 58,236,960 B, SHA-256 `ce72039deb7b152b65900b1f44d16abaadb36b71672377ee520956a08e8b1286` | Container and index semantics verified ✅ (`0x90..=0x97` open ❓) |
 | `srpg-sdat-v0` | `SDAT` @0, u32 0 @4, 16-byte digest @8 | `system.dat` 24 B, SHA-256 `da3f8d257e84005707d9502f679e4b574ff6012af3d52a875d5d2b5680ef5052` | Bytes read ✅; the 16-byte body is the `data.dts` record key material ✅ (06.2) |
 | `srpg-script-store-v1` | `u32 count` then records `{u32 name_len, UTF-16 name+NUL, u32 data_len, data}`; exact end alignment at 0x230DF2B6 | 255 JS + 19 PNG records, both stores in `data.dts` | Verified ✅ |
 | `srpg-js-host` | Type library `MyScriptLib` (MSFT, 162,616 B, LCID 1033, imports `stdole2.tlb`), interface `IRootItem`; `.rdata` literals `jScript`, `{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}`, `{16D51579-A30B-4C8B-A276-0FF4DC41E755}`; embedded prelude functions `sys_getObjectFromString`, `sys_isCondition`, `sys_executeCode`, `sys_inputArray` | `game.exe` resources + `.rdata` | Recognised ✅; argument contracts open ❓ |
@@ -114,29 +116,70 @@ title's own plugins.
 
 ### `runtime.rts` (SRTS, version 10)
 
+The loader maps the file, compares the first four bytes with the `SRTS` literal
+at `0x4E25B0` (VA `0x492EBD`) and walks three pointer runs back to back from
+header `0x0C`:
+
+| Run | Header base | Slots | Walk entry and bound |
+| --- | --- | ---: | --- |
+| A | `0x0C` | 16 | VA `0x492F20`, `cmp eax, 0x10` at `0x492FC0` |
+| B | `0x4C` | 2 | VA `0x492A40`, `cmp ecx, 2` at `0x492B93` |
+| C | `0x54` | 15 | VA `0x492BF3`, `cmp eax, 0xf` at `0x492D5A` |
+
 Header (file offsets):
 
 | Offset | Bytes / value | Reading |
 | --- | --- | --- |
 | `0x00` | `SRTS` | magic ✅ |
-| `0x04` | u32 `0xA` | version ✅ |
-| `0x08` | u32 `0x378A01C` (58,303,516) | logical size; the file is 66,556 bytes shorter ⚠️ |
-| `0x0C` | u32 `0x98` | offset of the second table ✅ |
-| `0x10..=0x94` | 33 × u32 increasing `0x29BA6` … `0x378A01C` (last two equal) | pointers into per-type tables ⚠️ |
-| `0x98` | u32 `7`, u32 `0x20`, then 6 × u32 `0x14014` … `0x2716E` | unassigned ⚠️ |
-| `0xB8` | u32 `6`, u32 `0x59165BA4`, zeros, `0x00010000`, `0x3FDA0000` (float 1.703125), u16 `1` | unassigned ⚠️ |
-| `0xD2` | `89 50 4E 47 …` | first resource: PNG 320×1408, 8-bit palette ✅ |
+| `0x04` | u32 `0xA` | version; the walk above compares only the magic, so the reader's version check is adapter policy ✅ |
+| `0x08` | u32 `0x378A01C` | end of the last division: the walk lands exactly here (58,236,956 = file length − 4) ✅ |
+| `0x0C` | 16 × u32, strictly increasing | run A pool pointers ✅ |
+| `0x4C` | 2 × u32 | run B pool pointers ✅ |
+| `0x54` | 15 × u32 | run C pool pointers ✅ |
+| `0x90..=0x97` | u32 `0x378A01C` twice | not read by the walk; meaning open ❓ |
+| `0x98` | first run-A pool table | `u32 7`, then 7 × u32 relative offsets |
 
-The pool is name-less; no UTF-16 resource name was found in the file. Full-file
-census: 1,308 PNG, 122 JPEG, 1,424 `OggS`, 3 `ID3` (MP3), no `RIFF`. Per-MiB
-entropy probes stay between 6.577 and 7.996 (mean 7.842), i.e. the bodies are
-already-compressed media, not ciphertext.
+Pool and record layout, from the walk at `0x492F42` and the record arithmetic
+at `0x492ABD..0x492ACA`:
+
+```
+pool   := u32 count, count × u32 relative
+record := u32 name_len (bytes, terminator included), UTF-16LE name + NUL,
+          12 unassigned bytes, u16 division_count, u16 pad,
+          division_count × u32 length, then the divisions
+```
+
+`record offset := pool offset + relative`, and the divisions of one record
+follow its length table back to back. The 33 pools tile the whole buffer: this
+copy holds 628 records and 1,308 PNG + 79 JPEG + 157 Ogg divisions, and the
+last division ends exactly on the `0x08` value. The four bytes after it are
+zero pad.
+
+The first run-A record sits at `0xB8`, is named `室外`, and holds one
+division at `0xD2`: the 320×1408 8-bit palette PNG.
+
+Records carry UTF-16LE names (`室外`, `室内`, `摆设`, `君主 男`, …), so a
+resource is addressable by record name; the pool is not anonymous.
+
+A whole-file signature scan finds 1,308 PNG, 122 JPEG, 1,424 `OggS` and 3 `ID3`
+runs, but only the division starts are resource counts: the other 43 JPEG runs
+sit inside PNG (7) and Ogg (36) payloads, all 3 `ID3` runs sit inside payloads
+(2 PNG, 1 Ogg), and the 1,424 `OggS` runs are pages of the 157 Ogg streams
+(9.1 pages per stream on average). No signature falls in the structural gaps
+between divisions. Entropy stays 6.577–7.996 across the file, i.e. the bodies
+are already-compressed media, not ciphertext.
+
+The resource *class* of a slot is not proved: the three runs feed three
+different loader consumers, and this copy's composition is A → PNG/JPEG,
+B → Ogg, C → PNG only. A reader therefore classifies divisions by signature and
+treats the run split as structure, not as a type tag.
 
 ### `system.dat` and the opaque text files
 
 `system.dat` is 24 bytes: `SDAT`, u32 `0`, then
 `b70ad216c0ac8360c78bc3c3ca238425`. The 16-byte body is digest-sized (MD5
-width); whether it is a hash, a key or a licence ticket is unproven.
+width); whether it is a hash, a key or a licence ticket is unproven, so the
+reader carries it verbatim and never uses it as key material.
 
 `environment.evs` (344 B, entropy 7.318), `localization.dat` (4,998,880 B,
 entropy 8.000) and `language.dat` (47,400 B, entropy 7.996) start with
@@ -216,14 +259,15 @@ is a complete catalogue:
 
 The rows below are a lower bound seeded from this copy. Status vocabulary:
 `Handled` (executable source branch exists), `Open` (unfinished contract),
-`OriginalNoop` (confirmed empty native entry). No row is `Handled` yet.
+`OriginalNoop` (confirmed empty native entry). Rows become `Handled` only when the
+adapter source branch exists (06.2/06.3 delivered three of them).
 
 | Native API id | Purpose | Evidence (RVA / file offset) | Status |
 | --- | --- | --- | --- |
-| `container:SDTS` | Parse header, group table, stores | `data.dts` `0x00..0x11F`, stores `0x22B9BDC8`/`0x230DF2B6` | Open |
-| `bulk:decryptable` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08` | Recovered ✅ (06.2): RC4 keyed by `MD5(system.dat[8..24])` |
-| `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0xD1`, first resource `0xD2` | Open |
-| `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17` | Open |
+| `container:SDTS` | Parse header, group table, stores | `data.dts` `0x00..0x11F`, stores `0x22B9BDC8`/`0x230DF2B6`; [`src/archive/sdts.rs`](../../crates/crysirror-srpgstudio/src/archive/sdts.rs) | Handled |
+| `bulk:decryptable` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08`; [`src/crypto.rs`](../../crates/crysirror-srpgstudio/src/crypto.rs) | Handled: RC4 keyed by `MD5(system.dat[8..24])` (06.2) |
+| `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0x97`; loader VA `0x492E50`, runs at `0x492F20`/`0x492A40`/`0x492BF3`; [`src/archive/srts.rs`](../../crates/crysirror-srpgstudio/src/archive/srts.rs) | Handled |
+| `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17`; [`src/archive/sdat.rs`](../../crates/crysirror-srpgstudio/src/archive/sdat.rs) | Handled |
 | `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records | Open |
 | `store:image` | Load a named PNG resource | `data.dts` `0x230DF2B6`, 19 records | Open |
 | `lang:localization` | Load `localization.dat`/`language.dat` tables | `localization.dat` @`0x00`, `language.dat` @`0x00` | Open |
