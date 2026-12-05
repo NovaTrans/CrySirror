@@ -26,7 +26,8 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
     /// Adapter-local control flow and VM state (`jump`, `calllua`, `e:now`,
-    /// `e:var`); Lua execution goes through shared `crysirror-lua`.
+    /// `e:var`, `chgmsg`'s container selection); Lua execution goes through
+    /// shared `crysirror-lua`.
     Control,
     /// Retained layer state plus shared scene commands: encoded pack images
     /// are published with `upload_encoded_image` and the layer is submitted
@@ -246,8 +247,8 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "linkreset", route: Route::Open("link/hotspot model not established") },
     Entry { name: "linkenable", route: Route::Open("link/hotspot model not established") },
     Entry { name: "linkdisable", route: Route::Open("link/hotspot model not established") },
-    Entry { name: "chgmsg", route: Route::Open("message-container layout policy not established") },
-    Entry { name: "/chgmsg", route: Route::Open("message-container layout policy not established") },
+    Entry { name: "chgmsg", route: Route::Control },
+    Entry { name: "/chgmsg", route: Route::Control },
     Entry { name: "backloglayer", route: Route::Open("backlog storage model not established") },
     Entry { name: "writebacklog", route: Route::Open("backlog storage model not established") },
     Entry { name: "glyph", route: Route::Open("glyph cache model not established") },
@@ -365,6 +366,38 @@ pub const EXTRA_TAGS: &[Entry] = &[
 /// The native `var` handler (RVA 0x178380); every unresolved `system=` query
 /// names it so the contract gap is locatable in the executable.
 pub const VAR_HANDLER: u32 = 0x178380;
+
+/// The native `chgmsg` handler (RVA 0x162590, absolute 0x562590).
+///
+/// The constructor registers it beside the name literal at file 0x3d7200
+/// (`mov edx, 0x562590` at RVA 0x14a67b, before the pair is built at
+/// 0x5882f0 and inserted at 0x588300); `/chgmsg` is the literal at 0x3d7208
+/// with RVA 0x162ba0 (`CHGMSG_END_HANDLER`). The handler reads exactly three
+/// attribute literals: `stack` (file 0x3de4ec), `id` (0x3de38c) and `layered`
+/// (0x3de820). It pushes the previous container id onto the engine's string
+/// stack unless `stack="0"` (exact compare with file 0x3d7f1c), then selects
+/// the container record for `id`, calls the per-layer draw-mode helper
+/// `0x5dca30` (`layered="0"` → mode -1, other values → mode +1, absent →
+/// mode 0, leave), and publishes the id through the engine's variable channel
+/// as `s.current_message_layer` (file 0x3de828, vtable slot +0x14). No
+/// position, size, style or text-area constant is read or compared here: the
+/// container record is copied from the engine default at `[this+0x347c]`
+/// (vtable 0x3d6754) and its geometry/style/text area are written by the layer
+/// and text tags, which stay Open. An `id`-less call mints an integer through
+/// the engine's generator `0x57ed00`; that rule is not established either.
+pub const CHGMSG_HANDLER: u32 = 0x162590;
+
+/// The `/chgmsg` handler (RVA 0x162ba0): pops the engine's container stack
+/// (`[this+0x3468]`..`[this+0x3478]`) and republishes the restored id; an
+/// empty stack logs the mismatched-tag message (file 0x3de870, it names the
+/// current container) and leaves the selection unchanged.
+pub const CHGMSG_END_HANDLER: u32 = 0x162ba0;
+
+/// The native variable `chgmsg` writes for the selected container.
+pub const MESSAGE_LAYER_VARIABLE: &str = "s.current_message_layer";
+
+/// Attributes the native `chgmsg` handler reads.
+pub const CHGMSG_ATTRIBUTES: &[&str] = &["id", "layered", "stack"];
 
 /// Native answer shape of one `system=` query of the `var` tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

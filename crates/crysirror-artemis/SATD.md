@@ -82,11 +82,11 @@ comparison, and a tween/anime example that matches the native timeline.
 
 ## SATD-artemis-message-text
 
-**Scope and current location.** Rows `chgmsg`, `/chgmsg`, `ruby`, `/ruby`,
-`indent`, `wordparts`, `scetween`, `prohibit`, `link`, `/link`, `linkreset`,
-`linkenable`, `linkdisable`, `glyph`, `fontdefault`, `/font`, `hide`,
-`automode`, `alreadyread`, `backlog`, `backloglayer`, `writebacklog`,
-`dialog`, `caption`, `statusbar`, `ime`, `e:restoreFontCache`.
+**Scope and current location.** Rows `ruby`, `/ruby`, `indent`, `wordparts`,
+`scetween`, `prohibit`, `link`, `/link`, `linkreset`, `linkenable`,
+`linkdisable`, `glyph`, `fontdefault`, `/font`, `hide`, `automode`,
+`alreadyread`, `backlog`, `backloglayer`, `writebacklog`, `dialog`, `caption`,
+`statusbar`, `ime`, `e:restoreFontCache`.
 
 **Detail.** `fontinit` loads a pack face into the shared `font_library`
 asynchronously and polls the receipt. The message container itself is open: the
@@ -97,9 +97,20 @@ session binding and the native font-cache container are all unestablished.
 `tags.text`, which reaches these native tags; the dispatch point exists, the
 handlers below it do not.
 
+Leaf 07.12 implements the container *selection* only: `chgmsg` (handler RVA
+0x162590) and `/chgmsg` (0x162ba0) keep the current container id, the push/pop
+stack (`stack="0"` suppresses the push) and the published variable
+`s.current_message_layer`. The container record itself — its default copy at
+`[this+0x347c]`, geometry, face, text area — is not created; `layered` stores
+the record's draw mode (-1 for `"0"`, +1 otherwise, as `0x5dca30` adjusts it)
+but no draw path consumes it yet; and `chgmsg` without `id` (the minting path
+0x57ed00) fails by name. Those branches stay inside this record: they are why
+the layout rows above remain Open even though the selection gate is closed.
+
 **Remaining work.** Establish the message-container layout policy and the
 property vocabulary, then route text through the shared `TextRun` and
-`text_measurement` services instead of the adapter.
+`text_measurement` services instead of the adapter. The container record, the draw path that
+consumes `layered`, and the `id`-less minting belong to the same work.
 
 **Closure evidence.** A message rendered through the shared text service with
 ruby/indent comparing to the native frame, and the backlog read back.

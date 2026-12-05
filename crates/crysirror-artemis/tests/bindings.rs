@@ -442,3 +442,53 @@ fn artemis_var_system_queries_follow_the_native_handler() {
     assert!(error.contains("is Open"), "{error}");
     assert!(error.contains("0x178380"), "{error}");
 }
+
+/// `chgmsg` selects the message container: it pushes the previous id unless
+/// `stack="0"`, and `/chgmsg` restores it. The container record's layout is
+/// written by the text tags (Open); `layered` and an absent `id` are the two
+/// native branches this contract does not establish, and each fails by name
+/// with its handler or generator address.
+#[test]
+fn artemis_chgmsg_layout_policy_follows_the_native_handler() {
+    // push/pop restores the previous selection
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n[chgmsg id=\"n1\"]\r\n[chgmsg id=\"n2\"]\r\n[/chgmsg]\r\n\
+[lua]\r\nfunction read_layer(engine)\r\n\tlocal e = engine\r\n\
+\tlayer = e:var(\"s.current_message_layer\")\r\nend\r\n[/lua]\r\n\
+[calllua function=\"read_layer\"]\r\n[stop]\r\n",
+    );
+    let mut host = QueryHost { fullscreen: Some(false) };
+    let halt = machine.step(&mut host, Default::default(), 64).expect("the stream halts");
+    assert_eq!(halt, VmYield::Halted);
+    assert_eq!(global(&machine, "layer"), "n1");
+
+    // stack="0" skips the push, so /chgmsg leaves the selection unchanged
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n[chgmsg id=\"n1\" stack=\"0\"]\r\n[/chgmsg]\r\n\
+[lua]\r\nfunction read_layer(engine)\r\n\tlocal e = engine\r\n\
+\tlayer = e:var(\"s.current_message_layer\")\r\nend\r\n[/lua]\r\n\
+[calllua function=\"read_layer\"]\r\n[stop]\r\n",
+    );
+    let mut host = QueryHost { fullscreen: Some(false) };
+    machine.step(&mut host, Default::default(), 64).expect("the stream halts");
+    assert_eq!(global(&machine, "layer"), "n1");
+
+    // `layered` adjusts the container's draw mode (0x5dca30) and does not stop
+    // the stream; the mode is consumed by the Open message-layout path.
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n[chgmsg id=\"n1\" layered=\"1\"]\r\n[chgmsg id=\"n2\" layered=\"0\"]\r\n[stop]\r\n",
+    );
+    let mut host = QueryHost { fullscreen: Some(false) };
+    let halt = machine.step(&mut host, Default::default(), 64).expect("the stream halts");
+    assert_eq!(halt, VmYield::Halted);
+
+    // an `id`-less chgmsg mints through the engine generator, not established
+    let (_dir, mut machine) = query_machine("*top\r\n[chgmsg]\r\n[stop]\r\n");
+    let mut host = QueryHost { fullscreen: Some(false) };
+    let error = machine
+        .step(&mut host, Default::default(), 64)
+        .expect_err("the minting branch fails");
+    let error = format!("{error:#}");
+    assert!(error.contains("id"), "{error}");
+    assert!(error.contains("0x57ed00"), "{error}");
+}

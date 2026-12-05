@@ -192,6 +192,7 @@ Static boot chain (no execution observed):
 | Mount order | `.002` overrides 292/292 existing names; ascending order inferred | ⚠️ |
 | Waits | `[wt]` in `first.iet`; `wait`/`alreadyread`/`automode` native tags; `e:getScriptWaitReason` | ❓ |
 | Message text | Inline UTF-8 strings inside `.ast` (`{"……お兄、さま……"}`), not a separate text archive | ✅ |
+| Message container | `chgmsg` handler RVA 0x162590 compares only `stack` (file 0x3de4ec), `id` (0x3de38c) and `layered` (0x3de820), then publishes `s.current_message_layer`; geometry, face and text area are written by the layer and text tags, not by this handler (`/chgmsg` RVA 0x162ba0 pops the container stack) | ✅ selection / ❓ layout |
 | Save schema | `BOWG`/`BOWX` header (version 1003) + zlib + `[name][length][value]` records; Pluto value grammar recovered and oracle-verified (64,744 B in `saveg.dat`, 0 in `system.dat`); stream header/footer open | ✅ serializer / ❓ record stream |
 | Custom shaders | `lyshader` tag; D3DX9 compiler strings `ps_`/`vs_`/`is not a valid instruction in this shader version` | ✅ string / ❓ semantics |
 
@@ -326,8 +327,8 @@ The capability mapping is per route:
 | `linkreset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71dc | — | Fails visibly (Open) | link/hotspot model not established |
 | `linkenable` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71e8 | — | Fails visibly (Open) | link/hotspot model not established |
 | `linkdisable` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71f4 | — | Fails visibly (Open) | link/hotspot model not established |
-| `chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7200 | — | Fails visibly (Open) | message-container layout policy not established |
-| `/chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7208 | — | Fails visibly (Open) | message-container layout policy not established |
+| `chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7200; handler RVA 0x162590; reads `stack`/`id`/`layered` only | adapter VM state: current message-container id, stack and per-container draw mode (`layered`, 0x5dca30), published as `s.current_message_layer` | Dispatched | container record and layout (position, size, style, text area; default copied from `[this+0x347c]`) stay Open with the text tags; the draw path consuming `layered` and `id`-less minting (0x57ed00) stay Open |
+| `/chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7208; handler RVA 0x162ba0 | adapter VM state: container stack pop and id republish | Dispatched | an empty stack is the native logged error (file 0x3de870), not a failure |
 | `backloglayer` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7210 | — | Fails visibly (Open) | backlog storage model not established |
 | `writebacklog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7220 | — | Fails visibly (Open) | backlog storage model not established |
 | `glyph` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7230 | — | Fails visibly (Open) | glyph cache model not established |

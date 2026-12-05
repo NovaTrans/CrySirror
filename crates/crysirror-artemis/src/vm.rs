@@ -281,6 +281,16 @@ pub struct Machine {
     bindings: Bindings,
     frames: Vec<Frame>,
     layers: BTreeMap<u32, Layer>,
+    /// The current native message-container id (`[engine+0x3450]`) and the
+    /// stack `chgmsg`/`/chgmsg` keep at `[engine+0x3468]`..`[engine+0x3478]`.
+    /// The id is also published as the native variable
+    /// `s.current_message_layer`; the two are separate in the original too,
+    /// since a script can write the variable without moving the selection.
+    message_layer: Option<String>,
+    message_layers: Vec<String>,
+    /// Per-container draw mode the native `layered` attribute adjusts
+    /// (`0x5dca30`: `layered="0"` -> -1, any other value -> +1, absent -> 0).
+    message_layer_modes: BTreeMap<String, i32>,
     pending_audio: Vec<PendingAudio>,
     pending_fonts: Vec<(FontJob, String)>,
     fonts: BTreeMap<String, String>,
@@ -333,6 +343,9 @@ impl Machine {
             bindings,
             frames: vec![frame],
             layers: BTreeMap::new(),
+            message_layer: None,
+            message_layers: Vec::new(),
+            message_layer_modes: BTreeMap::new(),
             pending_audio: Vec::new(),
             pending_fonts: Vec::new(),
             fonts: BTreeMap::new(),
@@ -689,6 +702,10 @@ impl Machine {
                 self.set_variable(host, &tag)?;
                 Ok(None)
             }
+            "chgmsg" | "/chgmsg" => {
+                self.select_message_layer(&tag)?;
+                Ok(None)
+            }
             // The native `flip` (RVA 0x172810) tests the engine's stop flag and
             // calls the renderer's present; it reads no attribute at all. The
             // host presents one frame per step, so naming that boundary is the
@@ -956,6 +973,64 @@ impl Machine {
             },
         };
         self.bindings.set_variable(&name, &value);
+        Ok(())
+    }
+
+    /// The native `chgmsg` / `/chgmsg` pair (handlers RVA 0x162590 / 0x162ba0).
+    ///
+    /// `chgmsg` selects the engine's current message container: it pushes the
+    /// previous id on the container stack unless `stack="0"`, then publishes
+    /// the new id as `s.current_message_layer`. `/chgmsg` pops the stack and
+    /// republishes the restored id; an empty stack is the native logged error,
+    /// which leaves the selection unchanged and continues.
+    ///
+    /// The container record itself (position, size, face, text area) is not
+    /// created here: the original copies its default record and the text tags
+    /// inside the container write the layout, and those tags stay Open. The
+    /// `layered` attribute stores the container's draw mode (-1/0/+1); the
+    /// draw path that consumes it is part of the same Open layout contract.
+    /// The `id`-less minting is not established and fails by name.
+    fn select_message_layer(&mut self, tag: &Tag) -> Result<()> {
+        if tag.name == "/chgmsg" {
+            tag.only(&[])?;
+            let Some(previous) = self.message_layers.pop() else {
+                // The native handler logs the mismatched-tag message
+                // (file 0x3de870) and returns without touching the selection.
+                return Ok(());
+            };
+            self.message_layer = if previous.is_empty() {
+                None
+            } else {
+                Some(previous.clone())
+            };
+            self.bindings
+                .set_variable(host_map::MESSAGE_LAYER_VARIABLE, &previous);
+            return Ok(());
+        }
+        tag.only(host_map::CHGMSG_ATTRIBUTES)?;
+        let Some(id) = tag.attr("id") else {
+            bail!(
+                "{}: tag `chgmsg`: `id` is absent; the native handler mints an integer \
+                 through the engine generator 0x57ed00 and copies the default container, \
+                 which is not established (handler {:#x})",
+                tag.origin(),
+                host_map::CHGMSG_HANDLER
+            )
+        };
+        if tag.attr("stack") != Some("0") {
+            self.message_layers
+                .push(self.message_layer.clone().unwrap_or_default());
+        }
+        self.message_layer = Some(id.to_string());
+        // The native helper `0x5dca30` adjusts the selected container
+        // record's draw mode: `layered="0"` stores -1, any other value +1,
+        // and an absent attribute leaves the record's mode at its default 0.
+        if let Some(layered) = tag.attr("layered") {
+            let mode = if layered == "0" { -1 } else { 1 };
+            self.message_layer_modes.insert(id.to_string(), mode);
+        }
+        self.bindings
+            .set_variable(host_map::MESSAGE_LAYER_VARIABLE, id);
         Ok(())
     }
 

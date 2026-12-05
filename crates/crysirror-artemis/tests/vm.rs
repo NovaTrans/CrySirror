@@ -963,8 +963,13 @@ fn test_vm_inventory_covers_used_surface_with_open_rows() {
         assert!(row.entry.route.capability().contains("original_save"));
     }
 
+    // The container selection is handled; the message layout stays Open.
+    for name in ["chgmsg", "/chgmsg"] {
+        let row = inventory.find(Namespace::Tag, name).expect(name);
+        assert_eq!(row.entry.route.state(), State::Handled, "`{name}`");
+    }
     // Open rows carry a reason and stay visibly open.
-    for name in ["lyprop", "chgmsg", "span", "trans"] {
+    for name in ["lyprop", "span", "trans"] {
         let row = inventory.find(Namespace::Tag, name).expect(name);
         assert_eq!(row.entry.route.state(), State::Open, "`{name}`");
         assert!(row.entry.route.reason().is_some());
@@ -1440,4 +1445,61 @@ fn artemis_duplicate_tag_precedence_has_evidence() {
         !flag(&machine, "after_queue"),
         "the queued `stop` went through the Lua filter instead of the native handler"
     );
+}
+
+/// Gated real boot that continues past the `chgmsg` gate.
+///
+/// Leaf 07.11 recorded the stop: item 41, native tag `chgmsg` Open with the
+/// message-container layout policy unestablished. With the container
+/// selection wired the boot has to advance past that tag; the next stop is
+/// printed verbatim as `boot_passed_chgmsg=<label>:<executed items>:<next stop>`
+/// and the test asserts only that `chgmsg` no longer stops the boot.
+#[test]
+fn test_real_boot_passes_chgmsg_gate() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("test_real_boot_passes_chgmsg_gate: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let stamp = std::time::SystemTime::now();
+    let before = snapshot(&root);
+
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = host();
+    let mut stop = String::new();
+    for _ in 0..96 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(VmYield::WaitForInput) => {
+                stop = "input".to_string();
+                break;
+            }
+            Ok(VmYield::Halted) => {
+                stop = "halted".to_string();
+                break;
+            }
+            Ok(VmYield::BudgetExhausted) => {
+                stop = "budget".to_string();
+                break;
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                stop = format!("error:{}", text.lines().next().unwrap_or(""));
+                break;
+            }
+        }
+    }
+    let (label, items) = machine.position();
+    println!("boot_passed_chgmsg={label}:{items}:{stop}");
+
+    let after = snapshot(&root);
+    assert_eq!(before, after, "the probe changed the game directory");
+    for (path, _, modified) in &after {
+        assert!(
+            *modified <= stamp,
+            "{path} was written during the probe ({modified:?} > {stamp:?})"
+        );
+    }
+    assert!(!stop.contains("chgmsg"), "the boot still stops at chgmsg: {stop}");
 }
