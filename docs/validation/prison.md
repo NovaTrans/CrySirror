@@ -27,9 +27,9 @@ original program is never executed in any of them.
   and `crates/crysirror-prison/SOURCE_NOTES.md`; the behaviour inventory of §4 is
   checked row by row against `rules::BEHAVIOURS` by `tests/readme.rs`.
 - Rows that stay `Open` (each fails with its name and RVA): `dialogue-sequencing`,
-  `examination-flow` (`SATD-prison-examination-flow`), the per-record update at
-  `0x29480` (`OpenRecordHook`) and the original `save.dat` import
-  (`SATD-prison-save-import`).
+  `examination-flow` (`SATD-prison-examination-flow`) and the per-record update at
+  `0x29480` (`OpenRecordHook`). The imported `save.dat` keeps its unnamed spans
+  as the named `Open` of `SATD-prison-save-import`.
 
 2026-12-05 — audio trigger inventory (08.11).
 
@@ -46,6 +46,26 @@ original program is never executed in any of them.
   `riff-wav-playback` (unchanged). `adapter`'s diagnostics report
   `audio_trigger_sites` 186 and `audio_open_sites` 10 from the table itself.
 
+2026-12-06 — original `save.dat` import (08.12).
+
+- `save::import_original` validates the only structural fact the file carries
+  (65,016 B = 21 × `0xC18`, `fread(..., 0xFDF8, ...)` @ `0x40f56`, base VA
+  `0xc4beca8`) and commits the image as one `write_atomic` blob on `Mount::Save`
+  (`prison_save_dat.orig`); `save::read_original` returns it byte-for-byte. A
+  length the profile does not have is an unknown version and fails before any
+  write; the installation directory is never a destination.
+- Static layout, from `game.exe` `9c5f86d6…4bd5da67` (read-only, never
+  executed): the save path copies the live block at `0xc4bc318` into record `n`
+  (`imul ...,0xC18` `0x30ab0`, `rep movsd` `0x30ac9`) and dumps the whole array
+  (`fwrite` `0x30ae6`, `0x310b1`); a load copies a record back (`0x85bc`–`0x85d7`).
+  The profile fixes the day word at `+8` (`0x27b1b`), the 13 patient records at
+  `+0x2f4`, and in a record the onset word (`+0`, `0x47a8e`/`0x47ade`), the
+  cooldown (`+0x24`, `0x27cdd`) and the trust word (`+0x78`, `0x28984`).
+- `save::SLOT_SPANS`/`RECORD_SPANS` name those anchors and keep every other
+  span as a named `Open` (`SATD-prison-save-import`). The `VmAdapter`
+  original-save entry stays `system.dat`-only because it carries no host; the
+  `save.dat` path needs `HostServices::storage`.
+
 ## 编译
 
 2026-12-05 — local, Apple silicon (macOS), `cargo` release profile,
@@ -56,7 +76,8 @@ original program is never executed in any of them.
 | `cargo test -p crysirror-prison --release --test adapter` | 3 passed (`test_register_adds_prison_factory_to_registry`, `test_detect_rejects_foreign_build_digest`, `test_factory_recreates_equivalent_vm`) |
 | `cargo test -p crysirror-prison --release --test audio` | 6 passed, 1 ignored (08.11: adds `prison_audio_trigger_sites_cover_all_rvas` and `prison_audio_trigger_dispatch_by_scene`) |
 | `cargo test -p crysirror-prison --release --test readme` | 3 passed (`test_readme_records_logic_port_mode_and_profile`, `test_validation_doc_separates_evidence_classes`, `test_behaviour_inventory_covers_all_profile_rows`) |
-| `cargo test -p crysirror-prison --release` | 58 passed, 2 ignored (the `PRISON_GAME_DIR`-gated installation tests) across the library and the ten test binaries; 56 before 08.11 |
+| `cargo test -p crysirror-prison --release --test save` | 10 passed (08.12: `prison_save_dat_import_roundtrips`, `prison_save_dat_rejects_foreign_length`, `prison_save_dat_unnamed_fields_stay_named_open`) |
+| `cargo test -p crysirror-prison --release` | 60 passed, 2 ignored (the `PRISON_GAME_DIR`-gated installation tests) across the library and the ten test binaries; 58 before 08.12 |
 | `cargo check --release -p crysirror-launch` | `Finished`, so the registration and the detector link |
 | `cargo run --release -p crysirror-prison --example prison_extract` | the census lines quoted in 行为 |
 
@@ -121,6 +142,25 @@ roll, action and gallery rules, and the story page/menu waits.
   port has not recovered), and which member of a roll-derived se range the
   original picks at a given moment (three `Open` sites roll their id). No sound
   of the original program was heard.
+
+2026-12-06 — original `save.dat` import (08.12), synthetic fixture only:
+
+- `prison_save_dat_import_roundtrips` builds 21 × `0xC18` synthetic records,
+  imports them through `save::import_original` on the client Save mount and
+  reads the same 65,016 bytes back through `save::read_original`; the test
+  double records exactly one `write_atomic` on `Mount::Save` and no owner-level
+  write, so a write that bypassed the client namespace would fail.
+- `prison_save_dat_rejects_foreign_length` proves the failure is transactional:
+  with one port slot and one accepted image already present, lengths
+  `0`, `1`, `65,015`, `65,017` and `130,032` each fail with `save.dat`,
+  `version`, `65016` and `0x40f56` in the message, and the two prior files are
+  byte-identical afterwards. The bytes-only entry refuses a `save.dat`-shaped
+  buffer and names `import_original` instead.
+- `prison_save_dat_unnamed_fields_stay_named_open` tiles both layout tables
+  over their blocks and requires every unproven span to start with `Open:` and
+  carry `SATD-prison-save-import`; a filled `Open` span survives the import
+  verbatim. No real save file is used, and no game save data is stored in the
+  repository.
 
 Not established: any comparison with the original program's screens, audio,
 timing or save files; the retail (unpatched) layout; a Windows build of the

@@ -21,14 +21,18 @@
 //! - **audio** — the three native channel groups are the port's mixer channels;
 //!   the session starts them silent.
 //! - **save** — a versioned [`SaveBlob`] carries the `system.dat` blob plus the
-//!   port section, and the original-save entry is `system.dat` bytes only.
+//!   port section; the original-save entry admits `system.dat` bytes, and an
+//!   original `save.dat` is stored byte-for-byte through
+//!   [`save::import_original`](crate::save::import_original), which needs the
+//!   client Save mount.
 //!
 //! What stays `Open` is named, never silent: the scene flow that supplies pool
-//! segment ids (`dialogue-sequencing`), the examination flow, the per-record
-//! update at `0x29480`, and the original `save.dat` import all fail with the
-//! behaviour name and its RVA. The day-advance trigger lives inside that
-//! unrecovered flow, so this module exposes the measured day path instead of
-//! inventing a timer or an input binding for it.
+//! segment ids (`dialogue-sequencing`), the examination flow, and the
+//! per-record update at `0x29480` all fail with the behaviour name and its RVA.
+//! The imported `save.dat` keeps every span the profile does not fix as the
+//! named `Open` of [`crate::save::SLOT_SPANS`]. The day-advance trigger lives
+//! inside the unrecovered flow, so this module exposes the measured day path
+//! instead of inventing a timer or an input binding for it.
 
 use crate::{
     audio::{self, Group},
@@ -443,8 +447,10 @@ impl VmAdapter for PrisonVm {
         }
     }
 
-    /// `system.dat` bytes only; the original `save.dat` stays the named `Open`
-    /// of `SATD-prison-save-import`.
+    /// `system.dat` bytes only. An original `save.dat` needs the client Save
+    /// mount, so it goes through `save::import_original` with a host; this
+    /// `VmAdapter` entry carries no host and refuses the 65,016-byte image by
+    /// name instead of pretending to import it.
     fn import_original_save(&mut self, bytes: &[u8]) -> crysirror_core::Result<()> {
         let table = save::import_original_save(bytes).map_err(host_error)?;
         match &mut self.session {

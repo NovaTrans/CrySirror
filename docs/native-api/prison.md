@@ -154,7 +154,7 @@ State is (a) two BSS blobs loaded at start, (b) a set of ~160-byte records, and
 | Container | Evidence |
 | --- | --- |
 | `system.dat` blob, base VA `0xc4ceaa0`, 1,044 B = 261 × `u32` | `fread(&blob, 1, 0x414, fp)` at `0x40f1b`; `fwrite(&blob, 1, 0x414, fp)` at 25 sites (`0x27d3f`, `0x28a22`, `0x2ed7c`, `0x2f531`, `0x30b21`, `0x3fb17`, `0x44170`, `0x45433`, …) |
-| `save.dat` blob, base VA `0xc4beca8`, 65,016 B | `fread(&blob, 1, 0xFDF8, fp)` at `0x40f56`; `fwrite` at `0x30ae6`, `0x310b1`; `fopen_s("system\\save.dat","rb")` at `0x40eeb` |
+| `save.dat` blob, base VA `0xc4beca8`, 65,016 B = 21 × `0xC18` records | `fread(&blob, 1, 0xFDF8, fp)` at `0x40f56` (`fopen_s("system\\save.dat","rb")` path push `0x40f31`, call `0x40f3b`); `fwrite` at `0x30ae6`, `0x310b1`; the save path copies the live block at `0xc4bc318` into record `n` (`imul ...,0xC18` `0x30ab0`, `rep movsd` `0x30ac9`), a load copies a record back (`0x85bc`–`0x85d7`) |
 | Day counter and autosave deadline | `DAY   %d` literal in `0x24e33`; `cmp dword ptr [0xc4bc320], 0x3C` in `0x27cfb` (60-day autosave cap: `0x3C` is the day limit and the same word drives the weekly marks and the day-36 gate; no seconds timer exists — Ω 2026-12-05 byte-level review) |
 | Character/patient records, 160-byte stride | loop `add esi, 0xA0; cmp esi, 0xC4BCE7C` in `0x27ce8`; per-record cooldown at `[esi-0x2C]` |
 | Percentage/threshold gates | `cmp [eax+0xc4bc684], 0x64` (100) in `0x28984`; `lea eax,[eax+eax*4]` index scaling (`×5` dwords = 20-byte sub-records) |
@@ -165,7 +165,14 @@ statically referenced as `[0xc4ceaa0 + 4k]`) and as a struct view from offset
 Neither view is a name table; field semantics come from the accessing bodies.
 `save.dat` at 65,016 B is a wholesale dump of the in-memory structures with no
 header, no version field and no per-record tag: **the save format carries no
-schema of its own**, so a port cannot derive field meaning from the file.
+schema of its own**. Its 21 records of `0xC18` bytes hold wholesale copies of
+the live block at `0xc4bc318`, so a record's layout is that block's layout. The
+profile fixes only the day word at `+8` (`0xc4bc320`, `0x27b1b`), the 13
+patient records at `+0x2f4` (`0xc4bc60c`..`0xc4bce2c`, stride `0xA0`), and
+inside a record the onset word at `+0` (`0x47a8e`/`0x47ade`), the cooldown at
+`+0x24` (`[esi-0x2C]` with `esi` at record `+0x50`, `0x27cdd`) and the trust
+word at `+0x78` (`0xc4bc684`, `0x28984`). Every other span is unnamed; the
+port carries it verbatim and keeps it `Open` (08.12).
 
 ### 2.3 Frame ordering (message routing measured; step order inferred)
 
@@ -255,7 +262,7 @@ functions: thousands of inlined call sites collapse into one row.
 | Probability and outcome rolls (`rand` at 92 call sites in 46 bodies, `srand` seeded from `GetTickCount` at `0x41017`) | `0x1240`, `0x32a5`, `0x7b88`, `0x8100`, `0x9daa`, `0x378c3`, `0x39130` | M |
 | Action selection (`行动`) and map/room navigation | `0x43575`, `0x19520` | M |
 | Gallery/CG unlock view (`gal`) | literals `0x76504` (`pic\menu\gal.tad`), `0x766c0` (`pic\icon\gal.tad`) | S |
-| Save/load slots: `DATA  %d`, `-AUTOSAVE-`, the 1,044 B and 65,016 B blobs (25 + 2 write sites) | `0x24270`, `0x30b60`, `0x40ed0` | M |
+| Save/load slots: `DATA  %d`, `-AUTOSAVE-`, the 1,044 B and 65,016 B blobs (25 + 2 write sites) | `0x24270`, `0x30b60`, `0x40ed0` | M (21 × `0xC18` records; the record copy is `0x85bc`–`0x85d7`) |
 
 Aggregate: 6 S-sized host behaviours, 8 S-sized asset/text behaviours,
 roughly 20 M behaviours and 3 L behaviours. **Overall: L** — 876 functions,
@@ -270,15 +277,16 @@ Feasible as a logic port, with one reservation.
   the asset, audio and text contracts are already confirmed (`.tad` q-container,
   RIFF PCM, UTF-16 pool).
 - The reservation is **save compatibility**, not gameplay: `save.dat` is a
-  header-less 65,016-byte struct dump and `system.dat` a 261-slot blob of which
-  only 18 slots are statically addressed as named fields. A port can reproduce
-  behaviour and write its own snapshot format; it cannot promise to read an
-  original save without field-by-field reconstruction of the record layouts.
+  header-less 65,016-byte struct dump (21 × `0xC18`) and `system.dat` a
+  261-slot blob of which only 18 slots are statically addressed as named
+  fields. The port imports the `save.dat` image byte-for-byte (08.12); it
+  cannot yet resume gameplay from it without field-by-field reconstruction of
+  the unnamed spans.
 - Falsification condition for the whole domain (unchanged from the plan): if a
   gameplay rule or the persistent layout cannot be recovered to a reproducible
   level, the domain is falsified. On this digest the rules are recoverable and
   the persistent layout is only partly named, so the domain is **not falsified**;
-  "original save import" is the part that stays open.
+  the field mapping of the imported `save.dat` is the part that stays open.
 
 ## 5. Dynamic dispatch
 
@@ -429,13 +437,18 @@ tool only reads.
 - The port writes its own versioned snapshot (`SaveBlob`, schema 1) into the
   client's Save namespace, one file per numbered slot plus the autosave slot;
   it never writes the install directory. The original `system.dat` blob
-  (`fread(..., 0x414, ...)` @ `0x40f1b`) is the only original save accepted or
-  produced.
-- Original `save.dat` import stays the named `Open` `SATD-prison-save-import`
-  (record layout at `0xc4beca8` unnamed; `fread(..., 0xFDF8, ...)` @ `0x40f56`).
+  (`fread(..., 0x414, ...)` @ `0x40f1b`) is admitted through the bytes-only
+  entry.
+- Original `save.dat` import (08.12): `save::import_original` validates the
+  only structural fact the file carries (65,016 B = 21 × `0xC18`, no in-file
+  version) and commits the image as one `write_atomic` blob in the client Save
+  namespace. The spans the profile fixes are named in
+  `save::SLOT_SPANS`/`save::RECORD_SPANS`; every other span is byte-preserved
+  and stays the named `Open` of `SATD-prison-save-import`. Mapping the image
+  into `GameState` is the residual scope.
 - Behaviour evidence: `tests/save.rs::test_system_table_real_file_parses_261_slots`
-  over `PRISON_GAME_DIR` (2026-12-05), plus the synthetic round trips in the
-  same file.
+  over `PRISON_GAME_DIR` (2026-12-05), plus the synthetic round trips and the
+  import round trip in the same file (2026-12-06).
 
 ## 10. Audio trigger inventory (08.11)
 

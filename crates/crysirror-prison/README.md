@@ -58,8 +58,14 @@ magic, schema, the 1,044-byte `system.dat` blob and the port section. A partial
 or foreign blob fails before any live state is replaced.
 
 The original `system.dat` (`fread(..., 0x414, ...)` @ `0x40f1b`) is imported and
-exported byte-for-byte. The original `save.dat` import stays the named `Open` of
-[`SATD.md`](SATD.md): the 65,016-byte dump carries no field names.
+exported byte-for-byte. An original `save.dat` is imported by
+`save::import_original` as its native image: 21 records of `0xC18` bytes
+(`0xFDF8 = 21 x 0xC18` @ `0x40f56`, base VA `0xc4beca8`), one `write_atomic`
+blob in the client Save namespace, never the installation. The spans the
+profile fixes are named in `save::SLOT_SPANS`/`save::RECORD_SPANS` (day at
+`+8`, 13 records at `+0x2f4`, onset/cooldown/trust words); every other span is
+carried verbatim and stays the named `Open` of [`SATD.md`](SATD.md). Mapping
+those bytes into the port's `GameState` is the residual scope.
 
 ## Encoding policy
 
@@ -76,8 +82,9 @@ exported byte-for-byte. The original `save.dat` import stays the named `Open` of
   executed, and nothing here is a screen or audio observation.
 - `Open` rows, each failing by name and RVA: `dialogue-sequencing` (the scene
   flow that supplies pool segment ids), `examination-flow` (recorded in
-  [`SATD.md`](SATD.md)), the per-record update at `0x29480`, and the original
-  `save.dat` import.
+  [`SATD.md`](SATD.md)), and the per-record update at `0x29480`. The imported
+  `save.dat` keeps its unnamed spans as the named `Open` of
+  `SATD-prison-save-import`; they are not mapped into `GameState`.
 - The day path (`0x27b17`) and its guarded autosave are exposed as
   `PrisonVm::begin_day`; its native caller sits inside the unrecovered screen
   flow, so the port does not invent a timer or an input binding for it.

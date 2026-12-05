@@ -1,6 +1,6 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
 //! `system.dat` fidelity, snapshot round trips and the original-`save.dat`
-//! refusal. Game data never enters the repository: every fixture here is
+//! import. Game data never enters the repository: every fixture here is
 //! synthetic, and the one real file is gated on `PRISON_GAME_DIR`.
 
 use crysirror_core::{
@@ -25,6 +25,30 @@ fn synthetic_system_dat() -> Vec<u8> {
     let mut bytes = Vec::with_capacity(data::BLOB_BYTES);
     for slot in 0..data::SLOT_COUNT {
         bytes.extend_from_slice(&u32::from(slot >= 5).to_le_bytes());
+    }
+    bytes
+}
+
+/// Synthetic original `save.dat`: 21 records of `0xC18` bytes. Only the spans
+/// the profile fixes carry values (day, onset, cooldown, trust); everything
+/// else is a pattern distinct enough to prove it survives verbatim. No game
+/// data is involved.
+fn synthetic_save_dat() -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(save::SAVE_DAT_BYTES);
+    for record in 0..save::SAVE_DAT_SLOTS {
+        let mut block = [0u8; save::SLOT_BLOCK_BYTES];
+        let slot = record as u32;
+        // Unproven head word.
+        block[..4].copy_from_slice(&(0x1000_0000 + slot).to_le_bytes());
+        // The established day word at +8.
+        let day = 7 + slot;
+        block[save::SLOT_DAY_OFFSET..save::SLOT_DAY_OFFSET + 4].copy_from_slice(&day.to_le_bytes());
+        // The established words of record 0 of this record block.
+        let at = save::SLOT_RECORDS_OFFSET;
+        block[at..at + 4].copy_from_slice(&slot.to_le_bytes());
+        block[at + 0x24..at + 0x28].copy_from_slice(&(slot + 3).to_le_bytes());
+        block[at + 0x78..at + 0x7C].copy_from_slice(&(100 + slot).to_le_bytes());
+        bytes.extend_from_slice(&block);
     }
     bytes
 }
@@ -174,22 +198,136 @@ fn test_system_table_rejects_truncated_blob() {
 }
 
 #[test]
-fn test_save_dat_import_is_named_open() {
-    let dump = vec![0u8; save::SAVE_DAT_BYTES];
-    let error = save::import_save_dat(&dump).unwrap_err();
-    let text = format!("{error:#}");
-    assert!(text.contains("Open"), "{text}");
-    assert!(text.contains("0xc4beca8"), "{text}");
-    assert!(text.contains("SATD-prison-save-import"), "{text}");
-    // The original-save entry refuses the same bytes for the same reason.
-    let error = save::import_original_save(&dump).unwrap_err();
-    assert!(
-        format!("{error:#}").contains("SATD-prison-save-import"),
-        "{error:#}"
+fn prison_save_dat_import_roundtrips() {
+    let files = Arc::new(Mutex::new(Files::default()));
+    let mut host = Host {
+        files: files.clone(),
+    };
+    let fixture = synthetic_save_dat();
+    assert_eq!(fixture.len(), 65_016);
+    assert_eq!(fixture.len(), save::SAVE_DAT_SLOTS * save::SLOT_BLOCK_BYTES);
+    let imported = save::import_original(&mut host, CLIENT, &fixture).unwrap();
+    assert_eq!(imported.bytes(), &fixture[..]);
+    assert_eq!(imported.slot(0).unwrap().len(), save::SLOT_BLOCK_BYTES);
+    assert_eq!(
+        imported.slot(save::SAVE_DAT_SLOTS - 1).unwrap(),
+        &fixture[(save::SAVE_DAT_SLOTS - 1) * save::SLOT_BLOCK_BYTES..]
     );
-    // A wrongly sized dump is not silently read either.
-    assert!(save::import_save_dat(&dump[..100]).is_err());
-    // `system.dat` remains the one original file the port admits.
+    assert_eq!(imported.slot_day(4).unwrap(), 11);
+    let error = imported.slot(save::SAVE_DAT_SLOTS).unwrap_err();
+    assert!(format!("{error:#}").contains("0..21"), "{error:#}");
+    // Exactly one write, on the client Save mount, byte-for-byte the image.
+    {
+        let files = files.lock().unwrap();
+        assert_eq!(files.writes.len(), 1);
+        assert_eq!(files.writes[0].0, Mount::Save);
+        assert_eq!(files.writes[0].1, save::ORIGINAL_SAVE_FILE);
+        assert_eq!(files.writes[0].2, fixture);
+    }
+    // A fresh handle exports the same bytes; a re-import reproduces them.
+    let mut host = Host {
+        files: files.clone(),
+    };
+    let exported = save::read_original(&mut host, CLIENT).unwrap().unwrap();
+    assert_eq!(exported, imported);
+    save::import_original(&mut host, CLIENT, exported.bytes()).unwrap();
+    let files = files.lock().unwrap();
+    assert_eq!(files.writes.len(), 2);
+    assert_eq!(files.writes[1].1, save::ORIGINAL_SAVE_FILE);
+    assert_eq!(files.writes[1].2, fixture);
+}
+
+#[test]
+fn prison_save_dat_rejects_foreign_length() {
+    let files = Arc::new(Mutex::new(Files::default()));
+    let mut host = Host {
+        files: files.clone(),
+    };
+    // Prior state that a failed import must leave untouched: one port slot and
+    // one accepted original image.
+    save::write_slot(&mut host, CLIENT, Slot::Numbered(2), &sample_blob()).unwrap();
+    save::import_original(&mut host, CLIENT, &synthetic_save_dat()).unwrap();
+    let before = files.lock().unwrap().bytes.clone();
+    assert_eq!(before.len(), 2);
+    for length in [
+        0,
+        1,
+        save::SAVE_DAT_BYTES - 1,
+        save::SAVE_DAT_BYTES + 1,
+        2 * save::SAVE_DAT_BYTES,
+    ] {
+        let bytes = vec![0xA5; length];
+        let error = save::import_original(&mut host, CLIENT, &bytes).unwrap_err();
+        let text = format!("{error:#}");
+        assert!(text.contains("save.dat"), "{text}");
+        assert!(text.contains("version"), "{text}");
+        assert!(text.contains("65016"), "{text}");
+        assert!(text.contains("0x40f56"), "{text}");
+    }
+    // The bytes-only entry cannot commit a save.dat-shaped buffer either; it
+    // names the host-aware entry instead of pretending to import it.
+    let fixture = synthetic_save_dat();
+    let error = save::import_original_save(&fixture).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("save.dat"), "{text}");
+    assert!(text.contains("import_original"), "{text}");
+    // Nothing failed wrote: the prior slot and image are exactly as they were.
+    let after = files.lock().unwrap();
+    assert_eq!(after.bytes, before);
+    assert_eq!(after.writes.len(), 2);
+}
+
+#[test]
+fn prison_save_dat_unnamed_fields_stay_named_open() {
+    // Both tables tile their block exactly once, and every unproven span is a
+    // named `Open` that carries the residual SATD id.
+    let mut at = 0;
+    for span in save::SLOT_SPANS {
+        assert_eq!(span.start, at, "{}", span.name);
+        assert!(span.end > span.start, "{}", span.name);
+        if !span.established {
+            assert!(span.name.starts_with("Open:"), "{}", span.name);
+            assert!(
+                span.name.contains("SATD-prison-save-import"),
+                "{}",
+                span.name
+            );
+        }
+        at = span.end;
+    }
+    assert_eq!(at, save::SLOT_BLOCK_BYTES);
+    let mut at = 0;
+    for span in save::RECORD_SPANS {
+        assert_eq!(span.start, at, "{}", span.name);
+        assert!(span.end > span.start, "{}", span.name);
+        if !span.established {
+            assert!(span.name.starts_with("Open:"), "{}", span.name);
+            assert!(
+                span.name.contains("SATD-prison-save-import"),
+                "{}",
+                span.name
+            );
+        }
+        at = span.end;
+    }
+    assert_eq!(at, save::RECORD_BYTES);
+    // The live block and the 21-record array are disjoint in BSS, which is what
+    // lets the save path copy one into the other without overlapping.
+    let live_end = save::STATE_BLOCK_VA as usize + save::SLOT_BLOCK_BYTES;
+    assert!(live_end <= save::SAVE_DAT_BASE_VA as usize);
+    // Unproven bytes survive the import verbatim: fill one Open span with a
+    // pattern and read the image back unchanged.
+    let mut fixture = synthetic_save_dat();
+    let open = save::SLOT_SPANS[0];
+    fixture[open.start..open.end].fill(0xDE);
+    let files = Arc::new(Mutex::new(Files::default()));
+    let mut host = Host {
+        files: files.clone(),
+    };
+    save::import_original(&mut host, CLIENT, &fixture).unwrap();
+    let back = save::read_original(&mut host, CLIENT).unwrap().unwrap();
+    assert_eq!(back.bytes(), &fixture[..]);
+    // `system.dat` remains the one original blob the bytes-only entry admits.
     let system = synthetic_system_dat();
     let table = save::import_original_save(&system).unwrap();
     assert_eq!(save::export_original_save(&table), system);

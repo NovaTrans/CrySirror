@@ -222,9 +222,11 @@ shop/economy, trust, dark-web, outbreak, roll, action and gallery rules, the
 channel groups.
 
 Not yet: the per-scene dialogue flow that supplies pool segment ids, the
-examination flow, the per-record update at `0x29480`, and the original
-`save.dat` import, which stays a named `Open`. The original program is never
-executed; see [native-api/prison.md](native-api/prison.md) and the
+examination flow, and the per-record update at `0x29480`. The original
+`save.dat` is imported byte-for-byte as 21 × `0xC18` records through
+`save::import_original`; mapping those records into the port state remains
+`SATD-prison-save-import`. The original program is never executed; see
+[native-api/prison.md](native-api/prison.md) and the
 [validation note](validation/prison.md).
 
 ## Network storage
