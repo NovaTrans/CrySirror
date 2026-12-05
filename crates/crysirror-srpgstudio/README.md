@@ -26,10 +26,11 @@ capabilities instead of hosting a second engine.
   `language` is validated against the engine's own name list and then unused
   because the text tables are not read yet. Unknown fields are rejected.
 - Boot: one phase opens `data.dts` read-only and walks the store run, the next
-  evaluates every `.js` unit in store order. A phase that outlives the tick's
-  allowance yields `BudgetExhausted`; boot completion hands the host one frame
-  boundary (`WaitUntil`) and the session then parks at `WaitForInput` because the
-  native event/data driver is not implemented (`SATD.md`).
+  evaluates every `.js` unit in store order, the next decrypts the data section,
+  and the last addresses its first event page. A phase that outlives the tick's
+  allowance yields `BudgetExhausted`; once ready, each frame boundary (`WaitUntil`)
+  runs one enter or move call of the addressed page (`SATD.md` records which page
+  is not yet chosen by the engine's own loader sequence).
 
 ## ABI profiles
 
@@ -40,7 +41,7 @@ capabilities instead of hosting a second engine.
 | `srpg-rts-v10` | `src/archive/srts.rs`: header, 33 pool pointers, table, unnamed records and divisions. | Implemented, release compiled; index and 628 records observed on the retail copy |
 | `srpg-sdat-v0` | `src/archive/sdat.rs`: `SDAT` + version + 16-byte body carried verbatim. | Implemented, release compiled; bytes observed, body role open |
 | `srpg-script-store-v1` | `src/script_js.rs`: `u32 count` then `{u32 name_len, UTF-16LE name+NUL, u32 data_len, data}`, exact end alignment. | Implemented, release compiled; 255 units / 274 records observed |
-| `srpg-js-host` | `src/host_api.rs`, `src/event.rs`, `src/script_js.rs`: `IRootItem` member rows, 27 hooks, 32 event-command classes, the pinned Boa context. | Implemented (98 root rows, 5 answering); release compiled; the store load observed, the host surface itself not observed at run time |
+| `srpg-js-host` | `src/host_api.rs`, `src/event.rs`, `src/script_js.rs`: `IRootItem` member rows, 27 hooks, 32 event-command classes, the pinned Boa context. | Implemented (98 root rows, 39 answering); release compiled; the store load observed, the host surface itself not observed at run time |
 
 ## Mounts
 
@@ -66,16 +67,19 @@ tables (`localization.dat`, `language.dat`) are not read yet.
 
 ## Remaining limits
 
-- No scenario advances (`SATD-srpgstudio-event-container`). Boot decrypts the
-  data section after the store run, checks its key copy against
-  `system.dat[8..24]`, decodes command records and can run the frame machine, but
-  nothing maps a list to its command class yet and `root.getEventCommandObject()`
-  is `Open`, so no command of an installed copy can be addressed. The session
-  hands one frame boundary and parks; nothing is drawn.
-- `root.*` keeps its declared surface but 93 of the 98 rows are `Open`
-  (`SATD-srpgstudio-root-open`): those calls fail by name. The five answering
-  rows read session state (pointer, game area, random stream) — the drawing, text
-  and audio members reach no host service yet.
+- One addressed page runs; a scenario does not play. Boot decrypts the data
+  section after the store run, checks its key copy against `system.dat[8..24]`,
+  addresses the first structurally complete event page list, and runs its
+  commands one enter or move call per frame. The page list is found by scanning
+  because the loader's own class sequence is not decoded
+  (`SATD-srpgstudio-event-loader-sequence`), so which page the engine would run
+  first is not established. `root.getEventCommandObject()` answers the running
+  `MessageShow` record; the wrapper interfaces of the other command types are
+  unread (`SATD-srpgstudio-event-params`). Nothing is drawn.
+- `root.*` keeps its declared surface but 59 of the 98 rows are `Open`
+  (`SATD-srpgstudio-root-open`): those calls fail by name. The 39 answering rows
+  read session state (pointer, game area, random stream, the running command) —
+  the drawing, text and audio members reach no host service yet.
 - `root.getRandomNumber` answers from a fixed-seed session stream because the
   retail range and seed are unestablished (`SATD-srpgstudio-random-number`).
 - The game area is the launch plan's placeholder, not the project's own record
@@ -93,7 +97,7 @@ tables (`localization.dat`, `language.dat`) are not read yet.
 
 | Platform | not connected | source implemented | release compiled | behaviour observed |
 | --- | --- | --- | --- | --- |
-| macOS (desktop host) | — | containers, script host, port registration | yes (this branch, `cargo check/test --release`) | containers and the 255-unit store load on one retail copy; no frame, no rendering, no save access |
+| macOS (desktop host) | — | containers, script host, port registration | yes (this branch, `cargo check/test --release`) | containers, the 255-unit store and one event page run on one retail copy; no rendering, no save access |
 | Windows / Linux desktop | — | same source | not built on this branch | not connected |
 | PS Vita / Switch | not connected | — | — | — |
 | Web / wasm | not connected (the port opens a local file) | — | — | — |

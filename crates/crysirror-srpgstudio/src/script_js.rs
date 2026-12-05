@@ -27,7 +27,7 @@ use std::io::{Read, Seek};
 use std::marker::PhantomData;
 use std::path::Path;
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::object::builtins::JsProxy;
 use boa_engine::object::{FunctionObjectBuilder, JsObject};
 use boa_engine::property::Attribute;
@@ -36,9 +36,13 @@ use boa_engine::{Context, JsNativeError, JsResult, NativeFunction, Source};
 /// instead of reaching for the interpreter: one module owns the engine
 /// (`srpg_js_single_interpreter_only`).
 pub(crate) use boa_engine::{JsString, JsValue};
+/// The interpreter context, re-exported under a port-side name so the adapter
+/// can pass it to [`event_command_object`] without naming the engine crate.
+pub(crate) use boa_engine::Context as ScriptContext;
 use crysirror_core::service::HostServices;
 
 use crate::archive::sdts::{Store, read_record};
+use crate::event::{AccessorAnswer, CommandObject};
 
 /// Name of the global host object.
 pub const ROOT: &str = "root";
@@ -194,6 +198,23 @@ pub trait RootDispatch {
         member: &str,
         args: &[JsValue],
     ) -> Result<JsValue>;
+
+    /// Answer one member call whose result is an object built on the script
+    /// side, or `None` when the member is answered as a value.
+    ///
+    /// The engine's `root.getEventCommandObject()` answers an `IDispatch` whose
+    /// members are the running command's accessors, so the adapter has to build
+    /// a JavaScript object, which needs the context. Every other member keeps
+    /// the value path above.
+    fn call_root_object(
+        &mut self,
+        _host: &mut dyn HostServices,
+        _member: &str,
+        _args: &[JsValue],
+        _ctx: &mut Context,
+    ) -> Option<Result<JsValue>> {
+        None
+    }
 }
 
 thread_local! {
@@ -925,7 +946,12 @@ fn call_member(
             ))
             .into());
     };
-    let dispatched = with_lent_host(|host| calling.dispatch().call_root(host, &name, args));
+    let dispatched = with_lent_host(|host| {
+        calling
+            .dispatch()
+            .call_root_object(host, &name, args, ctx)
+            .unwrap_or_else(|| calling.dispatch().call_root(host, &name, args))
+    });
     let Some(answer) = dispatched else {
         return Err(JsNativeError::error()
             .with_message(format!(
@@ -938,6 +964,79 @@ fn call_member(
             .with_message(format!("srpg: {ROOT}.{name}: {error:#}"))
             .into()
     })
+}
+
+/// The object `root.getEventCommandObject()` answers for `command`.
+///
+/// The native handler (`0x427900`) answers the running command's wrapper from
+/// the table at `[0x503234]+0xC`; the wrapper's members are the accessors of the
+/// type's `ICommand*` interface (`0x4E012C` for `MessageShow`, whose six
+/// accessors read the command object at `+0xC`..`+0x1C`). This builds the same
+/// surface natively: every established accessor is a zero-argument method that
+/// answers its value, and one whose value source is not established throws with
+/// its own name and reason instead of answering a guess. A class whose wrapper
+/// interface was not read has no established object at all, so the caller gets a
+/// named error rather than an empty wrapper.
+pub fn event_command_object(command: &CommandObject, ctx: &mut Context) -> Result<JsValue> {
+    if command.accessors().is_empty() {
+        bail!(
+            "srpgstudio: the wrapper of command type {} ({}) is not established: the table at \
+             [0x503234]+0xC has an entry per type, but only the MessageShow wrapper (0x4E012C) \
+             was read",
+            command.type_id,
+            command.class.class
+        );
+    }
+    let object = JsObject::with_object_proto(ctx.intrinsics());
+    for accessor in command.accessors() {
+        let method = match command.answer(accessor) {
+            AccessorAnswer::Number(number) => answering(accessor, f64::from(number).into(), ctx),
+            AccessorAnswer::Boolean(flag) => answering(accessor, flag.into(), ctx),
+            AccessorAnswer::Text(text) => answering(accessor, JsString::from(text).into(), ctx),
+            AccessorAnswer::Null => answering(accessor, JsValue::null(), ctx),
+            AccessorAnswer::Refused(reason) => refusing(accessor, reason, ctx),
+        };
+        object
+            .set(JsString::from(*accessor), method, false, ctx)
+            .map_err(|error| anyhow!("srpgstudio: event command object .{accessor}: {error}"))?;
+    }
+    Ok(object.into())
+}
+
+/// One command-object method that answers `value`.
+fn answering(name: &'static str, value: JsValue, ctx: &mut Context) -> JsValue {
+    FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure_with_captures(
+            |_this, _args, value, _ctx| Ok(value.clone()),
+            value,
+        ),
+    )
+    .name(JsString::from(name))
+    .length(0)
+    .build()
+    .into()
+}
+
+/// One command-object method that throws `reason` together with its name.
+fn refusing(name: &'static str, reason: &'static str, ctx: &mut Context) -> JsValue {
+    let message = JsValue::from(JsString::from(format!(
+        "srpgstudio: event command object .{name}: {reason}"
+    )));
+    FunctionObjectBuilder::new(
+        ctx.realm(),
+        NativeFunction::from_copy_closure_with_captures(
+            |_this, _args, message, ctx| {
+                let text = message.to_string(ctx)?.to_std_string_escaped();
+                Err(JsNativeError::error().with_message(text).into())
+            },
+            message,
+        ),
+    )
+    .name(JsString::from(name))
+    .length(0)
+    .build()
+    .into()
 }
 
 /// The engine's script prelude, as this host provides it.

@@ -105,7 +105,11 @@ fn srpg_factory_create_is_repeatable() -> anyhow::Result<()> {
     let report: Value = serde_json::from_slice(&second.diagnostics())?;
     assert_eq!(report["engine"], ENGINE_ID);
     assert_eq!(report["phase"], "closed");
-    assert_eq!(report["parked"], false);
+    assert!(
+        report.get("parked").is_none(),
+        "the obsolete parked field is gone: {report}"
+    );
+    assert_eq!(report["event_idle"], false);
     assert_eq!(report["root_members"], 98);
     let first: Value = serde_json::from_slice(&first.diagnostics())?;
     assert_eq!(first["client"], 1);

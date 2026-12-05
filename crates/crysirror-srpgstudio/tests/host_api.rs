@@ -61,8 +61,9 @@ fn srpg_root_call_dispatches_listed_member() {
         .filter(|member| member.status == Status::Handled)
         .count();
     assert_eq!(
-        handled, 38,
-        "the five pinned getters of 06.5 and the 33 rows 06.8 established"
+        handled, 39,
+        "the five pinned getters of 06.5, the 33 rows 06.8 established and the event \
+         command object of 06.9"
     );
     for member in ROOT_MEMBERS.iter().filter(|m| m.status == Status::Open) {
         let message = call_root(member.name, &vec![Variant::Undefined; 9], &mut |_, _| {
@@ -154,8 +155,8 @@ fn srpg_root_members_cover_exercised_surface() {
     // The 93 rows 06.5 recorded as Open split into the ones 06.8 established
     // from the type library and the handler bodies, and the ones whose handler
     // leaves the port. The numbers are the table's, not a target.
-    assert_eq!(open, 60, "rows whose handler step the port cannot take");
-    assert_eq!(handled, 38, "rows the type library and the handler establish");
+    assert_eq!(open, 59, "rows whose handler step the port cannot take");
+    assert_eq!(handled, 39, "rows the type library and the handler establish");
 }
 
 /// The class a `Long` return declares, spelled once for the table check below.

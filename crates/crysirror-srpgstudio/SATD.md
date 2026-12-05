@@ -71,17 +71,18 @@ script call to a member whose answer the port cannot produce: it fails by name
 instead of answering a guessed value.
 
 **Remaining work.** 06.8 decomposed the type library and read the handler body
-of every member, so each row now states the class its `FUNCDESC` declares and
-38 of the 98 answer. The 60 that stay `Open` have a complete shape and a handler
-step the port has no service for; each row names its own handler address and the
-reason, and the reasons group into five kinds:
+of every member, so each row now states the class its `FUNCDESC` declares;
+06.9 added `getEventCommandObject`, so 39 of the 98 answer. The 59 that stay
+`Open` have a complete shape and a handler step the port has no service for;
+each row names its own handler address and the reason, and the reasons group
+into five kinds:
 
 * **Renderer** — `drawAsyncEventData`, `drawCharChipHpGauge`,
   `drawCharChipStateIcon`, `drawCharChipSymbol`, `drawFadeLight`, `drawMapAll`,
   `drawWavePanel`.
 * **Scene and map driver** — `changeScene`, `openMap`, `closeMap`, `endGame`,
   `resetGame`, `resetVisualEventObject`, `startBackgroundChange`,
-  `endEventCommand`, `getEventCommandObject`, `msg`.
+  `endEventCommand`, `msg`.
 * **Object graph** — the interface getters and the decoration/query lookups:
   `getCurrentSession`, `getMetaSession`, `getBaseData`, `getExternalData`,
   `getConfigInfo`, `getUserExtension`, `getAnimePreference`,
@@ -108,7 +109,7 @@ verifiable without reading this list:
     drawCharChipHpGauge, drawCharChipStateIcon, drawCharChipSymbol, drawFadeLight, drawMapAll,
     drawWavePanel, duplicateItem, endEventCommand, endGame, getAnimePreference, getBacklogCommand,
     getBacklogCommandCount, getBaseData, getChainEvent, getConfigInfo, getCurrentSession,
-    getDataEditor, getDefaultMessageLayout, getEventCommandObject, getEventGenerator,
+    getDataEditor, getDefaultMessageLayout, getEventGenerator,
     getExternalData, getGlobalCustomRenderer, getGraphicsManager, getHpDecoration,
     getIconDecoration, getLoadSaveManager, getMaterialManager, getMediaManager, getMetaSession,
     getObjectGenerator, getResourceProfiler, getRestPreference, getSceneController, getScreenEffect,
@@ -129,6 +130,7 @@ name from this list without a row change would leave a recorded gap uncovered.
 | --- | --- | --- |
 | 2026-12-06 | Recorded 93 members whose contract the retail scripts leave open. | Every name above: argument shapes and result class unestablished. |
 | 2026-12-06 | 06.8 established every shape from the type library and every value source from the handler bodies; 33 rows answer and 60 remain. | The five service families listed above. |
+| 2026-12-06 | 06.9 read `getEventCommandObject`'s wrapper table and `MessageShow`'s interface, so that row answers an object; 59 remain. | The five service families; wrapper interfaces other than `MessageShow`'s are recorded in `SATD-srpgstudio-event-params`. |
 
 ## SATD-srpgstudio-project-fields
 
@@ -186,60 +188,116 @@ global with no argument. Do not infer the shape from the name `Save`.
 behaviour is a command record whose class layout is not established: it fails by
 name instead of borrowing a neighbour's field order.
 
-**Remaining work.** Five command classes now state their record layout, read out
-of their `load` — `MessageErase` (1), `StillMessage` (3), `MessageScroll` (100),
+**Remaining work.** Seven command classes now state their record layout, read
+out of their `load` — `MessageShow` (0, four words then one text, `0x486A60`),
+`MessageErase` (1), `MessageTerop` (2, two words then three version-gated words
+and one text, `0x486BC0`), `StillMessage` (3), `MessageScroll` (100),
 `MessageTitle` (101) and the first two words of `ChoiceShow` (103). What is still
-unread is type `0` (`MessageShow`, the command every scenario starts with and the
-one id the factory at `0x485690` has no case for), the ids the factory builds
-without a read `load` (`2`, `0x64`..`0x67`, `0xC8`..`0xCC`, `0x12C`..`0x130`,
-`0x190`..`0x195`, `0x1F4`..`0x1FF`, `0x3E8`..`0x3EB`, `0x44C`..`0x44F`,
-`0x4B0`..`0x4B3`, `0x514`/`0x515`, `0x578`..`0x57C`, `0x5DC`..`0x5E0`,
-`0x640`..`0x648`, `0x6A5`, `0x708`), and the tail of `ChoiceShow`'s `load` after
-its second word. `MessageErase` has no class among the 32 the store ships, so its
-cycle side is open too: whether `game.exe` implements it alone was not read.
+unread is the ids the factory at `0x4857E0` builds without a read `load`
+(`0x64`..`0x67`, `0xC8`..`0xCC`, `0x12C`..`0x130`, `0x190`..`0x195`,
+`0x1F4`..`0x1FF`, `0x3E8`..`0x3EB`, `0x44C`..`0x44F`, `0x4B0`..`0x4B3`,
+`0x514`/`0x515`, `0x578`..`0x57C`, `0x5DC`..`0x5E0`, `0x640`..`0x648`, `0x6A5`,
+`0x708`), the tail of `ChoiceShow`'s `load` after its second word, and the
+wrapper interfaces: the table at `[0x503234]+0xC` has an entry per type, but only
+`MessageShow`'s (`0x4E012C`) was read, so `root.getEventCommandObject()` builds
+that one and refuses any other type by name. `MessageErase` has no class among
+the 32 the store ships, so its cycle side is open too: whether `game.exe`
+implements it alone was not read.
 
 **Closure evidence.** Read those `load` bodies, publish each field order in
-`COMMAND_CLASSES` (or state the class the EXE implements alone), and extend
-`tests/event.rs` so one record of each decoded class drives its cycle. Then
-delete this entry.
+`COMMAND_CLASSES` (or state the class the EXE implements alone), read the
+remaining wrapper interfaces, and extend `tests/event.rs` so one record of each
+decoded class drives its cycle. Then delete this entry.
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the 32-class cycle and the parameter access path. | Per-class parameter layout inside the data record. |
 | 2026-12-06 | Published five record layouts (`load` addresses and field orders) and the factory's case spans; every other id now fails by name with its type and offset. | Type `0`, the ids without a read `load`, the tail of `ChoiceShow`, and `MessageErase`'s cycle. |
+| 2026-12-06 | 06.9 added `MessageShow` (0) and `MessageTerop` (2) layouts and the `MessageShow` wrapper accessors; the factory address was corrected to `0x4857E0`. | The ids without a read `load`, `ChoiceShow`'s tail, the other wrapper interfaces, and `MessageErase`'s cycle. |
 
-## SATD-srpgstudio-event-container
+## SATD-srpgstudio-event-container (closed 2026-12-06)
 
-**Scope and current location.** `SATD_CONTAINER`, `SrpgVm::read_data` and
-`SrpgVm::present` in [`src/adapter.rs`](src/adapter.rs). The affected behaviour is
-addressing an installed copy's event commands.
+**Closure record.** This entry is closed; it stays as the record of what closed
+it. 06.9 read the container in `game.exe`: a page is data class 501 (`0x1F5`,
+`load` `0x48A760`), a command record is data class 502 (`0x1F6`, `load`
+`0x4856D0`) and carries its command type at `+0xC` to the factory at `0x4857E0`,
+so each record names its own class; an event record (`load` `0x489A20`) embeds
+the page list at `+0x4C` and reads its name text at `+0x58` (`0x489FDE`), eight
+bytes, then `+0x18` (the event name) and `+0x1C`. The port reads that grammar in
+[`src/event.rs`](src/event.rs) and runs the first page the section yields; the
+retail copy reaches its first frame with a real `MessageShow` record. The
+`parked` diagnostics field and the constant are gone. Evidence, with commands
+and output, is in [the validation notes](../../docs/validation/srpgstudio.md);
+the accessor table is in
+[the developer reference](../../docs/native-api/srpgstudio.md#069-the-event-container-and-the-command-object).
 
-**Remaining work.** The data section and its records decode: the `_dynamic` key
-is established, the section's key copy is checked against `system.dat[8..24]`,
-the list grammar (`u32 count`, then `count × { u32 index, <fields> }`) is
-implemented, five command classes state their field order, and
-[`src/event.rs`](src/event.rs)'s `Machine` runs the enter/move cycle one frame at
-a time. Two things are still missing before a copy can advance a scenario. First,
-the container that maps a list to its class: the class is fixed for a whole list
-and the factory keys by command type, but the structure that orders those lists —
-a type tag before each record, or a page index into per-type lists — was not
-located, so nothing says which list is a command list or which record a page
-starts at. Second, `root.getEventCommandObject()` is one of the `Open` rows of
-[`SATD-srpgstudio-root-open`](#satd-srpgstudio-root-open), so a decoded record
-cannot yet be handed to its class body for an answer. Until both exist the
-session boots, decodes the section, hands the host one frame boundary and parks
-at `WaitForInput`, reporting that by name instead of drawing an empty scene.
-
-**Closure evidence.** Read the container in `game.exe`, address one page's
-commands out of a real record list, build the command object a class body reads,
-and observe that copy reaching a frame in
-[the validation notes](../../docs/validation/srpgstudio.md). Then delete this
-entry and the `parked` diagnostics field.
+**Successors.** Three residuals are separate entries: the page-list locator scans
+for the first structurally valid list because the fixed sequence of data-class
+lists before it (`0x45CE5A` onward) is not decoded
+([`SATD-srpgstudio-event-loader-sequence`](#satd-srpgstudio-event-loader-sequence)),
+the wrapper interfaces other than `MessageShow`'s are unread
+([`SATD-srpgstudio-event-params`](#satd-srpgstudio-event-params)), and the
+port answers each record's cycle boundary without evaluating its class body
+([`SATD-srpgstudio-event-command-body`](#satd-srpgstudio-event-command-body)).
 
 | Date | Change | Remaining scope |
 | --- | --- | --- |
 | 2026-12-06 | Recorded the boundary while implementing the port: the session boots and parks, and says so once instead of pretending to run. | The whole driver: record layout, command instances, hook order, input consumption. |
 | 2026-12-06 | Narrowed it: the data section decrypts through the port, its key copy is checked, the record grammar and five command layouts are decoded, and the frame machine runs; the boundary is now the list-to-class container and the command object. | The container that orders the lists, and `root.getEventCommandObject()`'s answers. |
+| 2026-12-06 | Closed by 06.9: the page/record container and the `MessageShow` wrapper were read, a real record reaches a frame boundary, and the session no longer parks. | None in this entry; the two residuals are the successor entries above. |
+
+## SATD-srpgstudio-event-loader-sequence
+
+**Scope and current location.** `locate_page_list` in
+[`src/event.rs`](src/event.rs) and `SrpgVm::locate_events` in
+[`src/adapter.rs`](src/adapter.rs). The affected behaviour is which page list of
+an installed copy the session addresses first.
+
+**Remaining work.** The native loader reaches the event records through a fixed
+sequence of data-class lists (`0x45CE5A` onward), and that sequence is not
+decoded. The port therefore scans the section from the loaders' cursor and
+accepts the first list whose pages, tagged command lists and event-record tail
+all parse, with the following word in `1..=4096`. On the retail copy this lands
+on a real event page and a real `MessageShow` record, but the port cannot yet
+prove that the page is the one the engine would run first, and a section with a
+structurally valid look-alike before the real list would misaddress it. The
+scan also costs one pass over the 21.9 MB section at boot.
+
+**Closure evidence.** Decode the loader's class sequence and its table offsets,
+address the opening event by that sequence, and observe the same page as the
+scan picks (or the difference) in
+[the validation notes](../../docs/validation/srpgstudio.md). Then delete this
+entry and the scan.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | Recorded the scan as the port's stand-in for the loader sequence while closing the container entry. | The sequence `0x45CE5A` onward, the table offsets, and whether the first accepted list is the engine's first page. |
+
+## SATD-srpgstudio-event-command-body
+
+**Scope and current location.** `SrpgVm::event_frame` in
+[`src/adapter.rs`](src/adapter.rs) and `Machine` in [`src/event.rs`](src/event.rs).
+The affected behaviour is what one addressed event command does when it runs.
+
+**Remaining work.** The machine runs each record's enter/move boundary, but the
+class body is not evaluated: the port answers `Enter(true)` and `Move(END)`, so a
+`MessageShow` message is not shown, a choice is not offered, and no
+`ScriptCall_*` hook fires. The class bodies (`eventcommand\eventcommand-*.js`)
+read the command object through `root.getEventCommandObject()` and call other
+`root.*` members; most of those rows are `Open`, and the adapter has no scene or
+message driver to run the effect. The cycle machine is therefore correct in
+shape but carries no command's own behaviour.
+
+**Closure evidence.** Evaluate each class's `enterEventCommandCycle` and
+`moveEventCommandCycle` against the command object and the answered host
+surface, observe the class's own effect on a real page in
+[the validation notes](../../docs/validation/srpgstudio.md), then delete this
+entry. The event and script layers exist; what is missing is the evaluation and
+the services the bodies call.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-06 | Recorded while closing the container entry: the page runs, the class bodies do not. | Class-body evaluation, the hook calls it makes, and the effects behind them. |
 
 ## SATD-srpgstudio-random-number
 

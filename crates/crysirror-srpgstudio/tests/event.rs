@@ -5,15 +5,16 @@
 //! written.
 
 use std::io::Cursor;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
+use boa_engine::{Context, JsObject, JsValue};
 use crysirror_core::path::VfsPath;
 use crysirror_core::service::{FileSystem, HostServices, InputFrame};
 use crysirror_core::state::{ClientId, Command};
-use crysirror_core::vm::{VmAdapter, VmYield};
+use crysirror_core::vm::VmYield;
 use crysirror_runtime::model::ClientSpec;
 use crysirror_runtime::runtime::VmFactory;
-use crysirror_srpgstudio::adapter::{ENGINE_ID, Factory, SATD_CONTAINER};
+use crysirror_srpgstudio::adapter::{ENGINE_ID, Factory};
 use crysirror_srpgstudio::archive::sdts::{
     DATA_BASE, GROUP_TABLE_LEN, GROUP_TABLE_OFFSET, HEADER_LEN, MAGIC, NAME_LENGTH_OFFSET, VERSION,
     read_data_section, read_header, read_store_run,
@@ -23,9 +24,11 @@ use crysirror_srpgstudio::crypto::{
     MATERIAL_DYNAMIC, decrypt_record, derive_data_schedule, record_material,
 };
 use crysirror_srpgstudio::event::{
-    Answer, COMMAND_CLASSES, CommandRecord, DataSection, Field, Frame, LEAD_SKIP, MOVE_CONTINUE,
-    MOVE_END, Machine, Phase, Value, built_by_factory, command_class, decode_record_list,
+    AccessorAnswer, Answer, COMMAND_CLASSES, COMMAND_RECORD_CLASS, CommandObject, CommandRecord,
+    DataSection, Field, Frame, LEAD_SKIP, MOVE_CONTINUE, MOVE_END, Machine, PAGE_CLASS, Phase, Value,
+    built_by_factory, command_class, decode_record_list, locate_page_list,
 };
+use crysirror_srpgstudio::script_js::event_command_object;
 
 /// The 16-byte key copy a fixture section starts with. The real section carries
 /// `system.dat[8..24]`; a fixture only has to be self-consistent.
@@ -147,6 +150,103 @@ fn list_with_text_length(index: u32, values: &[u32], len: u32) -> Vec<u8> {
     bytes
 }
 
+/// One tagged command record, as data class 502's `load` (`0x4856D0`) reads it
+/// after `loadDataList` stored the list index: type, flag word, the optional
+/// label text its high half selects, the condition flag, the command word, then
+/// the class's own fields.
+fn command(index: u32, type_id: u32, label: Option<&str>, fields: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = words(&[index, type_id]);
+    let flags: u32 = if label.is_some() { 1 << 16 } else { 0 };
+    bytes.extend_from_slice(&flags.to_le_bytes());
+    if let Some(label) = label {
+        bytes.extend_from_slice(&text(label));
+    }
+    bytes.extend_from_slice(&words(&[0, 0]));
+    for field in fields {
+        bytes.extend_from_slice(field);
+    }
+    bytes
+}
+
+/// One event page, as data class 501's `load` (`0x48A760`) reads it: the list
+/// index, the condition flag, then the command list.
+fn page(index: u32, commands: &[Vec<u8>]) -> Vec<u8> {
+    let mut bytes = words(&[index, 0]);
+    bytes.extend_from_slice(&list(commands));
+    bytes
+}
+
+/// One event record's page list and tail (`load` `0x489A20`): the page list,
+/// the name text at `+0x58`, eight bytes, the event name at `+0x18`, the text at
+/// `+0x1C`, then the following class list's count.
+fn page_list(pages: &[Vec<u8>], event_name: &str) -> Vec<u8> {
+    let mut bytes = (pages.len() as u32).to_le_bytes().to_vec();
+    for page in pages {
+        bytes.extend_from_slice(page);
+    }
+    bytes.extend_from_slice(&text("record-name"));
+    bytes.extend_from_slice(&words(&[1, 2]));
+    bytes.extend_from_slice(&text(event_name));
+    bytes.extend_from_slice(&text("tail"));
+    bytes.extend_from_slice(&1u32.to_le_bytes());
+    bytes
+}
+
+/// Call one command-object accessor by name.
+fn call_method(object: &JsObject, name: &str, ctx: &mut Context) -> anyhow::Result<JsValue> {
+    let method = object
+        .get(boa_engine::JsString::from(name), ctx)
+        .map_err(|error| anyhow::anyhow!("{error}"))?;
+    let callable = method
+        .as_callable()
+        .unwrap_or_else(|| panic!("{name} is not a method"));
+    callable
+        .call(&object.clone().into(), &[], ctx)
+        .map_err(|error| anyhow::anyhow!("{error}"))
+}
+
+/// Every path under `dir`, relative and sorted, for the read-only checks.
+fn listing(dir: &Path) -> std::io::Result<Vec<PathBuf>> {
+    fn walk(base: &Path, at: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(at)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(base, &path, out)?;
+            } else {
+                out.push(path.strip_prefix(base).unwrap_or(&path).to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, &mut out)?;
+    out.sort();
+    Ok(out)
+}
+
+/// The files under `dir` modified after `stamp`.
+fn newer_than(dir: &Path, stamp: std::time::SystemTime) -> std::io::Result<Vec<PathBuf>> {
+    fn walk(at: &Path, stamp: std::time::SystemTime, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(at)? {
+            let path = entry?.path();
+            if path.is_dir() {
+                walk(&path, stamp, out)?;
+            } else if path
+                .metadata()?
+                .modified()
+                .map(|modified| modified > stamp)
+                .unwrap_or(false)
+            {
+                out.push(path);
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    walk(dir, stamp, &mut out)?;
+    Ok(out)
+}
+
 #[test]
 fn srpg_event_driver_decodes_data_records() -> anyhow::Result<()> {
     // Type 101 (`MessageTitle`, `0x486AF0`): two words then one text.
@@ -159,7 +259,9 @@ fn srpg_event_driver_decodes_data_records() -> anyhow::Result<()> {
     let stills = list(&[record(9, &[words(&[3, 4, 5]), text("！？　あれは！！")])]);
     // Type 100 (`MessageScroll`, `0x486A60`): four words then one text.
     let scrolls = list(&[record(10, &[words(&[6, 7, 8, 9]), text("新規スイッチ")])]);
-    let plaintext = section(&[&titles, &stills, &scrolls], 238);
+    // Type 0 (`MessageShow`, `0x486A60`): four words then one text.
+    let shows = list(&[record(11, &[words(&[11, 0, 4, 2]), text("新規イベント")])]);
+    let plaintext = section(&[&titles, &stills, &scrolls, &shows], 238);
 
     // The section is reached through the container: `payload_end` to the file
     // end, one keystream under `_dynamic`.
@@ -226,15 +328,37 @@ fn srpg_event_driver_decodes_data_records() -> anyhow::Result<()> {
     assert_eq!(third.class.class, "MessageScroll");
     assert_eq!(third.records[0].words(), vec![6, 7, 8, 9]);
     assert_eq!(third.records[0].texts(), vec!["新規スイッチ"]);
+    let fourth = decode_record_list(opened.bytes(), third.end, 0, 0x524)?;
+    assert_eq!(fourth.class.class, "MessageShow");
+    assert_eq!(fourth.class.load, 0x486A60);
+    assert_eq!(fourth.records[0].words(), vec![11, 0, 4, 2]);
+    assert_eq!(fourth.records[0].texts(), vec!["新規イベント"]);
     assert_eq!(
-        third.end,
+        fourth.end,
         opened.bytes().len(),
         "the walk lands on the section end"
     );
 
-    // The five read classes are the ones with a declared field order.
+    // The seven read classes are the ones with a declared field order.
     let ids: Vec<u32> = COMMAND_CLASSES.iter().map(|class| class.id).collect();
-    assert_eq!(ids, vec![1, 3, 100, 101, 103]);
+    assert_eq!(ids, vec![0, 1, 2, 3, 100, 101, 103]);
+    assert_eq!(
+        command_class(0)?.fields,
+        &[Field::Word, Field::Word, Field::Word, Field::Word, Field::Text]
+    );
+    assert_eq!(
+        command_class(2)?.fields,
+        &[
+            Field::Word,
+            Field::Word,
+            Field::GatedWord,
+            Field::GatedWord,
+            Field::GatedWord,
+            Field::Text,
+        ],
+        "MessageTerop reads three words under the version gate"
+    );
+    assert_eq!(command_class(2)?.load, 0x486BC0);
     let erase = command_class(1)?;
     assert_eq!(erase.class, "MessageErase");
     assert_eq!(erase.load, 0x486B80);
@@ -256,10 +380,11 @@ fn srpg_event_driver_unknown_command_fails_visibly() {
     assert!(!built_by_factory(0));
 
     // An id the factory builds without a read `load` is a named gap, not a
-    // borrowed neighbour's layout.
-    assert!(built_by_factory(2));
-    let unread = decode_record_list(&bytes, 0x14, 2, 0x524).expect_err("type 2 has no read load");
-    assert!(unread.to_string().contains("type 2"), "{unread}");
+    // borrowed neighbour's layout. Type 200 (0xC8) is in the `0xC8..0xCC` span
+    // but its `load` was not read.
+    assert!(built_by_factory(200));
+    let unread = decode_record_list(&bytes, 0x14, 200, 0x524).expect_err("type 200 has no read load");
+    assert!(unread.to_string().contains("type 200"), "{unread}");
     assert!(
         unread.to_string().contains("not established"),
         "the gap is named: {unread}"
@@ -358,7 +483,7 @@ fn srpg_event_driver_frames_are_deterministic() -> anyhow::Result<()> {
     );
     assert!(first.finished());
     assert_eq!(first.frames(), 5);
-    assert_eq!(first.frame(Answer::Enter(true))?, Frame::End, "a parked machine keeps answering its end");
+    assert_eq!(first.frame(Answer::Enter(true))?, Frame::End, "a finished machine keeps answering its end");
 
     // A second machine over the same list and the same answers reaches the same
     // frames, byte for byte.
@@ -463,11 +588,106 @@ fn srpg_event_driver_truncated_record_fails_visibly() {
 }
 
 #[test]
-fn srpg_event_driver_container_debt_is_registered() {
-    // The port's remaining boundary is the list-to-class container, and the
-    // driver entry it replaced is retired: no reader may be pointed at the old id.
+fn srpg_list_container_maps_class_before_execution() -> anyhow::Result<()> {
+    // Data class ids the container is built from (06.9; the RVAs are in
+    // docs/native-api/srpgstudio.md): 501 is a page, 502 a command record.
+    assert_eq!(PAGE_CLASS, 0x1F5);
+    assert_eq!(COMMAND_RECORD_CLASS, 0x1F6);
+
+    let commands = [
+        command(
+            1,
+            0,
+            Some("speaker"),
+            &[words(&[10, 0, 5, 2]), text("こんにちは")],
+        ),
+        command(2, 3, None, &[words(&[1, 2, 3]), text("！？")]),
+    ];
+    let bytes = section(
+        &[&page_list(&[page(7, &commands)], "新規イベント")],
+        238,
+    );
+
+    let located = locate_page_list(&bytes, lists_start(238), 0x524)?;
+    assert_eq!(
+        located.offset,
+        lists_start(238),
+        "the page list is the section's first record"
+    );
+    assert_eq!(located.list.event_name, "新規イベント");
+    assert_eq!(located.list.pages.len(), 1);
+    let page = &located.list.pages[0];
+    assert_eq!(page.index, 7);
+    assert_eq!(page.commands.len(), 2);
+    // Each record carries its own type tag: one page maps a `MessageShow` and a
+    // `StillMessage` record to their own classes, in stored order.
+    assert_eq!(page.commands[0].class.class, "MessageShow");
+    assert_eq!(page.commands[0].type_id, 0);
+    assert_eq!(page.commands[0].label.as_deref(), Some("speaker"));
+    assert_eq!(page.commands[0].words(), vec![10, 0, 5, 2]);
+    assert_eq!(page.commands[0].texts(), vec!["こんにちは"]);
+    assert_eq!(page.commands[1].class.class, "StillMessage");
+    assert_eq!(page.commands[1].type_id, 3);
+    assert_eq!(page.commands[1].label, None);
+
+    // The command object of the `MessageShow` record answers its accessors from
+    // the record, and refuses the ones whose value source was not read.
+    let object = CommandObject::from_record(&page.commands[0]);
+    assert_eq!(
+        object.answer("getText"),
+        AccessorAnswer::Text("こんにちは".into())
+    );
+    assert_eq!(object.answer("getTextPosValue"), AccessorAnswer::Number(10));
+    assert_eq!(object.answer("getSpeakerType"), AccessorAnswer::Number(0));
+    assert_eq!(
+        object.answer("getFacialExpressionId"),
+        AccessorAnswer::Number(2)
+    );
+    assert!(matches!(
+        object.answer("getUnit"),
+        AccessorAnswer::Refused(_)
+    ));
+    assert_eq!(object.answer("getNpc"), AccessorAnswer::Null);
+
+    // The page runs one enter and one move per record, in stored order.
+    let mut machine = Machine::new_page(page.clone())?;
+    let mut trace = Vec::new();
+    while !machine.finished() {
+        let answer = match machine.phase() {
+            Phase::Enter => Answer::Enter(true),
+            Phase::Move => Answer::Move(MOVE_END),
+            Phase::Done => break,
+        };
+        trace.push(machine.frame(answer)?);
+    }
+    let type_ids: Vec<u32> = trace
+        .iter()
+        .filter_map(|frame| match frame {
+            Frame::Ran { type_id, .. } => Some(*type_id),
+            Frame::End => None,
+        })
+        .collect();
+    assert_eq!(
+        type_ids,
+        vec![0, 0, 3, 3],
+        "each record runs the class its own tag names"
+    );
+    assert_eq!(machine.frames(), 4);
+    assert!(machine.finished());
+    assert_eq!(machine.halted(), None);
+    Ok(())
+}
+
+#[test]
+fn srpg_event_driver_container_debt_is_closed() {
+    // 06.9 closed the container entry and recorded its two successor gaps; the
+    // driver entry it replaced stays retired.
     const SATD: &str = include_str!("../SATD.md");
-    assert!(SATD.contains(SATD_CONTAINER), "{SATD_CONTAINER}");
+    assert!(
+        SATD.contains("SATD-srpgstudio-event-container (closed 2026-12-06)"),
+        "the container entry keeps its closure record"
+    );
+    assert!(SATD.contains("SATD-srpgstudio-event-loader-sequence"));
     assert!(
         !SATD.contains("SATD-srpgstudio-scenario-driver"),
         "the retired driver entry is gone"
@@ -507,13 +727,24 @@ fn srpg_event_driver_retail_section_matches_evidence() -> anyhow::Result<()> {
             "{anchor} is in the plaintext"
         );
     }
+    // The page list the container addresses (06.9): the scan starts at the
+    // loaders' cursor and accepts only a structurally complete list.
+    let located = locate_page_list(section.bytes(), section.cursor(), 0x524)?;
+    assert!(
+        !located.list.pages.is_empty(),
+        "the addressed list holds a page"
+    );
     eprintln!(
         "srpg_event_driver_retail_section_matches_evidence: {} plaintext bytes, lead {}, \
-         loaders start at {:#x}; the container that maps a list to its class is not read, so no \
-         retail list is addressed",
+         loaders start at {:#x}; the first page list is at {:#x} ({} page(s), event {:?}, \
+         page 0 carries {} command(s))",
         section.bytes().len(),
         section.lead(),
-        section.cursor()
+        section.cursor(),
+        located.offset,
+        located.list.pages.len(),
+        located.list.event_name,
+        located.list.pages[0].commands.len()
     );
     Ok(())
 }
@@ -551,8 +782,8 @@ impl HostServices for Clock {
 }
 
 /// The port's own boot path on the retail copy, read only: the data section is
-/// decrypted through `SrpgVm::step`, its key copy checked, and the session parks
-/// where the missing container leaves it.
+/// decrypted through `SrpgVm::step`, its key copy checked, the first event page
+/// addressed and its commands run to the end of the page.
 #[test]
 fn srpg_event_driver_port_boots_the_retail_section_when_gated() -> anyhow::Result<()> {
     let Some(dir) = std::env::var_os(GAME_DIR_ENV) else {
@@ -568,7 +799,7 @@ fn srpg_event_driver_port_boots_the_retail_section_when_gated() -> anyhow::Resul
     let mut vm = Factory.create(ClientId(1), &spec)?;
     let mut host = Clock { clock: 0 };
     let mut yields = Vec::new();
-    for _ in 0..16 {
+    for _ in 0..4_096 {
         let input = InputFrame {
             buttons_down: 0,
             buttons_pressed: 0,
@@ -587,7 +818,12 @@ fn srpg_event_driver_port_boots_the_retail_section_when_gated() -> anyhow::Resul
     assert_eq!(
         yields.last(),
         Some(&VmYield::WaitForInput),
-        "the port reaches its parked session: {yields:?}"
+        "the page runs to its end and the session waits for the player: {} yield(s)",
+        yields.len()
+    );
+    assert!(
+        yields.iter().any(|yielded| matches!(yielded, VmYield::WaitUntil(_))),
+        "the session hands the host a frame boundary: {yields:?}"
     );
     assert!(!vm.preparation_pending(), "boot finished");
 
@@ -597,7 +833,158 @@ fn srpg_event_driver_port_boots_the_retail_section_when_gated() -> anyhow::Resul
     assert_eq!(diagnostics["data_section_bytes"], 21_919_990);
     assert_eq!(diagnostics["data_lead"], 238);
     assert_eq!(diagnostics["data_cursor"], 0x14);
-    assert_eq!(diagnostics["parked"], true);
-    assert_eq!(diagnostics["satd"], SATD_CONTAINER);
+    assert!(
+        diagnostics["event_page"].as_u64().is_some(),
+        "the container addressed a page list: {diagnostics}"
+    );
+    assert!(
+        diagnostics["event_commands"].as_u64().unwrap_or(0) > 0,
+        "the addressed page carries commands: {diagnostics}"
+    );
+    assert!(
+        diagnostics["event_frames"].as_u64().unwrap_or(0) > 0,
+        "the machine ran at least one cycle call: {diagnostics}"
+    );
+    assert_eq!(diagnostics["event_idle"], true, "the page ended: {diagnostics}");
+    Ok(())
+}
+
+/// `root.getEventCommandObject()` on a real record, and the session's first
+/// frame boundary. The copy is read only; the path list and the modification
+/// times bracket every read.
+#[test]
+fn srpg_event_command_object_answers_from_real_record() -> anyhow::Result<()> {
+    let Some(dir) = std::env::var_os(GAME_DIR_ENV) else {
+        eprintln!(
+            "srpg_event_command_object_answers_from_real_record: {GAME_DIR_ENV} is not set, skipping"
+        );
+        return Ok(());
+    };
+    let dir = PathBuf::from(dir);
+    let stamp = std::time::SystemTime::now();
+    let before = listing(&dir)?;
+
+    let system = std::fs::read(dir.join("system.dat"))?;
+    let material = record_material(&system)?;
+    let mut file = std::fs::File::open(dir.join("data.dts"))?;
+    let header = read_header(&mut file)?;
+    let section = read_data_section(&mut file, &header, Some(&derive_data_schedule()))?;
+    let section = DataSection::open(section, &material)?;
+
+    // The container's real page list, its first page, and a `MessageShow`
+    // record of that page.
+    let located = locate_page_list(section.bytes(), section.cursor(), 0x524)?;
+    let page = located
+        .list
+        .pages
+        .first()
+        .expect("the located list holds a page");
+    assert!(!page.commands.is_empty(), "the page carries commands");
+    let record = page
+        .commands
+        .iter()
+        .find(|record| record.type_id == 0)
+        .expect("the page carries a MessageShow record");
+    let command = CommandObject::from_record(record);
+
+    // Every accessor of the type's interface either answers or throws with its
+    // own name and the recorded reason; none reads as undefined.
+    let mut ctx = Context::default();
+    let value = event_command_object(&command, &mut ctx)?;
+    let object = value
+        .as_object()
+        .expect("the command object is an object");
+    for accessor in command.accessors() {
+        match command.answer(accessor) {
+            AccessorAnswer::Refused(reason) => {
+                let error = call_method(object, accessor, &mut ctx)
+                    .expect_err("a refused accessor throws")
+                    .to_string();
+                assert!(error.contains(accessor), "{error}");
+                assert!(error.contains(reason), "{error}");
+            }
+            _ => {
+                call_method(object, accessor, &mut ctx)
+                    .unwrap_or_else(|error| panic!("{accessor} answers: {error}"));
+            }
+        }
+    }
+    let text = call_method(object, "getText", &mut ctx)?;
+    assert_eq!(
+        text.to_string(&mut ctx)
+            .map_err(|error| anyhow::anyhow!("{error}"))?
+            .to_std_string_escaped(),
+        command.text.trim_end_matches('\0'),
+        "getText answers the record's text"
+    );
+
+    // The page runs at least one enter and one move of a real record.
+    let mut machine = Machine::new_page(page.clone())?;
+    let mut frames = 0u32;
+    while !machine.finished() && frames < 64 {
+        let answer = match machine.phase() {
+            Phase::Enter => Answer::Enter(true),
+            Phase::Move => Answer::Move(MOVE_END),
+            Phase::Done => break,
+        };
+        machine.frame(answer)?;
+        frames += 1;
+    }
+    assert!(frames > 0, "a real record ran at least one cycle call");
+    eprintln!(
+        "event_command={}:record {} at {:#x}, text {:?}, textPos {}, speaker {}, facial {}",
+        command.class.class,
+        command.index,
+        record.offset,
+        command.text,
+        command.words.first().copied().unwrap_or(0),
+        command.words.get(1).copied().unwrap_or(0),
+        command.words.get(3).copied().unwrap_or(0),
+    );
+
+    // The session hands the host its first real frame boundary and then runs
+    // the page; it no longer parks at boot.
+    let spec: ClientSpec = serde_json::from_value(serde_json::json!({
+        "name": "game",
+        "adapter": ENGINE_ID,
+        "game": "local-installed",
+        "config": {"game_dir": dir, "screen": [640, 480]},
+    }))?;
+    let mut vm = Factory.create(ClientId(2), &spec)?;
+    let mut host = Clock { clock: 0 };
+    let mut boundary = None;
+    let mut idle = false;
+    for _ in 0..4_096 {
+        let input = InputFrame {
+            buttons_down: 0,
+            buttons_pressed: 0,
+            pointer_x: 0,
+            pointer_y: 0,
+        };
+        let yielded = vm
+            .step(&mut host, input, 32)
+            .map_err(|error| anyhow::anyhow!("{error:?}"))?;
+        if boundary.is_none() {
+            if let VmYield::WaitUntil(due) = yielded {
+                boundary = Some(due);
+            }
+        }
+        if yielded == VmYield::WaitForInput {
+            idle = true;
+            break;
+        }
+        host.clock += 16;
+    }
+    let boundary = boundary.expect("the session hands a frame boundary");
+    assert!(idle, "the page ends and the session waits for the player");
+    eprintln!("frame_boundary=WaitUntil({boundary}ms)");
+
+    let after = listing(&dir)?;
+    assert_eq!(before, after, "the copy's path list is unchanged");
+    let touched = newer_than(&dir, stamp)?;
+    assert!(
+        touched.is_empty(),
+        "no file under the copy was written: {touched:?}"
+    );
     Ok(())
 }

@@ -11,22 +11,21 @@
 //!
 //! Boot runs in bounded phases so the owner never loses a frame to an unbounded
 //! read: one phase opens `data.dts` and walks its store run, the next evaluates
-//! every `.js` unit on the workspace's pinned Boa, and the last decrypts the data
-//! section that follows the store run. A phase that outlives the tick's
-//! allowance yields [`VmYield::BudgetExhausted`].
+//! every `.js` unit on the workspace's pinned Boa, the next decrypts the data
+//! section that follows the store run, and the last addresses its first event
+//! page. A phase that outlives the tick's allowance yields
+//! [`VmYield::BudgetExhausted`].
 //!
-//! The native event/data driver — the layer that turns decrypted data records
-//! into `BaseEventCommand` instances, calls the hooks and consumes the player's
-//! commands — is implemented as far as its input is established: the data
-//! section after the store run is decrypted and its key copy checked
-//! ([`crate::event::DataSection`]), the record grammar and the five command
-//! classes whose `load` was read are decoded ([`crate::event::COMMAND_CLASSES`]),
-//! and [`crate::event::Machine`] runs one cycle call per frame. What is still
-//! missing is the container that maps a list to its class, so no command of an
-//! installed copy can be addressed ([`SATD_CONTAINER`], registered in `SATD.md`).
-//! The session therefore hands the host one frame boundary ([`VmYield::WaitUntil`])
-//! and then parks at [`VmYield::WaitForInput`], reporting the boundary once at
-//! error level instead of advancing a scenario it cannot address.
+//! The native event/data driver turns the decrypted section into event pages and
+//! runs them: a page is data class 501, a command record is data class 502 and
+//! names its own class through the type tag its `load` reads, and
+//! [`crate::event::Machine`] runs one enter or move call per frame. The page list
+//! is accepted by its own structure ([`crate::event::locate_page_list`]) because
+//! the fixed sequence of data-class lists before it is not decoded yet; that
+//! residual is recorded in `SATD.md`. While a record runs, the session publishes
+//! it as the top scene record and as the object `root.getEventCommandObject()`
+//! answers. A page whose list ended, or that reached a command `game.exe`
+//! implements alone, waits for the player.
 //! `docs/validation/srpgstudio.md` records what is observed and what stays
 //! unobserved.
 
@@ -53,17 +52,16 @@ use serde::Deserialize;
 use crate::{
     archive::sdts::{Store, read_data_section, read_header, read_store_run},
     crypto::{derive_data_schedule, record_material},
-    event::DataSection,
+    event::{
+        Answer, CommandObject, DataSection, MOVE_END, Machine, PageList, Phase,
+        VERSION_GATED_TAG, locate_page_list,
+    },
     host_api::{self, RootMember, Variant},
-    script_js::{Js, JsString, JsValue, LoadReport, RootDispatch, SRPG_STUDIO_JS},
+    script_js::{Js, JsString, JsValue, LoadReport, RootDispatch, SRPG_STUDIO_JS, ScriptContext},
 };
 
 /// Engine id of this port, as the launch plan and the registry spell it.
 pub const ENGINE_ID: &str = "srpgstudio";
-
-/// Debt id: the command container that maps a record list to its class, which is
-/// what would let an installed copy's commands be addressed.
-pub const SATD_CONTAINER: &str = "SATD-srpgstudio-event-container";
 
 /// Debt id: the range and seed of `root.getRandomNumber`'s stream.
 pub const SATD_RANDOM: &str = "SATD-srpgstudio-random-number";
@@ -254,6 +252,9 @@ struct Session {
     chain_slots: i32,
     /// `[0x502FB4]+0x56FB8`: the scene stack, base first.
     scenes: Vec<Scene>,
+    /// The command object `root.getEventCommandObject()` answers, set while the
+    /// event machine runs a command record.
+    command: Option<CommandObject>,
 }
 
 impl Session {
@@ -277,6 +278,7 @@ impl Session {
             background: 0,
             chain_slots: 0,
             scenes: Vec::new(),
+            command: None,
         }
     }
 
@@ -320,10 +322,16 @@ pub struct SrpgVm {
     /// The decrypted data section after the store run, once its key copy checks
     /// out against `system.dat`'s body.
     data: Option<DataSection>,
-    /// The frame boundary handed to the host after boot.
+    /// The page list the container addressed, and the machine that runs it.
+    page_list: Option<PageList>,
+    events: Option<Machine>,
+    /// Offset of the addressed page list inside the section.
+    page_offset: Option<usize>,
+    /// The frame boundary handed to the host.
     frame_due: Option<u64>,
-    /// Set once the boundary passed and the session has no addressable command.
-    parked: bool,
+    /// Set once the event machine ended or stopped on a class the engine
+    /// implements alone; the session then waits for the player.
+    event_idle: bool,
 }
 
 impl SrpgVm {
@@ -337,8 +345,11 @@ impl SrpgVm {
             session: Rc::new(RefCell::new(session)),
             js: None,
             data: None,
+            page_list: None,
+            events: None,
+            page_offset: None,
             frame_due: None,
-            parked: false,
+            event_idle: false,
         }
     }
 
@@ -444,6 +455,45 @@ impl SrpgVm {
         Ok(())
     }
 
+    /// Address one event page through the container the engine uses.
+    ///
+    /// The page list is the data class 501 list an event record holds. A list is
+    /// accepted only when its pages, the tagged command lists inside them and the
+    /// event-record tail all parse; the first one is the session's event work.
+    fn locate_events(&mut self) -> Result<()> {
+        let section = self
+            .data
+            .as_ref()
+            .context("srpgstudio: the data section is not decrypted yet")?;
+        let located = locate_page_list(section.bytes(), section.cursor(), VERSION_GATED_TAG)
+            .with_context(|| {
+                format!(
+                    "srpgstudio: {} carries no event page list the command container can address",
+                    self.config.game_dir.join("data.dts").display()
+                )
+            })?;
+        let page = located
+            .list
+            .pages
+            .first()
+            .cloned()
+            .context("srpgstudio: the addressed page list holds no page")?;
+        log::info!(
+            "srpgstudio: event page list at {:#x} ({} page(s)), page 0 at {:#x} carries {} \
+             command(s), event name {:?}",
+            located.offset,
+            located.list.pages.len(),
+            page.offset,
+            page.commands.len(),
+            located.list.event_name
+        );
+        let machine = Machine::new_page(page)?;
+        self.page_offset = Some(located.offset);
+        self.page_list = Some(located.list);
+        self.events = Some(machine);
+        Ok(())
+    }
+
     /// Run the next boot phase.
     fn boot_phase(&mut self, host: &mut dyn HostServices) -> Result<()> {
         match std::mem::replace(&mut self.boot, Boot::Closed) {
@@ -454,13 +504,16 @@ impl SrpgVm {
                 if self.data.is_none() {
                     return self.read_data();
                 }
+                if self.events.is_none() {
+                    return self.locate_events();
+                }
                 Ok(())
             }
         }
     }
 
     fn ready(&self) -> bool {
-        matches!(self.boot, Boot::Loaded(_)) && self.data.is_some()
+        matches!(self.boot, Boot::Loaded(_)) && self.data.is_some() && self.events.is_some()
     }
 
     /// Boot within the tick's allowance: phases run while the budget and the
@@ -478,11 +531,18 @@ impl SrpgVm {
         Ok(None)
     }
 
-    /// The frame boundary after boot, then the parked session.
+    /// The frame boundary after boot, then one event frame per boundary.
+    ///
+    /// The boundary comes first and the frame runs when the clock reaches it, so
+    /// the host always gets its frame back. A session whose event list ended, or
+    /// that reached a command `game.exe` implements alone, waits for the player.
     fn present(&mut self, host: &mut dyn HostServices) -> Result<VmYield> {
+        if self.event_idle {
+            return Ok(VmYield::WaitForInput);
+        }
         let now = host.now_ms();
         match self.frame_due {
-            None if !self.parked => {
+            None => {
                 let due = now.saturating_add(FRAME_MS);
                 self.frame_due = Some(due);
                 Ok(VmYield::WaitUntil(due))
@@ -490,26 +550,87 @@ impl SrpgVm {
             Some(due) if now < due => Ok(VmYield::WaitUntil(due)),
             Some(_) => {
                 self.frame_due = None;
-                self.parked = true;
-                let (units, evaluated) = match &self.boot {
-                    Boot::Loaded(report) => (report.units, report.evaluated),
-                    _ => (0, 0),
-                };
-                let (bytes, lead, cursor) = match &self.data {
-                    Some(section) => (section.bytes().len(), section.lead(), section.cursor()),
-                    None => (0, 0, 0),
-                };
-                log::error!(
-                    "srpgstudio: {evaluated}/{units} script units and the {bytes}-byte data \
-                     section are loaded (leading word {lead}, loaders at {cursor:#x}), but the \
-                     command container that maps a record list to its class is not read \
-                     ({SATD_CONTAINER}); no event command can be addressed, so the session has \
-                     no frame work and waits for the player"
-                );
-                Ok(VmYield::WaitForInput)
+                self.event_frame()?;
+                if self.event_idle {
+                    return Ok(VmYield::WaitForInput);
+                }
+                let due = now.saturating_add(FRAME_MS);
+                self.frame_due = Some(due);
+                Ok(VmYield::WaitUntil(due))
             }
-            None => Ok(VmYield::WaitForInput),
         }
+    }
+
+    /// Run one enter or move call of the addressed page.
+    ///
+    /// The session publishes the running record as the top scene record and as
+    /// `root.getEventCommandObject()`, exactly the two reads the native handlers
+    /// make (`+0x56FC4` and the wrapper table). The cycle answers model the
+    /// class's boundary: a command enters and ends; a class body that needs a
+    /// renderer or a message view is not executed, so the port answers the
+    /// boundary and charges the frame, it does not invent a message pace.
+    fn event_frame(&mut self) -> Result<()> {
+        let Some(machine) = self.events.as_mut() else {
+            self.event_idle = true;
+            return Ok(());
+        };
+        let Some(record) = machine.current().cloned() else {
+            self.finish_event();
+            return Ok(());
+        };
+        {
+            let mut session = self.session.borrow_mut();
+            match session.scenes.last_mut() {
+                Some(scene) if scene.scene_type == EVENT_SCENE => {
+                    scene.command_type = Some(record.type_id as i32);
+                }
+                _ => session.scenes.push(Scene {
+                    scene_type: EVENT_SCENE,
+                    command_type: Some(record.type_id as i32),
+                }),
+            }
+            session.command = Some(CommandObject::from_record(&record));
+        }
+        let phase = machine.phase();
+        let answer = match phase {
+            Phase::Enter => Answer::Enter(true),
+            Phase::Move => Answer::Move(MOVE_END),
+            Phase::Done => return Ok(()),
+        };
+        let frame = machine.frame(answer)?;
+        log::debug!(
+            "srpgstudio: event frame {frame:?} ({}/{})",
+            machine.frames(),
+            machine.commands().len()
+        );
+        if machine.finished() {
+            self.finish_event();
+        }
+        Ok(())
+    }
+
+    /// Retire the running command from the session and report why the list ended.
+    fn finish_event(&mut self) {
+        if let Some(halted) = self.events.as_ref().and_then(|machine| machine.halted()) {
+            log::error!(
+                "srpgstudio: the event stops on the {} command at record {}: the store ships no \
+                 class for it, so `game.exe` implements it alone and the port has no body to run",
+                halted.class.class,
+                halted.index
+            );
+        } else {
+            log::info!("srpgstudio: the addressed event page reached its end");
+        }
+        let mut session = self.session.borrow_mut();
+        if session
+            .scenes
+            .last()
+            .is_some_and(|scene| scene.scene_type == EVENT_SCENE)
+        {
+            session.scenes.pop();
+        }
+        session.command = None;
+        self.event_idle = true;
     }
 }
 
@@ -569,6 +690,10 @@ impl VmAdapter for SrpgVm {
             Boot::Opened { .. } => ("opened", None),
             Boot::Loaded(report) => ("loaded", Some(report)),
         };
+        let first = self
+            .events
+            .as_ref()
+            .and_then(|machine| machine.commands().first());
         let value = serde_json::json!({
             "engine": ENGINE_ID,
             "client": self.client.0,
@@ -580,9 +705,20 @@ impl VmAdapter for SrpgVm {
             "data_section_bytes": self.data.as_ref().map_or(0, |section| section.bytes().len()),
             "data_lead": self.data.as_ref().map(|section| section.lead()),
             "data_cursor": self.data.as_ref().map(|section| section.cursor()),
-            "parked": self.parked,
+            "event_page": self.page_offset,
+            "event_name": self.page_list.as_ref().map(|list| list.event_name.clone()),
+            "event_class": first.map(|record| record.class.class),
+            "event_text": first.map(|record| {
+                record
+                    .texts()
+                    .first()
+                    .map(|text| text.trim_end_matches('\0').to_string())
+                    .unwrap_or_default()
+            }),
+            "event_commands": self.events.as_ref().map_or(0, |machine| machine.commands().len()),
+            "event_frames": self.events.as_ref().map_or(0, Machine::frames),
+            "event_idle": self.event_idle,
             "frame_due": self.frame_due,
-            "satd": SATD_CONTAINER,
         });
         serde_json::to_vec(&value).unwrap_or_default()
     }
@@ -591,13 +727,37 @@ impl VmAdapter for SrpgVm {
 /// Answers `root.*` calls of the game's scripts.
 ///
 /// Every `Handled` row answers here from the state its `Dependency` names, and
-/// the answer holds the class the type library declares. The 60 `Open` rows
-/// reach no arm: [`host_api::call_root`] refuses them by name before this
-/// method runs, because their handler steps leave the port (a renderer, a scene
-/// driver, an object graph, a handle table, an input code space) and answering
-/// them would mean inventing the value.
+/// the answer holds the class the type library declares.
+/// `root.getEventCommandObject` answers an object rather than a value, so it is
+/// built by [`RootSurface::event_command`] through
+/// [`RootDispatch::call_root_object`]. The 59 `Open` rows reach no arm:
+/// [`host_api::call_root`] refuses them by name before this method runs, because
+/// their handler steps leave the port (a renderer, a scene driver, an object
+/// graph, a handle table, an input code space) and answering them would mean
+/// inventing the value.
 struct RootSurface {
     session: Rc<RefCell<Session>>,
+}
+
+impl RootSurface {
+    /// `root.getEventCommandObject()`: the wrapper of the running command.
+    ///
+    /// The handler at `0x427900` answers null unless the top scene record is the
+    /// event scene (`0x0A`); inside one it reads the current command object's
+    /// type at `+0xC` and answers the wrapper table entry at `0x470DB0`. The
+    /// port answers the same null outside a running command, and builds the
+    /// wrapper for a record whose interface it read; a type whose wrapper was
+    /// not read fails by name instead of answering an empty object.
+    fn event_command(&self, ctx: &mut ScriptContext) -> Result<JsValue> {
+        let session = self.session.borrow();
+        if !session.in_event_scene() {
+            return Ok(JsValue::null());
+        }
+        let Some(command) = session.command.as_ref() else {
+            return Ok(JsValue::null());
+        };
+        crate::script_js::event_command_object(command, ctx)
+    }
 }
 
 impl RootDispatch for RootSurface {
@@ -620,6 +780,21 @@ impl RootDispatch for RootSurface {
             &arguments,
             &mut answer,
         )?)?)
+    }
+
+    /// `root.getEventCommandObject` is the one member whose result is an object.
+    fn call_root_object(
+        &mut self,
+        _host: &mut dyn HostServices,
+        member: &str,
+        _args: &[JsValue],
+        ctx: &mut ScriptContext,
+    ) -> Option<Result<JsValue>> {
+        if member == "getEventCommandObject" {
+            Some(self.event_command(ctx))
+        } else {
+            None
+        }
     }
 }
 

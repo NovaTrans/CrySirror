@@ -715,3 +715,64 @@ store's ids for the classes it builds) but does not print them.
   `0x45CB5C`, `0x45CB92`).
 - The ≈20 MB after the store run is not "open": it is the data section described
   above. 06.2's statement stands only as the record of what was known then.
+
+## 06.9 the event container and the command object
+
+Appended 2026-12-06 by task 06.9. Same copy (`game.exe` 1.316), same read-only
+rule: the image is only read, nothing is executed and nothing under the copy is
+written. Addresses are virtual addresses (image base `0x400000`).
+
+### The container: page, command record, type tag
+
+| Step | Evidence | Reading |
+| --- | --- | --- |
+| Data class of a page | `0x48A760` (page `load`) | one `u32` condition flag at `+0x10`; a nonzero value loads the `0x300`-byte condition structure through `0x48B1D0`; then `loadDataList(0x1F6)` into `+0xC` (`0x48A7A8..0x48A7B2`) |
+| Data class of a command record (502) | `0x4856D0` (its `load`) | `+0xC` = command type (`0x4856DB..0x4856E3`); then a `u32` flag word, a text at `+0x20` when `flags >> 16 == 1` (`0x485709`), a `u32` condition at `+0x14` (nonzero → `0x300`-byte structure via `0x48B1D0`), a `u32` into the factory object's `+8` (`0x485762..0x48576B`), then the class's `load` through `call [eax+8]` (`0x485777`) |
+| List framing | `0x48F120` (`loadDataList`) | `u32 count`, then per record a `u32` into the object's `+8` (`0x48F18B..0x48F199`) and the object's `load` through vtable slot 2 (`0x48F19F`); the object comes from slot 0 |
+| Per-record class | `0x4857E0` (factory) | switches on the type: type `0` is the `test ecx, ecx` branch (`0x4857F3..0x4857F5`), `cmp ecx, 1/2/3` at `0x485847`/`0x4858C0`/`0x485915`; outside every case the literal `no command %d` (`0x4E0D44`, referenced at `0x486A1B`) |
+| Event record (pages at `+0x4C`) | `0x489A20` (its `load`) | `+0x20` event type and `+0x5C`; per-type payload; eight bytes at `+0x50`/`+0x54`; `loadDataList(0x1F5)` into `+0x4C` (`0x489FBB..0x489FD6`); name text at `+0x58` (`0x489FDE`); eight bytes at `+0x10`/`+0x14`; event name at `+0x18` (`0x48A003`); tail at `+0x1C` (`0x48A00D`) |
+
+The container is therefore the **per-record type tag** form, not a page index
+into per-type lists: a page owns one tagged command list and every record names
+its own class. That is what lets one page mix command classes, and it is the
+shape `src/event.rs` reads.
+
+### The command object behind `root.getEventCommandObject()`
+
+| Step | Evidence | Reading |
+| --- | --- | --- |
+| Gate | `0x427900..0x42792b` | unless the top scene record's type (`[0x502FB4]+idx*36+0x56FB8`) is `0x0A`, the handler writes a null out-param and answers `0` |
+| Command type | `0x42792b..0x427941` | reads the scene record's `+0x56FC4` (the running command object) and its `+0xC`; a null pointer answers `-1` |
+| Wrapper lookup | `0x427941..0x427951`, `0x470DB0` | `[0x503234]+0xC` is the wrapper table: type `0` → slot 0, `0x65` → `+4`, `2` → `+8`, `0x64` → `+0xC`, …; a type with no case answers `0` (null) |
+| Table build | `0x46FB80` | allocates the wrappers; the type-0 entry gets vtable `0x4E012C` (`0x46FBC1`), the type-2 entry `0x4E11E8` |
+| `MessageShow` wrapper | vtable `0x4E012C`, slots 7..12 = `0x429A30`, `0x429A60`, `0x429A90`, `0x429AC0`, `0x429B30`, `0x429BA0` | `getText` → command `+0xC`; `getTextPosValue` → `+0x10`; `getSpeakerType` → `+0x14`; `getUnit` → null unless the speaker type is `0`, else `+0x20` or `+0x18` through `0x429BD0`; `getNpc` → null unless the speaker type is `1`, else `+0x24` or `+0x18` through `0x429D60`; `getFacialExpressionId` → `+0x1C` |
+
+The accessor offsets are exactly the words `MessageShow`'s `load` writes, which
+is the self-proof that the record layout and the wrapper belong together.
+`CommandObject` in `src/event.rs` answers those accessors and refuses the unit or
+NPC object with its name, because the tables at `+0x18`/`+0x20`/`+0x24` are not
+decoded.
+
+### Corrections to 06.7
+
+- The script-visible factory is `0x4857E0`, not `0x485690`. `0x485690` is a
+  different constructor (object `+0..+0x20`, vtable `0x4E1944`) and has no
+  command switch.
+- Type `0` is not a missing case: it is the `test ecx, ecx` branch, and its `load`
+  is `0x486A60` — four `u32` at `+0x10`, `+0x14`, `+0x18`, `+0x1C`, then one text
+  at `+0xC`. Type `0x64` (`MessageScroll`) has its own vtable (`0x4E1368`) but the
+  same `load`.
+- Type `2` (`MessageTerop`, `0x486BC0`) reads two `u32`, then three `u32` under
+  the `[0x503268] >= 0x40F` gate (`+0x1C`, `+0x20`, `+0x18`), then one text.
+  Type `1` (`MessageErase`, `0x486B80`) and type `3` (`StillMessage`,
+  `0x486C50`) confirm the earlier readings.
+
+### What stays open
+
+- The fixed sequence of data-class lists that leads to the event records
+  (`0x45CE5A` onward) is not decoded; the port scans for the first structurally
+  complete page list instead (`SATD-srpgstudio-event-loader-sequence`).
+- The wrapper interfaces of the other types in the `0x470DB0` table; only
+  `MessageShow`'s `0x4E012C` was read (`SATD-srpgstudio-event-params`).
+- The `0x300`-byte condition structure loaded by `0x48B1D0`, and the tail of
+  `ChoiceShow`'s `load` (`SATD-srpgstudio-event-params`).
