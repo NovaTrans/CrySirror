@@ -415,7 +415,7 @@ pub(super) fn call(
                 else {
                     return Err(invalid("Stream temporary buffer is not an array").into());
                 };
-                elements[..count as usize].clone_from_slice(&values);
+                elements.write_range(0, &values[..count as usize])?;
             }
             let array_type = vm.compound_type(TypeHandle::builtin(5), CompoundTypeKind::Vector)?;
             let stream = vm.builtin_type("System.IO.Stream");

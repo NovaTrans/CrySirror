@@ -32,7 +32,7 @@ pub(super) fn instance_call(
             return_type: result,
         },
     };
-    let target = vm.virtual_target(CallTarget::External(method), &receiver)?;
+    let target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
     let mut args = vec![receiver];
     args.extend(arguments);
     vm.invoke_target(target, args)

@@ -865,7 +865,8 @@ impl Runtime {
                     self.site_method(serial, &method, token)?;
                 let (param_count, has_this, returns) = self.target_shape(&target)?;
                 let n = param_count + usize::from(has_this);
-                let mut args = Vec::with_capacity(n);
+                let mut args = self.pooled_values();
+                args.reserve(n);
                 for _ in 0..n {
                     args.push(self.pop(id)?);
                 }
@@ -890,6 +891,8 @@ impl Runtime {
                     };
                     target = if let Some(scalar) = scalar {
                         scalar
+                    } else if constraint.is_none() {
+                        self.virtual_target_at(serial, token, target, receiver)?
                     } else {
                         self.virtual_target(target, receiver)?
                     };
@@ -1367,19 +1370,29 @@ impl Runtime {
                 let token = self.u32(id)?;
                 let ty = self.site_type(serial, &method, token)?;
                 let len = as_length(self.pop(id)?)?;
+                self.note_array_elements(&ty)?;
                 let value = self.default_value(&ty)?;
                 self.heap
                     .check_array_allocation_for_type(&ty, len, 1, &value)?;
-                let mut elements = Vec::new();
-                elements.try_reserve_exact(len).map_err(|_| {
-                    managed("System.OutOfMemoryException", "array allocation failed")
-                })?;
-                elements.resize(len, value);
+                let elements = match self.heap.packed_layout(&ty) {
+                    Some(layout) => Elements::zeroed(layout, len).map_err(|_| {
+                        managed("System.OutOfMemoryException", "array allocation failed")
+                    })?,
+                    None => {
+                        let mut elements = Vec::new();
+                        elements.try_reserve_exact(len).map_err(|_| {
+                            managed("System.OutOfMemoryException", "array allocation failed")
+                        })?;
+                        elements.resize(len, value);
+                        elements.into()
+                    }
+                };
                 let object = self.heap.allocate(ObjectData::Array {
+
                     element_type: ty,
                     lengths: vec![len],
                     lower_bounds: vec![0],
-                    elements,
+                    elements: elements.into(),
                 })?;
                 self.push(id, Value::Object(object))?;
             }
@@ -1687,6 +1700,12 @@ impl Runtime {
             )),
             _ => Err(invalid("array instruction on non-array")),
         }
+    }
+    pub(crate) fn read_instance_field_value(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        self.read_instance_field(receiver, field)
+    }
+    pub(crate) fn field_address_value(&self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
+        self.field_address(receiver, field)
     }
     fn read_instance_field(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
         // A struct reached through plain storage is read in place.

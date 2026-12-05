@@ -123,7 +123,7 @@ fn copy(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<Option
         let ObjectData::Array { elements, .. } = vm.heap.get(array)? else {
             unreachable!()
         };
-        for (value, raw) in elements[start..start + length]
+        for (value, raw) in elements.range_to_vec(start, length)?
             .iter()
             .zip(bytes.chunks_exact_mut(layout.size))
         {
@@ -147,7 +147,8 @@ fn copy(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<Option
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(array)? else {
             unreachable!()
         };
-        elements[start..start + length].clone_from_slice(&values);
+        elements.write_range(start, &values)?;
+
     }
     Ok(None)
 }

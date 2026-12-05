@@ -590,7 +590,7 @@ fn shape(
         &e.owner.generic_args,
         &e.method_args,
     )?;
-    Ok(Some((key.parameter_types, vm.type_name(&result)?)))
+    Ok(Some((key.parameter_types.clone(), vm.type_name(&result)?)))
 }
 
 fn catalog_match(

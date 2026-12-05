@@ -277,7 +277,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     // Static path queries on the NavMesh.
     const NAV: &str = "UnityEngine.AI.NavMesh";
-    on(vm, e, NAV, &["INTERNAL_CALL_CalculatePathInternal"], 4, true, |e, vm, a| {
+    on(vm, e, NAV, &["INTERNAL_CALL_CalculatePathInternal", "CalculatePathInternal_Injected"], 4, true, |e, vm, a| {
         let (from, to) = (e.layouts.vec3(vm, &a[0])?, e.layouts.vec3(vm, &a[1])?);
         let areas = a[2].as_i32()? as u32;
         let h = path_handle(vm, &a[3])?;
@@ -289,7 +289,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         data(e)?.agent_runtime.paths.insert(h, path);
         Ok(boolean(ok))
     });
-    on(vm, e, NAV, &["INTERNAL_CALL_CalculatePathFilterInternal"], 6, true, |e, vm, a| {
+    on(vm, e, NAV, &["INTERNAL_CALL_CalculatePathFilterInternal", "CalculatePathFilterInternal_Injected"], 6, true, |e, vm, a| {
         let (from, to) = (e.layouts.vec3(vm, &a[0])?, e.layouts.vec3(vm, &a[1])?);
         let h = path_handle(vm, &a[2])?;
         let (agent, areas) = (a[3].as_i32()?, a[4].as_i32()? as u32);
@@ -506,6 +506,46 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(boolean(blocked.is_some()))
         });
     }
+    // NavMesh.Raycast walks the surface from the source at 0.1 m steps
+    // (agent-free queries use the default 2 m agent height).
+    for (names, filter) in [(["Raycast_Injected", "INTERNAL_CALL_Raycast"], false), (["RaycastFilter_Injected", "INTERNAL_CALL_RaycastFilter"], true)] {
+        on(vm, e, NAV, &names, 4 + usize::from(filter), true, move |e, vm, a| {
+            let (from, to) = (e.layouts.vec3(vm, &a[0])?, e.layouts.vec3(vm, &a[1])?);
+            let agent = if filter { Some(a[3].as_i32()?) } else { None };
+            let areas = a[3 + usize::from(filter)].as_i32()? as u32;
+            let step = 0.1f32;
+            let Some(start) = baked::project(e, from, 1.0, agent, areas)? else {
+                put_fields(vm, &a[2], &[("m_Hit", Value::I32(1)), ("m_Distance", Value::F32(0.0))])?;
+                return Ok(boolean(true));
+            };
+            let n = ((to - start).length() / step).ceil().max(1.0) as usize;
+            let mut last = start;
+            let mut blocked = None;
+            for i in 1..=n {
+                let p = start.lerp(to, i as f32 / n as f32);
+                match baked::project(e, p, 1.0, agent, areas)? {
+                    Some(q) if (q - p).with_y(0.0).length() < step => last = q,
+                    _ => { blocked = Some(last); break; }
+                }
+            }
+            let hit = blocked.unwrap_or(to);
+            let point = e.layouts.new_vec3(vm, hit)?;
+            put_fields(vm, &a[2], &[
+                ("m_Position", point),
+                ("m_Distance", Value::F32(start.distance(hit))),
+                ("m_Hit", Value::I32(i32::from(blocked.is_some()))),
+            ])?;
+            Ok(boolean(blocked.is_some()))
+        });
+    }
+    // The closest edge to the agent, for its type and areas.
+    on(vm, e, AGENT, &["FindClosestEdge"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let at = position(e, id)?;
+        let (hit, found) = baked::closest_edge_hit(e, vm, at, Some(agent_type(e, id)?), areas(e, id)?)?;
+        crate::native::math::put(vm, &a[1], hit)?;
+        Ok(boolean(found))
+    });
     // Off-mesh links are not traversed: there is never a current or next link.
     on(vm, e, AGENT, &["GetCurrentOffMeshLinkDataInternal_Injected", "GetNextOffMeshLinkDataInternal_Injected"], 1, false, |_, _, _| Ok(None));
     on(vm, e, AGENT, &["GetCurrentOffMeshLinkDataInternal", "GetNextOffMeshLinkDataInternal"], 0, false, |e, vm, _| {

@@ -154,8 +154,8 @@ fn clip_info(
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    on(vm, e, ANIMATOR, &["ResolveHash"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["ResolveHash"], 1, &["ResolveHashInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         let hash = a[1].as_i32()? as u32;
         let name = if prepare(e, id)? {
             e.animators()?.instances[&id]
@@ -189,37 +189,51 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("GetCurrentAnimatorClipInfo", false),
         ("GetNextAnimatorClipInfo", true),
     ] {
-        on(vm, e, ANIMATOR, &[method], 1, false, move |e, vm, a| {
-            let id = e.world()?.id(&a[0])?;
+        let twin: &'static str = if next { "GetNextAnimatorClipInfoInternal" } else { "GetCurrentAnimatorClipInfoInternal" };
+        super::on_twin(vm, e, &[method], 1, &[twin], move |e, vm, a| {
+            let id = super::subject(e, vm, &a[0])?;
             let entries = clips(e, id, a[1].as_i32()?, next)?;
             let values = clip_info(e, vm, entries)?;
             let ty = e.managed_type(vm, "UnityEngine.AnimatorClipInfo")?;
             Ok(Some(Value::Object(vm.new_array(ty, values)?)))
         });
     }
-    on(
+    for (method, next) in [("GetCurrentAnimatorClipInfoCount", false), ("GetNextAnimatorClipInfoCount", true)] {
+        on(vm, e, ANIMATOR, &[method], 1, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            Ok(Some(Value::I32(clips(e, id, a[1].as_i32()?, next)?.len() as i32)))
+        });
+    }
+    // Rebind drops the evaluated controller instance, so the next use binds
+    // the hierarchy again and starts every layer in its default state.
+    for arity in [0, 1] {
+        on(vm, e, ANIMATOR, &["Rebind"], arity, false, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            e.animators()?.instances.remove(&id);
+            Ok(None)
+        });
+    }
+    super::on_twin(
         vm,
         e,
-        ANIMATOR,
         &["GetAnimatorClipInfoCount"],
         2,
-        false,
-        |e, _, a| {
-            let id = e.world()?.id(&a[0])?;
+        &["GetAnimatorClipInfoCountInternal"],
+        |e, vm, a| {
+            let id = super::subject(e, vm, &a[0])?;
             Ok(Some(Value::I32(
                 clips(e, id, a[1].as_i32()?, a[2].as_i32()? == 0)?.len() as i32,
             )))
         },
     );
-    on(
+    super::on_twin(
         vm,
         e,
-        ANIMATOR,
         &["GetAnimatorClipInfoInternal"],
         3,
-        false,
+        &["GetAnimatorClipInfoInternal", "INTERNAL_CALL_GetAnimatorClipInfoInternal"],
         |e, vm, a| {
-            let id = e.world()?.id(&a[0])?;
+            let id = super::subject(e, vm, &a[0])?;
             let entries = clips(e, id, a[1].as_i32()?, a[2].as_i32()? == 0)?;
             let values = clip_info(e, vm, entries)?;
             vm.list_assign(a[3].as_object()?, values)?;
@@ -235,8 +249,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         true,
         |e, _, a| Ok(Some(e.world()?.wrapper_opt(Some(a[0].as_i32()?)))),
     );
-    on(vm, e, ANIMATOR, &["GetLayerIndex"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["GetLayerIndex"], 1, &["GetLayerIndexInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         let name = text(vm, &a[1])?;
         let layer = if prepare(e, id)? {
             e.animators()?.instances[&id]
@@ -249,8 +263,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(Some(Value::I32(layer.map_or(-1, |i| i as i32))))
     });
-    on(vm, e, ANIMATOR, &["GetLayerName"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["GetLayerName"], 1, &["GetLayerNameInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         let name = if prepare(e, id)? {
             e.animators()?.instances[&id]
                 .motion
@@ -263,8 +277,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(Some(Value::Object(vm.string(&name)?)))
     });
-    on(vm, e, ANIMATOR, &["IsInTransition"], 1, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["IsInTransition"], 1, &["IsInTransitionInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         let yes = prepare(e, id)?
             && e.animators()?.instances[&id]
                 .playback
@@ -297,4 +311,40 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         },
     );
+    // Transition info carries the active cross-fade's duration (seconds)
+    // and progress. Transition identities are not tracked by playback, so
+    // the name hashes and type are 0.
+    for (owner, name, arity, is_static) in [
+        (ANIMATOR, "GetAnimatorTransitionInfo", 2, false),
+        (super::ACP, "GetAnimatorTransitionInfoInternal_Injected", 3, true),
+    ] {
+        on(vm, e, owner, &[name], arity, is_static, move |e, vm, a| {
+            let id = super::subject(e, vm, &a[0])?;
+            let layer = a[1].as_i32()?.max(0) as usize;
+            let fade = if prepare(e, id)? { e.animators()?.instances[&id].playback.fade(layer) } else { None };
+            let layout = e.layouts.get(vm, "UnityEngine.AnimatorTransitionInfo")?;
+            let Value::Struct(mut value) = vm.default_value(&layout.ty)? else { return Err(host("AnimatorTransitionInfo layout")) };
+            if let Some((elapsed, duration)) = fade {
+                for field in &layout.fields {
+                    let v = match vm.assembly(field.assembly)?.field(field.token)?.name.as_str() {
+                        "m_HasFixedDuration" => Value::I32(1),
+                        "m_Duration" => Value::F32(duration),
+                        "m_NormalizedTime" => Value::F32(if duration > 0. { (elapsed / duration).min(1.) } else { 1. }),
+                        _ => continue,
+                    };
+                    value.fields.insert(field.clone(), v);
+                }
+            }
+            put(vm, &a[2], Value::Struct(value))?;
+            Ok(None)
+        });
+    }
+    for (name, index) in [("GetCurrentAnimatorStateInfoInternal_Injected", 0), ("GetNextAnimatorStateInfoInternal_Injected", 1)] {
+        on(vm, e, super::ACP, &[name], 3, true, move |e, vm, a| {
+            let id = super::subject(e, vm, &a[0])?;
+            let result = state_info(e, vm, id, a[1].as_i32()?, index)?;
+            put(vm, &a[2], result)?;
+            Ok(None)
+        });
+    }
 }

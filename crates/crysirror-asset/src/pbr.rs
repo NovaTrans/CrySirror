@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! CPU-side PBR model and environment decoding for the renderer (ADR 0010).
 //! Everything here is plain data rebuilt from asset bytes; nothing is saved.
+use std::sync::Arc;
 use anyhow::{bail, ensure, Context, Result};
 pub use crysirror_scene::effect::ShaderEffect;
 
@@ -158,7 +159,8 @@ pub struct PbrModel {
     pub skins: Vec<Skin>,
     pub animations: Vec<Clip>,
     pub materials: Vec<PbrMaterial>,
-    pub images: Vec<MipImage>,
+    /// Decoded images, shared between models that embed identical bytes.
+    pub images: Vec<Arc<MipImage>>,
     pub dropped: Vec<String>,
     /// Spring-bone chains (`crysirror_springs` document extras).
     pub springs: Vec<crate::spring::SpringChain>,
@@ -243,15 +245,13 @@ pub fn mip_chain(width: u32, height: u32, rgba: Vec<u8>, srgb: bool) -> Vec<Vec<
             ((c + 0.055) / 1.055).powf(2.4)
         }
     }
-    fn to_srgb(c: f32) -> u8 {
-        let c = c.clamp(0., 1.);
-        let s = if c <= 0.003_130_8 {
-            c * 12.92
-        } else {
-            1.055 * c.powf(1. / 2.4) - 0.055
-        };
-        (s * 255. + 0.5) as u8
+    fn decode(s: f32) -> f32 {
+        if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) }
     }
+    // Linear values at which the rounded sRGB code steps from k to k + 1:
+    // the code of `c` is the number of thresholds at or below it.
+    let steps: Vec<f32> = (0..255).map(|k| decode((k as f32 + 0.5) / 255.)).collect();
+    let to_srgb = |c: f32| steps.partition_point(|&t| t <= c) as u8;
     let lut: Vec<f32> = (0..=255u8).map(to_lin).collect();
     let mut levels = vec![rgba];
     let (mut w, mut h) = (width, height);
@@ -286,6 +286,45 @@ pub fn mip_chain(width: u32, height: u32, rgba: Vec<u8>, srgb: bool) -> Vec<Vec<
         (w, h) = (nw, nh);
     }
     levels
+}
+
+/// 128-bit content key of encoded image bytes (two independent 64-bit
+/// multiply-rotate lanes; not cryptographic).
+fn content_hash(bytes: &[u8]) -> (u64, u64) {
+    const K0: u64 = 0x9e37_79b9_7f4a_7c15;
+    const K1: u64 = 0xc2b2_ae3d_27d4_eb4f;
+    let (mut a, mut b) = (K1 ^ bytes.len() as u64, K0);
+    let mut chunks = bytes.chunks_exact(8);
+    for c in &mut chunks {
+        let v = u64::from_le_bytes(c.try_into().unwrap());
+        a = (a ^ v).wrapping_mul(K0).rotate_left(29);
+        b = (b ^ v.rotate_left(17)).wrapping_mul(K1).rotate_left(31);
+    }
+    for &x in chunks.remainder() {
+        a = (a ^ u64::from(x)).wrapping_mul(K0);
+        b = (b ^ u64::from(x)).wrapping_mul(K1);
+    }
+    (a ^ a >> 32, b ^ b >> 29)
+}
+
+type ImageKey = ((u64, u64), usize, bool, bool);
+
+/// Decode an image once per process while some model still holds it:
+/// models embedding byte-identical images share one decoded mip chain.
+fn shared_image(key: ImageKey, decode: impl FnOnce() -> Result<MipImage>) -> Result<Arc<MipImage>> {
+    use std::sync::{Mutex, OnceLock, Weak};
+    static CACHE: OnceLock<Mutex<std::collections::HashMap<ImageKey, Weak<MipImage>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(image) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&key).and_then(Weak::upgrade) {
+        return Ok(image);
+    }
+    let image = Arc::new(decode()?);
+    let mut map = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if map.len() >= 64 && map.len().is_power_of_two() {
+        map.retain(|_, w| w.strong_count() > 0);
+    }
+    map.insert(key, Arc::downgrade(&image));
+    Ok(image)
 }
 
 fn decode_image(bytes: &[u8], srgb: bool) -> Result<MipImage> {
@@ -542,10 +581,16 @@ fn load_pbr_with(
             }
             gltf::image::Source::Uri { uri, .. } => external(uri)?,
         };
-        let image=if let Some(ref mut decoder)=decoder {
-            let surface=decoder(name,&data)?;surface.validate()?;
-            MipImage{width:surface.width,height:surface.height,levels:mip_chain(surface.width,surface.height,surface.rgba,srgb[i]),srgb:srgb[i]}
-        }else{decode_image(&data,srgb[i])?};
+        let key = (content_hash(&data), data.len(), srgb[i], decoder.is_some());
+        let image = shared_image(key, || {
+            Ok(if let Some(ref mut decoder) = decoder {
+                let surface = decoder(name, &data)?;
+                surface.validate()?;
+                MipImage { width: surface.width, height: surface.height, levels: mip_chain(surface.width, surface.height, surface.rgba, srgb[i]), srgb: srgb[i] }
+            } else {
+                decode_image(&data, srgb[i])?
+            })
+        })?;
         model.images.push(image);
     }
     let tex = |t: Option<gltf::texture::Texture>| t.map(|t| t.source().index());

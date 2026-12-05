@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Polygons, detail triangles and portals in Unity baked DNAV v16 tiles.
+pub mod build;
+
 use crate::managed::{Fields, Value};
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
@@ -436,11 +438,22 @@ impl Surface {
         let end = best.1;
         let complete = goal.is_some_and(|(g, _)| g == end);
         let finish = if complete { target } else { point[end] };
+        // Portal endpoints as (left, right) of the step between the two
+        // polygons' centres: robust where consecutive portals are nearly
+        // collinear (corridors crossed by many narrow polygons).
+        let center = |i: usize| {
+            let o = &self.polygons[i].outline;
+            o.iter().copied().sum::<Vec3>() / o.len().max(1) as f32
+        };
         let mut portals = Vec::new();
         let mut i = end;
         while i != start {
             let (prev, l, r) = via[i]?;
-            portals.push((l, r));
+            let (from, to) = (center(prev), center(i));
+            let side = (to.x - from.x) * (l.z - from.z) - (l.x - from.x) * (to.z - from.z);
+            let side_r = (to.x - from.x) * (r.z - from.z) - (r.x - from.x) * (to.z - from.z);
+            // `funnel` takes the clockwise endpoint first.
+            portals.push(if side >= side_r { (r, l) } else { (l, r) });
             i = prev;
         }
         portals.reverse();
@@ -482,20 +495,13 @@ fn ordered(v: f32) -> u32 {
     v.max(0.0).to_bits()
 }
 
-/// Simple stupid funnel over portals given in travel order; the portal
-/// endpoint order is normalized so each is (left, right) seen from the path.
+/// Simple stupid funnel over portals given in travel order, each with its
+/// clockwise endpoint (of the travel direction, in x-z) first.
 fn funnel(start: Vec3, end: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
     let area = |a: Vec3, b: Vec3, c: Vec3| (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
     let mut list: Vec<(Vec3, Vec3)> = Vec::with_capacity(portals.len() + 2);
     list.push((start, start));
-    let mut prev = start;
-    for &(l, r) in portals {
-        let mid = (l + r) * 0.5;
-        // Left is counter-clockwise of the travel direction.
-        let (l, r) = if area(prev, mid, l) >= 0.0 { (l, r) } else { (r, l) };
-        list.push((l, r));
-        prev = mid;
-    }
+    list.extend_from_slice(portals);
     list.push((end, end));
     let mut out = vec![start];
     let (mut apex, mut left, mut right) = (start, start, start);

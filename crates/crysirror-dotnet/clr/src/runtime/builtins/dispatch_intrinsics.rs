@@ -280,7 +280,7 @@ fn standalone(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &Method
         }
         if e.signature.has_this && e.name != ".ctor" {
             if let CallTarget::Managed(method) =
-                vm.virtual_target(CallTarget::External(e.clone()), &args[0])?
+                vm.virtual_target(CallTarget::External(std::sync::Arc::new(e.clone())), &args[0])?
             {
                 if vm
                     .assembly(method.assembly)?
@@ -655,7 +655,7 @@ fn standalone(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &Method
     // caller reached the native fallback without virtual dispatch.
     if e.signature.has_this && e.name != ".ctor" {
         if let CallTarget::Managed(method) =
-            vm.virtual_target(CallTarget::External(e.clone()), &args[0])?
+            vm.virtual_target(CallTarget::External(std::sync::Arc::new(e.clone())), &args[0])?
         {
             return vm.invoke_managed(method, args.to_vec());
         }

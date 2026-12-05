@@ -30,6 +30,8 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+#[path = "runtime/device.rs"]
+mod device;
 
 impl InputState {
     /// Move the pointer from guest code (bottom-left Unity coordinates).
@@ -329,6 +331,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, DBG, &["DrawRay_Injected", "INTERNAL_CALL_DrawRay"], 5, true, |_, _, _| Ok(None));
 
     super::quality::install(vm, e);
+    super::format_utility::install(vm, e);
+    super::tilemap::install(vm, e);
+    device::install(vm, e);
 
     const SI: &str = "UnityEngine.SystemInfo";
     let ints: [(&[&str], i32); 12] = [
@@ -447,7 +452,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_vec2(vm, &a[0], Vec2::new(r * t.cos(), r * t.sin()))?;
         Ok(None)
     });
-    on(vm, e, RA, &["get_rotation_Injected", "INTERNAL_get_rotation", "get_rotationUniform_Injected"], 1, true, |e, vm, a| {
+    on(vm, e, RA, &["get_rotation_Injected", "INTERNAL_get_rotation", "get_rotationUniform_Injected", "INTERNAL_get_rotationUniform"], 1, true, |e, vm, a| {
         let mut s = e.settings()?;
         let (u1, u2, u3) = (unit(&mut s.random), unit(&mut s.random), unit(&mut s.random));
         drop(s);

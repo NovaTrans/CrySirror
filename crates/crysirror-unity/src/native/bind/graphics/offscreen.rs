@@ -186,7 +186,7 @@ fn texture(e: &Engine, id: Option<i32>) -> R<Texture> {
         Arc::new(vec![ImageSurface {
             width: p.width,
             height: p.height,
-            rgba: p.rgba,
+            rgba: std::sync::Arc::unwrap_or_clone(p.rgba),
         }])
     };
     let linear = e.settings()?.quality.color_space == 1;
@@ -223,7 +223,7 @@ fn phase_mask(uv: Vec2, phase: f32) -> f32 {
 }
 
 struct Moon {
-    mesh: MeshData,
+    mesh: std::sync::Arc<MeshData>,
     group: usize,
     model: Mat4,
     shading: Shading,
@@ -307,7 +307,7 @@ impl Moon {
                     let uv = Vec2::new(a[3], a[4]);
                     let texel = sampler.sample(uv.to_array(), [dx[3], dx[4]], [dy[3], dy[4]]);
                     let rgb = Vec3::from_slice(&texel);
-                    let pixel = &mut dst.rgba[i * 4..i * 4 + 4];
+                    let pixel = &mut std::sync::Arc::make_mut(&mut dst.rgba)[i * 4..i * 4 + 4];
                     let before = Vec4::new(
                         pixel[0] as f32,
                         pixel[1] as f32,

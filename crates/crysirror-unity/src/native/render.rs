@@ -3,7 +3,8 @@
 //! ordered ProjectedMesh layers. Canvas renderers are drawn in hierarchy
 //! order per sorting group (root canvases and nested canvases that override
 //! sorting), with CanvasGroup alpha, RectMask2D clip rects and stencil
-//! `Mask` regions applied on the CPU. Textures are referenced by instance id;
+//! `Mask` regions applied on the CPU, then the last IMGUI Repaint on top.
+//! Textures are referenced by instance id;
 //! the player uploads changed pixels before submitting the batch.
 pub(crate) mod static_world;
 pub(crate) mod skybox;
@@ -53,7 +54,7 @@ fn canvas_num(e: &Engine, c: i32, field: &str, default: f64) -> f64 {
 }
 
 /// A screen-space clip rect (x0, y0, x1, y1 in bottom-left pixels).
-type Clip = [f32; 4];
+pub(crate) type Clip = [f32; 4];
 
 fn intersect(a: Option<Clip>, b: Clip) -> Clip {
     match a {
@@ -62,18 +63,19 @@ fn intersect(a: Option<Clip>, b: Clip) -> Clip {
     }
 }
 
-struct Corner {
-    p: Vec2,
-    uv: Vec2,
-    color: Vec4,
+#[derive(Clone, Copy)]
+pub(crate) struct Corner {
+    pub p: Vec2,
+    pub uv: Vec2,
+    pub color: Vec4,
 }
 
 fn lerp(a: &Corner, b: &Corner, t: f32) -> Corner {
     Corner { p: a.p.lerp(b.p, t), uv: a.uv.lerp(b.uv, t), color: a.color.lerp(b.color, t) }
 }
 
-/// Clip a triangle to an axis-aligned rect.
-fn clip_polygon(poly: Vec<Corner>, clip: Clip) -> Vec<Corner> {
+/// Clip a convex polygon to an axis-aligned rect.
+pub(crate) fn clip_polygon(poly: Vec<Corner>, clip: Clip) -> Vec<Corner> {
     let mut poly = poly;
     for edge in 0..4 {
         if poly.is_empty() {
@@ -341,6 +343,11 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     let mut groups = walk.groups;
     groups.retain(|g| !g.parts.is_empty());
     groups.sort_by_key(|g| g.key);
+    // The last IMGUI Repaint draws above every canvas.
+    let gui = super::bind::imgui::presented(e, screen)?;
+    if !gui.is_empty() {
+        groups.push(Group { key: (2, 0, 0, usize::MAX), parts: gui });
+    }
     // Immediate submissions last one frame.
     {
         let mut g = e.gfx()?;

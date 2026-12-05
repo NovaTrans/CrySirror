@@ -443,7 +443,7 @@ impl Runtime {
                     dispose.owner = self.builtin_type("System.Threading.SemaphoreSlim");
                     dispose.signature.params = vec![TypeSig::Bool];
                     dispose.method_token = None;
-                    let target = self.virtual_target(CallTarget::External(dispose), &args[0])?;
+                    let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(dispose)), &args[0])?;
                     self.invoke_target(target, vec![args[0].clone(), Value::I32(1)])?;
                     return Ok(None);
                 }

@@ -75,9 +75,9 @@ fn serialized_mesh_uses_its_material_and_lands_in_the_unity_camera() {
             revision: 5,
             width: 1,
             height: 1,
-            rgba: rgba.to_vec(),
+            rgba: rgba.to_vec().into(),
         }))
-    })
+    }, &mut model::ModelImages::embedded(&mut Default::default()))
     .unwrap()
     .unwrap();
     let model = crysirror_asset::pbr::load_pbr(&glb, |_| unreachable!()).unwrap();
@@ -153,11 +153,11 @@ fn static_batch_range_and_absent_materials_do_not_publish_other_geometry() {
         ..Default::default()
     })];
     g.batch = Some((1, 1));
-    assert!(model::build("bad-range", &d, &g, None, |_| unreachable!()).is_err());
+    assert!(model::build("bad-range", &d, &g, None, |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default())).is_err());
     g.batch = Some((0, 1));
     g.materials.clear();
     assert!(
-        model::build("empty", &d, &g, None, |_| unreachable!())
+        model::build("empty", &d, &g, None, |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default()))
             .unwrap()
             .is_none()
     );
@@ -172,10 +172,10 @@ pub(super) fn textured_triangle(
         Ok(Some(Pixels {
             width: 1,
             height: 1,
-            rgba: vec![255, 0, 0, 255],
+            rgba: vec![255, 0, 0, 255].into(),
             revision: 1,
         }))
-    })?
+    }, &mut model::ModelImages::embedded(&mut Default::default()))?
     .context("triangle mesh was not emitted")
 }
 

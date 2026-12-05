@@ -6,7 +6,22 @@ use super::*;
 use crysirror_dotnet::clr::runtime::io::host_fs::{HostEntry, HostFileSystem, HostReader};
 use std::io;
 
-pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String);
+pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String, pub EntryCache);
+
+/// Metadata and listings of the read-only install assets and of the isolated
+/// UserData copy. The guest cannot write install assets, and every write to
+/// the UserData copy goes through this file system and clears its entries,
+/// so a lookup (each a component-wise capability walk) runs once per path.
+#[derive(Default)]
+pub(super) struct EntryCache {
+    meta: std::sync::Mutex<std::collections::HashMap<(bool, String), Option<crysirror_core::service::StorageMetadata>>>,
+    lists: std::sync::Mutex<std::collections::HashMap<(bool, String), Vec<String>>>,
+}
+
+/// Whether lookups of `mount`/`relative` are cached (see `EntryCache`).
+fn cached(mount: Mount, relative: &str) -> bool {
+    mount == Mount::Asset || installed_user_data(relative).is_some()
+}
 
 fn err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -20,12 +35,49 @@ fn denied(path: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, format!("install assets are read-only: {path}"))
 }
 
+impl Lookup for StorageFs {
+    fn metadata(&self, mount: Mount, relative: &str) -> crysirror_core::Result<Option<crysirror_core::service::StorageMetadata>> {
+        if !cached(mount, relative) {
+            return self.0.metadata(mount, relative);
+        }
+        // Keyed by (install asset, path); the other cached mount is the save.
+        let key = (mount == Mount::Asset, relative.to_owned());
+        if let Some(m) = self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(&key) {
+            return Ok(m.clone());
+        }
+        let m = self.0.metadata(mount, relative)?;
+        self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key, m.clone());
+        Ok(m)
+    }
+    fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>> {
+        if !cached(mount, dir) {
+            return self.0.list(mount, dir);
+        }
+        let key = (mount == Mount::Asset, dir.to_owned());
+        if let Some(names) = self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(&key) {
+            return Ok(names.clone());
+        }
+        let names = self.0.list(mount, dir)?;
+        self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key, names.clone());
+        Ok(names)
+    }
+}
+
 impl StorageFs {
     fn located(&self, path: &str) -> io::Result<(Mount, String)> {
-        scope_read(&*self.0, path).map_err(err)
+        scope_read(self, path).map_err(err)
     }
     fn entry(&self, mount: Mount, relative: &str) -> Option<crysirror_core::service::StorageMetadata> {
-        self.0.metadata(mount, relative).ok().flatten()
+        Lookup::metadata(self, mount, relative).ok().flatten()
+    }
+    /// A write to the UserData copy invalidates its cached entries.
+    fn changed(&self) {
+        if let Ok(mut m) = self.2.meta.lock() {
+            m.retain(|(asset, _), _| *asset);
+        }
+        if let Ok(mut m) = self.2.lists.lock() {
+            m.retain(|(asset, _), _| *asset);
+        }
     }
     fn writable(&self, path: &str) -> io::Result<VfsPath> {
         let (mount, relative) = scope(path).map_err(err)?;
@@ -70,21 +122,24 @@ impl HostFileSystem for StorageFs {
         }
     }
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
+        self.changed();
         let p = files::path(&*self.0, path, true).map_err(err)?;
         self.0.write_atomic_existing_parent(&p, data).map_err(err)
     }
     fn remove_file(&self, path: &str) -> io::Result<()> {
+        self.changed();
         let p = self.writable(path)?;
         match self.entry(p.mount(), p.relative()) {
             Some(m) if m.is_directory => Err(io::Error::new(io::ErrorKind::PermissionDenied, "path is a directory")),
             Some(_) => self.0.remove(&p).map_err(err),
             // Present only in the installed UserData seed: nothing to remove
             // from the isolated copy.
-            None if self.metadata(path).is_some() => Ok(()),
+            None if HostFileSystem::metadata(self, path).is_some() => Ok(()),
             None => Err(not_found(path)),
         }
     }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.changed();
         let target = self.writable(to)?;
         let (mount, relative) = self.located(from)?;
         let source_entry = self.entry(mount, &relative).ok_or_else(|| not_found(from))?;
@@ -108,9 +163,11 @@ impl HostFileSystem for StorageFs {
         self.0.rename_no_replace(&source, &target).map_err(err)
     }
     fn create_dir_all(&self, path: &str) -> io::Result<()> {
+        self.changed();
         files::create(&*self.0, path).map(|_| ()).map_err(err)
     }
     fn remove_dir(&self, path: &str, recursive: bool) -> io::Result<()> {
+        self.changed();
         let p = self.writable(path)?;
         if !self.entry(p.mount(), p.relative()).is_some_and(|m| m.is_directory) {
             return Err(not_found(path));
@@ -132,15 +189,15 @@ impl HostFileSystem for StorageFs {
     }
     fn list(&self, path: &str) -> io::Result<Vec<(String, bool)>> {
         let (mount, relative) = scope(path).map_err(err)?;
-        if self.metadata(path).is_none_or(|m| !m.is_dir) {
+        if HostFileSystem::metadata(self, path).is_none_or(|m| !m.is_dir) {
             return Err(not_found(path));
         }
-        let names = list_merged(&*self.0, mount, &relative).map_err(err)?;
+        let names = list_merged(self, mount, &relative).map_err(err)?;
         let base = absolute(path).map_err(err)?;
         Ok(names
             .into_iter()
             .map(|n| {
-                let is_dir = self.metadata(&format!("{base}/{n}")).is_some_and(|m| m.is_dir);
+                let is_dir = HostFileSystem::metadata(self, &format!("{base}/{n}")).is_some_and(|m| m.is_dir);
                 (n, is_dir)
             })
             .collect())

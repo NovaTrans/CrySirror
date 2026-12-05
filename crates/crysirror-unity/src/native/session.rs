@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use crysirror_core::service::ClientStorage;
-use crysirror_dotnet::clr::{MethodHandle, Runtime};
+use crysirror_dotnet::clr::{MethodHandle, Runtime, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -28,12 +28,15 @@ pub(crate) struct Setup {
     pub log: Vec<String>,
 }
 
-/// `TagManager` (class 78): the custom tag names, then the layer names.
-fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>) {
+/// `TagManager` (class 78): the custom tag names, the layer names and the
+/// sorting layers (name, unique id). Sorting layer entries end with a
+/// `locked` flag in the players that serialize one; the layout that
+/// consumes the object exactly is used, and none when neither does.
+fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
     let Some(info) = managers.objects.iter().find(|o| o.class_id == 78) else { return Default::default() };
     let Ok(bytes) = managers.bytes(info) else { return Default::default() };
     let mut r = Reader::new(&bytes);
-    let mut read = |r: &mut Reader| -> Option<Vec<String>> {
+    let read = |r: &mut Reader| -> Option<Vec<String>> {
         let n = r.count(4).ok()?;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
@@ -43,7 +46,23 @@ fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>) {
     };
     let tags = read(&mut r).unwrap_or_default();
     let layers = read(&mut r).unwrap_or_default();
-    (tags, layers)
+    let tail = &bytes[r.position().min(bytes.len())..];
+    let sorting = [true, false].into_iter().find_map(|locked| {
+        let mut r = Reader::new(tail);
+        let n = r.count(4).ok()?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let name = r.string().ok()?;
+            let id = r.u32().ok()?;
+            if locked {
+                r.u8().ok()?;
+                r.align().ok()?;
+            }
+            v.push((name, id));
+        }
+        (r.remaining() == 0).then_some(v)
+    }).unwrap_or_default();
+    (tags, layers, sorting)
 }
 
 pub(crate) struct Session {
@@ -84,7 +103,7 @@ impl Session {
     pub fn start(vm: &mut Runtime, setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, setup.registry);
         let managers_index = files.player_file("globalgamemanagers")?;
-        let (tags, layers) = tag_manager(&files.files[managers_index].file);
+        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
         let resources = {
             let f = &files.files[managers_index].file;
             match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
@@ -111,6 +130,7 @@ impl Session {
             log: Mutex::new(setup.log),
             tags,
             layers,
+            sorting_layers,
             build_scenes: setup.build_scenes,
             data_dir: setup.data_dir,
             unity_version: setup.unity_version,
@@ -139,9 +159,11 @@ impl Session {
             command_buffers: Default::default(),
             animators: Default::default(),
             nav_settings: Mutex::new(nav_settings),
+            captures: Mutex::default(),
             probes: Default::default(),
             dynamics: Default::default(),
             physics_meshes: Default::default(),
+            broadcast_cache: Default::default(),
             web: Default::default(),
             particles: Default::default(),
             attachments: Default::default(),
@@ -180,6 +202,11 @@ impl Session {
         bind::scenes::process_requests(e, vm)?;
         e.complete_deferred(vm)?;
         lifecycle::frame(e, vm)?;
+        if let Some(path) = std::env::var_os("CRYSIRROR_CLR_HEAP_REPORT") {
+            if e.clock()?.frame % 100 == 0 {
+                heap_report(vm, std::path::Path::new(&path));
+            }
+        }
         bind::jobs::flush(e, vm)?;
         let mut input = e.input()?;
         input.pressed = [false; 3];
@@ -214,6 +241,7 @@ impl Session {
             }
         }
         bind::probes::present(e, host, client)?;
+        bind::capture::present(e, vm, host, client)?;
         if let Some(view) = self.static_world.sync(e, vm, host, client, frame.size)? {
             const WORLD_VIEW: u32 = 0x7100_0000;
             ids.push(WORLD_VIEW);
@@ -222,6 +250,23 @@ impl Session {
             if super::render::draw_report().is_some() {
                 report.push_str(&format!("WorldView camera={} static_mesh_renderers={} skinned_mesh_renderers={}\n", view.camera, view.renderers-view.skins, view.skins));
             }
+        }
+        // VideoPlayer camera planes: a far plane draws after the camera's
+        // clear (same order, higher id), a near plane after its world view.
+        let cameras = bind::camera::cameras(e)?;
+        for (i, plane) in bind::video::camera_planes(e, vm)?.into_iter().enumerate() {
+            let Some(order) = cameras.iter().position(|&c| c == plane.camera) else { continue };
+            let [x, y, width, height] = bind::camera::view(e, plane.camera)?.pixel;
+            if !(width > 0. && height > 0.) {
+                continue;
+            }
+            let Some(asset) = texture_path(e, host, client, plane.texture)? else { continue };
+            let rect = bind::video::fit([x, frame.size.y - y - height, width, height], plane.size, plane.aspect);
+            let id = 0x7200_0000 + i as u32;
+            ids.push(id);
+            let order = 2 * order as i32 + i32::from(plane.near);
+            let alpha = (plane.alpha * 255.).round() as u8;
+            ops.push(serde_json::json!({"op":"put","layer":{"id":id,"order":[-10000,order],"rect":rect,"paint":{"kind":"image","asset":asset,"tint":[255,255,255,alpha]}}}));
         }
         for (i, group) in frame.groups.into_iter().enumerate() {
             let mut parts = Vec::with_capacity(group.parts.len());
@@ -263,27 +308,8 @@ impl Session {
     }
 
     fn texture_path(&self, vm: &mut Runtime, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32) -> Result<Option<String>> {
-        let e = &*self.engine;
         let _ = vm;
-        {
-            let gfx = e.gfx()?;
-            if let (Some(pixels), Some((rev, path))) = (gfx.textures.get(&id), gfx.uploads.get(&id))
-                && pixels.revision == *rev
-            {
-                return Ok(Some(path.clone()));
-            }
-        }
-        let Some(pixels) = bind::material::pixels(e, id)? else { return Ok(None) };
-        let slot = 0x5500_0000u32 ^ (id as u32 & 0x00ff_ffff);
-        let path = host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)?.relative().to_owned();
-        let mut g = e.gfx()?;
-        if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
-            && old != path
-        {
-            g.retired_uploads.insert(old);
-        }
-        g.retired_uploads.remove(&path);
-        Ok(Some(path))
+        texture_path(&self.engine, host, client, id)
     }
 
     pub fn take_log(&self) -> Vec<String> {
@@ -293,6 +319,18 @@ impl Session {
         }
         lines
     }
+}
+
+/// Memory diagnostic: live managed objects by representation and type.
+fn heap_report(vm: &Runtime, path: &std::path::Path) {
+    let rows = vm.heap.census();
+    let total: usize = rows.iter().map(|r| r.3).sum();
+    let mut out = format!("live {} objects, {} payload bytes, Value {} bytes\n", rows.iter().map(|r| r.2).sum::<usize>(), total, std::mem::size_of::<Value>());
+    for (kind, ty, n, bytes) in rows.iter().take(60) {
+        let name = vm.type_name(ty).unwrap_or_else(|_| format!("{ty:?}"));
+        out += &format!("{bytes:>14} {n:>9} {kind} {name}\n");
+    }
+    let _ = std::fs::write(path, out);
 }
 
 /// Coverage diagnostic: every internal call of the loaded UnityEngine
@@ -328,4 +366,29 @@ fn icall_report(vm: &Runtime, path: &std::path::Path) {
     lines.sort();
     lines.dedup();
     let _ = std::fs::write(path, lines.join("\n"));
+}
+
+/// The uploaded image path of texture `id`, uploading its current pixels
+/// when they changed (retired paths are released with the next layers).
+pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32) -> Result<Option<String>> {
+    {
+        let gfx = e.gfx()?;
+        if let (Some(pixels), Some((rev, path))) = (gfx.textures.get(&id), gfx.uploads.get(&id))
+            && pixels.revision == *rev
+        {
+            return Ok(Some(path.clone()));
+        }
+    }
+    // A zero-size texture has no image to draw.
+    let Some(pixels) = bind::material::pixels(e, id)?.filter(|p| p.width > 0 && p.height > 0) else { return Ok(None) };
+    let slot = 0x5500_0000u32 ^ (id as u32 & 0x00ff_ffff);
+    let path = host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)?.relative().to_owned();
+    let mut g = e.gfx()?;
+    if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
+        && old != path
+    {
+        g.retired_uploads.insert(old);
+    }
+    g.retired_uploads.remove(&path);
+    Ok(Some(path))
 }

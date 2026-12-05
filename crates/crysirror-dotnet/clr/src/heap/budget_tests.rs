@@ -319,7 +319,7 @@ fn staged_mutations_rollback_policy_shape_reference_and_closure_failures() {
     assert!(matches!(
         heap.mutate_data(object, |data| {
             if let ObjectData::Array { elements, .. } = data {
-                elements[0] = Value::Object(bad);
+                elements.set(0, Value::Object(bad))?;
             }
             Ok(())
         }),
@@ -338,7 +338,7 @@ fn staged_mutations_rollback_policy_shape_reference_and_closure_failures() {
     let answer = heap
         .mutate_data(object, |data| {
             if let ObjectData::Array { elements, .. } = data {
-                elements[0] = Value::I32(42);
+                elements.set(0, Value::I32(42))?;
             }
             Ok(73)
         })

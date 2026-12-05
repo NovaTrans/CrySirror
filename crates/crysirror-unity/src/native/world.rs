@@ -122,6 +122,8 @@ pub(crate) struct Obj {
     pub name: String,
     pub hide_flags: i32,
     pub kind: Kind,
+    /// World revision of this object's last mutable access.
+    pub rev: u64,
 }
 
 #[derive(Clone, Debug)]
@@ -155,6 +157,9 @@ pub(crate) struct World {
     /// Bumped by every mutable object access; invalidates `derived`.
     revision: u64,
     derived: std::cell::RefCell<Derived>,
+    /// Bumped when objects are added/removed or a script changes owner;
+    /// keys the per-message receiver lists of `lifecycle::broadcast`.
+    pub membership: u64,
 }
 
 /// Hierarchy results memoized between mutations of the registry.
@@ -188,6 +193,7 @@ impl World {
             order: Vec::new(),
             screen: Vec2::new(1280.0, 720.0),
             revision: 1,
+            membership: 1,
             derived: Default::default(),
         }
     }
@@ -223,9 +229,10 @@ impl World {
         let rooted = vm.root(wrapper)?;
         self.by_wrapper.insert(wrapper, id);
         self.revision += 1;
+        self.membership += 1;
         self.objects.insert(
             id,
-            Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind },
+            Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind, rev: self.revision },
         );
         if class == 54 { self.rigidbodies.insert(id); }
         if matches!(class,64|65|135|136|143|146|154) { self.physics_colliders.insert(id); }
@@ -256,7 +263,10 @@ impl World {
     }
     pub fn obj_mut(&mut self, id: i32) -> R<&mut Obj> {
         self.revision += 1;
-        self.objects.get_mut(&id).ok_or_else(destroyed)
+        let revision = self.revision;
+        let o = self.objects.get_mut(&id).ok_or_else(destroyed)?;
+        o.rev = revision;
+        Ok(o)
     }
     pub fn wrapper(&self, id: i32) -> R<Value> {
         Ok(Value::Object(self.obj(id)?.wrapper.object()))
@@ -648,6 +658,7 @@ impl World {
     /// Remove an object from the registry. The wrapper reads as destroyed.
     pub fn forget(&mut self, vm: &mut Runtime, id: i32) -> R<Option<Obj>> {
         self.revision += 1;
+        self.membership += 1;
         let Some(obj) = self.objects.remove(&id) else { return Ok(None) };
         self.rigidbodies.remove(&id);
         self.physics_colliders.remove(&id);

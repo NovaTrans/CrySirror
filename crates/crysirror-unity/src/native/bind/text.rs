@@ -228,13 +228,13 @@ fn create_atlas(e: &Engine, vm: &mut Runtime, id: i32, texture: Option<i32>) -> 
     {
         let mut g = e.gfx()?;
         let revision = g.revision();
-        g.textures.insert(tex, Pixels { width: ATLAS_START, height: ATLAS_START, rgba: blank(ATLAS_START), revision });
+        g.textures.insert(tex, Pixels { width: ATLAS_START, height: ATLAS_START, rgba: std::sync::Arc::new(blank(ATLAS_START)), revision });
     }
     let material = e.fonts()?.fonts.get(&id).and_then(|f| f.material);
     if let Some(m) = material {
         super::material::material(e, vm, m)?;
         if let Some(md) = e.gfx()?.materials.get_mut(&m) {
-            md.textures.insert("_MainTex".into(), TexEnv { texture: Some(tex), scale: Vec2::ONE, offset: Vec2::ZERO });
+            std::sync::Arc::make_mut(md).textures.insert("_MainTex".into(), TexEnv { texture: Some(tex), scale: Vec2::ONE, offset: Vec2::ZERO });
         }
     }
     if let Some(s) = e.fonts()?.fonts.get_mut(&id) {
@@ -348,7 +348,7 @@ fn glyph(e: &Engine, id: i32, ch: char, size: u16, style: u8) -> R<Option<Glyph>
             atlas.y = 1;
             atlas.row = 0;
             let revision = gfx.revision();
-            gfx.textures.insert(atlas.texture, Pixels { width: next, height: next, rgba: blank(next), revision });
+            gfx.textures.insert(atlas.texture, Pixels { width: next, height: next, rgba: std::sync::Arc::new(blank(next)), revision });
             if next == ATLAS_MAX && cells.len() > 4096 {
                 state.glyphs.clear();
             } else {
@@ -385,7 +385,7 @@ fn pack(atlas: &mut Atlas, gfx: &mut crate::native::gfx::Gfx, key: GlyphKey, g: 
     for j in 0..h {
         for i in 0..w {
             let at = (((y + j) * p.width + x + i) * 4 + 3) as usize;
-            p.rgba[at] = cov[(j * w + i) as usize];
+            std::sync::Arc::make_mut(&mut p.rgba)[at] = cov[(j * w + i) as usize];
         }
     }
     p.revision = revision;
@@ -835,7 +835,7 @@ fn new_font(e: &Engine, vm: &mut Runtime, this: &Value, name: &str, bytes: Optio
     let shader = super::material::find_shader(e, vm, "UI/Default")?;
     let mut md = crate::native::gfx::MaterialData { shader, ..Default::default() };
     md.textures.insert("_MainTex".into(), TexEnv { texture: atlas, scale: Vec2::ONE, offset: Vec2::ZERO });
-    e.gfx()?.materials.insert(m, md);
+    e.gfx()?.materials.insert(m, md.into());
     if let Some(s) = e.fonts()?.fonts.get_mut(&id) {
         s.material = Some(m);
     }
@@ -903,6 +903,41 @@ pub(super) fn unit_advances(e: &Engine, vm: &mut Runtime, font: &Value, size: i3
         });
     }
     Ok(out)
+}
+
+/// IMGUI text: glyph quads (top-left, top-right, bottom-right,
+/// bottom-left; y-up from the rect's top-left corner) with their rich-text
+/// colour (white when unstyled) and the atlas texture.
+/// GUIStyle lays text out with the shared generator, without truncation.
+pub(super) fn gui_text(e: &Engine, vm: &mut Runtime, font: &Value, text: &str, size: i32, style: u8,
+    rich: bool, wrap: bool, anchor: i32, extents: Vec2) -> R<Option<(i32, Vec<[(Vec2, Vec2, [u8; 4]); 4]>)>> {
+    if font.is_null() || text.is_empty() {
+        return Ok(None);
+    }
+    let id = font_id(e, vm, font)?;
+    let settings = Settings {
+        color: [255; 4],
+        size: size.clamp(0, 500) as f32,
+        scale: 1.0,
+        spacing: 1.0,
+        style,
+        rich,
+        best_fit: false,
+        min: 0,
+        max: 0,
+        vertical_overflow: true,
+        horizontal_overflow: !wrap,
+        anchor,
+        extents,
+        pivot: Vec2::new(0.0, 1.0),
+        legacy: false,
+    };
+    let g = generate(e, id, text, &settings)?;
+    let Some(texture) = e.fonts()?.fonts.get(&id).and_then(|f| f.atlas.as_ref().map(|a| a.texture)) else {
+        return Ok(None);
+    };
+    let quads = g.verts.chunks_exact(4).map(|q| [0, 1, 2, 3].map(|k| (q[k].0.truncate(), q[k].2, q[k].1))).collect();
+    Ok(Some((texture, quads)))
 }
 
 /// FontImpl iterates UTF-16 units and returns -1 upon an unmeasurable glyph.
@@ -1122,5 +1157,35 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let ty = e.layouts.get(vm, element)?.ty;
             Ok(Some(Value::Object(vm.new_array(ty, values)?)))
         });
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use super::*;
+
+    /// Register the first player font with face data, as a game's own
+    /// text does in play; returns its name.
+    pub(crate) fn register_game_font(e: &Engine, vm: &mut Runtime) -> R<Option<String>> {
+        let files: Vec<usize> = (0..e.files()?.files.len()).collect();
+        for file in files {
+            let ids: Vec<i64> = e.files()?.files[file].file.objects.iter().filter(|o| o.class_id == CLASS_FONT).map(|o| o.path_id).collect();
+            for path_id in ids {
+                let Ok(fields) = e.files()?.decode(crate::native::assets::Source { file, path_id }) else { continue };
+                if font_bytes(&fields).is_empty() {
+                    continue;
+                }
+                let v = loader::load_pptr(e, vm, file, crate::PPtr { file_id: 0, path_id })?;
+                font_id(e, vm, &v)?;
+                return Ok(fields.string("m_Name").map(str::to_owned));
+            }
+        }
+        // Players whose fonts live only in bundles: a local face file.
+        if let Some(path) = std::env::var_os("UNITY_QA_FONT") {
+            let bytes = std::fs::read(&path).map_err(|err| host(format!("UNITY_QA_FONT: {err}")))?;
+            register(&mut *e.fonts()?, bytes)?;
+            return Ok(Some(std::path::Path::new(&path).display().to_string()));
+        }
+        Ok(None)
     }
 }

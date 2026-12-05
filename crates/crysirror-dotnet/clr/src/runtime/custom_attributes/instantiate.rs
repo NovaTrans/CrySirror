@@ -152,7 +152,7 @@ impl Runtime {
                 let base_owner = TypeHandle {
                     assembly: base.assembly,
                     token: base_definition.owner,
-                    generic_args: base.type_args.clone(),
+                    generic_args: (base.type_args.clone()).into(),
                 };
                 if self
                     .assembly(base.assembly)?
@@ -204,7 +204,7 @@ impl Runtime {
                 let handle = MethodHandle {
                     assembly: ty.assembly,
                     token,
-                    type_args: ty.generic_args.clone(),
+                    type_args: (ty.generic_args.clone()).into(),
                     method_args: method.method_args.clone(),
                 };
                 let (bt, bm) = self.reflection_method_context(&handle)?;
@@ -272,12 +272,12 @@ impl Runtime {
                 let method = target.method.clone().unwrap_or(MethodHandle {
                     assembly: target.assembly,
                     token: target.token,
-                    type_args: target
+                    type_args: (target
                         .owner
                         .as_ref()
                         .map(|t| t.generic_args.clone())
-                        .unwrap_or_default(),
-                    method_args: vec![],
+                        .unwrap_or_default()).into(),
+                    method_args: (vec![]).into(),
                 });
                 let Some(base) = self.ca_method_parent(&method)? else {
                     return Ok(None);
@@ -307,12 +307,12 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: target.assembly,
                     token,
-                    type_args: target
+                    type_args: (target
                         .owner
                         .as_ref()
                         .map(|t| t.generic_args.clone())
-                        .unwrap_or_default(),
-                    method_args: vec![],
+                        .unwrap_or_default()).into(),
+                    method_args: (vec![]).into(),
                 };
                 let Some(base) = self.ca_method_parent(&method)? else {
                     return Ok(None);
@@ -405,8 +405,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token: setter,
-                    type_args: owner.generic_args.clone(),
-                    method_args: vec![],
+                    type_args: (owner.generic_args.clone()).into(),
+                    method_args: (vec![]).into(),
                 };
                 let boxed = self.box_for_type(value, &ty)?;
                 self.transient_roots.push(boxed.clone());
@@ -598,9 +598,9 @@ impl Runtime {
                         CallTarget::Managed(method) => TypeHandle {
                             assembly: method.assembly,
                             token: self.assembly(method.assembly)?.method(method.token)?.owner,
-                            generic_args: method.type_args,
+                            generic_args: (method.type_args).into(),
                         },
-                        CallTarget::External(external) => external.owner,
+                        CallTarget::External(external) => external.owner.clone(),
                     };
                     if !self.ca_filter_matches(&owner, &filter)? {
                         continue;

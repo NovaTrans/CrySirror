@@ -249,7 +249,7 @@ fn ensure_component(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     }
     created
 }
-fn data(e: &Engine, clip: i32) -> R<Arc<Data>> {
+pub(super) fn data(e: &Engine, clip: i32) -> R<Arc<Data>> {
     if let Some(c) = e.animators()?.legacy.clips.get(&clip) {
         return Ok(c.clone());
     }

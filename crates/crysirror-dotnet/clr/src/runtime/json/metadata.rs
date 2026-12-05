@@ -70,24 +70,24 @@ fn attribute_constructor(
                 let owner = TypeHandle {
                     assembly: method.assembly,
                     token: definition.owner,
-                    generic_args: method.type_args.clone(),
+                    generic_args: (method.type_args.clone()).into(),
                 };
                 (
                     owner,
                     definition.name,
                     definition.signature,
                     method.assembly,
-                    method.type_args,
-                    method.method_args,
+                    (method.type_args).into(),
+                    (method.method_args).into(),
                 )
             }
             CallTarget::External(method) => (
                 method.owner.clone(),
-                method.name,
-                method.signature,
+                method.name.clone(),
+                method.signature.clone(),
                 method.assembly,
-                method.owner.generic_args,
-                method.method_args,
+                (method.owner.generic_args.clone()).into(),
+                method.method_args.clone(),
             ),
         },
     )
@@ -122,7 +122,7 @@ fn enum_shape(vm: &mut Runtime, assembly: usize, serialized: &str) -> Result<Att
         ));
     }
     Ok(AttributeType::Enum {
-        name,
+        name: (name).into(),
         underlying: Box::new(AttributeType::I4),
     })
 }
@@ -302,8 +302,8 @@ fn method_handle(ty: &TypeHandle, token: u32) -> MethodHandle {
     MethodHandle {
         assembly: ty.assembly,
         token,
-        type_args: ty.generic_args.clone(),
-        method_args: vec![],
+        type_args: (ty.generic_args.clone()).into(),
+        method_args: (vec![]).into(),
     }
 }
 

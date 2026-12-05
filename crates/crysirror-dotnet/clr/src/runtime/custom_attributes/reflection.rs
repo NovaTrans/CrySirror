@@ -102,7 +102,7 @@ impl Runtime {
         reflected: &TypeHandle,
     ) -> Result<Value> {
         let mut identity = self.builtin_type(name);
-        identity.generic_args = vec![owner.clone(), reflected.clone()];
+        identity.generic_args = (vec![owner.clone(), reflected.clone()]).into();
         let key = FieldHandle::new(owner.assembly, token, identity);
         if let Some(value) = self.statics.get(&key) {
             return Ok(value.clone());
@@ -172,8 +172,8 @@ impl Runtime {
         Ok(MethodHandle {
             assembly: owner.assembly,
             token,
-            type_args: self.reflection_type_context(&owner)?,
-            method_args: vec![],
+            type_args: (self.reflection_type_context(&owner)?).into(),
+            method_args: (vec![]).into(),
         })
     }
 
@@ -311,7 +311,7 @@ impl Runtime {
         }
         if let Ok(token) = self.reflected_token(value) {
             return match token {
-                RuntimeToken::Type(ty) => self.base_type_name(&ty),
+                RuntimeToken::Type(ty) => self.base_type_name(&ty).map(Into::into),
                 RuntimeToken::Method(method) => {
                     Ok(self.reflection_method_definition(&method)?.name)
                 }
@@ -540,8 +540,8 @@ impl Runtime {
         Ok(MethodHandle {
             assembly: owner.assembly,
             token: target.token,
-            type_args: self.reflection_type_context(&owner)?,
-            method_args: vec![],
+            type_args: (self.reflection_type_context(&owner)?).into(),
+            method_args: (vec![]).into(),
         })
     }
 
@@ -684,7 +684,7 @@ impl Runtime {
         // CoreCLR caches ParameterInfo identities but returns a fresh argument
         // array. Cache keys are internal field handles, never guest metadata.
         let mut cache_owner = parameter_type.clone();
-        cache_owner.generic_args = vec![owner.clone()];
+        cache_owner.generic_args = (vec![owner.clone()]).into();
         cache_owner
             .generic_args
             .extend(method_context.iter().cloned());
@@ -891,8 +891,8 @@ impl Runtime {
                         let handle = MethodHandle {
                             assembly: owner.assembly,
                             token: method.token,
-                            type_args: owner.generic_args.clone(),
-                            method_args: Vec::new(),
+                            type_args: (owner.generic_args.clone()).into(),
+                            method_args: (Vec::new()).into(),
                         };
                         let target = self.reflection_call_target(&handle, method);
                         let slot = self.class_virtual_slot(&target, &target)?;
@@ -1314,8 +1314,8 @@ impl Runtime {
                     let method = MethodHandle {
                         assembly: owner.assembly,
                         token,
-                        type_args: owner.generic_args.clone(),
-                        method_args: Vec::new(),
+                        type_args: (owner.generic_args.clone()).into(),
+                        method_args: (Vec::new()).into(),
                     };
                     let value =
                         Value::Object(self.reflection_object(RuntimeToken::Method(method))?);
@@ -1343,8 +1343,8 @@ impl Runtime {
                     let method = MethodHandle {
                         assembly: owner.assembly,
                         token,
-                        type_args: owner.generic_args,
-                        method_args: Vec::new(),
+                        type_args: (owner.generic_args).into(),
+                        method_args: (Vec::new()).into(),
                     };
                     let parameters = self.ca_parameter_objects(&method, false)?;
                     self.transient_roots.push(parameters.clone());
@@ -1397,8 +1397,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token,
-                    type_args: owner.generic_args,
-                    method_args: vec![],
+                    type_args: (owner.generic_args).into(),
+                    method_args: (vec![]).into(),
                 };
                 return Ok(Some(Value::Object(
                     self.reflection_object(RuntimeToken::Method(method))?,
@@ -1449,8 +1449,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token,
-                    type_args: owner.generic_args,
-                    method_args: vec![],
+                    type_args: (owner.generic_args).into(),
+                    method_args: (vec![]).into(),
                 };
                 let mut values = index_args;
                 if set {
@@ -1508,8 +1508,8 @@ impl Runtime {
                     let method = MethodHandle {
                         assembly: owner.assembly,
                         token,
-                        type_args: owner.generic_args.clone(),
-                        method_args: Vec::new(),
+                        type_args: (owner.generic_args.clone()).into(),
+                        method_args: (Vec::new()).into(),
                     };
                     let value =
                         Value::Object(self.reflection_object(RuntimeToken::Method(method))?);
@@ -1560,8 +1560,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token,
-                    type_args: owner.generic_args,
-                    method_args: vec![],
+                    type_args: (owner.generic_args).into(),
+                    method_args: (vec![]).into(),
                 };
                 return Ok(Some(Value::Object(
                     self.reflection_object(RuntimeToken::Method(method))?,

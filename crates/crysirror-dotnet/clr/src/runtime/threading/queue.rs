@@ -45,7 +45,7 @@ impl Runtime {
             return Err(unsupported(method));
         };
         let mut action = self.builtin_type("System.Action`1");
-        action.generic_args = vec![state_type.clone()];
+        action.generic_args = (vec![state_type.clone()]).into();
         let boolean = self.builtin_type("System.Boolean");
         if !method.owner.is_builtin()
             || !method.owner.generic_args.is_empty()
@@ -146,7 +146,7 @@ impl Runtime {
                 sentinel: None,
             },
         };
-        let target = self.virtual_target(CallTarget::External(execute), &callback)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(execute)), &callback)?;
         if !matches!(target, CallTarget::Managed(_)) {
             return Err(Error::Unsupported(
                 "IThreadPoolWorkItem.Execute requires a resolved managed implementation".into(),

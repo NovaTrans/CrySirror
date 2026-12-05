@@ -238,7 +238,7 @@ impl Runtime {
                             "Array is too small for the specified SizeConst.",
                         ));
                     }
-                    let elements = elements[..count].to_vec();
+                    let elements = elements.slice_vec(..count)?;
                     for (index, mut item) in elements.into_iter().enumerate() {
                         self.pinvoke_normalize_values(&element, &mut item, false)?;
                         if subtype == Some(37) {
@@ -337,7 +337,7 @@ impl Runtime {
                         element_type: element,
                         lengths: vec![count],
                         lower_bounds: vec![0],
-                        elements,
+                        elements: elements.into(),
                     })?);
                 }
                 self.transient_roots.push(dst.clone());

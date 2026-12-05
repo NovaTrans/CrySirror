@@ -46,7 +46,7 @@ public static class Probe {
     let call =
         |vm: &mut Runtime, ty, name, n, args: &[Value]| -> unity_clr::Result<Option<Value>> {
             let mut m = vm.find_method(res, ty, name, n)?;
-            m.type_args = vec![TypeHandle::builtin(8)];
+            m.type_args = vec![TypeHandle::builtin(8)].into();
             vm.invoke(m, args)
         };
     let cache = "UnityEngine.ResourceManagement.Util.LinkedListNodeCache`1";

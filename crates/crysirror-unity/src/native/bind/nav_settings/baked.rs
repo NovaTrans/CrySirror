@@ -72,16 +72,51 @@ pub(super) struct Instances {
     entries: BTreeMap<i32, Registered>,
     scenes: BTreeMap<i32, Option<Baked>>,
     next: i32,
+    /// Surfaces built at run time, by NavMeshData asset.
+    built: BTreeMap<i32, Arc<Surface>>,
+}
+
+/// The pose stored on a NavMeshData asset.
+pub(super) fn data_pose(e: &Engine, id: i32) -> R<(Vec3, Quat)> {
+    let w = e.world()?;
+    let Kind::Asset(asset) = &w.obj(id)?.kind else { return Err(host("expected NavMeshData asset")) };
+    let f = asset.fields.as_ref().ok_or_else(|| host("unloaded NavMeshData fields"))?;
+    let p = f.components("m_Position").filter(|v| v.len() == 3).ok_or_else(|| host("NavMeshData.m_Position"))?;
+    let r = f.components("m_Rotation").filter(|v| v.len() == 4).ok_or_else(|| host("NavMeshData.m_Rotation"))?;
+    Ok((Vec3::from_slice(&p), Quat::from_slice(&r)))
+}
+
+/// Make `surface` the data of asset `id`: its registered instances use it
+/// from now on, and its source bounds and build climb are recorded.
+pub(super) fn install_built(e: &Engine, id: i32, surface: Surface, center: Vec3, extents: Vec3, climb: f32) -> R<()> {
+    let surface = Arc::new(surface);
+    {
+        let mut w = e.world()?;
+        if let Kind::Asset(a) = &mut w.obj_mut(id)?.kind
+            && let Some(f) = a.fields.as_mut()
+        {
+            use crate::managed::{Fields, Value as Field};
+            f.set("m_SourceBounds", Field::Struct(Fields(vec![
+                ("m_Center".into(), Field::Floats(center.to_array().to_vec())),
+                ("m_Extent".into(), Field::Floats(extents.to_array().to_vec())),
+            ])));
+            f.set("m_NavMeshBuildSettings", Field::Struct(Fields(vec![("agentClimb".into(), Field::Float(f64::from(climb)))])));
+        }
+    }
+    let mut settings = data(e)?;
+    for entry in settings.baked.entries.values_mut().filter(|r| r.asset == id) {
+        entry.baked.surface = surface.clone();
+    }
+    settings.baked.built.insert(id, surface);
+    Ok(())
 }
 
 fn register(e: &Engine, asset: &Value, transform: Option<(Vec3, Quat)>) -> R<i32> {
     let id = e.world()?.id(asset)?;
-    let existing = data(e)?
-        .baked
-        .entries
-        .values()
-        .find(|entry| entry.asset == id)
-        .map(|entry| entry.baked.surface.clone());
+    let existing = {
+        let d = data(e)?;
+        d.baked.built.get(&id).cloned().or_else(|| d.baked.entries.values().find(|entry| entry.asset == id).map(|entry| entry.baked.surface.clone()))
+    };
     let w = e.world()?;
     let o = w.obj(id)?;
     let Kind::Asset(asset) = &o.kind else {
@@ -426,47 +461,30 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         put(vm, &a[0], v)?;
         Ok(None)
     });
+    on(vm, e, NAV, &["Triangulate"], 2, true, |e, vm, a| {
+        let v = triangulation_value(e, vm)?;
+        let vertices = super::super::extras::get_field(vm, &v, "vertices")?;
+        let indices = super::super::extras::get_field(vm, &v, "indices")?;
+        put(vm, &a[0], vertices)?;
+        put(vm, &a[1], indices)?;
+        Ok(None)
+    });
     on(vm, e, NAV, &["TriangulateInternal"], 0, true, |e, vm, _| {
         let v = triangulation_value(e, vm)?;
         let ty = e.managed_type(vm, "UnityEngine.AI.NavMeshTriangulation")?;
         Ok(Some(vm.box_value(v, &ty)?))
     });
-    for name in ["FindClosestEdge_Injected", "INTERNAL_CALL_FindClosestEdge"] {
-        on(vm, e, NAV, &[name], 3, true, |e, vm, a| {
+    for (name, filter) in [
+        ("FindClosestEdge_Injected", false), ("INTERNAL_CALL_FindClosestEdge", false),
+        ("FindClosestEdgeFilter_Injected", true), ("INTERNAL_CALL_FindClosestEdgeFilter", true),
+    ] {
+        on(vm, e, NAV, &[name], 3 + usize::from(filter), true, move |e, vm, a| {
             let at = e.layouts.vec3(vm, &a[0])?;
-            let areas = a[2].as_i32()? as u32;
-            sync_scenes(e)?;
-            let found = {
-                let settings = data(e)?;
-                let all = &settings.baked;
-                all.scenes.values().flatten().chain(all.entries.values().map(|r| &r.baked))
-                    .filter_map(|b| {
-                        let inv = b.rotation.conjugate();
-                        let (o, q, n, m) = b.surface.closest_edge(inv * (at - b.position), areas)?;
-                        Some((b.position + b.rotation * o, b.position + b.rotation * q, b.rotation * n, m))
-                    })
-                    .min_by(|x, y| x.0.distance_squared(at).total_cmp(&y.0.distance_squared(at)))
-            };
-            let layout = e.layouts.get(vm, "UnityEngine.AI.NavMeshHit")?;
-            let Value::Struct(mut result) = vm.default_value(&layout.ty)? else { return Err(host("expected NavMeshHit")) };
-            let (pos, normal, dist, mask) = match found {
-                Some((o, q, n, m)) => (q, n, o.distance(q), m),
-                None => (Vec3::splat(f32::INFINITY), Vec3::ZERO, f32::INFINITY, 0),
-            };
-            let (pv, nv) = (e.layouts.new_vec3(vm, pos)?, e.layouts.new_vec3(vm, normal)?);
-            for field in layout.fields {
-                let value = match vm.assembly(field.assembly)?.field(field.token)?.name.as_str() {
-                    "m_Position" => pv.clone(),
-                    "m_Normal" => nv.clone(),
-                    "m_Distance" => Value::F32(dist),
-                    "m_Mask" => Value::I32(mask as i32),
-                    "m_Hit" => Value::I32(i32::from(found.is_some())),
-                    _ => continue,
-                };
-                result.fields.insert(field, value);
-            }
-            put(vm, &a[1], Value::Struct(result))?;
-            Ok(Some(Value::I32(i32::from(found.is_some()))))
+            let agent = if filter { Some(a[2].as_i32()?) } else { None };
+            let areas = a[2 + usize::from(filter)].as_i32()? as u32;
+            let (hit, found) = closest_edge_hit(e, vm, at, agent, areas)?;
+            put(vm, &a[1], hit)?;
+            Ok(Some(Value::I32(i32::from(found))))
         });
     }
     // ---- off-mesh links registered at runtime (kept, not traversed) ----
@@ -511,18 +529,6 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     // Link endpoints are read from the transforms when queried.
     on(vm, e, "UnityEngine.AI.OffMeshLink", &["UpdatePositions"], 0, false, |_, _, _| Ok(None));
-    // Runtime NavMesh baking (voxelization and region building) is absent:
-    // the build reports failure and leaves the data unchanged.
-    on(vm, e, "UnityEngine.AI.NavMeshBuilder", &["UpdateNavMeshDataListInternal_Injected"], 4, true, |e, _, _| {
-        e.warn("NavMeshBuilder.UpdateNavMeshData: runtime NavMesh baking is not implemented");
-        Ok(Some(Value::I32(0)))
-    });
-    on(vm, e, "UnityEngine.AI.NavMeshBuilder", &["UpdateNavMeshDataAsyncListInternal_Injected"], 4, true, |e, vm, _| {
-        e.warn("NavMeshBuilder.UpdateNavMeshDataAsync: runtime NavMesh baking is not implemented");
-        let (obj, op) = e.new_operation(vm, "UnityEngine.AsyncOperation", super::super::scenes::Operation::default())?;
-        e.complete_op(vm, op)?;
-        Ok(Some(Value::Object(obj)))
-    });
 }
 
 struct Link {
@@ -535,4 +541,40 @@ struct Link {
 fn links() -> R<std::sync::MutexGuard<'static, BTreeMap<i32, Link>>> {
     static L: std::sync::OnceLock<std::sync::Mutex<BTreeMap<i32, Link>>> = std::sync::OnceLock::new();
     L.get_or_init(Default::default).lock().map_err(|_| host("NavMesh link lock"))
+}
+
+/// NavMeshHit of the closest boundary edge to `at` (of `agent` when given).
+pub(super) fn closest_edge_hit(e: &Engine, vm: &mut Runtime, at: Vec3, agent: Option<i32>, areas: u32) -> R<(Value, bool)> {
+    sync_scenes(e)?;
+    let found = {
+        let settings = data(e)?;
+        let all = &settings.baked;
+        all.scenes.values().flatten().chain(all.entries.values().map(|r| &r.baked))
+            .filter(|b| agent.is_none_or(|t| b.agent == t))
+            .filter_map(|b| {
+                let inv = b.rotation.conjugate();
+                let (o, q, n, m) = b.surface.closest_edge(inv * (at - b.position), areas)?;
+                Some((b.position + b.rotation * o, b.position + b.rotation * q, b.rotation * n, m))
+            })
+            .min_by(|x, y| x.0.distance_squared(at).total_cmp(&y.0.distance_squared(at)))
+    };
+    let layout = e.layouts.get(vm, "UnityEngine.AI.NavMeshHit")?;
+    let Value::Struct(mut result) = vm.default_value(&layout.ty)? else { return Err(host("expected NavMeshHit")) };
+    let (pos, normal, dist, mask) = match found {
+        Some((o, q, n, m)) => (q, n, o.distance(q), m),
+        None => (Vec3::splat(f32::INFINITY), Vec3::ZERO, f32::INFINITY, 0),
+    };
+    let (pv, nv) = (e.layouts.new_vec3(vm, pos)?, e.layouts.new_vec3(vm, normal)?);
+    for field in layout.fields {
+        let value = match vm.assembly(field.assembly)?.field(field.token)?.name.as_str() {
+            "m_Position" => pv.clone(),
+            "m_Normal" => nv.clone(),
+            "m_Distance" => Value::F32(dist),
+            "m_Mask" => Value::I32(mask as i32),
+            "m_Hit" => Value::I32(i32::from(found.is_some())),
+            _ => continue,
+        };
+        result.fields.insert(field, value);
+    }
+    Ok((Value::Struct(result), found.is_some()))
 }

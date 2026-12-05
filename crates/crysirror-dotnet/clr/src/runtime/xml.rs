@@ -197,7 +197,7 @@ fn array(vm: &mut Runtime, values: Vec<Value>) -> Result<Value> {
         element_type: ty,
         lengths: vec![values.len()],
         lower_bounds: vec![0],
-        elements: values,
+        elements: values.into(),
     })?);
     vm.transient_roots.push(value.clone());
     Ok(value)
@@ -207,7 +207,7 @@ fn values(vm: &Runtime, value: &Value) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     match vm.heap.get(value.as_object()?)? {
-        ObjectData::Array { elements, .. } => Ok(elements.clone()),
+        ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
         _ => Err(invalid("XML list state is not an array")),
     }
 }

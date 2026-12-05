@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Runtime Mesh data (`new Mesh()`, `SetVertices`, `SetTriangles`, …) and
 //! `NoAllocHelpers`, which exposes `List<T>` storage to engine calls.
+mod buffers;
 mod skin_channels;
 use super::on;
 use crate::native::{
@@ -10,7 +11,7 @@ use crate::native::{
     math::bool_arg,
     world::{self, Kind},
 };
-use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::ObjectData};
+use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::{ObjectData, PackedKind, PackedLayout, PackedScalar}};
 use glam::{Vec3, Vec4};
 
 pub(crate) const CLASS_MESH: i32 = 43;
@@ -26,7 +27,7 @@ impl Engine {
 }
 
 /// Mesh data for an instance (decoding a serialized mesh on first use).
-pub(crate) fn mesh(e: &Engine, id: i32) -> R<MeshData> {
+pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
     if let Some(m) = e.gfx()?.meshes.get(&id) {
         return Ok(m.clone());
     }
@@ -53,8 +54,9 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<MeshData> {
         }
         None => MeshData::default(),
     };
-    e.gfx()?.store_mesh(id, data.clone());
-    Ok(data)
+    let mut g = e.gfx()?;
+    g.store_mesh(id, data);
+    g.meshes.get(&id).cloned().ok_or_else(|| host("mesh storage"))
 }
 
 pub(crate) fn from_mesh6(m: &crate::unity6::Mesh6) -> MeshData {
@@ -84,7 +86,7 @@ pub(crate) fn from_mesh6(m: &crate::unity6::Mesh6) -> MeshData {
 }
 
 fn update(e: &Engine, id: i32, f: impl FnOnce(&mut MeshData)) -> R<()> {
-    let mut m = mesh(e, id)?;
+    let mut m = std::sync::Arc::unwrap_or_clone(mesh(e, id)?);
     f(&mut m);
     e.gfx()?.store_mesh(id, m);
     Ok(())
@@ -96,9 +98,25 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
         return Ok((String::new(), Vec::new()));
     }
     let (element_type, items) = match vm.heap.get(array.as_object()?)? {
-        ObjectData::Array { element_type, elements, .. } => (element_type.clone(), elements.clone()),
+        ObjectData::Array { element_type, elements, .. } => {
+            // Packed all-float elements (Vector2/3/4, Color, float) read
+            // straight from their bytes.
+            if let Some(p) = elements.packed()
+                && let Some(width) = float_width(p.layout())
+            {
+                let n = count.unwrap_or(p.len()).min(p.len());
+                let out = p.bytes()[..n * width * 4]
+                    .chunks_exact(width * 4)
+                    .map(|row| row.chunks_exact(4).map(|f| f32::from_ne_bytes(f.try_into().unwrap())).collect())
+                    .collect();
+                let ty = element_type.clone();
+                return Ok((vm.type_name(&ty)?, out));
+            }
+            (element_type.clone(), elements.to_vec())
+        }
         _ => return Err(host("expected an array")),
     };
+
     let name = vm.type_name(&element_type)?;
     let n = count.unwrap_or(items.len()).min(items.len());
     let mut out = Vec::with_capacity(n);
@@ -107,7 +125,7 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
             Value::F32(f) => vec![*f],
             Value::F64(f) => vec![*f as f32],
             Value::I32(i) => vec![*i as f32],
-            Value::Struct(_) => e.layouts.read(vm, &name, v)?,
+            Value::Struct(_) => e.layouts.read(vm, &name, &v)?,
             _ => vec![0.0],
         });
     }
@@ -117,7 +135,25 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
 fn ints(vm: &Runtime, array: &Value, start: usize, count: usize) -> R<Vec<u32>> {
     let ObjectData::Array { elements, .. } = vm.heap.get(array.as_object()?)? else { return Err(host("expected an index array")) };
     let end = (start + count).min(elements.len());
-    elements[start.min(end)..end].iter().map(|v| Ok(v.as_i32()? as u32)).collect()
+    elements.range_to_vec(start.min(end), end - start.min(end))?.iter().map(|v| Ok(v.as_i32()? as u32)).collect()
+}
+
+/// Float count of a packed layout made only of `float` fields, if it is one.
+pub(crate) fn float_width(layout: &PackedLayout) -> Option<usize> {
+    match &layout.kind {
+        PackedKind::Scalar(PackedScalar::F32) => Some(1),
+        PackedKind::Fields(fields) => {
+            let mut n = 0;
+            for (_, offset, f) in fields {
+                if *offset != n * 4 || !matches!(f.kind, PackedKind::Scalar(PackedScalar::F32)) {
+                    return None;
+                }
+                n += 1;
+            }
+            (layout.size == n * 4).then_some(n)
+        }
+        _ => None,
+    }
 }
 
 /// Channel number → (kind, uv set). Kinds: 0 position, 1 normal, 2 tangent, 3 color, 4 uv.
@@ -239,7 +275,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["HasChannel"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let (kind, set) = channel(e, a[1].as_i32()?);
-        Ok(Some(Value::I32(i32::from(has_kind(&mesh(e, id)?, kind, set)))))
+        Ok(Some(Value::I32(i32::from(has_kind(&*mesh(e, id)?, kind, set)))))
     });
     // VertexAttribute: Position, Normal, Tangent, Color, TexCoord0-7, BlendWeight, BlendIndices.
     on(vm, e, M, &["HasVertexAttribute"], 1, false, |e, _, a| {
@@ -332,9 +368,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             values.push(e.layouts.make(vm, &name, &r)?);
         }
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(a[4].as_object()?)? else { return Err(host("channel array")) };
-        for (slot, v) in elements.iter_mut().zip(values) {
-            *slot = v;
-        }
+        let n = values.len().min(elements.len());
+        elements.write_range(0, &values[..n])?;
         Ok(None)
     });
     // SetIndicesImpl: 2017.4 (submesh, topology, indices, size, bounds, base)
@@ -444,4 +479,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     let _: Option<TypeHandle> = None;
+    buffers::install(vm, e);
 }

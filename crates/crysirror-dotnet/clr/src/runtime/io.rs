@@ -84,6 +84,10 @@ impl Runtime {
     pub fn set_host_file_system(&mut self, fs: std::sync::Arc<dyn host_fs::HostFileSystem>) {
         self.host_fs = Some(fs);
     }
+    /// The file system set by `set_host_file_system`.
+    pub fn host_file_system(&self) -> Option<std::sync::Arc<dyn host_fs::HostFileSystem>> {
+        self.host_fs.clone()
+    }
     pub fn has_host_file_system(&self) -> bool {
         self.host_fs.is_some()
     }
@@ -715,7 +719,7 @@ impl Runtime {
             element_type,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
     fn io_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
@@ -741,10 +745,10 @@ impl Runtime {
                 && lengths.len() == 1
                 && lower_bounds == &[0] =>
             {
-                elements
-                    .iter()
-                    .map(|v| v.as_i32().map(|n| n as u8))
-                    .collect()
+                match elements.bytes() {
+                    Some(bytes) => Ok(bytes.to_vec()),
+                    None => elements.iter().map(|v| v.as_i32().map(|n| n as u8)).collect(),
+                }
             }
             _ => Err(argument("expected a byte array")),
         }
@@ -755,9 +759,12 @@ impl Runtime {
         let elements = self.io_byte_elements(value)?;
         let end = start.checked_add(count).filter(|&end| end <= elements.len())
             .ok_or_else(|| argument("offset and count exceed buffer length"))?;
-        elements[start..end].iter().map(|v| v.as_i32().map(|n| n as u8)).collect()
+        match elements.bytes() {
+            Some(bytes) => Ok(bytes[start..end].to_vec()),
+            None => elements.slice_vec(start..end)?.into_iter().map(|v| v.as_i32().map(|n| n as u8)).collect(),
+        }
     }
-    fn io_byte_elements(&self, value: &Value) -> Result<&[Value]> {
+    fn io_byte_elements(&self, value: &Value) -> Result<&Elements> {
         if matches!(value, Value::Null) {
             return Err(null_argument("buffer is null"));
         }
@@ -801,11 +808,15 @@ impl Runtime {
                 let end = offset
                     .checked_add(bytes.len())
                     .ok_or_else(|| range("array range overflow"))?;
-                let slice = elements
-                    .get_mut(offset..end)
-                    .ok_or_else(|| argument("array range exceeds length"))?;
-                for (value, byte) in slice.iter_mut().zip(bytes) {
-                    *value = Value::I32(i32::from(*byte));
+                if end > elements.len() {
+                    return Err(argument("array range exceeds length"));
+                }
+                if let Some(slice) = elements.bytes_mut() {
+                    slice[offset..end].copy_from_slice(bytes);
+                    return Ok(());
+                }
+                for (k, byte) in bytes.iter().enumerate() {
+                    elements.set(offset + k, Value::I32(i32::from(*byte)))?;
                 }
                 Ok(())
             }
@@ -828,11 +839,11 @@ impl Runtime {
         match (e.name.as_str(), args.len()) {
             ("Combine", 1) if matches!(e.signature.params.first(), Some(TypeSig::SzArray(_))) => {
                 let values = match self.heap.get(args[0].as_object()?)? {
-                    ObjectData::Array { elements, .. } => elements.clone(),
+                    ObjectData::Array { elements, .. } => elements.to_vec(),
                     _ => return Err(argument("paths must be an array").into()),
                 };
                 let mut path = PathBuf::new();
-                for value in values {
+                for value in values.iter() {
                     let s = self.io_string(&value)?;
                     if !s.is_empty() {
                         path.push(s);
@@ -1257,14 +1268,14 @@ impl Runtime {
                 if matches!(args[1], Value::Null) {
                     return Err(null_argument("contents is null").into());
                 }
-                let elements = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { element_type, elements, .. } if *element_type == TypeHandle::builtin(14) => elements.clone(), _ => return Err(Error::Unsupported("File.*AllLines currently accepts string arrays, including through IEnumerable<string>".into()).into()) };
+                let elements = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { element_type, elements, .. } if *element_type == TypeHandle::builtin(14) => elements.to_vec(), _ => return Err(Error::Unsupported("File.*AllLines currently accepts string arrays, including through IEnumerable<string>".into()).into()) };
                 let encoding = if args.len() == 3 {
                     self.io_encoding(&args[2])?
                 } else {
                     Encoding::default()
                 };
                 let mut units = Vec::new();
-                for line in elements {
+                for line in elements.iter() {
                     if !matches!(line, Value::Null) {
                         units.extend(self.string_value(&line)?);
                     }

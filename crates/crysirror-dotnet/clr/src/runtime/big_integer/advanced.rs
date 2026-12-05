@@ -247,7 +247,7 @@ fn array_view(vm: &mut Runtime, input: &Value, offset: Option<&Value>) -> Result
         return Err(managed("System.ArgumentOutOfRangeException", "start"));
     }
     let mut ty = vm.builtin_type("System.Span`1");
-    ty.generic_args = vec![TypeHandle::builtin(5)];
+    ty.generic_args = (vec![TypeHandle::builtin(5)]).into();
     let span = vm.span_from_array(&ty, input.clone(), start, None)?;
     Ok(modern::View {
         span,

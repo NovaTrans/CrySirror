@@ -3,6 +3,20 @@
 mod agent;
 mod asset;
 mod baked;
+mod builder;
+/// Test access to runtime building and queries.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use crate::native::{Engine, R};
+    use glam::Vec3;
+    pub(crate) use super::builder::build_scene;
+    pub(crate) fn project(e: &Engine, at: Vec3, radius: f32, agent: Option<i32>, areas: u32) -> R<Option<Vec3>> {
+        super::baked::project(e, at, radius, agent, areas)
+    }
+    pub(crate) fn plan(e: &Engine, from: Vec3, to: Vec3, agent: Option<i32>, areas: u32, snap: f32) -> R<Option<(Vec<Vec3>, bool)>> {
+        super::baked::plan(e, from, to, agent, areas, snap)
+    }
+}
 pub(crate) use agent::frame as agent_frame;
 use super::on;
 use crate::{
@@ -155,6 +169,7 @@ fn build_value(e: &Engine, vm: &mut Runtime, agent: Option<&Fields>) -> R<Value>
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     asset::install(vm, e);
     baked::install(vm, e);
+    builder::install(vm, e);
     agent::install(vm, e);
     on(
         vm,
@@ -215,6 +230,32 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             },
         );
     }
+    // Global query settings (defaults: 2 s prediction, 100 iterations).
+    static TUNING: std::sync::Mutex<(f32, i32)> = std::sync::Mutex::new((2.0, 100));
+    on(vm, e, NAV, &["get_avoidancePredictionTime", "GetAvoidancePredictionTime"], 0, true, |_, _, _| Ok(Some(Value::F32(TUNING.lock().map_err(|_| host("nav lock"))?.0))));
+    on(vm, e, NAV, &["set_avoidancePredictionTime", "SetAvoidancePredictionTime"], 1, true, |_, _, a| { TUNING.lock().map_err(|_| host("nav lock"))?.0 = f32_arg(&a[0])?; Ok(None) });
+    on(vm, e, NAV, &["get_pathfindingIterationsPerFrame", "GetPathfindingIterationsPerFrame"], 0, true, |_, _, _| Ok(Some(Value::I32(TUNING.lock().map_err(|_| host("nav lock"))?.1))));
+    on(vm, e, NAV, &["set_pathfindingIterationsPerFrame", "SetPathfindingIterationsPerFrame"], 1, true, |_, _, a| { TUNING.lock().map_err(|_| host("nav lock"))?.1 = a[0].as_i32()?; Ok(None) });
+    // CreateSettings adds an agent type with default build values and the
+    // next unused id; RemoveSettings drops one.
+    on(vm, e, NAV, &["CreateSettings_Injected", "INTERNAL_CALL_CreateSettings"], 1, true, |e, vm, a| {
+        let fields = {
+            let mut s = data(e)?;
+            let id = s.agents.iter().filter_map(|(_, f)| f.int("agentTypeID")).max().map_or(0, |m| m + 1);
+            let mut f = Fields::default();
+            super::props::set_field(&mut f, "agentTypeID", crate::managed::Value::Int(id));
+            s.agents.push((String::new(), f.clone()));
+            f
+        };
+        let v = build_value(e, vm, Some(&fields))?;
+        put(vm, &a[0], v)?;
+        Ok(None)
+    });
+    on(vm, e, NAV, &["RemoveSettings"], 1, true, |e, _, a| {
+        let id = i64::from(a[0].as_i32()?);
+        data(e)?.agents.retain(|(_, f)| f.int("agentTypeID") != Some(id));
+        Ok(None)
+    });
     on(vm, e, NAV, &["GetSettingsCount"], 0, true, |e, _, _| {
         Ok(Some(Value::I32(data(e)?.agents.len() as i32)))
     });

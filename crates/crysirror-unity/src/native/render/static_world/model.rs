@@ -22,7 +22,7 @@ pub(super) fn materials(
             out.push(None);
             continue;
         };
-        let mut m = material::material(e, vm, mid)?;
+        let mut m = std::sync::Arc::unwrap_or_clone(material::material(e, vm, mid)?);
         let gfx = e.gfx()?;
         // The per-material block takes precedence over the renderer-wide block.
         if let Some(b) = gfx
@@ -74,12 +74,30 @@ pub(super) fn materials(
     Ok(out)
 }
 
+/// Encoded texture images by texture, usage and pixel revision, shared by
+/// the models of all renderers (renderers share textures).
+pub(super) type EncodedImages = std::collections::HashMap<String, std::sync::Arc<Vec<u8>>>;
+
+/// How `build` stores texture images: embedded in each GLB, or registered
+/// once with the host (`publish` returns the image URI) and referenced.
+pub(super) struct ModelImages<'a> {
+    pub encoded: &'a mut EncodedImages,
+    pub publish: Option<&'a mut dyn FnMut(&[u8]) -> Result<String>>,
+}
+
+impl<'a> ModelImages<'a> {
+    pub fn embedded(encoded: &'a mut EncodedImages) -> Self {
+        Self { encoded, publish: None }
+    }
+}
+
 pub(super) fn build(
     name: &str,
     data: &MeshData,
     geometry: &Geometry,
     pose: Option<&crysirror_scene::components::AnimationState>,
     mut pixels: impl FnMut(i32) -> Result<Option<Pixels>>,
+    images: &mut ModelImages,
 ) -> Result<Option<Vec<u8>>> {
     if data.positions.is_empty() || geometry.materials.iter().all(Option::is_none) {
         return Ok(None);
@@ -95,22 +113,32 @@ pub(super) fn build(
         let (pbr, support) = world6::engine_material(m, &mut |t, usage| {
             let id = i32::try_from(t.texture.path_id)?;
             let key = format!("{id}:{usage:?}");
-            // Cache the encoded image inside this GLB by both identity and usage.
-            Ok(Some(b.image(&key, || {
+            let mut encode = || -> Result<std::sync::Arc<Vec<u8>>> {
                 let p = pixels(id)?.with_context(|| {
                     format!(
                         "MeshRenderer material {} requires unavailable texture {id}",
                         m.name
                     )
                 })?;
+                let shared = format!("{key}:{}", p.revision);
+                if let Some(png) = images.encoded.get(&shared) {
+                    return Ok(png.clone());
+                }
                 let mut img = ImageSurface {
                     width: p.width,
                     height: p.height,
-                    rgba: p.rgba,
+                    rgba: std::sync::Arc::unwrap_or_clone(p.rgba),
                 };
                 world6::convert_texels(&mut img, usage);
-                Ok((crysirror_image::encode_png(&img)?, "image/png"))
-            })?))
+                let png = std::sync::Arc::new(crysirror_image::encode_png_quick(&img)?);
+                images.encoded.insert(shared, png.clone());
+                Ok(png)
+            };
+            Ok(Some(match images.publish.as_mut() {
+                Some(publish) => b.image_uri(&key, || Ok((publish(&encode()?)?, "image/png")))?,
+                // Cache the encoded image inside this GLB by both identity and usage.
+                None => b.image(&key, || Ok((encode()?.to_vec(), "image/png")))?,
+            }))
         })?;
         maps.push(match support {
             ShaderSupport::Skipped => None,

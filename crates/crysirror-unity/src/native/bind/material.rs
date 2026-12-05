@@ -2,6 +2,9 @@
 //! Material, Shader, Texture, Texture2D, Sprite (and `Sprites.DataUtility`),
 //! ImageConversion and the presentation-only Graphics/RenderTexture calls.
 pub(crate) mod volume;
+mod introspection;
+pub(crate) mod textures;
+pub(crate) use volume::array_bytes;
 use super::{on, props::{self, P, table}};
 use crate::managed::{self, Fields};
 use crate::native::{
@@ -20,7 +23,7 @@ pub(crate) const CLASS_TEXTURE_2D: i32 = 28;
 pub(crate) const CLASS_SHADER: i32 = 48;
 pub(crate) const CLASS_SPRITE: i32 = 213;
 
-fn asset_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)> {
+pub(crate) fn asset_fields(e: &Engine, id: i32) -> R<(Fields, Option<usize>)> {
     let w = e.world()?;
     match &w.obj(id)?.kind {
         Kind::Asset(a) => Ok((a.fields.clone().unwrap_or_default(), a.source.map(|s| s.file))),
@@ -40,7 +43,7 @@ pub(crate) fn new_asset(e: &Engine, vm: &mut Runtime, wrapper: crysirror_dotnet:
 }
 
 /// Material state, initialized from the serialized material on first use.
-pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<MaterialData> {
+pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<std::sync::Arc<MaterialData>> {
     if let Some(m) = e.gfx()?.materials.get(&id) {
         return Ok(m.clone());
     }
@@ -64,13 +67,14 @@ pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<MaterialData>
     for t in m.textures.values_mut() {
         t.texture = t.texture.and_then(|i| ids.get(i as usize).copied().flatten());
     }
+    let m = std::sync::Arc::new(m);
     e.gfx()?.materials.insert(id, m.clone());
     Ok(m)
 }
 
 pub(crate) fn update_material(e: &Engine, vm: &mut Runtime, id: i32, f: impl FnOnce(&mut MaterialData)) -> R<()> {
     let mut m = material(e, vm, id)?;
-    f(&mut m);
+    f(std::sync::Arc::make_mut(&mut m));
     e.gfx()?.materials.insert(id, m);
     Ok(())
 }
@@ -150,7 +154,7 @@ pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
         Ok(s) => {
             let mut g = e.gfx()?;
             let revision = g.revision();
-            let p = Pixels { width: s.width, height: s.height, rgba: s.rgba, revision };
+            let p = Pixels { width: s.width, height: s.height, rgba: std::sync::Arc::new(s.rgba), revision };
             g.textures.insert(id, p.clone());
             Ok(Some(p))
         }
@@ -161,7 +165,7 @@ pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
     }
 }
 
-fn texture_size(e: &Engine, id: i32) -> R<(i32, i32)> {
+pub(crate) fn texture_size(e: &Engine, id: i32) -> R<(i32, i32)> {
     if let Some(p) = e.gfx()?.textures.get(&id) {
         return Ok((p.width as i32, p.height as i32));
     }
@@ -217,7 +221,7 @@ fn write_block(e: &Engine, id: i32, x: i32, y: i32, bw: i32, bh: i32, colors: &[
             }
             let Some(c) = colors.get((j * bw + i) as usize) else { continue };
             let at = (((h - 1 - ty) * w + tx) * 4) as usize;
-            p.rgba[at..at + 4].copy_from_slice(c);
+            std::sync::Arc::make_mut(&mut p.rgba)[at..at + 4].copy_from_slice(c);
         }
     }
     Ok(())
@@ -227,6 +231,10 @@ fn read_block(e: &Engine, id: i32, x: i32, y: i32, bw: i32, bh: i32) -> R<Vec<[u
     let p = cpu_pixels(e, id)?;
     let (w, h) = (p.width as i32, p.height as i32);
     let mut out = Vec::with_capacity((bw * bh).max(0) as usize);
+    if w == 0 || h == 0 {
+        out.resize((bw * bh).max(0) as usize, [0; 4]);
+        return Ok(out);
+    }
     for j in 0..bh {
         for i in 0..bw {
             let (tx, ty) = ((x + i).clamp(0, w - 1), (y + j).clamp(0, h - 1));
@@ -250,7 +258,9 @@ fn color_array(e: &Engine, vm: &mut Runtime, colors: &[[u8; 4]], c32: bool) -> R
 
 pub(crate) fn create_texture(e: &Engine, vm: &mut Runtime, wrapper: &Value, w: i32, h: i32, format: i32) -> R<i32> {
     let (width,height) = (u32::try_from(w).ok(),u32::try_from(h).ok());
-    let count = width.zip(height).filter(|(w,h)| *w > 0 && *h > 0 && *w <= 16384 && *h <= 16384)
+    // Zero sizes are valid: scripts create `new Texture2D(0, 0)` and load
+    // an image into it.
+    let count = width.zip(height).filter(|(w,h)| *w <= 16384 && *h <= 16384)
         .and_then(|(w,h)| usize::try_from(u64::from(w)*u64::from(h)*4).ok())
         .ok_or_else(|| host(format!("invalid Texture2D dimensions {w}x{h}")))?;
     let mut rgba = Vec::new();
@@ -264,7 +274,7 @@ pub(crate) fn create_texture(e: &Engine, vm: &mut Runtime, wrapper: &Value, w: i
     let id = new_asset(e, vm, wrapper.as_object()?, CLASS_TEXTURE_2D, "", f)?;
     let mut g = e.gfx()?;
     let revision = g.revision();
-    g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba, revision });
+    g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: rgba.into(), revision });
     Ok(id)
 }
 
@@ -281,7 +291,7 @@ fn solid_texture(e: &Engine, vm: &mut Runtime, white: bool) -> R<Value> {
         let mut g = e.gfx()?;
         if let Some(p) = g.textures.get_mut(&id) {
             let c = if white { [255, 255, 255, 255] } else { [0, 0, 0, 255] };
-            for px in p.rgba.chunks_mut(4) {
+            for px in std::sync::Arc::make_mut(&mut p.rgba).chunks_mut(4) {
                 px.copy_from_slice(&c);
             }
         }
@@ -357,6 +367,8 @@ fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     volume::install(vm, e);
     volume::install_array(vm, e);
+    volume::install_cube(vm, e);
+    textures::install(vm, e);
     const MA: &str = "UnityEngine.Material";
     let create = |e: &Engine, vm: &mut Runtime, this: &Value, source: Option<MaterialData>, shader: Option<i32>| -> R<Option<Value>> {
         let name = match shader {
@@ -368,7 +380,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         if shader.is_some() {
             m.shader = shader;
         }
-        e.gfx()?.materials.insert(id, m);
+        e.gfx()?.materials.insert(id, m.into());
         Ok(None)
     };
     on(vm, e, MA, &["Internal_CreateWithShader", "CreateWithShader"], 2, true, move |e, vm, a| {
@@ -379,7 +391,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let src = e.world()?.id(&a[1])?;
         let m = material(e, vm, src)?;
         let name = e.world()?.obj(src)?.name.clone();
-        create(e, vm, &a[0], Some(m.clone()), m.shader)?;
+        create(e, vm, &a[0], Some((*m).clone()), m.shader)?;
         let id = e.world()?.id(&a[0])?;
         e.world()?.obj_mut(id)?.name = name;
         Ok(None)
@@ -548,7 +560,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, MA, &["get_shaderKeywords", "GetShaderKeywords"], 0, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let k = material(e, vm, id)?.keywords;
+        let k = material(e, vm, id)?.keywords.clone();
         Ok(Some(crate::player_bindings::string_array(vm, k.into_iter())?))
     });
     on(vm, e, MA, &["set_shaderKeywords", "SetShaderKeywords"], 1, false, |e, vm, a| {
@@ -568,7 +580,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let m = material(e, vm, src)?;
         update_material(e, vm, id, |d| {
             let shader = d.shader;
-            *d = m;
+            *d = (*m).clone();
             d.shader = shader;
         })?;
         Ok(None)
@@ -811,7 +823,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let mut g = e.gfx()?;
         let revision = g.revision();
         g.texture_edits.remove(&id);
-        g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize], revision });
+        g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize].into(), revision });
         drop(g);
         props::update_fields(e, id, |f| {
             props::set_field(f, "m_Width", managed::Value::Int(i64::from(w)));
@@ -827,7 +839,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let mut g = e.gfx()?;
             let revision = g.revision();
             g.texture_edits.remove(&id);
-            g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize], revision });
+            g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize].into(), revision });
             drop(g);
             props::update_fields(e, id, |f| {
                 props::set_field(f, "m_Width", managed::Value::Int(i64::from(w)));
@@ -840,6 +852,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
         let bytes: Vec<u8> = crate::native::serial::array_items(vm, &a[1])?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
+        load_raw(e, id, bytes)
+    });
+    // From native memory (NativeArray and Marshal allocations).
+    on(vm, e, T2, &["LoadRawTextureDataImpl", "LoadRawTextureData_ImplPointer"], 2, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        require_readable(e, id)?;
+        let (address, size) = (a[1].as_native_int()? as usize, a[2].as_i32()?.max(0) as usize);
+        let bytes = vm.read_native(address, size)?;
+        load_raw(e, id, bytes)
+    });
+    fn load_raw(e: &Engine, id: i32, bytes: Vec<u8>) -> R<Option<Value>> {
         let mut f = asset_fields(e, id)?.0;
         f.0.retain(|(n, _)| n != "image data" && n != "m_StreamData");
         f.0.push(("image data".into(), managed::Value::Bytes(bytes)));
@@ -848,7 +871,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.gfx()?.textures.remove(&id);
         let _ = pixels(e, id)?;
         Ok(boolean(true))
-    });
+    }
     on(vm, e, T2, &["Compress", "INTERNAL_CALL_Compress"], 1, false, |_, _, _| Ok(None));
     // ReadPixels copies from the active RenderTexture (Unity coordinates,
     // origin bottom-left) into the CPU copy; Apply uploads it.
@@ -857,11 +880,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let r = e.layouts.rect(vm, rect)?;
         let (dx, dy) = (dx.as_i32()?, dy.as_i32()?);
         let source = e.gfx()?.active_render_texture;
-        let Some(source) = source else {
-            e.warn("Texture2D.ReadPixels from the back buffer: the presented frame is not readable by scripts in this player");
-            return Ok(None);
+        // Without an active RenderTexture: the latest presented frame.
+        let src = match source {
+            Some(source) => {
+                let Some(src) = e.gfx()?.textures.get(&source).cloned() else { return Ok(None) };
+                src
+            }
+            None => {
+                let mut c = e.captures.lock().map_err(|_| host("capture lock"))?;
+                let Some((size, rgba)) = c.frame() else {
+                    if c.first_miss() {
+                        e.warn("Texture2D.ReadPixels from the back buffer: no frame has been presented yet; the texture is unchanged");
+                    }
+                    return Ok(None);
+                };
+                Pixels { width: size[0], height: size[1], rgba: std::sync::Arc::new(rgba.to_vec()), revision: 0 }
+            }
         };
-        let Some(src) = e.gfx()?.textures.get(&source).cloned() else { return Ok(None) };
         let (sw, sh) = (src.width as i32, src.height as i32);
         let (x0, y0, bw, bh) = (r[0].round() as i32, r[1].round() as i32, r[2].round() as i32, r[3].round() as i32);
         let mut colors = Vec::with_capacity((bw.max(0) * bh.max(0)) as usize);
@@ -892,7 +927,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let mut g = e.gfx()?;
             let revision = g.revision();
             g.texture_edits.remove(&id);
-            g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: img.rgba, revision });
+            g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: std::sync::Arc::new(img.rgba), revision });
             drop(g);
             props::update_fields(e, id, |f| {
                 props::set_field(f, "m_IsReadable", managed::Value::Bool(readable));
@@ -905,10 +940,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, IC, &["EncodeToPNG"], 1, true, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let p = cpu_pixels(e, id)?;
-        let png = crysirror_image::encode_png(&crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: p.rgba }).map_err(anyhow_err)?;
-        let ty = vm.builtin("System.Byte");
-        let values = png.into_iter().map(|b| Value::I32(i32::from(b))).collect();
-        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+        let png = crysirror_image::encode_png(&crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: std::sync::Arc::unwrap_or_clone(p.rgba) }).map_err(anyhow_err)?;
+        Ok(Some(Value::Object(vm.new_byte_array(png)?)))
     });
 
     const SP: &str = "UnityEngine.Sprite";
@@ -1115,7 +1148,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("Blit", 2), ("Blit", 3), ("Blit2", 2), ("Blit3", 3), ("Blit4_Injected", 4), ("Blit5_Injected", 4),
         ("INTERNAL_CALL_Blit", 2), ("INTERNAL_CALL_Internal_BlitMaterial", 5), ("Internal_BlitMaterial5", 5), ("Internal_BlitMaterial6", 6),
         ("Internal_BlitMultiTap", 4), ("Internal_BlitMultiTap4", 4), ("Internal_BlitMultiTap5", 5), ("ClearRandomWriteTargets", 0),
-        ("Internal_SetNullRT", 0), ("ExecuteCommandBuffer", 1), ("Internal_DrawTexture", 1),
+        ("Internal_SetNullRT", 0), ("ExecuteCommandBuffer", 1),
     ] {
         on(vm, e, GR, &[name], arity, true, |_, _, _| Ok(None));
     }
@@ -1123,4 +1156,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, RT, &["get_active", "GetActive"], 0, true, |_, _, _| Ok(Some(Value::Null)));
     on(vm, e, RT, &["set_active", "SetActive"], 1, true, |_, _, _| Ok(None));
     let _ = (bool_arg, ObjectData::String(Vec::new()));
+    // Registered last: refines the fixed pass/tag/global answers above.
+    introspection::install(vm, e);
 }

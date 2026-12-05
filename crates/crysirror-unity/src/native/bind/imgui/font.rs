@@ -225,6 +225,41 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_vec2(vm, &a[3], glam::Vec2::new(w, h))?;
         Ok(None)
     });
+    // Minimum width: the widest word when wrapping (else the full text);
+    // maximum: the unwrapped text. Both include the padding.
+    fn min_max(e: &Engine, vm: &mut Runtime, style: isize, content: &Value) -> R<(f32, f32)> {
+        let (max, _) = measure(e, vm, style, content, None)?;
+        if !word_wrap(e, style) {
+            return Ok((max, max));
+        }
+        let (font, size, flags) = metrics(e, vm, style)?;
+        let units = content_text(vm, content)?;
+        let advances = text::unit_advances(e, vm, &font, size, flags, &units)?;
+        let pad = padding(e, style)?;
+        let mut widest = 0f32;
+        let mut word = 0f32;
+        for (u, a) in units.iter().zip(&advances) {
+            if *u == u16::from(b' ') || *u == u16::from(b'\n') {
+                widest = widest.max(word);
+                word = 0.0;
+            } else {
+                word += a;
+            }
+        }
+        Ok((widest.max(word) + pad[0] + pad[1], max))
+    }
+    on(vm, e, STYLE, &["Internal_CalcMinMaxWidth_Injected"], 2, false, |e, vm, a| {
+        let style = ptr(vm, &a[0])?;
+        let (min, max) = min_max(e, vm, style, &a[1])?;
+        e.layouts.put_vec2(vm, &a[2], glam::Vec2::new(min, max))?;
+        Ok(None)
+    });
+    on(vm, e, STYLE, &["Internal_CalcMinMaxWidth"], 4, true, |e, vm, a| {
+        let (min, max) = min_max(e, vm, a[0].as_native_int()?, &a[1])?;
+        crate::native::math::put(vm, &a[2], Value::F32(min))?;
+        crate::native::math::put(vm, &a[3], Value::F32(max))?;
+        Ok(None)
+    });
     // Cursor position <-> string index on the first laid-out line set.
     fn cursor_point(e: &Engine, vm: &mut Runtime, style: isize, rect: [f32; 4], content: &Value, index: usize) -> R<glam::Vec2> {
         let (font, size, flags) = metrics(e, vm, style)?;

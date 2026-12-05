@@ -225,7 +225,7 @@ fn default_material(e: &Engine, vm: &mut Runtime) -> R<Value> {
     w.insert(vm, id, obj, super::material::CLASS_MATERIAL, ty, "Default UI Material".into(), Kind::Asset(crate::native::world::Asset { source: None, fields: None }))?;
     drop(w);
     let mut g = e.gfx()?;
-    g.materials.insert(id, crate::native::gfx::MaterialData { shader, ..Default::default() });
+    g.materials.insert(id, crate::native::gfx::MaterialData { shader, ..Default::default() }.into());
     g.default_ui_material = Some(id);
     Ok(Value::Object(obj))
 }

@@ -268,8 +268,20 @@ fn convert_inner(
         return Ok(Some(Value::Null));
     }
     match name.as_str() {
-        "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset"
-        | "UnityEngine.GUIStyle" => {
+        // GUIStyle's native fields become its style bags; the font and the
+        // state backgrounds are object references resolved here.
+        "UnityEngine.GUIStyle" => {
+            let obj = construct(engine, vm, ty)?;
+            if let managed::Value::Struct(s) = v {
+                let mut refs = Vec::new();
+                for (name, value) in super::bind::imgui::style_references(s) {
+                    refs.push((name, resolve(engine, vm, cx, value)?));
+                }
+                super::bind::imgui::restore_style(engine, vm, obj, s, refs)?;
+            }
+            return Ok(Some(Value::Object(obj)));
+        }
+        "UnityEngine.AnimationCurve" | "UnityEngine.Gradient" | "UnityEngine.RectOffset" => {
             let obj = construct(engine, vm, ty)?;
             if let managed::Value::Struct(s) = v {
                 super::bind::values::restore_native(engine, vm, &name, obj, s)?;
@@ -376,7 +388,7 @@ pub(crate) fn array_items(vm: &Runtime, v: &Value) -> R<Vec<Value>> {
     match v {
         Value::Null => Ok(Vec::new()),
         Value::Object(o) => match vm.heap.get(*o)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => Err(host("expected an array")),
         },
         _ => Err(host("expected an array")),

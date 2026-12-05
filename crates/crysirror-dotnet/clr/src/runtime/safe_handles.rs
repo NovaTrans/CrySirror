@@ -309,7 +309,7 @@ impl Runtime {
                 },
             },
         };
-        let target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         let mut values = vec![receiver];
         values.extend_from_slice(arguments);
         self.invoke_target(target, values)
@@ -519,7 +519,7 @@ impl Runtime {
             )
         {
             let mut forwarded = method.clone();
-            forwarded.owner = actual_base.clone();
+            std::sync::Arc::make_mut(&mut forwarded).owner = actual_base.clone();
             return Ok(Some(CallTarget::External(forwarded)));
         }
         Ok(None)

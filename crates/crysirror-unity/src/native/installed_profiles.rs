@@ -803,3 +803,318 @@ fn installed_imgui_font_measures_glyphs_and_padding() -> Result<()> {
     ensure!(vm.invoke(fit, &[style, missing, Value::F32(20.)])? == Some(Value::I32(-1)));
     Ok(())
 }
+
+#[test]
+#[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE select a retail Unity player"]
+fn installed_runtime_navmesh_build_paths_around_an_obstacle() -> Result<()> {
+    use crate::native::bind::nav_settings::test_hooks;
+    use glam::Vec3;
+    let (live, _) = boot("nav-build")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let create = vm.find_method(go.assembly, "UnityEngine.GameObject", "CreatePrimitive", 1)?;
+    // A 10 m plane (PrimitiveType.Plane) and a 1 x 2 x 6 m cube (Cube) on it.
+    let plane = vm.invoke(create.clone(), &[Value::I32(4)])?.context("plane")?;
+    let cube = vm.invoke(create, &[Value::I32(3)])?.context("cube")?;
+    let _roots = (vm.root(plane.as_object()?)?, vm.root(cube.as_object()?)?);
+    let transform = vm.find_method(go.assembly, "UnityEngine.GameObject", "get_transform", 0)?;
+    let t = vm.invoke(transform, std::slice::from_ref(&cube))?.context("transform")?;
+    let tr = e.managed_type(&vm, "UnityEngine.Transform")?;
+    let scale = vm.find_method(tr.assembly, "UnityEngine.Transform", "set_localScale", 1)?;
+    let position = vm.find_method(tr.assembly, "UnityEngine.Transform", "set_position", 1)?;
+    let v = e.layouts.new_vec3(&mut vm, Vec3::new(1., 2., 6.))?;
+    vm.invoke(scale, &[t.clone(), v])?;
+    let v = e.layouts.new_vec3(&mut vm, Vec3::new(0., 1., 0.))?;
+    vm.invoke(position, &[t, v])?;
+    let d = e.managed_type(&vm, "UnityEngine.AI.NavMeshData")?;
+    let data = vm.new_object(&d)?;
+    let _data_root = vm.root(data)?;
+    let ctor = vm.find_method(d.assembly, "UnityEngine.AI.NavMeshData", ".ctor", 1)?;
+    vm.invoke(ctor, &[Value::Object(data), Value::I32(0)])?;
+    let id = e.world()?.id(&Value::Object(data))?;
+    let settings = crate::navmesh::build::Settings { radius: 0.5, height: 2.0, slope_degrees: 45.0, climb: 0.4, cell: 0.5 / 3., min_region_area: 2.0 };
+    let sources = test_hooks::build_scene(e, &mut vm, id, (Vec3::splat(-10.), Vec3::splat(10.)), &settings, Vec3::new(0., 2., 0.), Vec3::new(6., 4., 6.))?;
+    ensure!(sources >= 2, "{sources} sources");
+    let nav = e.managed_type(&vm, "UnityEngine.AI.NavMesh")?;
+    let add = vm.find_method(nav.assembly, "UnityEngine.AI.NavMesh", "AddNavMeshData", 1)?;
+    vm.invoke(add, &[Value::Object(data)])?;
+    let p = test_hooks::project(e, Vec3::new(3., 0.2, 3.), 0.5, None, u32::MAX)?.context("floor sample")?;
+    ensure!(p.y.abs() < 0.2, "{p}");
+    let top = test_hooks::project(e, Vec3::new(0., 2.0, 0.), 0.3, None, u32::MAX)?;
+    ensure!(top.is_none(), "cube top is too narrow to walk: {top:?}");
+    let (corners, complete) = test_hooks::plan(e, Vec3::new(-3., 0., 0.), Vec3::new(3., 0., 0.), None, u32::MAX, 1.0)?.context("path")?;
+    // Around the cube's end (z = 3 plus the radius), not along the plane edge.
+    ensure!(complete && corners.iter().any(|c| c.z.abs() > 3.) && corners.iter().all(|c| c.z.abs() < 4.), "{corners:?}");
+    eprintln!("{sources} sources, path {corners:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE select a retail Unity player"]
+fn installed_particle_reads_follow_the_presented_system_and_scripts_set_them() -> Result<()> {
+    use crate::native::bind::particles::{publish, test_hooks};
+    let (live, _) = boot("particles")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let ty = e.managed_type(&vm, "UnityEngine.ParticleSystem")?;
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let holder = vm.new_object(&go)?;
+    let _holder = vm.root(holder)?;
+    let ctor = vm.find_method(go.assembly, "UnityEngine.GameObject", ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(holder)])?;
+    let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+    let t = vm.type_object(&ty)?;
+    let component = vm.invoke(add, &[Value::Object(holder), Value::Object(t)])?.context("AddComponent")?;
+    let _component = vm.root(component.as_object()?)?;
+    let ps = e.world()?.id(&component)?;
+    // A point emitter, 10/s for 10 s, 10 s lifetime, 1 m/s along engine +y.
+    let mut system = crysirror_vfx::SystemSpec { fixed_step_hz: 30, ..Default::default() };
+    let main = &mut system.emitters[0];
+    main.capacity = 256;
+    main.spawn.rate = 10.0.into();
+    main.spawn.duration = 10.;
+    main.initialize.lifetime = [10.; 2];
+    main.initialize.speed = [1.; 2];
+    main.initialize.spread_degrees = 0.;
+    let at = glam::Vec3::new(1., 2., 3.);
+    publish(e, ps, &system, glam::Mat4::from_translation(glam::Vec3::from(crate::gltf::mirror_point(at.to_array()))), glam::Mat4::from_translation(at), false)?;
+    test_hooks::freeze(e, ps, 2.0)?;
+    let count = vm.find_method(ty.assembly, "UnityEngine.ParticleSystem", "get_particleCount", 0)?;
+    let particle = e.managed_type(&vm, "UnityEngine.ParticleSystem+Particle").or_else(|_| e.managed_type(&vm, "UnityEngine.ParticleSystem/Particle"))?;
+    let particles = vm.sz_array_type(&particle)?;
+    let get = vm.find_method_by_signature(&ty, "GetParticles", std::slice::from_ref(&particles))?;
+    let set = vm.find_method_by_signature(&ty, "SetParticles", &[particles, crysirror_dotnet::clr::TypeHandle::builtin(8)])?;
+    let this = e.world()?.wrapper(ps)?;
+    let n = vm.invoke(count, std::slice::from_ref(&this))?.context("count")?.as_i32()?;
+    ensure!((19..=21).contains(&n), "{n} live particles after 2 s");
+    let emit = vm.find_method_by_signature(&ty, "Emit", &[crysirror_dotnet::clr::TypeHandle::builtin(8)])?;
+    vm.invoke(emit, &[this.clone(), Value::I32(5)])?;
+    let count = vm.find_method(ty.assembly, "UnityEngine.ParticleSystem", "get_particleCount", 0)?;
+    let emitted = vm.invoke(count, std::slice::from_ref(&this))?.context("count")?.as_i32()?;
+    ensure!(emitted == n + 5, "{emitted} after Emit(5) on {n}");
+    let n = emitted;
+    let array = vm.new_array(particle, vec![Value::Null; 64].into_iter().map(|_| Value::Null).collect())?;
+    let _root = vm.root(array)?;
+    let read = vm.invoke(get.clone(), &[this.clone(), Value::Object(array)])?.context("read")?.as_i32()?;
+    ensure!(read == n, "{read} read of {n}");
+    let first = vm.array_values(&Value::Object(array))?[0].clone();
+    let layout = e.layouts.get(&mut vm, "UnityEngine.ParticleSystem+Particle").or_else(|_| e.layouts.get(&mut vm, "UnityEngine.ParticleSystem/Particle"))?;
+    let field = |vm: &mut Runtime, v: &Value, name: &str| -> Result<Value> {
+        let Value::Struct(s) = v else { anyhow::bail!("particle value {v:?}") };
+        for f in &layout.fields {
+            if vm.assembly(f.assembly)?.field(f.token)?.name == name {
+                return Ok(s.fields.get(f).cloned().context("field")?);
+            }
+        }
+        anyhow::bail!("no {name}")
+    };
+    let v = field(&mut vm, &first, "m_Position")?;
+    let pos = e.layouts.vec3(&mut vm, &v)?;
+    // The oldest particle moved about 2 m up (Unity +y) from the emitter.
+    ensure!((pos - at - glam::Vec3::Y * 2.).length() < 0.2, "oldest at {pos}");
+    vm.invoke(set, &[this.clone(), Value::Object(array), Value::I32(5)])?;
+    let n = vm.invoke(vm.find_method(ty.assembly, "UnityEngine.ParticleSystem", "get_particleCount", 0)?, std::slice::from_ref(&this))?.context("count")?.as_i32()?;
+    ensure!(n == 5, "{n} after SetParticles(5)");
+    vm.invoke(get, &[this, Value::Object(array)])?;
+    let first = vm.array_values(&Value::Object(array))?[0].clone();
+    let v = field(&mut vm, &first, "m_Position")?;
+    let again = e.layouts.vec3(&mut vm, &v)?;
+    ensure!((again - pos).length() < 1e-4, "{again} != {pos}");
+    eprintln!("ParticleSystem {ps}: oldest at {pos}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "UNITY_MONO_DATA, UNITY_QA_STATE and UNITY_QA_VIDEO (a small H.264 MP4) select a retail Unity player"]
+fn installed_video_player_targets_texture_material_and_camera_plane() -> Result<()> {
+    use crysirror_core::path::{Mount, VfsPath};
+    let movie = std::fs::read(std::env::var_os("UNITY_QA_VIDEO").context("UNITY_QA_VIDEO")?)?;
+    let (live, _) = boot("video")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let dir = VfsPath::new(Mount::Save, "installed/UserData")?;
+    if e.storage.metadata(Mount::Save, dir.relative())?.is_none() {
+        e.storage.create_directory(&dir)?;
+    }
+    e.storage.write_atomic(&VfsPath::new(Mount::Save, "installed/UserData/crysirror_video_test.mp4")?, &movie)?;
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let create = vm.find_method(go.assembly, "UnityEngine.GameObject", "CreatePrimitive", 1)?;
+    let cube = vm.invoke(create, &[Value::I32(3)])?.context("cube")?;
+    let _cube = vm.root(cube.as_object()?)?;
+    let renderer_id = {
+        let w = e.world()?;
+        let go = w.go(w.id(&cube)?)?;
+        go.components.iter().copied().find(|c| w.objects.get(c).is_some_and(|o| o.class == crate::class_id::MESH_RENDERER)).context("cube renderer")?
+    };
+    let renderer = e.world()?.wrapper(renderer_id)?;
+    let vp = e.managed_type(&vm, "UnityEngine.Video.VideoPlayer")?;
+    let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+    let vp_type = vm.type_object(&vp)?;
+    let player = vm.invoke(add, &[cube.clone(), Value::Object(vp_type)])?.context("AddComponent")?;
+    let call = |vm: &mut Runtime, name: &str, args: &[Value]| -> Result<Option<Value>> {
+        let method = vm.find_method(vp.assembly, "UnityEngine.Video.VideoPlayer", name, args.len())?;
+        let mut all = vec![player.clone()];
+        all.extend_from_slice(args);
+        Ok(vm.invoke(method, &all)?)
+    };
+    call(&mut vm, "set_source", &[Value::I32(1)])?;
+    let url = Value::Object(vm.string("C:/game/UserData/crysirror_video_test.mp4")?);
+    call(&mut vm, "set_url", &[url])?;
+    // APIOnly: the picture is the player's own texture.
+    call(&mut vm, "set_renderMode", &[Value::I32(4)])?;
+    call(&mut vm, "set_audioOutputMode", &[Value::I32(2)])?;
+    call(&mut vm, "Play", &[])?;
+    call(&mut vm, "StepForward", &[])?;
+    // Direct audio: the decoded track plays on a player-owned source.
+    let video_id = e.world()?.id(&player)?;
+    let started = std::time::Instant::now();
+    let source = loop {
+        crate::native::bind::video::frame(e, &mut vm)?;
+        let (decoding, source) = crate::native::bind::video::test_hooks::audio(video_id)?;
+        if !decoding || started.elapsed().as_secs() > 10 {
+            break source;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    let source = source.context("video audio source")?;
+    let source_id = e.world()?.id(&source)?;
+    ensure!(crate::native::bind::audio::is_playing(e, source_id)?, "video audio is not playing");
+    let clip = props_clip(e, &mut vm, source_id)?;
+    let length = crate::native::bind::audio::clip_length(e, clip)?;
+    ensure!((length - 2.0).abs() < 0.1, "audio clip {length} s");
+    let texture = call(&mut vm, "get_texture", &[])?.context("texture")?;
+    ensure!(!texture.is_null(), "APIOnly player has no texture");
+    let texture_id = e.world()?.id(&texture)?;
+    let (w, h, lit) = {
+        let g = e.gfx()?;
+        let p = g.textures.get(&texture_id).context("video pixels")?;
+        (p.width, p.height, p.rgba.iter().any(|&b| b > 16))
+    };
+    ensure!((w, h) == (64, 48) && lit, "{w}x{h} lit={lit}");
+    // MaterialOverride: the renderer's property block carries the texture.
+    call(&mut vm, "set_renderMode", &[Value::I32(3)])?;
+    call(&mut vm, "set_targetMaterialRenderer", &[renderer])?;
+    call(&mut vm, "StepForward", &[])?;
+    let bound = e.gfx()?.property_blocks.get(&(renderer_id, -1)).and_then(|b| b.textures.get("_MainTex")).and_then(|t| t.texture);
+    ensure!(bound == Some(texture_id), "material override {bound:?}");
+    // Camera far plane: a layer fitted in the camera's view.
+    if crate::native::bind::camera::cameras(e)?.is_empty() {
+        let holder = vm.new_object(&go)?;
+        let _holder = vm.root(holder)?;
+        let ctor = vm.find_method(go.assembly, "UnityEngine.GameObject", ".ctor", 0)?;
+        vm.invoke(ctor, &[Value::Object(holder)])?;
+        let ty = e.managed_type(&vm, "UnityEngine.Camera")?;
+        let t = vm.type_object(&ty)?;
+        let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+        vm.invoke(add, &[Value::Object(holder), Value::Object(t)])?;
+    }
+    let camera = *crate::native::bind::camera::cameras(e)?.first().context("a camera")?;
+    let camera_value = e.world()?.wrapper(camera)?;
+    call(&mut vm, "set_renderMode", &[Value::I32(0)])?;
+    call(&mut vm, "set_targetCamera", &[camera_value])?;
+    call(&mut vm, "set_aspectRatio", &[Value::I32(3)])?;
+    call(&mut vm, "StepForward", &[])?;
+    let planes = crate::native::bind::video::camera_planes(e, &mut vm)?;
+    let plane = planes.first().context("camera plane")?;
+    ensure!(plane.camera == camera && !plane.near && plane.texture == texture_id, "plane");
+    let rect = crate::native::bind::video::fit([0., 0., 1920., 1080.], plane.size, plane.aspect);
+    ensure!((rect[3] - 1080.).abs() < 0.5 && (rect[2] - 1440.).abs() < 0.5, "{rect:?}");
+    eprintln!("video {w}x{h}, plane {rect:?}, audio {length} s");
+    Ok(())
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE select a retail Unity player"]
+fn installed_imgui_runs_on_gui_and_presents_repaint_draws() -> Result<()> {
+    use crate::native::bind::imgui::{on_gui, presented, test_hooks};
+    use crysirror_dotnet::clr::TypeHandle;
+    let (live, _) = boot("imgui-draw")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let screen = crate::native::bind::core::screen_size(e);
+    // A shipped OnGUI script: GUI.color = color; GUILayout.Label(text).
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let holder = vm.new_object(&go)?;
+    let _holder = vm.root(holder)?;
+    let ctor = vm.find_method(go.assembly, "UnityEngine.GameObject", ".ctor", 0)?;
+    vm.invoke(ctor, &[Value::Object(holder)])?;
+    let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+    let ty = e.managed_type(&vm, "RootMotion.DemoGUIMessage")?;
+    let t = vm.type_object(&ty)?;
+    let script = vm.invoke(add, &[Value::Object(holder), Value::Object(t)])?.context("AddComponent")?;
+    let _script = vm.root(script.as_object()?)?;
+    let text = Value::Object(vm.string("Hello")?);
+    vm.set_field(script.as_object()?, "text", text)?;
+    let red = e.layouts.new_color(&mut vm, [1., 0., 0., 1.])?;
+    vm.set_field(script.as_object()?, "color", red)?;
+    let font = crate::native::bind::text::test_hooks::register_game_font(e, &mut vm)?.context("a player font with face data")?;
+    println!("glyph face from {font}");
+    crate::native::lifecycle::run_starts(e, &mut vm)?;
+    on_gui(e, &mut vm)?;
+    let parts = presented(e, screen)?;
+    let glyphs: usize = parts.iter().map(|p| p.part.vertices.len() / 4).sum();
+    ensure!(glyphs == 5, "{glyphs} glyph quads for \"Hello\" in {} draws", parts.len());
+    for p in &parts {
+        for v in &p.part.vertices {
+            // The built-in label's 0.9 grey text colour times GUI.color red.
+            ensure!((v.color[0] - 0.9).abs() < 0.01 && v.color[1] == 0. && v.color[2] == 0. && v.color[3] == 1., "label colour {:?}", v.color);
+            ensure!(v.position[1] < 60., "label vertex {:?} below the layout's first row", v.position);
+        }
+    }
+
+    // GUI.DrawTexture, GUI.Box from the built-in skin, and GUI.matrix.
+    let gui_ty = e.managed_type(&vm, "UnityEngine.GUI")?;
+    let rect_ty = e.managed_type(&vm, "UnityEngine.Rect")?;
+    let tex_ty = e.managed_type(&vm, "UnityEngine.Texture")?;
+    let draw = vm.find_method_by_signature(&gui_ty, "DrawTexture", &[rect_ty.clone(), tex_ty])?;
+    let boxed = vm.find_method_by_signature(&gui_ty, "Box", &[rect_ty, TypeHandle::builtin(0x0e)])?;
+    let set_color = vm.find_method(gui_ty.assembly, "UnityEngine.GUI", "set_color", 1)?;
+    let set_matrix = vm.find_method(gui_ty.assembly, "UnityEngine.GUI", "set_matrix", 1)?;
+    let t2 = e.managed_type(&vm, "UnityEngine.Texture2D")?;
+    let tex = vm.new_object(&t2)?;
+    let _tex = vm.root(tex)?;
+    let t2_ctor = vm.find_method(t2.assembly, "UnityEngine.Texture2D", ".ctor", 2)?;
+    vm.invoke(t2_ctor, &[Value::Object(tex), Value::I32(4), Value::I32(4)])?;
+    let tex_id = e.world()?.id(&Value::Object(tex))?;
+    test_hooks::layout_and_repaint(e, &mut vm, &mut |e, vm| {
+        let half = e.layouts.new_color(vm, [1., 1., 1., 0.5])?;
+        vm.invoke(set_color.clone(), &[half])?;
+        let r = e.layouts.new_rect(vm, [10., 20., 30., 40.])?;
+        vm.invoke(draw.clone(), &[r, Value::Object(tex)])?;
+        let white = e.layouts.new_color(vm, [1.; 4])?;
+        vm.invoke(set_color.clone(), &[white])?;
+        let r = e.layouts.new_rect(vm, [100., 100., 50., 50.])?;
+        let empty = Value::Object(vm.string("")?);
+        vm.invoke(boxed.clone(), &[r, empty])?;
+        let m = glam::Mat4::from_scale(glam::Vec3::new(2., 2., 1.));
+        let m = e.layouts.make(vm, "UnityEngine.Matrix4x4", &m.to_cols_array())?;
+        vm.invoke(set_matrix.clone(), &[m])?;
+        let r = e.layouts.new_rect(vm, [5., 5., 10., 10.])?;
+        vm.invoke(draw.clone(), &[r, Value::Object(tex)])?;
+        Ok(())
+    })?;
+    let parts = presented(e, screen)?;
+    ensure!(parts.len() == 3, "{} draws", parts.len());
+    let bounds = |p: &crate::native::render::DrawPart| {
+        let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for v in &p.part.vertices {
+            b = [b[0].min(v.position[0]), b[1].min(v.position[1]), b[2].max(v.position[0]), b[3].max(v.position[1])];
+        }
+        b
+    };
+    ensure!(parts[0].texture == Some(tex_id) && bounds(&parts[0]) == [10., 20., 40., 60.], "texture draw {:?}", bounds(&parts[0]));
+    // 2017.4 passes the colour as Color32 (one 8-bit step of tolerance).
+    ensure!(parts[0].part.vertices.iter().all(|v| v.color.iter().zip([1., 1., 1., 0.5]).all(|(a, b)| (a - b).abs() <= 1. / 255.)), "GUI colour {:?}", parts[0].part.vertices[0].color);
+    ensure!(parts[1].texture.is_some_and(|t| t != tex_id), "box background {:?}", parts[1].texture);
+    let b = bounds(&parts[1]);
+    ensure!(b[0] <= 100. && b[1] <= 100. && b[2] >= 150. && b[3] >= 150., "box bounds {b:?}");
+    ensure!(bounds(&parts[2]) == [10., 10., 30., 30.], "scaled draw {:?}", bounds(&parts[2]));
+    println!("label + box + scaled draw ok; box slices {}", parts[1].part.indices.len() / 6);
+    Ok(())
+}
+
+fn props_clip(e: &crate::native::Engine, vm: &mut Runtime, source: i32) -> Result<i32> {
+    crate::native::bind::props::object_id(e, vm, source, "m_audioClip")?.context("source clip")
+}

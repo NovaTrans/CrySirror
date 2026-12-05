@@ -2442,6 +2442,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-dxbc"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "naga",
+]
+
+[[package]]
 name = "crysirror-engine"
 version = "0.2.0"
 dependencies = [
@@ -2560,6 +2568,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "half",
  "image 0.24.9",
  "miniz_oxide 0.7.4",
  "png 0.18.1",
@@ -3519,12 +3528,14 @@ name = "crysirror-unity"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bytemuck",
  "crc32fast",
  "crysirror-asset",
  "crysirror-audio",
  "crysirror-capfs",
  "crysirror-core",
  "crysirror-dotnet",
+ "crysirror-dxbc",
  "crysirror-il2cpp",
  "crysirror-image",
  "crysirror-network",
@@ -3537,10 +3548,12 @@ dependencies = [
  "crysirror-vfx",
  "crysirror-video",
  "glam 0.27.0",
+ "half",
  "http",
  "log",
  "lz4_flex",
  "lzma-rs",
+ "naga",
  "percent-encoding",
  "serde",
  "serde_json",

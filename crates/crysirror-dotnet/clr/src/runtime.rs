@@ -6,6 +6,7 @@ use crate::{Assembly, Error, Result};
 use crate::fast_hash::{HashMap, HashSet};
 use std::sync::Arc;
 mod app_context;
+mod method_profile;
 mod arrays;
 mod assembly_resources;
 mod big_integer;
@@ -195,7 +196,8 @@ pub(crate) struct ExternalMethod {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum CallTarget {
     Managed(MethodHandle),
-    External(ExternalMethod),
+    /// Shared: call sites and dispatch caches clone targets per call.
+    External(Arc<ExternalMethod>),
 }
 #[derive(Clone, Debug)]
 pub(crate) enum Trap {
@@ -210,6 +212,8 @@ impl From<Error> for Trap {
 pub(crate) type VmResult<T> = std::result::Result<T, Trap>;
 pub(crate) type ResolveKey = (usize, u32, Vec<TypeHandle>, Vec<TypeHandle>);
 pub(crate) struct PreparedMethod {
+    /// The method, shared by its frames.
+    handle: Arc<MethodHandle>,
     serial: u64,
     definition: MethodDef,
     owner: TypeHandle,
@@ -217,6 +221,100 @@ pub(crate) struct PreparedMethod {
     boundaries: Arc<HashSet<usize>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     locals: Vec<Value>,
+    /// Bodies short enough to run at the call site without a frame.
+    trivial: Option<Trivial>,
+}
+/// Frameless method bodies: `ret`, a constant, `this.field` and
+/// `this.field = arg1`. Each has no locals or handlers, so running it
+/// inline is observable only as one frame fewer in exception traces.
+#[derive(Clone, Debug)]
+pub(crate) enum Trivial {
+    Nop,
+    Const(Value),
+    Get(u32),
+    Set(u32),
+    /// `this.f1 = argA; this.f2 = constant; ...` (constructors of plain
+    /// structs and classes), with any `nop`s: the stores in order and the
+    /// instruction count.
+    SetMany(Vec<(Source, u32)>, u64),
+}
+impl Trivial {
+    fn detect(definition: &MethodDef, body: &MethodBody) -> Option<Self> {
+        if !body.exception_clauses.is_empty() || !body.locals.is_empty() {
+            return None;
+        }
+        let sig = &definition.signature;
+        let void = sig.return_type.is_void();
+        let c = body.code.as_slice();
+        let token = |at: usize| c.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+        Some(match c {
+            [0x2a] if void => Self::Nop,
+            [0x14, 0x2a] if !void => Self::Const(Value::Null),
+            [op @ 0x15..=0x1e, 0x2a] if !void => Self::Const(Value::I32(i32::from(*op) - 0x16)),
+            [0x1f, n, 0x2a] if !void => Self::Const(Value::I32(i32::from(*n as i8))),
+            [0x20, _, _, _, _, 0x2a] if !void => Self::Const(Value::I32(token(1)? as i32)),
+            [0x22, _, _, _, _, 0x2a] if !void => Self::Const(Value::F32(f32::from_bits(token(1)?))),
+            [0x02, 0x7b, _, _, _, _, 0x2a] if !void && sig.has_this && sig.params.is_empty() => Self::Get(token(2)?),
+            [0x02, 0x03, 0x7d, _, _, _, _, 0x2a] if void && sig.has_this && sig.params.len() == 1 => Self::Set(token(3)?),
+            _ if void && sig.has_this => {
+                // Groups of `ldarg.0; <argument or constant>; stfld`, then
+                // `ret`, with `nop`s anywhere.
+                let mut stores = Vec::new();
+                let mut instructions = 0u64;
+                let mut at = 0;
+                let skip = |at: &mut usize, n: &mut u64| {
+                    while c.get(*at) == Some(&0x00) {
+                        *at += 1;
+                        *n += 1;
+                    }
+                };
+                loop {
+                    skip(&mut at, &mut instructions);
+                    match c.get(at) {
+                        Some(0x2a) => break,
+                        Some(0x02) => {}
+                        _ => return None,
+                    }
+                    at += 1;
+                    skip(&mut at, &mut instructions);
+                    let (source, len) = match *c.get(at)? {
+                        op @ 0x03..=0x05 => (Source::Arg(u16::from(op - 0x02)), 1),
+                        0x0e => (Source::Arg(u16::from(*c.get(at + 1)?)), 2),
+                        0x14 => (Source::Const(Value::Null), 1),
+                        op @ 0x15..=0x1e => (Source::Const(Value::I32(i32::from(op) - 0x16)), 1),
+                        0x1f => (Source::Const(Value::I32(i32::from(*c.get(at + 1)? as i8))), 2),
+                        0x20 => (Source::Const(Value::I32(token(at + 1)? as i32)), 5),
+                        0x22 => (Source::Const(Value::F32(f32::from_bits(token(at + 1)?))), 5),
+                        _ => return None,
+                    };
+                    if let Source::Arg(arg) = source
+                        && (arg == 0 || usize::from(arg) > sig.params.len())
+                    {
+                        return None;
+                    }
+                    at += len;
+                    skip(&mut at, &mut instructions);
+                    if c.get(at) != Some(&0x7d) {
+                        return None;
+                    }
+                    stores.push((source, token(at + 1)?));
+                    at += 5;
+                    instructions += 3;
+                }
+                if at + 1 != c.len() || stores.is_empty() {
+                    return None;
+                }
+                Self::SetMany(stores, instructions + 1)
+            }
+            _ => return None,
+        })
+    }
+}
+/// The value a `Trivial::SetMany` store takes.
+#[derive(Clone, Debug)]
+pub(crate) enum Source {
+    Arg(u16),
+    Const(Value),
 }
 #[derive(Clone)]
 pub(crate) enum SiteEntry {
@@ -272,6 +370,7 @@ pub(crate) struct Frame {
     boundaries: Arc<HashSet<usize>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     continuation: Option<CallContinuation>,
+    profile: Option<method_profile::FrameMark>,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct ExceptionPlan {
@@ -304,6 +403,7 @@ pub struct RuntimeDomain {
     game_links: Option<Vec<game_network::Link>>,
     pub config: RuntimeConfig,
     pub heap: Heap,
+    pub(crate) method_profile: Option<Box<method_profile::MethodProfile>>,
     resources: resource_limits::ResourceState,
     pub(crate) assemblies: Vec<Arc<Assembly>>,
     scalar_il: scalar_il::Storage,
@@ -321,7 +421,7 @@ pub struct RuntimeDomain {
     span_covariant_elements: HashSet<(TypeHandle, TypeHandle)>,
     binding_frozen: bool,
     pub(crate) builtins: HashMap<String, u32>,
-    builtin_names: HashMap<u32, String>,
+    builtin_names: HashMap<u32, crate::value::TypeName>,
     next_builtin: u32,
     pub(crate) statics: HashMap<FieldHandle, Value>,
     pub(crate) type_init: HashMap<TypeHandle, TypeInit>,
@@ -341,7 +441,8 @@ pub struct RuntimeDomain {
     /// immutable and binding policy is frozen before execution, so a resolved
     /// token keeps its identity for the domain lifetime.
     pub(crate) resolved_methods: HashMap<ResolveKey, CallTarget>,
-    pub(crate) external_keys: HashMap<ExternalKeyId, MethodKey>,
+    /// Keyed by a hash of the method identity; buckets compare identities.
+    pub(crate) external_keys: HashMap<u64, Vec<(ExternalKeyId, Arc<MethodKey>)>>,
     /// Admission results for IL methods without a host binding. Any binding
     /// change clears the cache because a binding takes priority over IL.
     prepared: HashMap<MethodHandle, Arc<PreparedMethod>>,
@@ -352,6 +453,10 @@ pub struct RuntimeDomain {
     pub(crate) virtual_targets: HashMap<(CallTarget, TypeHandle), CallTarget>,
     /// Value/reference classification of non-parameter types.
     pub(crate) value_type_kinds: HashMap<TypeHandle, bool>,
+    pub(crate) enum_storage: HashMap<TypeHandle, Option<TypeHandle>>,
+    pub(crate) virtual_sites: HashMap<(u64, u32), (TypeHandle, CallTarget)>,
+    /// `type_assignable` results once binding is frozen.
+    pub(crate) assignable_cache: HashMap<(TypeHandle, TypeHandle), bool>,
     /// Reference-free default values by exact type.
     pub(crate) default_values: HashMap<TypeHandle, Value>,
     /// Intrinsic types classified as delegates through the installed corlib.
@@ -362,10 +467,10 @@ pub struct RuntimeDomain {
     /// Serial numbers of executed method instantiations. A serial names one
     /// exact generic context, so (serial, token) identifies a resolution.
     method_serials: HashMap<MethodHandle, u64>,
+    /// Cleared value vectors of finished frames, reused for arguments,
+    /// locals and evaluation stacks.
+    pub(crate) value_pool: Vec<Vec<Value>>,
     pub(crate) site_cache: HashMap<(u64, u32), SiteEntry>,
-    /// Live-object count that triggers the next automatic collection: twice
-    /// the survivors of the previous one, at least `gc_threshold`.
-    pub(crate) next_gc_at: usize,
     pub(crate) corlib_il: Option<usize>,
     pub(crate) corlib_il_types: HashSet<String>,
     pub(crate) host_fs: Option<std::sync::Arc<dyn io::host_fs::HostFileSystem>>,
@@ -459,6 +564,7 @@ impl Runtime {
                 game_links: None,
                 config,
                 heap: Heap::new(),
+                method_profile: method_profile::MethodProfile::from_env(),
                 resources: resource_limits::ResourceState::default(),
                 assemblies: Vec::new(),
                 scalar_il: scalar_il::Storage::default(),
@@ -501,13 +607,16 @@ impl Runtime {
                 prepared_calls: HashMap::default(),
                 virtual_targets: HashMap::default(),
                 value_type_kinds: HashMap::default(),
+                enum_storage: HashMap::default(),
+                virtual_sites: HashMap::default(),
+                assignable_cache: HashMap::default(),
                 default_values: HashMap::default(),
                 builtin_delegates: HashMap::default(),
                 emit_field_types: HashMap::default(),
                 corlib_reflection: Default::default(),
                 method_serials: HashMap::default(),
+                value_pool: Vec::new(),
                 site_cache: HashMap::default(),
-                next_gc_at: 0,
                 corlib_il: None,
                 corlib_il_types: HashSet::default(),
                 host_fs: None,
@@ -734,7 +843,7 @@ impl Runtime {
             _ => Err(Error::InvalidProgram("not a string".into())),
         }
     }
-    pub fn collect_garbage(&mut self) -> Result<GcStats> {
+    fn gc_roots(&mut self) -> Result<(Vec<Value>, crate::heap::MetadataRoots)> {
         self.retire_exited_host_threads()?;
         let mut roots = self.thread_roots();
         self.thread_gate.add_parked_roots(&mut roots);
@@ -747,8 +856,27 @@ impl Runtime {
         }
         roots.extend(self.interned.values().copied().map(Value::Object));
         let metadata = self.metadata_gc_roots(&mut roots)?;
+        Ok((roots, metadata))
+    }
+    /// A full collection: every unreachable object is reclaimed, weak
+    /// references cleared and finalizers queued.
+    pub fn collect_garbage(&mut self) -> Result<GcStats> {
+        let (mut roots, metadata) = self.gc_roots()?;
         let result = self.collect_with_finalization(&mut roots, &metadata)?;
         self.reclaim_loader_allocations(&metadata);
+        self.post_collection()?;
+        Ok(result)
+    }
+    /// A young-generation collection (see `Heap::collect_minor`): objects
+    /// with finalizers or weak observers survive until a full collection.
+    pub fn collect_garbage_minor(&mut self) -> Result<GcStats> {
+        let (roots, metadata) = self.gc_roots()?;
+        let retained = self.finalization_retained();
+        let result = self.heap.collect_minor(&roots, &retained, &metadata)?;
+        self.post_collection()?;
+        Ok(result)
+    }
+    fn post_collection(&mut self) -> Result<()> {
         self.task_release_unreachable_timers()?;
         let domain = self.domain.as_mut().expect("active managed domain");
         domain.threading.prune(&domain.heap);
@@ -756,7 +884,7 @@ impl Runtime {
         domain.thread_local.release_unreachable(&domain.heap);
         domain.time_zone_state.prune(&domain.heap);
         self.prune_resource_admission();
-        Ok(result)
+        Ok(())
     }
     pub fn invoke(&mut self, method: MethodHandle, args: &[Value]) -> Result<Option<Value>> {
         self.invoke_with_error_boundary(method, args, Self::public_error)
@@ -816,7 +944,7 @@ impl Runtime {
                 element_type: TypeHandle::builtin(14),
                 lengths: vec![values.len()],
                 lower_bounds: vec![0],
-                elements: values,
+                elements: values.into(),
             })?;
             vec![Value::Object(o)]
         } else {
@@ -1016,6 +1144,71 @@ impl Runtime {
     }
     /// Prepare a managed frame without recursively executing its IL. The driver
     /// uses Runtime.frames as its call stack, independently of the native stack.
+    /// Run a frameless body. `None` leaves the call to an ordinary frame
+    /// (intrinsic field owners keep their checked slow path).
+    fn run_trivial(
+        &mut self,
+        trivial: &Trivial,
+        serial: u64,
+        method: &MethodHandle,
+        args: &[Value],
+    ) -> VmResult<Option<Option<Value>>> {
+        let count = |n: u64, vm: &mut Self| -> VmResult<()> {
+            vm.steps = vm.steps.saturating_add(n);
+            if vm.config.max_steps.is_some_and(|limit| vm.steps > limit) {
+                return Err(Error::ResourceLimit("instruction budget exhausted".into()).into());
+            }
+            Ok(())
+        };
+        Ok(Some(match trivial {
+            Trivial::Nop => {
+                count(1, self)?;
+                None
+            }
+            Trivial::Const(v) => {
+                count(2, self)?;
+                Some(v.clone())
+            }
+            Trivial::Get(token) => {
+                let field = self.site_field(serial, method, *token)?;
+                if field.owner.is_builtin() {
+                    return Ok(None);
+                }
+                count(3, self)?;
+                Some(self.read_instance_field_value(&args[0], &field)?)
+            }
+            Trivial::Set(token) => {
+                let field = self.site_field(serial, method, *token)?;
+                if field.owner.is_builtin() {
+                    return Ok(None);
+                }
+                count(4, self)?;
+                let address = self.field_address_value(&args[0], field)?;
+                self.write_byref(&address, args[1].clone())?;
+                None
+            }
+            Trivial::SetMany(stores, instructions) => {
+                let mut fields = Vec::with_capacity(stores.len());
+                for &(_, token) in stores {
+                    let field = self.site_field(serial, method, token)?;
+                    if field.owner.is_builtin() {
+                        return Ok(None);
+                    }
+                    fields.push(field);
+                }
+                count(*instructions, self)?;
+                for ((source, _), field) in stores.iter().zip(fields) {
+                    let value = match source {
+                        Source::Arg(arg) => args[usize::from(*arg)].clone(),
+                        Source::Const(v) => v.clone(),
+                    };
+                    let address = self.field_address_value(&args[0], field)?;
+                    self.write_byref(&address, value)?;
+                }
+                None
+            }
+        }))
+    }
     pub(crate) fn begin_managed(
         &mut self,
         method: MethodHandle,
@@ -1045,26 +1238,36 @@ impl Runtime {
                 self.transient_roots.truncate(mark);
                 init?;
             }
+            if let Some(trivial) = &prepared.trivial
+                && let Some(value) = self.run_trivial(trivial, prepared.serial, &method, &args)?
+            {
+                return Ok(ManagedStart::Immediate(value));
+            }
             let id = self.next_frame;
             self.next_frame = self
                 .next_frame
                 .checked_add(1)
                 .ok_or_else(|| Error::ResourceLimit("frame id exhausted".into()))?;
+            let mut locals = self.pooled_values();
+            locals.extend(prepared.locals.iter().cloned());
+            let mut stack = self.pooled_values();
+            stack.reserve(usize::from(prepared.body.max_stack));
             self.frames.push(Frame {
                 id,
-                method: Arc::new(method),
+                method: prepared.handle.clone(),
                 serial: prepared.serial,
                 body: prepared.body.clone(),
                 pc: 0,
                 last_pc: 0,
                 args,
-                locals: prepared.locals.clone(),
-                stack: Vec::with_capacity(usize::from(prepared.body.max_stack)),
+                locals,
+                stack,
                 exception: None,
                 prefixes: Prefixes::default(),
                 boundaries: prepared.boundaries.clone(),
                 fast: prepared.fast.clone(),
                 continuation: None,
+                profile: self.profile_mark(),
             });
             return Ok(ManagedStart::Frame(id));
         }
@@ -1105,7 +1308,7 @@ impl Runtime {
         let owner = TypeHandle {
             assembly: method.assembly,
             token: definition.owner,
-            generic_args: method.type_args.clone(),
+            generic_args: (method.type_args.clone()).into(),
         };
         self.validate_runtime_instantiation(&owner)?;
         for argument in &method.method_args {
@@ -1153,7 +1356,7 @@ impl Runtime {
             let owner = TypeHandle {
                 assembly: method.assembly,
                 token: definition.owner,
-                generic_args: method.type_args.clone(),
+                generic_args: (method.type_args.clone()).into(),
             };
             self.ensure_method_initialized(&owner, &definition)?;
             let ext = ExternalMethod {
@@ -1161,7 +1364,7 @@ impl Runtime {
                 name: definition.name.clone(),
                 signature: definition.signature.clone(),
                 assembly: method.assembly,
-                method_args: method.method_args.clone(),
+                method_args: (method.method_args.clone()).into(),
                 method_token: Some(definition.token),
             };
             let prepare = |vm: &mut Runtime, action: PreparedAction| {
@@ -1253,6 +1456,7 @@ impl Runtime {
                 self.prepared.insert(
                     method.clone(),
                     Arc::new(PreparedMethod {
+                        handle: Arc::new(method.clone()),
                         serial,
                         definition: definition.clone(),
                         owner: owner.clone(),
@@ -1260,6 +1464,7 @@ impl Runtime {
                         boundaries: boundaries.clone(),
                         fast: fast.clone(),
                         locals: locals.clone(),
+                        trivial: Trivial::detect(&definition, &body),
                     }),
                 );
             }
@@ -1278,6 +1483,7 @@ impl Runtime {
                 boundaries,
                 fast,
                 continuation: None,
+                profile: self.profile_mark(),
             });
             Ok(ManagedStart::Frame(id))
         })();
@@ -1318,7 +1524,27 @@ impl Runtime {
             return Err(invalid("interpreter frame ordering corrupted").into());
         }
         self.release_native_frame(id)?;
+        if let Some(mark) = frame.profile {
+            self.profile_finish(&frame.method, mark);
+        }
+        let Frame { args, locals, stack, .. } = frame;
+        for v in [args, locals, stack] {
+            self.recycle_values(v);
+        }
         outcome
+    }
+    /// An empty value vector, reusing a finished frame's storage.
+    #[inline]
+    pub(crate) fn pooled_values(&mut self) -> Vec<Value> {
+        self.value_pool.pop().unwrap_or_default()
+    }
+    /// Return a vector's storage to the pool (bounded in count and size).
+    #[inline]
+    pub(crate) fn recycle_values(&mut self, mut values: Vec<Value>) {
+        if self.value_pool.len() < 256 && values.capacity() != 0 && values.capacity() <= 256 {
+            values.clear();
+            self.value_pool.push(values);
+        }
     }
     pub(crate) fn begin_target(
         &mut self,
@@ -1332,6 +1558,7 @@ impl Runtime {
                 self.transient_roots.extend(args.iter().cloned());
                 let result = self.call_external(&e, &args).map(ManagedStart::Immediate);
                 self.transient_roots.truncate(mark);
+                self.recycle_values(args);
                 result
             }
         }
@@ -1369,7 +1596,7 @@ impl Runtime {
             let module = TypeHandle {
                 assembly: ty.assembly,
                 token: 0x0200_0001,
-                generic_args: vec![],
+                generic_args: (vec![]).into(),
             };
             self.ensure_initialized(&module)?;
         }
@@ -1460,8 +1687,8 @@ impl Runtime {
                         MethodHandle {
                             assembly: ty.assembly,
                             token,
-                            type_args: ty.generic_args.clone(),
-                            method_args: Vec::new(),
+                            type_args: (ty.generic_args.clone()).into(),
+                            method_args: (Vec::new()).into(),
                         },
                         Vec::new(),
                     )
@@ -1553,7 +1780,7 @@ impl Runtime {
                 _ => None,
             },
             ManagedByRef::ArrayElement { array, index } => match self.heap.get(*array)? {
-                ObjectData::Array { elements, .. } => elements.get(*index).cloned(),
+                ObjectData::Array { elements, .. } => elements.get(*index),
                 _ => None,
             },
             ManagedByRef::StringElement { string, index } => match self.heap.get(*string)? {
@@ -1593,8 +1820,9 @@ impl Runtime {
                 ObjectData::Instance { fields, .. } => fields.get(field),
                 _ => None,
             },
+            // Packed elements have no `Value` storage to borrow.
             ManagedByRef::ArrayElement { array, index } => match self.heap.get(*array)? {
-                ObjectData::Array { elements, .. } => elements.get(*index),
+                ObjectData::Array { elements, .. } => elements.values().and_then(|v| v.get(*index)),
                 _ => None,
             },
             ManagedByRef::Boxed(o) => match self.heap.get(*o)? {
@@ -1622,7 +1850,7 @@ impl Runtime {
                 _ => None,
             },
             ManagedByRef::ArrayElement { array, index } => match self.heap.get_mut(*array)? {
-                ObjectData::Array { elements, .. } => elements.get_mut(*index),
+                ObjectData::Array { elements, .. } => elements.values_mut().and_then(|v| v.get_mut(*index)),
                 _ => None,
             },
             ManagedByRef::Boxed(o) => match self.heap.get_mut(*o)? {
@@ -1642,7 +1870,24 @@ impl Runtime {
         // array or box store commits its declared R4/R8 storage precision.
         let v = if matches!(v,Value::F32(_)|Value::F64(_))
             && !matches!(r,ManagedByRef::Local {..}|ManagedByRef::Argument {..}) {
-            match (self.address_element_type(r)?,v) {
+            // A field declared R4/R8 needs no signature resolution.
+            let declared = match r {
+                ManagedByRef::Field { field, .. } | ManagedByRef::StructField { field, .. } | ManagedByRef::Static(field)
+                    if !field.owner.is_builtin() =>
+                {
+                    match self.assembly(field.assembly)?.field(field.token)?.ty {
+                        TypeSig::R4 => Some(TypeHandle::builtin(12)),
+                        TypeSig::R8 => Some(TypeHandle::builtin(13)),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let declared = match declared {
+                Some(ty) => ty,
+                None => self.address_element_type(r)?,
+            };
+            match (declared,v) {
                 (ty,Value::F64(value)) if ty==TypeHandle::builtin(12)=>Value::F32(value as f32),
                 (ty,Value::F32(value)) if ty==TypeHandle::builtin(13)=>Value::F64(f64::from(value)),
                 (_,value)=>value,
@@ -1661,8 +1906,13 @@ impl Runtime {
             self.heap.admit_array_value_update(*array,*index,std::slice::from_ref(&v))?;
         }
         if let ManagedByRef::Field {object,..} | ManagedByRef::Boxed(object) = r {
-            let previous=self.read_byref(r)?;
-            self.heap.admit_value_update(*object,&previous,&v)?;
+            if self.heap.payload_limited() {
+                let previous=self.read_byref(r)?;
+                self.heap.admit_value_update(*object,&previous,&v)?;
+            } else {
+                // Without payload limits only the stored references are checked.
+                self.heap.admit_value_update(*object,&Value::Null,&v)?;
+            }
         }
         let slot = match r {
             ManagedByRef::Argument { frame, index } => self.frame_mut(*frame)?.args.get_mut(*index),
@@ -1677,7 +1927,10 @@ impl Runtime {
                 _ => None,
             },
             ManagedByRef::ArrayElement { array, index } => match self.heap.get_mut(*array)? {
-                ObjectData::Array { elements, .. } => elements.get_mut(*index),
+                ObjectData::Array { elements, .. } => match elements {
+                    Elements::Packed(_) => return elements.set(*index, v),
+                    Elements::Values(e) => e.get_mut(*index),
+                },
                 _ => None,
             },
             ManagedByRef::StringElement { .. } => {

@@ -63,7 +63,7 @@ impl Runtime {
             && external.name == "GetObjectData"
             && self.base_type_name(actual)? == "System.Text.StringBuilder"
         {
-            let mut forwarded = external.clone(); forwarded.owner = actual.clone();
+            let mut forwarded = external.clone(); std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
             return Ok(Some(CallTarget::External(forwarded)));
         }
         // Keep the original closed interface descriptor until its exact tuple
@@ -108,7 +108,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
 
@@ -528,11 +528,11 @@ impl Runtime {
             } else {
                 self.builtin_type(&format!("System.ValueTuple`{}", args.len()))
             };
-            ty.generic_args = e.method_args.clone();
+            ty.generic_args = (e.method_args.clone()).into();
             let mut values = args.to_vec();
             if args.len() == 8 {
                 let mut rest = self.builtin_type("System.ValueTuple`1");
-                rest.generic_args = vec![e.method_args[7].clone()];
+                rest.generic_args = (vec![e.method_args[7].clone()]).into();
                 ty.generic_args[7] = rest.clone();
                 values[7] = self.tuple_value(&rest, &args[7..])?;
             }
@@ -839,7 +839,7 @@ impl Runtime {
             ("GetOffsetAndLength", 2) => {
                 let (offset, length) = self.range_offsets(&args[0], args[1].as_i32()?)?;
                 let mut pair = self.builtin_type("System.ValueTuple`2");
-                pair.generic_args = vec![TypeHandle::builtin(8), TypeHandle::builtin(8)];
+                pair.generic_args = (vec![TypeHandle::builtin(8), TypeHandle::builtin(8)]).into();
                 Ok(Some(self.tuple_value(
                     &pair,
                     &[Value::I32(offset), Value::I32(length)],
@@ -899,13 +899,13 @@ impl Runtime {
         let length =
             i32::try_from(elements.len()).map_err(|_| range_error("array exceeds Int32 length"))?;
         let (offset, count) = self.range_offsets(&args[1], length)?;
-        let elements = elements[offset as usize..(offset + count) as usize].to_vec();
+        let elements = elements.slice_vec(offset as usize..(offset + count) as usize)?;
         Ok(Some(Value::Object(self.heap.allocate(
             ObjectData::Array {
                 element_type,
                 lengths: vec![count as usize],
                 lower_bounds: vec![0],
-                elements,
+                elements: elements.into(),
             },
         )?)))
     }

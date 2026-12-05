@@ -229,6 +229,7 @@ pub fn spawn_particle(
     let direction = Quat::from_rotation_arc(Vec3::Y, axis)
         * Vec3::new(sine * phi.cos(), cosine, sine * phi.sin());
     let mut position = Vec3::from_array(sample_shape(&init.shape, s.seed, id));
+    let direction = if init.radial && position.length_squared() > 1e-12 { position.normalize() } else { direction };
     let mut velocity = direction * speed;
     if s.space == SimulationSpace::World {
         let matrix = Mat4::from_cols_array_2d(&transform);
@@ -247,6 +248,13 @@ pub fn spawn_particle(
             }
         })
         .unwrap_or(init.color);
+    let color = match init.color_max {
+        Some(b) => {
+            let t = random_f32(s.seed, id, 9);
+            std::array::from_fn(|i| color[i] + (b[i] - color[i]) * t)
+        }
+        None => color,
+    };
     let size = init
         .size_parameter
         .as_ref()
@@ -259,6 +267,13 @@ pub fn spawn_particle(
             }
         })
         .unwrap_or(init.size);
+    let size = match init.size_max {
+        Some(b) => {
+            let t = random_f32(s.seed, id, 10);
+            [size[0] + (b[0] - size[0]) * t, size[1] + (b[1] - size[1]) * t]
+        }
+        None => size,
+    };
     Ok(Particle {
         id,
         position: position.to_array(),
@@ -343,6 +358,16 @@ pub fn update_particle(
             }
             Module::Rotate { radians_per_second } => {
                 particle.rotation += radians_per_second.resolve(&emitter.parameters)? * dt
+            }
+            Module::Velocity { value } => {
+                p += Vec3::from_array(value.resolve(&emitter.parameters)?) * dt
+            }
+            Module::LimitSpeed { max, dampen } => {
+                let limit = max.resolve(&emitter.parameters)?;
+                let speed = v.length();
+                if speed > limit && speed > 1e-12 {
+                    v *= (speed - (speed - limit) * dampen) / speed;
+                }
             }
             _ => {}
         }
@@ -432,6 +457,8 @@ struct EmitterState {
     history: VecDeque<TickSpawn>,
     progress: GpuProgress,
     initialized: bool,
+    /// Client emission counter (`EmitterSpec::emitted`) already spawned.
+    emitted_seen: u64,
 }
 #[derive(Clone, Debug)]
 struct SystemState {
@@ -648,6 +675,7 @@ impl CpuWorld {
                         |old| old.retained_scales.clone(),
                     );
                     retained_scales.resize(spec.capacity as usize, 1.);
+                    let emitted_seen = previous.as_ref().map_or(0, |old| old.emitted_seen);
                     let (key, generation) = previous.map_or(
                         ((u64::from(input.client) << 32) | u64::from(serial), 1),
                         |old| (old.key, old.generation + 1),
@@ -712,6 +740,7 @@ impl CpuWorld {
                             history: VecDeque::new(),
                             progress: GpuProgress::default(),
                             initialized: false,
+                            emitted_seen,
                         },
                     );
                 }
@@ -772,7 +801,10 @@ impl CpuWorld {
             for spec in &input.spec.emitters {
                 let emitter = state.emitters.get(&spec.id).unwrap();
                 if spec.target == SimulationTarget::Cpu {
-                    let particles = emitter.slots.iter().flatten().cloned().collect::<Vec<_>>();
+                    let particles = match &spec.explicit {
+                        Some(list) => list.clone(),
+                        None => emitter.slots.iter().flatten().cloned().collect::<Vec<_>>(),
+                    };
                     frame.stats.live_particles += particles.len();
                     frame.emitters.push(EmitterFrame {
                         system_key: input.key,
@@ -841,6 +873,10 @@ impl CpuWorld {
 }
 fn same_template(a: &EmitterSpec, b: &EmitterSpec) -> bool {
     let (mut a, mut b) = (a.clone(), b.clone());
+    a.explicit = None;
+    b.explicit = None;
+    a.emitted = 0;
+    b.emitted = 0;
     a.enabled = true;
     b.enabled = true;
     a.paused = false;
@@ -1011,23 +1047,27 @@ fn spawn_count(e: &mut EmitterState, spec: &SystemSpec, dt: f64) -> Result<u32> 
     let enabled = emission_enabled(spec, &e.spec);
     let end = e.age + dt;
     let mut count = 0u64;
-    if enabled && e.spec.spawn.auto_start {
+    // The schedule runs on local time after the start delay.
+    let delay = f64::from(e.spec.spawn.delay);
+    let (age, local_end) = (e.age - delay, end - delay);
+    if enabled && e.spec.spawn.auto_start && local_end > 0. {
+        let dt = local_end - age.max(0.);
         let duration = e.spec.spawn.duration as f64;
         let active = if e.spec.spawn.looping {
             dt
         } else {
-            (duration - e.age).max(0.).min(dt)
+            (duration - age.max(0.)).max(0.).min(dt)
         };
         e.spawn_fraction += e.spec.spawn.rate.resolve(&spec.parameters)? as f64 * active;
         count = e.spawn_fraction.floor() as u64;
         e.spawn_fraction = e.spawn_fraction.fract();
         for b in &e.spec.spawn.bursts {
             let time = b.time as f64;
-            let first = (((e.age - time) / duration).floor() + 1.).max(0.) as u64;
-            let last = if end < time {
+            let first = (((age - time) / duration).floor() + 1.).max(0.) as u64;
+            let last = if local_end < time {
                 None
             } else {
-                Some(((end - time) / duration).floor() as u64)
+                Some(((local_end - time) / duration).floor() as u64)
             };
             if let Some(last) = last {
                 let repetitions = if e.spec.spawn.looping && e.spec.spawn.burst_looping {
@@ -1043,6 +1083,8 @@ fn spawn_count(e: &mut EmitterState, spec: &SystemSpec, dt: f64) -> Result<u32> 
             }
         }
     }
+    count = count.saturating_add(e.spec.emitted.saturating_sub(e.emitted_seen));
+    e.emitted_seen = e.spec.emitted;
     e.age = end;
     Ok(count.min(u64::from(u32::MAX)) as u32)
 }
@@ -1062,7 +1104,8 @@ fn initialize_system(
             continue;
         }
         e.initialized = true;
-        let enabled = emission_enabled(&input.spec, spec) && spec.spawn.auto_start;
+        // A delayed schedule fires its time-zero bursts when the delay ends.
+        let enabled = emission_enabled(&input.spec, spec) && spec.spawn.auto_start && spec.spawn.delay == 0.;
         let count = if enabled {
             spec.spawn
                 .bursts
@@ -1133,7 +1176,7 @@ fn tick_system(
     let mut spawned_events = std::mem::take(&mut state.pending_events);
     for spec in &input.spec.emitters {
         let e = state.emitters.get_mut(&spec.id).unwrap();
-        if spec.paused {
+        if spec.paused || spec.explicit.is_some() {
             continue;
         }
         e.tick += 1;

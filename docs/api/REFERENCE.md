@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `7fd94ad2ac7009e1`
+API fingerprint: `253592fcb03fdc4c`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -962,6 +962,8 @@ Every typed engine command and the API member that issues it. `tests/api_coverag
 | service | `stop_audio` | `Audio.stop` |
 | runtime | `snapshot` | `Save.save` |
 | runtime | `restore` | `Save.load` |
+
+Unmapped `world` commands: ["set_program"]
 
 Unmapped `layer` commands: ["set_pose_copies", "set_blend"]
 
@@ -6176,6 +6178,7 @@ Used by: `World.spawn`, `ClientSpec.systems.entities`.
 | `light` | `Option<crate::components::LightSpec>` | — | Local light (ADR 0018). |
 | `reflection_probe` | `Option<crate::components::ReflectionProbeSpec>` | — | Box reflection capture (ADR 0024). |
 | `irradiance_volume` | `Option<crate::components::IrradianceVolumeSpec>` | — | Dynamic diffuse GI volume (ADR 0028). |
+| `shadow_casting` | `crate::components::ShadowCasting` | — | Camera and shadow-map participation of the geometry. |
 
 ### Transform
 
@@ -6660,7 +6663,7 @@ A scoped multi-emitter effect with typed parameters and a fixed simulation clock
 | `sequence_rng` | `Option<VfxSequenceRng>` | `null` | Initial single-stream random state; changing it restarts this revision. |
 | `sequence_exchange` | `Option<VfxSequenceExchange>` | `null` | Fenced stream replacement without particle-pool reinitialization. |
 | `revision` | `u64` | `0` | Explicit restart epoch; parameter/control changes do not increment it. |
-| `emitters` | `Vec<VfxEmitterSpec>` | `[{"capacity":1024,"drifting_atlas":null,"enabled":true,"enabled_parameter":null,"events":[],"falling_atlas":null,"id":"emitter","initialize":{"color":[1.0,1.0,1.0,1.0],"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0},"orbit_atlas":null,"overflow":"drop_new","paused":false,"render":{"blend":"additive","columns":1,"facing":{"kind":"camera"},"fps":0.0,"frames":1,"kind":"sprite","rows":1,"soft_distance":0.0,"texture":null},"revision":0,"screen":null,"seed":1,"space":"world","spawn":{"auto_start":true,"burst_looping":true,"bursts":[],"duration":5.0,"looping":true,"rate":20.0},"target":"cpu","update":[]}]` | — |
+| `emitters` | `Vec<VfxEmitterSpec>` | `[{"capacity":1024,"drifting_atlas":null,"enabled":true,"enabled_parameter":null,"events":[],"falling_atlas":null,"id":"emitter","initialize":{"color":[1.0,1.0,1.0,1.0],"color_max":null,"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"radial":false,"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_max":null,"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0},"orbit_atlas":null,"overflow":"drop_new","paused":false,"render":{"blend":"additive","columns":1,"facing":{"kind":"camera"},"fps":0.0,"frames":1,"kind":"sprite","rows":1,"soft_distance":0.0,"texture":null},"revision":0,"screen":null,"seed":1,"space":"world","spawn":{"auto_start":true,"burst_looping":true,"bursts":[],"delay":0.0,"duration":5.0,"looping":true,"rate":20.0},"target":"cpu","update":[]}]` | — |
 | `parameters` | `BTreeMap<String, VfxParameterValue>` | `{}` | — |
 | `fixed_step_hz` | `u32` | `60` | — |
 | `warmup_seconds` | `f32` | `0.0` | — |
@@ -6687,8 +6690,8 @@ Named data-driven emitter: schedule, initialization, typed module stack and rend
 | `capacity` | `u32` | `1024` | — |
 | `seed` | `u32` | `1` | — |
 | `overflow` | `VfxOverflowPolicy` | `"drop_new"` | — |
-| `spawn` | `VfxSpawnSpec` | `{"auto_start":true,"burst_looping":true,"bursts":[],"duration":5.0,"looping":true,"rate":20.0}` | — |
-| `initialize` | `VfxInitSpec` | `{"color":[1.0,1.0,1.0,1.0],"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0}` | — |
+| `spawn` | `VfxSpawnSpec` | `{"auto_start":true,"burst_looping":true,"bursts":[],"delay":0.0,"duration":5.0,"looping":true,"rate":20.0}` | — |
+| `initialize` | `VfxInitSpec` | `{"color":[1.0,1.0,1.0,1.0],"color_max":null,"color_parameter":null,"direction":[0.0,1.0,0.0],"lifetime":[1.0,2.0],"radial":false,"ribbon_id":0,"rotation":[0.0,0.0],"shape":{"kind":"point"},"size":[0.1,0.1],"size_max":null,"size_parameter":null,"speed":[1.0,2.0],"spread_degrees":20.0}` | — |
 | `update` | `Vec<VfxModule>` | `[]` | — |
 | `render` | `VfxRenderSpec` | `{"blend":"additive","columns":1,"facing":{"kind":"camera"},"fps":0.0,"frames":1,"kind":"sprite","rows":1,"soft_distance":0.0,"texture":null}` | — |
 | `screen` | `Option<VfxScreenSpriteTarget>` | `null` | Optional CPU pixel-plane mesh publication, independently of a native VM. |
@@ -6956,6 +6959,7 @@ Automatic emission schedule; event-only targets use auto_start=false.
 | `bursts` | `Vec<VfxBurst>` | `[]` | — |
 | `duration` | `f32` | `5.0` | — |
 | `looping` | `bool` | `true` | — |
+| `delay` | `f32` | `0.0` | Seconds before the schedule starts; bursts and cycles count from it. |
 | `burst_looping` | `bool` | `true` | Repeat burst schedules per cycle, independently of continuous emission. |
 | `auto_start` | `bool` | `true` | Event-only emitters do not create automatic births. |
 
@@ -6987,6 +6991,9 @@ Birth attributes. Size is full world width/height; rotation is radians.
 | `size` | `[f32; 2]` | `[0.1,0.1]` | — |
 | `rotation` | `[f32; 2]` | `[0.0,0.0]` | — |
 | `ribbon_id` | `u32` | `0` | — |
+| `color_max` | `Option<[f32; 4]>` | `null` | Birth color is uniformly mixed between `color` and this color. |
+| `size_max` | `Option<[f32; 2]>` | `null` | Birth size is uniformly mixed between `size` and this size. |
+| `radial` | `bool` | `false` | Emit away from the shape origin through the spawn position (sphere and disc shells); `direction` and spread apply at the origin only. |
 | `color_parameter` | `Option<String>` | `null` | Optional typed user color binding sampled at birth. |
 | `size_parameter` | `Option<String>` | `null` | Optional vector parameter whose XY components define full birth width/height. |
 
@@ -7022,6 +7029,8 @@ Typed instruction stack: ordered forces, integration, then responses and appeara
 | `size_over_life` | `curve: VfxVec2Curve` | — |
 | `collision_plane` | `normal: VfxVectorValue, offset: VfxScalarValue, restitution: f32, friction: f32, kill: bool` | — |
 | `collision_sphere` | `center: VfxVectorValue, radius: VfxScalarValue, restitution: f32, kill: bool` | — |
+| `velocity` | `value: VfxVectorValue` | Displacement added each tick on top of the integrated velocity, which it does not change (an animated velocity field). |
+| `limit_speed` | `max: VfxScalarValue, dampen: f32` | Speed above `max` is reduced; `dampen` is the excess fraction removed per tick (1 clamps exactly). |
 
 ### VfxInterpolation
 
@@ -8165,6 +8174,7 @@ Variants are tagged by `"op"`.
 | `set_ai` | `id: u32, ai: Option<crate::ai::AiState>` | Issued by `Entity.runBehaviorTree`. |
 | `set_particles` | `id: u32, particles: Option<crate::components::EmitterSpec>` | Issued by `Entity.setParticles`. |
 | `set_vfx` | `id: u32, vfx: Option<VfxSystemSpec>` | Issued by `Entity.setVfx`. |
+| `set_program` | `id: u32, program: crate::program::ProgramSpec` | Replace the per-entity part of a program draw (constant data, textures, samplers, state); the entity's geometry becomes it. |
 | `set_light` | `id: u32, light: Option<crate::components::LightSpec>` | Issued by `Entity.setLight`. |
 | `set_reflection_probe` | `id: u32, probe: Option<crate::components::ReflectionProbeSpec>` | Issued by `Entity.setReflectionProbe`. |
 | `set_irradiance_volume` | `id: u32, volume: Option<crate::components::IrradianceVolumeSpec>` | Issued by `Entity.setIrradianceVolume`. |

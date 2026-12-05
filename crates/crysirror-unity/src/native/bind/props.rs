@@ -106,20 +106,30 @@ pub(crate) fn update_fields(e: &Engine, id: i32, f: impl FnOnce(&mut Fields)) ->
     Ok(())
 }
 
+/// Borrow the serialized fields of a native component or asset (and its
+/// source file) under the world lock, without copying them.
+pub(crate) fn with_fields<T>(e: &Engine, id: i32, f: impl FnOnce(&Fields, Option<usize>) -> T) -> R<T> {
+    static EMPTY: Fields = Fields(Vec::new());
+    let w = e.world()?;
+    match &w.obj(id)?.kind {
+        Kind::Component(c) => Ok(f(&c.fields, c.file)),
+        Kind::Asset(a) => Ok(f(a.fields.as_ref().unwrap_or(&EMPTY), a.source.map(|s| s.file))),
+        _ => Err(host("not a native component")),
+    }
+}
+
 pub(crate) fn get_num(e: &Engine, id: i32, path: &str, default: f64) -> R<f64> {
-    let (f, _) = component_fields(e, id)?;
-    Ok(num(field(&f, path)).unwrap_or(default))
+    with_fields(e, id, |f, _| num(field(f, path)).unwrap_or(default))
 }
 
 pub(crate) fn get_floats(e: &Engine, id: i32, path: &str, default: &[f32]) -> R<Vec<f32>> {
-    let (f, _) = component_fields(e, id)?;
-    Ok(floats(field(&f, path), default.len()).unwrap_or_else(|| default.to_vec()))
+    with_fields(e, id, |f, _| floats(field(f, path), default.len()).unwrap_or_else(|| default.to_vec()))
 }
 
 /// The engine object a reference property designates.
 pub(crate) fn get_object(e: &Engine, vm: &mut Runtime, id: i32, path: &str) -> R<Value> {
-    let (f, file) = component_fields(e, id)?;
-    let Some(managed::Value::PPtr(p)) = field(&f, path).cloned() else { return Ok(Value::Null) };
+    let (p, file) = with_fields(e, id, |f, file| (field(f, path).cloned(), file))?;
+    let Some(managed::Value::PPtr(p)) = p else { return Ok(Value::Null) };
     if p.file_id == INSTANCE_FILE {
         return Ok(e.world()?.wrapper_opt(Some(p.path_id as i32)));
     }

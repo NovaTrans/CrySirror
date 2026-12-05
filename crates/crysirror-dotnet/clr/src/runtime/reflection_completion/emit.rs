@@ -140,7 +140,7 @@ impl Runtime {
         elements
             .try_reserve(1)
             .map_err(|_| managed("System.OutOfMemoryException", "emitted collection capacity"))?;
-        elements.push(value);
+        elements.push(value)?;
         lengths[0] += 1;
         Ok(())
     }
@@ -554,8 +554,8 @@ impl Runtime {
                 method: MethodHandle {
                     assembly: usize::MAX,
                     token: DELEGATE_TOKEN,
-                    type_args: vec![delegate],
-                    method_args: Vec::new(),
+                    type_args: (vec![delegate]).into(),
+                    method_args: (Vec::new()).into(),
                 },
                 target: context,
             }],
@@ -602,7 +602,7 @@ impl Runtime {
             };
             let mut values = vec![invocation.target.clone()];
             values.extend_from_slice(arguments);
-            Ok((CallTarget::External(external), values))
+            Ok((CallTarget::External(std::sync::Arc::new(external)), values))
         })())
     }
     pub(crate) fn reflection_generated_delegate_property(

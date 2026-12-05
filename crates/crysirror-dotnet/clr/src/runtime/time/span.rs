@@ -275,7 +275,7 @@ impl Runtime {
     pub(crate) fn timespan_static_target(&mut self,target:&CallTarget,constraint:&TypeHandle)->Result<Option<CallTarget>>{
         let CallTarget::External(e)=target else{return Ok(None);};
         if !self.timespan_parse_interface(e)||e.owner.generic_args.first()!=Some(constraint){return Ok(None);}
-        let parameters=self.external_key(e)?.parameter_types;
+        let parameters=self.external_key(e)?.parameter_types.clone();
         if parameters.len()>3{return Ok(None);}
         let arguments=[Value::Null,Value::Null,Value::Null];
         if self.timespan_valid_shape(e,&parameters,&arguments[..parameters.len()]){Ok(Some(target.clone()))}else{Ok(None)}
@@ -333,7 +333,7 @@ impl Runtime {
         }
     }
     pub(super) fn timespan_text_call(&mut self,e:&ExternalMethod,args:&[Value])->VmResult<Option<Value>> {
-        let p=self.external_key(e)?.parameter_types;
+        let p=self.external_key(e)?.parameter_types.clone();
         if !self.timespan_valid_shape(e,&p,args){return Err(unsupported(e));}
         if matches!(e.name.as_str(),"ToString"|"TryFormat"){return self.timespan_format_call(e,args,&p);}
         let trying=e.name.starts_with("Try");let exact=e.name.ends_with("Exact");

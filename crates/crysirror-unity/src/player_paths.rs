@@ -130,7 +130,23 @@ fn installed_user_data(relative: &str) -> Option<String> {
     (rest.is_empty() || rest.starts_with('/')).then(|| format!("UserData{rest}"))
 }
 
-pub(crate) fn scope_read(storage: &dyn ClientStorage, path: &str) -> Result<(Mount, String), Error> {
+/// The metadata and listing queries of the path helpers: plain client
+/// storage, or the guest file system with its entry cache.
+pub(crate) trait Lookup {
+    fn metadata(&self, mount: Mount, relative: &str) -> crysirror_core::Result<Option<crysirror_core::service::StorageMetadata>>;
+    fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>>;
+}
+
+impl Lookup for dyn ClientStorage + '_ {
+    fn metadata(&self, mount: Mount, relative: &str) -> crysirror_core::Result<Option<crysirror_core::service::StorageMetadata>> {
+        ClientStorage::metadata(self, mount, relative)
+    }
+    fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>> {
+        ClientStorage::list(self, mount, dir)
+    }
+}
+
+pub(crate) fn scope_read(storage: &(impl Lookup + ?Sized), path: &str) -> Result<(Mount, String), Error> {
     let (mount, relative) = scope(path)?;
     if mount == Mount::Save
         && let Some(installed) = installed_user_data(&relative)
@@ -145,7 +161,7 @@ pub(crate) fn scope_read(storage: &dyn ClientStorage, path: &str) -> Result<(Mou
     Ok((mount, relative))
 }
 
-fn list_merged(storage: &dyn ClientStorage, mount: Mount, dir: &str) -> Result<Vec<String>, Error> {
+fn list_merged(storage: &(impl Lookup + ?Sized), mount: Mount, dir: &str) -> Result<Vec<String>, Error> {
     let io = |e: crysirror_core::Error| Error::Io(e.to_string());
     let mut names = if storage.metadata(mount, dir).map_err(io)?.is_some() {
         storage.list(mount, dir).map_err(io)?
@@ -167,7 +183,7 @@ fn list_merged(storage: &dyn ClientStorage, mount: Mount, dir: &str) -> Result<V
 }
 
 fn directory_entries(
-    storage: &dyn ClientStorage,
+    storage: &(impl Lookup + ?Sized),
     path: &str,
     pattern: &str,
     recursive: bool,
@@ -232,7 +248,7 @@ fn directory_entries(
     Ok(output)
 }
 
-fn install_directory(vm: &mut Runtime, storage: Arc<dyn ClientStorage>) {
+fn install_directory(vm: &mut Runtime, storage: Arc<host_fs::StorageFs>) {
     for (owner, dir) in [("System.IO.Directory", true), ("System.IO.File", false)] {
         let s = storage.clone();
         vm.bind(
@@ -242,7 +258,7 @@ fn install_directory(vm: &mut Runtime, storage: Arc<dyn ClientStorage>) {
                     .then(|| text(vm, &a[0]).ok())
                     .flatten()
                     .and_then(|p| scope_read(&*s, &p).ok())
-                    .and_then(|(m, p)| s.metadata(m, &p).ok().flatten())
+                    .and_then(|(m, p)| Lookup::metadata(&*s, m, &p).ok().flatten())
                     .is_some_and(|i| i.is_directory == dir);
                 Ok(Some(Value::I32(i32::from(exists))))
             },
@@ -304,9 +320,10 @@ fn filename_part<'a>(path: &'a str, method: &str) -> &'a str {
 const DIR: &str = "System.IO.DirectoryInfo";
 pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>) {
     let exe = format!("{}.exe", data_dir.trim_end_matches('/').strip_suffix("_Data").unwrap_or(data_dir));
-    vm.set_host_file_system(Arc::new(host_fs::StorageFs(storage.clone(), exe)));
+    let fs = Arc::new(host_fs::StorageFs(storage.clone(), exe, Default::default()));
+    vm.set_host_file_system(fs.clone());
     files::install(vm, storage.clone());
-    install_directory(vm, storage);
+    install_directory(vm, fs);
     for method in ["GetExtension", "GetFileName", "GetFileNameWithoutExtension"] {
         vm.bind(
             MethodKey::new("System.IO.Path", method, &["System.String"], true),

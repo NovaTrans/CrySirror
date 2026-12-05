@@ -5,6 +5,7 @@
 mod clip;
 pub(crate) mod loading;
 pub(crate) mod output;
+mod remaining;
 use super::{
     on,
     props::{self, P, table},
@@ -78,6 +79,14 @@ impl Audio {
     pub(crate) fn new() -> Self {
         Self { listener_volume: 1., ..Self::default() }
     }
+}
+
+/// Replace runtime clip `clip`'s PCM with interleaved stereo frames.
+pub(crate) fn set_runtime_stereo(e: &Engine, clip: i32, rate: u32, frames: Vec<[f32; 2]>) -> R<()> {
+    let count = i32::try_from(frames.len()).map_err(|_| host("AudioClip too long"))?;
+    let samples = frames.into_iter().flatten().collect();
+    e.audio()?.runtime_clips.insert(clip, clip::Resident { frames: count, channels: 2, rate: rate as i32, samples: std::sync::Arc::new(samples) });
+    Ok(())
 }
 
 pub(crate) fn clip_length(e: &Engine, clip: i32) -> R<f32> {
@@ -725,6 +734,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(Some(Value::F64(e.clock()?.realtime)))
     });
     let _ = (CLASS_AUDIO_SOURCE, props::INSTANCE_FILE);
+    remaining::install(vm, e);
 }
 
 /// Fill `samples` with output (or, with a window, spectrum) data of the
@@ -819,4 +829,17 @@ pub(crate) fn spectrum(x: &[f32], window: i32, bins: usize) -> Vec<f32> {
         len <<= 1;
     }
     (0..bins).map(|k| (re.get(k).copied().unwrap_or(0.0).hypot(im.get(k).copied().unwrap_or(0.0))) / bins as f32).collect()
+}
+
+#[cfg(test)]
+mod spectrum_tests {
+    #[test]
+    fn spectrum_peaks_at_the_tone_bin() {
+        let n = 256;
+        let x: Vec<f32> = (0..n * 2).map(|i| (std::f32::consts::TAU * 16.0 * i as f32 / (n * 2) as f32).sin()).collect();
+        let s = super::spectrum(&x, 0, n);
+        let peak = (0..n).max_by(|&a, &b| s[a].total_cmp(&s[b])).unwrap();
+        assert_eq!(peak, 16);
+        assert!(s[16] > 10.0 * s[40]);
+    }
 }

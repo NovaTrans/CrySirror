@@ -42,7 +42,7 @@ pub(super) fn call(
         if sig.has_this
             && e.name != ".ctor"
             && let CallTarget::Managed(method) =
-                vm.virtual_target(CallTarget::External(e.clone()), &args[0])?
+                vm.virtual_target(CallTarget::External(std::sync::Arc::new(e.clone())), &args[0])?
             && vm
                 .assembly(method.assembly)?
                 .method(method.token)?

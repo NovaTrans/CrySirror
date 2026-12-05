@@ -100,7 +100,7 @@ impl Buffer {
         while !out.is_empty() {
             let skip = offset % self.width;
             let size = (self.width - skip).min(out.len());
-            let bytes = self.encode(&elements[offset / self.width])?;
+            let bytes = self.encode(&elements.get(offset / self.width).ok_or_else(|| invalid("buffer element"))?)?;
             out[..size].copy_from_slice(&bytes[skip..skip + size]);
             offset += size;
             out = &mut out[size..];
@@ -115,14 +115,14 @@ impl Buffer {
         while !input.is_empty() {
             let skip = offset % self.width;
             let size = (self.width - skip).min(input.len());
-            let element = &mut elements[offset / self.width];
+            let index = offset / self.width;
             let mut bytes = if size == self.width {
                 [0; 8]
             } else {
-                self.encode(element)?
+                self.encode(&elements.get(index).ok_or_else(|| invalid("buffer element"))?)?
             };
             bytes[skip..skip + size].copy_from_slice(&input[..size]);
-            *element = self.decode(bytes);
+            elements.set(index, self.decode(bytes))?;
             offset += size;
             input = &input[size..];
         }

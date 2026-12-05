@@ -357,7 +357,7 @@ impl Runtime {
             method_token: None,
         };
         let actual = self.value_type(&left)?;
-        let target = self.virtual_target(CallTarget::External(ext), &left)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(ext)), &left)?;
         if !actual.is_builtin()
             && !self.is_value_type(&actual)?
             && matches!(&target,CallTarget::External(e) if self.base_type_name(&e.owner).ok().as_deref()==Some("System.Object"))

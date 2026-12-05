@@ -551,6 +551,11 @@ impl Playback {
     }
 
     /// Unity exposes the outgoing state as current throughout a transition.
+    /// The active cross-fade of `layer`: (elapsed, duration) in seconds.
+    pub(crate) fn fade(&self, layer: usize) -> Option<(f32, f32)> {
+        self.layers.get(layer)?.fading.as_ref().map(|f| (f.1, f.2))
+    }
+
     pub(crate) fn state_cursor(&self, layer: usize, next: bool) -> Option<(usize, f32)> {
         let cursor = self.layers.get(layer)?;
         let state = match (&cursor.fading, next) {

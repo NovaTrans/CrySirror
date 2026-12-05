@@ -128,7 +128,7 @@ impl Runtime {
         } else {
             "System.Span`1"
         });
-        span.generic_args = vec![ty.clone()];
+        span.generic_args = (vec![ty.clone()]).into();
         self.span_from_array(&span, array.clone(), index, Some(count))
     }
 
@@ -293,7 +293,7 @@ impl Runtime {
                     } else {
                         "System.ReadOnlySpan`1"
                     });
-                    span.generic_args = vec![generic.clone().ok_or_else(|| unsupported(e))?];
+                    span.generic_args = (vec![generic.clone().ok_or_else(|| unsupported(e))?]).into();
                     params = vec![u64_type.clone(), span];
                     generic_arity = 1;
                 }

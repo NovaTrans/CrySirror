@@ -103,7 +103,7 @@ impl Runtime {
                     ObjectData::Array { elements, .. } => usize::try_from(index)
                         .ok()
                         .and_then(|i| elements.get(i))
-                        .cloned()
+                        
                         .ok_or_else(|| {
                             managed(
                                 "System.IndexOutOfRangeException",
@@ -116,7 +116,7 @@ impl Runtime {
                     return Ok(Some(value));
                 }
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                    elements[index as usize] = Value::I32(i32::from(args[2].as_i32()? != 0));
+                    elements.set(index as usize, Value::I32(i32::from(args[2].as_i32()? != 0)))?;
                 }
                 Ok(None)
             }

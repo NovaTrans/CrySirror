@@ -124,6 +124,9 @@ impl View {
     }
 }
 
+#[path = "camera/remaining.rs"]
+mod remaining;
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     table(vm, e, C, &[
         ("fieldOfView", "field of view", P::Float(60.0)),
@@ -171,9 +174,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             return Err(crate::native::host("cameras array"));
         };
         let n = wrappers.len().min(elements.len());
-        for (slot, v) in elements.iter_mut().zip(wrappers) {
-            *slot = v;
-        }
+        elements.write_range(0, &wrappers[..n])?;
         Ok(Some(Value::I32(n as i32)))
     });
     on(vm, e, C, &["get_allCameras"], 0, true, |e, vm, _| {
@@ -420,4 +421,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_mat4(vm, &a[2], m)?;
         Ok(None)
     });
+    remaining::install(vm, e);
 }

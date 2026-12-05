@@ -110,7 +110,7 @@ impl Runtime {
                                 && lengths.len() == 1
                                 && lower_bounds == &[0] =>
                             {
-                                elements.clone()
+                                elements.to_vec()
                             }
                             _ => return Err(invalid("split separator array type").into()),
                         };
@@ -125,7 +125,7 @@ impl Runtime {
                             )
                         } else {
                             let mut strings = Vec::new();
-                            for value in values {
+                            for value in values.iter() {
                                 if !matches!(value, Value::Null) {
                                     let units = self.string_value(&value)?;
                                     if !units.is_empty() {

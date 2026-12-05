@@ -125,7 +125,7 @@ fn set_script(engine: &Engine, id: i32, f: impl FnOnce(&mut super::world::Script
 pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &TypeHandle, project: i32) -> R<()> {
     use crysirror_dotnet::clr::metadata::{decode_attribute_fixed, AttributeType, AttributeValueData, Constant};
     if project != 0 {
-        engine.world()?.script_execution_order.insert(ty.clone(), project);
+        { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), project); w.membership += 1; }
         return Ok(());
     }
     if engine.world()?.script_execution_order.contains_key(ty) { return Ok(()); }
@@ -146,7 +146,7 @@ pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &Type
         let Some(base) = asm.type_def(current.token)?.extends else { break };
         current = vm.resolve_type(current.assembly, base, &current.generic_args, &[])?;
     }
-    engine.world()?.script_execution_order.insert(ty.clone(), order);
+    { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), order); w.membership += 1; }
     Ok(())
 }
 
@@ -288,8 +288,51 @@ pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> {
+    for id in receivers(engine, vm, name)? {
+        if receives(engine, id)? {
+            send(engine, vm, id, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scripts whose class declares `name`, cached per world membership.
+pub(crate) fn receivers(engine: &Engine, vm: &mut Runtime, name: &str) -> R<Vec<i32>> {
     // Only classes that declare the message take part; the per-call state
-    // check below still observes changes made by earlier receivers.
+    // check (`receives`) still observes changes made by earlier receivers.
+    let membership = engine.world()?.membership;
+    let cached = engine
+        .broadcast_cache
+        .lock()
+        .map_err(|_| super::host("broadcast cache"))?
+        .get(name)
+        .filter(|(m, _)| *m == membership)
+        .map(|(_, ids)| ids.clone());
+    Ok(match cached {
+        Some(ids) => ids,
+        None => {
+            let ids = broadcast_receivers(engine, vm, name)?;
+            engine
+                .broadcast_cache
+                .lock()
+                .map_err(|_| super::host("broadcast cache"))?
+                .insert(name.to_owned(), (membership, ids.clone()));
+            ids
+        }
+    })
+}
+
+/// A started, enabled script on an active GameObject.
+pub(crate) fn receives(engine: &Engine, id: i32) -> R<bool> {
+    let w = engine.world()?;
+    Ok(match w.objects.get(&id).map(|o| &o.kind) {
+        Some(Kind::Script(s)) => s.started && s.enabled && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g)),
+        _ => false,
+    })
+}
+
+/// Scripts in callback order whose class declares `name`.
+fn broadcast_receivers(engine: &Engine, vm: &mut Runtime, name: &str) -> R<Vec<i32>> {
     let mut receivers = Vec::new();
     let mut ty_cache: Option<(TypeHandle, bool)> = None;
     for id in all_scripts(engine)? {
@@ -310,21 +353,7 @@ pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> 
             receivers.push(id);
         }
     }
-    for id in receivers {
-        let started = {
-            let w = engine.world()?;
-            match w.objects.get(&id).map(|o| &o.kind) {
-                Some(Kind::Script(s)) => {
-                    s.started && s.enabled && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g))
-                }
-                _ => false,
-            }
-        };
-        if started {
-            send(engine, vm, id, name)?;
-        }
-    }
-    Ok(())
+    Ok(receivers)
 }
 
 // ---- coroutines ----
@@ -346,7 +375,7 @@ fn find_method(vm: &mut Runtime, ty: &TypeHandle, names: &[&str]) -> R<Option<Me
                     && (m.name == *want || m.name.ends_with(&format!(".{want}")))
                 {
                     let mut h = MethodHandle::new(current.assembly, token);
-                    h.type_args = current.generic_args.clone();
+                    h.type_args = (current.generic_args.clone()).into();
                     return Ok(Some(h));
                 }
             }
@@ -678,8 +707,10 @@ pub(crate) fn will_render_canvases(engine: &Engine, vm: &mut Runtime) -> R<()> {
 /// One player frame after the clock was advanced.
 pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     let _scope = engine.scope();
+    super::bind::readback::frame(engine, vm)?;
     super::bind::audio::activate_sources(engine, vm)?;
     if super::bind::playerloop::run(engine, vm)? {
+        super::bind::imgui::on_gui(engine, vm)?;
         run_coroutines(engine, vm, CoroutinePhase::End)?;
         run_destroys(engine, vm)?;
         coroutine_report(engine, vm)?;
@@ -704,6 +735,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     super::bind::animation::frame(engine, vm)?;
     broadcast(engine, vm, "LateUpdate")?;
     will_render_canvases(engine, vm)?;
+    super::bind::imgui::on_gui(engine, vm)?;
     run_coroutines(engine, vm, CoroutinePhase::End)?;
     run_destroys(engine, vm)?;
     coroutine_report(engine, vm)?;

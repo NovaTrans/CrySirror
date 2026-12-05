@@ -92,7 +92,7 @@ fn intrinsic_virtual(vm:&mut Runtime,receiver:&Value,name:&str,returned:TypeSig)
     let e=ExternalMethod {owner:vm.builtin_type(HASH),name:name.into(),assembly:usize::MAX,
         method_args:vec![],method_token:None,signature:MethodSig {has_this:true,explicit_this:false,
             generic_arity:0,calling_convention:0,sentinel:None,params:vec![],return_type:returned}};
-    match vm.virtual_target(CallTarget::External(e),receiver)? {
+    match vm.virtual_target(CallTarget::External(std::sync::Arc::new(e)),receiver)? {
         CallTarget::External(e)=>Ok(kind(&vm.base_type_name(&e.owner)?).is_some_and(|alg|!alg.is_xof())),
         _=>Ok(false),
     }
@@ -227,7 +227,7 @@ fn dispose(vm:&mut Runtime,receiver:&Value,provider:bool)->VmResult<Option<Value
     // clear a protected key while leaving the receiver marked as open.
     put(vm,receiver,&changes)?;
     for object in arrays {
-        if let ObjectData::Array {elements,..}=vm.heap.get_mut(object)? {for value in elements {*value=Value::I32(0);}}
+        if let ObjectData::Array {elements,..}=vm.heap.get_mut(object)? {elements.fill(0,elements.len(),&Value::I32(0))?;}
     }
     Ok(None)
 }

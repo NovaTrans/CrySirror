@@ -99,6 +99,42 @@ impl Runtime {
         self.make_array(element_type, elements)
     }
 
+    /// A `byte[]` holding `bytes`, stored packed without per-element values.
+    pub fn new_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
+        let element_type = TypeHandle::builtin(5);
+        let layout = self.heap.packed_layout(&element_type).ok_or_else(|| invalid("byte arrays are packed"))?;
+        let len = bytes.len();
+        self.heap.allocate(ObjectData::Array {
+            element_type,
+            lengths: vec![len],
+            lower_bounds: vec![0],
+            elements: crate::value::Elements::from_bytes(layout, bytes)?,
+        })
+    }
+
+    /// `count` bytes of guest native memory at `address` (NativeArray and
+    /// Marshal allocations), validated against the live allocations.
+    pub fn read_native(&mut self, address: usize, count: usize) -> Result<Vec<u8>> {
+        self.native_memory_read(address, count)
+    }
+
+    /// Write `bytes` into guest native memory at `address`, validated
+    /// against the live allocations.
+    pub fn write_native(&mut self, address: usize, bytes: &[u8]) -> Result<()> {
+        self.native_memory_write(address, bytes)
+    }
+
+    /// The bytes of a `byte[]` (or any packed one-byte-element array).
+    pub fn byte_array(&self, array: ObjectRef) -> Result<Vec<u8>> {
+        match self.heap.get(array)? {
+            ObjectData::Array { elements, .. } => match elements.bytes() {
+                Some(b) => Ok(b.to_vec()),
+                None => elements.iter().map(|v| v.as_i32().map(|b| b as u8)).collect(),
+            },
+            _ => Err(invalid("expected a byte array")),
+        }
+    }
+
     /// A zero-based multidimensional array (row-major elements).
     pub fn new_md_array(&mut self, element_type: TypeHandle, lengths: &[usize], elements: Vec<Value>) -> Result<ObjectRef> {
         let count = lengths.iter().try_fold(1usize, |n, &l| n.checked_mul(l)).ok_or_else(|| Error::ResourceLimit("array size overflow".into()))?;
@@ -113,7 +149,7 @@ impl Runtime {
             element_type,
             lengths: lengths.to_vec(),
             lower_bounds: vec![0; lengths.len()],
-            elements,
+            elements: elements.into(),
         })
     }
 
@@ -147,8 +183,8 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get_mut(data)? else {
             return Err(Error::InvalidProgram("List backing store".into()));
         };
-        for (slot, value) in elements.iter_mut().zip(values) {
-            *slot = value;
+        for (k, value) in values.into_iter().enumerate().take(elements.len()) {
+            elements.set(k, value)?;
         }
         let _ = ty;
         Ok(())
@@ -200,7 +236,7 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get(data)? else {
             return Err(Error::InvalidProgram("List backing store".into()));
         };
-        Ok(elements[..count].to_vec())
+        elements.range_to_vec(0, count)
     }
 
     /// Resolve the override of `method` for `receiver`'s runtime type.
@@ -259,6 +295,11 @@ impl Runtime {
     /// The element type of an array type handle.
     pub fn array_element_type(&self, ty: &TypeHandle) -> Option<TypeHandle> {
         self.array_types.get(ty).map(|(element, _)| element.clone())
+    }
+
+    /// The rank of an array type: 1 for vectors (`T[]`) and `T[*]`.
+    pub fn array_rank(&self, ty: &TypeHandle) -> Option<usize> {
+        self.array_types.get(ty).map(|(_, rank)| *rank)
     }
 
     /// The single-dimension array type of `element`.
