@@ -96,7 +96,7 @@ impl<'a> Lexer<'a> {
         self.line += 1;
     }
 
-    fn string(&mut self, quote: u8) -> Result<Vec<u8>> {
+    fn string(&mut self, quote: u8, dialect: Dialect) -> Result<Vec<u8>> {
         self.at += 1;
         let mut out = Vec::new();
         loop {
@@ -166,6 +166,13 @@ impl<'a> Lexer<'a> {
                             ensure!(v <= 255, "decimal escape too large");
                             out.push(v as u8);
                             continue;
+                        }
+                        // Lua 5.1 (and LuaJIT) keep an unknown escape as the
+                        // backslash plus the character (luaX_lex default arm);
+                        // Lua 5.2+ rejects it.
+                        _ if matches!(dialect, Dialect::Lua51 | Dialect::LuaJit) => {
+                            out.push(b'\\');
+                            out.push(e);
                         }
                         _ => bail!("invalid escape sequence '\\{}'", e as char),
                     }
@@ -267,7 +274,7 @@ impl<'a> Lexer<'a> {
                 }
                 b'"' | b'\'' => {
                     let line = self.line;
-                    return Ok((Tok::Str(self.string(c)?), line));
+                    return Ok((Tok::Str(self.string(c, dialect)?), line));
                 }
                 b'0'..=b'9' => return Ok((self.number(dialect)?, self.line)),
                 b'.' if self.peek(1).is_ascii_digit() => return Ok((self.number(dialect)?, self.line)),
