@@ -241,9 +241,14 @@ and none yields the complete registered surface:
 3. No original binary was executed (see Evidence), so registration loops cannot
    be observed.
 
-The rows below are the static lower bounds: 218 rows = 146 native tag names +
-49 `CLua` bound methods (44 static + 5 the static table omits) + 23 `.ast`
-commands. The `Connected behaviour` and `Remaining gap` columns come from the
+The engine constructor (RVA 0x148a70) registers every native tag with its
+handler function pointer, and it registers **152** names: the contiguous
+146-name table plus six literals pushed beside it (`var` → 0x178380, `skip` →
+0x165a20, `lua` → 0xb7ee0, `print` → 0x15ccb0, `rp` → 0x15d5a0, `font` →
+0x15dca0). The rows below are the static lower bounds: 220 rows = 146 + 2
+native tag names + 49 `CLua` bound methods (44 static + 5 the static table
+omits) + 23 `.ast` commands; the other four extra names keep no row because no
+script in the corpus issues them as tags. The `Connected behaviour` and `Remaining gap` columns come from the
 row's route in `crates/crysirror-artemis/src/host_map.rs` (backfilled
 2026-12-05 with leaf 07.6), where each row is exactly one of:
 
@@ -254,12 +259,12 @@ row's route in `crates/crysirror-artemis/src/host_map.rs` (backfilled
 | `Open` | The contract is not established. | Fails visibly with file, label, item index, tag name and reason. |
 
 Every `Open` row is registered in `crates/crysirror-artemis/SATD.md`. Two
-consequences are recorded there and worth repeating here: the six names that
-exist in both the native catalogue and `tags.*` (`goto`, `stop`, `jump`, `call`,
-`wait`, `trans`) currently dispatch the native entry first as a declared interim
-order, and the shared `crysirror-lua` lexer rejects a Lua 5.1 dialect escape in
+consequences are recorded there and worth repeating here: the shared
+`crysirror-lua` lexer rejects a Lua 5.1 dialect escape in
 `system/adv/system.lua`, so an include that reaches that file fails with the
-pack entry name in the message instead of rewriting the script.
+pack entry name in the message instead of rewriting the script; and the six
+names that exist in both the native catalogue and `tags.*` dispatch by the
+rule in **Duplicate names** below, not by an interim order.
 
 The capability mapping is per route:
 
@@ -388,7 +393,7 @@ The capability mapping is per route:
 | `delonvideofinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7564 | — | Refused visibly | video completion callback has no shared decoder frame path |
 | `setonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7578 | — | Fails visibly (Open) | event-callback registration model not established |
 | `delonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d758c | — | Fails visibly (Open) | event-callback registration model not established |
-| `flip` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a0 | — | Fails visibly (Open) | screen transition API not established |
+| `flip` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a0; handler 0x172810 | host presents one frame at the `VmAdapter::step` boundary | Dispatched | — |
 | `trans` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a8 | — | Fails visibly (Open) | screen transition API not established |
 | `takess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b0 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
 | `savess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b8 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
@@ -468,7 +473,7 @@ enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 | `e:enqueueTag` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0368 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:setMagicPath` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0374 | — | Fails visibly (Open) | asset-prefix directive semantics not established |
 | `e:setEventFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0384 | — | Fails visibly (Open) | filter semantics not established |
-| `e:setTagFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0394 | — | Fails visibly (Open) | filter semantics not established |
+| `e:setTagFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0394; def 0x1bc0c5, body 0x1c1640 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:getScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03a4 | — | Fails visibly (Open) | script status model not established |
 | `e:setLogFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03b4 | — | Fails visibly (Open) | filter semantics not established |
 | `e:getScriptWaitReason` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03c4 | — | Fails visibly (Open) | wait-reason vocabulary not established |
@@ -507,6 +512,116 @@ enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 | `e:file` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7668 | — | Fails visibly (Open) | `e:file` path resolution not established |
 | `e:random` | CLua bound method | `artemis-lua51-luabind` | script usage only; the static table omits it | — | Fails visibly (Open) | native random stream and range not established |
 | `e:debug` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d70a8 | — | Fails visibly (Open) | debug channel semantics not established |
+
+### Names registered beside the 146-name table
+
+The constructor registers these names individually, so they are native tags even
+though the contiguous table does not hold them.
+
+| Native API id | Purpose | Evidence | CrySirror API | Connected behaviour | Remaining gap |
+| --- | --- | --- | --- | --- | --- |
+| `var` | native tag | constructor `push` at 0x14ca36; handler RVA 0x178380; reads `name`/`data`/`system` | adapter VM state: the engine's own variable table, read back by `e:var` | Dispatched | `system=` queries other than `os`, `screen_width`, `screen_height`; `writelocal` and `var_exist` branches unread |
+| `skip` | native tag | constructor 0x14c9xx family; handler RVA 0x165a20 | — | Fails visibly (Open) | native skip control semantics not established |
+| `lua` | native tag | handler RVA 0xb7ee0 (the shared platform stub also used by `vibrate`/`purchase`/`trophy`) | — | Not registered | no script issues it as a tag; the `.iet` `[lua]` block is parser-level |
+| `print` | native tag | handler RVA 0x15ccb0 | — | Not registered | no script issues it as a tag |
+| `rp` | native tag | handler RVA 0x15d5a0 | — | Not registered | no script issues it as a tag |
+| `font` | native tag | handler RVA 0x15dca0 | — | Not registered | no script issues it as a tag |
+
+`var` is the framework's variable channel: `e:tag{"var", name="game.os",
+system="os"}` stores a system answer, `e:tag{"var", name="t.exit", data=(file)}`
+stores a value, and `e:var(name)` reads it back (`system/init.lua:79-85`,
+`system/adv/fileio.lua:262-271`). An unset name answers the string `"0"`; that
+default is read from the framework's own guards rather than observed
+(`fload_pluto` loads only when `p ~= "0"`, `image_sys.lua:31` seeds
+`s.clickskip = "0"`), and is recorded as a SATD question.
+
+### The used surface (07.8)
+
+The 2026-12-05 census of the installed title recorded 20 native tags and 28
+`e:` methods (`native_tags_used=20`, `clua_used=28`). Every one has a decided
+row; `crates/crysirror-artemis/src/host_map.rs` `USED_SURFACE` carries the
+engine entry and `tests/vm.rs` freezes the state per name.
+
+| Used native tag | Evidence (handler RVA) | State |
+| --- | --- | --- |
+| `@` | 0x15c320 | Open: click-wait grammar |
+| `call` | 0x157ad0 | Handled |
+| `calllua` | 0x158080 | Handled |
+| `dialog` | 0x1590d0 | Open: dialog host surface |
+| `exit` | 0x157f40 | Handled |
+| `flip` | 0x172810 | Handled (host frame boundary) |
+| `if` | 0x17d3f0 | Open: `estimate=` expression language |
+| `jump` | 0x1577a0 | Handled |
+| `load` | 0x15aa80 | Unsupported: native `BOWG`/`BOWX` container |
+| `lyc` | 0x166f90 | Handled |
+| `lydel` | 0x167e80 | Handled |
+| `lyprop` | 0x168e50 | Open: layer property vocabulary |
+| `lytweendel` | 0x16eb50 | Open: tween model |
+| `reset` | 0x15afe0 | Open: native reset semantics |
+| `return` | 0x157df0 | Handled |
+| `seplay` | 0x175280 | Handled |
+| `sestop` | 0x175fb0 | Handled |
+| `stop` | 0x157690 | Handled |
+| `tag` | 0x157300 | Open: native `tag` splits a textual command (separators at 0x3d5ff8 `\`, 0x3d7d60 `,`) and resolves it in the engine registry at `+0xa70` |
+| `wait` | 0x15c480 | Handled |
+
+| Used `e:` method | Evidence (name-table offset) | State |
+| --- | --- | --- |
+| `include` | 0x3e0308 | Handled |
+| `now` | 0x3e0334 | Handled |
+| `isFileExists` | 0x3e0348 | Handled |
+| `enqueueTag` | 0x3e0368 | Handled |
+| `setTagFilter` | 0x3e0394 | Handled |
+| `getMousePoint` | 0x3e04ec | Handled |
+| `getTouchCount` | 0x3e04dc | Handled |
+| `setFlickSensitivity` | 0x3e0520 | Handled |
+| `setUseMultiTouch` | 0x3e04fc | Handled |
+| `var` | script usage only; the table omits it | Handled |
+| `tag` | `exe` 0x3d7068 + script usage | Handled |
+| `debugSkip` | 0x3e0328 | Open: debug channel |
+| `convertEncoding` | 0x3e0358 | Open: charset matrix |
+| `setMagicPath` | 0x3e0374 | Open: asset-prefix directive |
+| `getScriptStatus` | 0x3e03a4 | Open: script status model |
+| `getScriptWaitReason` | 0x3e03c4 | Open: wait-reason vocabulary |
+| `setScriptStatus` | 0x3e03d8 | Open: script status model |
+| `getScriptStack` | 0x3e03f8 | Open: script stack model |
+| `restoreFontCache` | 0x3e0408 | Open: native font-cache container |
+| `bindSurface` | 0x3e042c | Open: surface binding lifecycle |
+| `setEventHandler` | 0x3e0438 | Open: event handler model |
+| `isDown` | 0x3e04bc | Open: Artemis key-code table |
+| `isDownEdge` | 0x3e04b0 | Open: Artemis key-code table |
+| `isUpEdge` | 0x3e04d0 | Open: Artemis key-code table |
+| `overrideKey` | 0x3e0558 | Open: Artemis key-code table |
+| `file` | `exe` 0x3d7668 + script usage | Open: `e:file` path resolution |
+| `random` | script usage only; the table omits it | Open: native random stream |
+| `debug` | `exe` 0x3d70a8 + script usage | Open: debug channel |
+
+### Duplicate names (07.8)
+
+Six names own both a native handler and a `tags.<name>` function. The order is
+not an interim choice any more; the framework states it:
+
+1. `scriptMainloop` rewrites a script command whose name has a handler into
+   `calllua tags.<name>` (`system/adv/mainloop.lua:186-191`), so the Lua
+   handler runs first for a script-stream command.
+2. The handlers return `1` to consume the command and `0` to let the native
+   handler continue: `tags.jump` and `tags.call` return `0` unless `cond`
+   suppresses them (`system/adv/system.lua:287-311`), `tags.stop` returns `0`
+   unless `exskip` cancels a skip (`system/adv/system.lua:268-284`), and
+   `tags.trans` returns `0` only when its parameters name no transition
+   (`system/adv/system.lua:248-264`).
+3. A queued tag (`e:tag`/`e:enqueueTag`) is a native request: `syswait` queues
+   `{"wait"}` from inside `tags.wait` (`system/adv/func.lua:458-466`), so the
+   queue cannot pass through the same filter without re-entering it.
+
+| Name | Native handler | Framework handler | Decision |
+| --- | --- | --- | --- |
+| `call` | 0x157ad0 | `system/adv/system.lua:298` | filter first; `0` lets the native label call run |
+| `goto` | 0x157230 | `system/extend/script.lua:109` | returns `1` after `gotoScript`; the native entry is unreachable from the framework path |
+| `jump` | 0x1577a0 | `system/adv/system.lua:287` | filter first; `0` lets the native label jump run |
+| `stop` | 0x157690 | `system/adv/system.lua:268` | filter first; `0` lets the native stop run |
+| `trans` | 0x172830 | `system/adv/system.lua:248` | filter first; `0` lets the native transition run |
+| `wait` | 0x15c480 | `system/adv/func.lua:466` | returns `1` after queueing `wait{time=…}`; the native wait is reached through the queue |
 
 ### Recovered `CLua` method semantics (07.5b)
 
@@ -555,7 +670,7 @@ Four name spaces exist and are not merged:
 
 | Namespace | Shape | Sample | Count |
 | --- | --- | --- | ---: |
-| Native script tags | bare names in the parser catalogue | `lyprop`, `lyc`, `wait`, `voice`, `video`, `takess` | 146 |
+| Native script tags | bare names in the parser catalogue plus the literals the constructor registers beside it | `lyprop`, `lyc`, `wait`, `voice`, `video`, `takess`, `var` | 146 + 6 |
 | Lua script tags | `tags.<name>` functions loaded from `system/extend` | `bg`, `fg`, `text`, `msgoff`, `excall`, `sceneend` | 112 |
 | Dynamic tags | `macroadd`/`macrodel` and `system/extend/macro.lua` maps | `map → init_map`, `load → map_start` | open-ended |
 | luabind methods | `e:<method>(…)` on `CLua` | `e:tag`, `e:include`, `e:var`, `e:enqueueTag` | 44 static |
@@ -563,9 +678,10 @@ Four name spaces exist and are not merged:
 Rules that follow from the evidence:
 
 - 6 names exist in both the native catalogue and the Lua `tags.*` set (`goto`,
-  `stop`, `jump`, `call`, `wait`, `trans`); which one runs is not established,
-  so the adapter must resolve them with the original precedence before
-  implementing either.
+  `stop`, `jump`, `call`, `wait`, `trans`). A script-stream command runs the
+  Lua handler first and the native handler only on a `0` return; a queued tag
+  dispatches natively. See **Duplicate names** above for the per-name
+  evidence.
 - Native tags take positional sub-tags as tables (`{"bg", file=…, id=…}`); the
   Lua layer receives the same table as `p`, and `e:tag{…}` queues a tag instead
   of executing it. Queue order versus immediate execution is open.
@@ -611,8 +727,9 @@ and pads, and `.002` is a pure override volume.
 ### Compilation
 
 The crate exists (`crates/crysirror-artemis`, workspace member) and its layers
-are merged: `cargo test -p crysirror-artemis --release` passes 43 tests
-(2026-12-05: pf8 12, script 13, bindings 5, vm 8, adapter 3, readme 2). The
+are merged: `cargo test -p crysirror-artemis --release` passes 47 tests
+(2026-12-05, leaf 07.8: adapter 3, bindings 5, pfs 12, readme 2, script 13,
+vm 12). The
 shared crates it consumes are unmodified, except the ADR 0105 Lua 5.1 escape
 fix that ships with this branch as the single `crysirror-lua` commit. Runtime
 behaviour beyond the synthetic boot is still unobserved.

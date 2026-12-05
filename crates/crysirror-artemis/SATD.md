@@ -11,15 +11,21 @@ Entered 2026-12-05 with leaf 07.5.
 ## SATD-artemis-native-denominator
 
 **Scope and current location.** `src/host_map.rs` `NATIVE_TAGS` (146 static
-names, `exe` 0x3d7058–0x3d76b3), `CLUA_METHODS` (44 names, 0x3e0308–0x3e05d1)
-and `OFF_TABLE_METHODS` (5 script-called names the static table omits).
+names, `exe` 0x3d7058–0x3d76b3), `EXTRA_TAGS` (2 of the 6 names the engine
+constructor registers outside that table, leaf 07.8), `CLUA_METHODS` (44 names,
+0x3e0308–0x3e05d1) and `OFF_TABLE_METHODS` (5 script-called names the static
+table omits).
 
 **Detail.** The accepted command set and the luabind registry are open-ended:
 `macroadd`/`macrodel` register tags at run time, the game's Lua framework adds
 112 `tags.*` handlers of its own, and luabind builds its class/method registry
-in `.data` so only one contiguous name table is separable. The 146 + 44 names
-are therefore a lower bound, not the denominator. Nothing below changes that
-fact: each entry tracks one unestablished contract inside the lower bound.
+in `.data` so only one contiguous name table is separable. The engine
+constructor (RVA 0x148a70) registers **152** native tag names — the contiguous
+146 plus six literals (`var` 0x178380, `skip` 0x165a20, `lua` 0xb7ee0, `print`
+0x15ccb0, `rp` 0x15d5a0, `font` 0x15dca0) — so 146 alone understated the table
+by six (corrected with leaf 07.8). The 152 + 44 names are still a lower bound,
+not the denominator. Nothing below changes that fact: each entry tracks one
+unestablished contract inside the lower bound.
 
 **Remaining work.** Any static avenue that separates the rest of the luabind
 registry, or a run of the original program that observes registration, would
@@ -238,22 +244,71 @@ a corrupt payload rejected without touching live state.
 
 ## SATD-artemis-duplicate-tag-priority
 
-**Scope and current location.** `src/vm.rs` `run_tag`: the native catalogue is
-consulted before macros and before `tags.<name>`.
+**Scope and current location.** `src/vm.rs` `run_tag` + `Origin`; the ruling
+table is `src/host_map.rs` `DUAL_PRECEDENCE`.
 
 **Detail.** Six names exist both in the native catalogue and in the Lua
-`tags.*` set: `goto`, `stop`, `jump`, `call`, `wait`, `trans`. The static
-dispatcher evidence that decides their priority was not obtained in this leaf,
-so the adapter dispatches the native entry first and the Lua handler is
-unreachable for those six. This is a declared interim order, not an
-established one; `trans` stays `Open`, so only the other five can observably
-differ.
+`tags.*` set: `goto`, `stop`, `jump`, `call`, `wait`, `trans`. Leaf 07.8
+settles them from the framework, not from an interim order:
+`scriptMainloop` rewrites a command whose name has a handler into
+`calllua tags.<name>` (`system/adv/mainloop.lua:186-191`); the handlers return
+`1` to consume the command and `0` to let the native handler run
+(`system/adv/system.lua:248-311`, `system/adv/func.lua:466`); and a queued tag
+is a native request (`syswait` queues `{"wait"}` from inside `tags.wait`), so
+the queue skips the filter. The adapter implements exactly that: stream tags
+filter through Lua first, queued tags dispatch natively.
 
-**Remaining work.** Read the native dispatcher's name lookup to settle the
-order, or establish it from behaviour. Reported to Ω for arbitration.
+**Remaining work.** No static gap. A run of the original program would confirm
+the two paths and the return convention at first hand; until then the ruling
+rests on the framework source and the constructor's handler table.
 
-**Closure evidence.** A static or behavioural decision recorded per name, with
-the losing handler shown to be unreachable or reachable as decided.
+**Closure evidence.** Per-name evidence (native handler RVA + framework
+`file:line` + return contract) and behaviour driven by the test
+`artemis_duplicate_tag_precedence_has_evidence`: a `1` return suppresses the
+native `[stop]`, a `0` return lets it run, and a queued `stop` halts even while
+the filter would consume a stream `[stop]`. Both hold.
+
+## SATD-artemis-lua-pluto
+
+**Scope and current location.** `Bindings::require` (`src/bindings.rs`); the
+shared Lua host is `crysirror-lua` (outside this domain's write scope).
+
+**Detail.** The engine ships the Pluto 2.x persistence library to Lua. The
+framework serialises its tables through `pluto.persist`/`pluto.unpersist`
+(`system/adv/fileio.lua:262-271`), and the shared `crysirror-lua` host exposes
+no such module, so the first save path of the boot fails:
+`[string "system/adv/fileio.lua"]:271: attempt to index a nil value (field
+'persist')`. That is the next stop after the first `[wt]` — the gated probe
+prints it as `boot_passed_first_wait=top:6:error:…`.
+
+**Remaining work.** Provide Pluto persistence (or an equivalent that round-trips
+the same payload) on the shared Lua host, or register a module of that name in
+this adapter. Neither exists, and inventing a serializer that writes a different
+byte format would corrupt the native save payload.
+
+**Closure evidence.** `system_dataloading` runs past `config_default()` with a
+`pluto.persist`/`unpersist` round trip whose payload the native engine accepts.
+
+## SATD-artemis-var-unset-default
+
+**Scope and current location.** `Bindings::variable`/`set_variable` and the
+`var` native tag (`Machine::set_variable`).
+
+**Detail.** `e:var(name)` answers the string `"0"` for a name the `var` tag
+never set. The default is inferred from the framework's own guards — `fload_pluto`
+loads a payload only when `p ~= "0"` (`system/adv/fileio.lua:262-267`) and
+`image_sys.lua:31` seeds `s.clickskip = "0"` — not from a run of the original
+program. The `var` handler's `system=` queries are established only for `os`,
+`screen_width` and `screen_height`; every other query fails visibly
+(handler 0x178380, literals 0x1784be/0x178514/0x178599; the `writelocal` and
+`var_exist` branches are unread).
+
+**Remaining work.** Read the `var_exist`/`writelocal` branches and the remaining
+`system=` queries (`unixtime`, `fullscreen`, `get_layer_info`, `delete`,
+`file_exist`, `file_update_time`, …), and confirm the unset default in a run.
+
+**Closure evidence.** Each `system=` query answered from its native source, and
+an unset read observed to answer `"0"`.
 
 ## SATD-artemis-shared-lua51-escape-gap
 

@@ -27,8 +27,9 @@
 //! functions of the game's own framework (`system/extend/*.lua`) and run on
 //! the shared VM unchanged; this module only routes a tag to `tags[name]`, to
 //! the native catalogue, or to a visible failure. Six names exist on both
-//! sides ([`DUAL_TAGS`]) and their native precedence is the declared interim
-//! order recorded in `docs/native-api/artemis.md` (native first).
+//! sides ([`DUAL_TAGS`]); a stream tag runs the framework's `tags.<name>`
+//! filter first and the native handler only when the filter returns `0`
+//! (see [`crate::host_map::DUAL_PRECEDENCE`]).
 //!
 //! Implemented methods carry the semantic their call sites establish:
 //! `include` loads the named pack entry as a Lua 5.1 chunk (the framework
@@ -54,10 +55,14 @@ use std::sync::Arc;
 
 /// Names present both in the native catalogue and as `tags.*` Lua functions.
 ///
-/// The original dispatcher's precedence between the two is not established
-/// (no execution, and the two tables are independent). The interim order —
-/// native entry first — is the declared contract in `host_map.rs` and
-/// `docs/native-api/artemis.md`; this list keeps the double ownership visible.
+/// Each of the six has a native handler entry in the engine's constructor table
+/// and a `tags.<name>` function in the shipped framework, so the two tables are
+/// independent and both live. The stream order is decided by the framework's
+/// own executor: `scriptMainloop` rewrites a command whose name has a handler
+/// into `calllua tags.<name>` (`system/adv/mainloop.lua:186-191`), and the
+/// handler returns `1` to consume the command or `0` to let the native handler
+/// run (`system/adv/system.lua:248-304`). [`crate::host_map::DUAL_PRECEDENCE`]
+/// carries the per-name evidence.
 pub const DUAL_TAGS: [&str; 6] = ["call", "goto", "jump", "stop", "trans", "wait"];
 
 /// Script access shared by the bindings and the machine: the mounted pack in
@@ -104,8 +109,9 @@ pub enum Route {
     Native,
     /// A `tags.<name>` function of the game's Lua framework.
     Lua,
-    /// Both sides define it; the native entry wins as the declared interim
-    /// order (see [`DUAL_TAGS`]).
+    /// Both sides define it. A stream tag runs the Lua handler as a filter
+    /// first and falls through to the native entry on a `0` return; a queued
+    /// tag dispatches natively (see [`DUAL_TAGS`]).
     Dual,
     /// Neither side defines it.
     Unknown,
@@ -143,6 +149,16 @@ pub struct Bindings {
     flick_sensitivity: u32,
     touch_hold: bool,
     global_capture: bool,
+    /// The native variable table the `var` tag writes and `e:var` reads.
+    ///
+    /// The framework stores strings under dotted names (`game.os`,
+    /// `init.save_system`, `t.time`) and `e:var(name)` answers with the stored
+    /// value; an unset name answers `"0"`, which is what `fload_pluto` relies
+    /// on (`system/adv/fileio.lua:262-267` reads the pluto payload only when
+    /// `p ~= "0"`) and what `system/extend/image_sys.lua:31` seeds
+    /// (`s.clickskip = "0"`). That default is an inference from the framework's
+    /// own guards, recorded in `SATD.md`.
+    variables: BTreeMap<String, String>,
 }
 
 impl Bindings {
@@ -192,6 +208,7 @@ impl Bindings {
             flick_sensitivity: 50,
             touch_hold: false,
             global_capture: false,
+            variables: BTreeMap::new(),
         }
     }
 
@@ -250,12 +267,25 @@ impl Bindings {
         self.tag_filter
     }
 
+    /// Stores one native variable the way the `var` tag does.
+    pub fn set_variable(&mut self, name: &str, value: &str) {
+        self.variables.insert(name.to_string(), value.to_string());
+    }
+
+    /// Reads one native variable; an unset name answers `"0"`.
+    pub fn variable(&self, name: &str) -> String {
+        self.variables
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| "0".to_string())
+    }
+
     /// Resolves a tag name to its handler side.
     ///
     /// A [`DUAL_TAGS`] name is dual even when the Lua state of a synthetic
     /// fixture has not loaded the framework: in the shipped game both tables
-    /// own it, and the declared interim order dispatches the native entry
-    /// first (see the module note).
+    /// own it. Which side runs is decided by the machine
+    /// ([`crate::host_map::DUAL_PRECEDENCE`]).
     pub fn route(&self, lua: &Lua, name: &str) -> Route {
         let native = host_map::native_tag(name).is_some();
         let lua_side = match self.tag_filter {
@@ -475,17 +505,18 @@ impl Host for Bindings {
                 };
                 let name =
                     std::str::from_utf8(bytes).context("`e:var` name is not UTF-8")?;
-                // Only the keys the framework reads are established; anything
-                // else fails instead of inventing a native value.
-                match name {
-                    "game.os" => Ok(vec![Value::str("windows")]),
-                    "game.width" => Ok(vec![Value::Int(i64::from(self.canvas[0]))]),
-                    "game.height" => Ok(vec![Value::Int(i64::from(self.canvas[1]))]),
-                    other => bail!(
-                        "`e:var(\"{other}\")` is not an established native variable \
-                         (known: game.os, game.width, game.height)"
-                    ),
-                }
+                // The `var` tag owns the table. The three keys the framework
+                // reads before any `var` runs keep their established answers
+                // as the fallback; every other unset name answers `"0"`, the
+                // native table's default (`system/adv/fileio.lua:262-267`).
+                let answer = match name {
+                    _ if self.variables.contains_key(name) => self.variable(name),
+                    "game.os" => "windows".to_string(),
+                    "game.width" => self.canvas[0].to_string(),
+                    "game.height" => self.canvas[1].to_string(),
+                    _ => "0".to_string(),
+                };
+                Ok(vec![Value::str(&answer)])
             }
             "tag" | "enqueueTag" => {
                 self.enqueue(lua, &name, args)?;

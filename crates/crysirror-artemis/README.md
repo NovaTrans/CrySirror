@@ -48,8 +48,9 @@ name bytes are never reinterpreted or case-folded.
   and `save`/`load`/`autosave` fail visibly. Owner saves are never touched.
 - `snapshot`/`restore` refuse visibly until a native snapshot strategy exists.
 - The accepted native surface has an unknown denominator: `macroadd`/`macrodel`
-  and luabind register at run time. The static lower bound is 146 native tags
-  and 44 `CLua` methods; every unfinished row is `Open` in `host_map` and
+  and luabind register at run time. The static lower bound is 152 native tags
+  (the contiguous 146-name table plus six names the constructor registers
+  beside it) and 49 `CLua` methods; every unfinished row is `Open` in `host_map` and
   fails visibly with file, label, item index and reason.
 - Video frames, `lyshader`, `httpget`/`httppost`, `purchase`, `trophy`,
   `openbrowser` and `callShellExecute` are explicit refusals: no socket and no

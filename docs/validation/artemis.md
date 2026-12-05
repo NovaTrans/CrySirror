@@ -3,7 +3,8 @@
 2026-12-05。真实游戏目录与四卷归档均在仓外，只读访问；解出的脚本字节只落在
 `/tmp`，不入库。本记录按证据类别分列：实现（写了什么、边界在哪）、编译（构建与
 测试跑出什么）、行为（观察到什么）。`pfs` 挂载（07.2）、脚本层（07.3）、绑定与
-VM 契约（07.4/07.5）、注册与文档（07.6）各自的命令与结果均在对应节内。
+VM 契约（07.4/07.5）、注册与文档（07.6）、使用面与重名裁决（07.8）各自的命令与
+结果均在对应节内。
 
 ## 实现
 
@@ -161,3 +162,48 @@ ARTEMIS_CENSUS_GAME=<游戏根> \
   `mlua` / `rlua` / `hlua` / `piccolo` 等第二套解释器；`upstream/main..HEAD` 对
   共享 crate 零文件差异，`crysirror-lua` 恰一条
   `lua: keep unknown string escapes in the 5.1 and LuaJIT dialects` 提交。
+
+### 07.8 使用面契约与重名裁决（2026-12-05）
+
+命令（本叶 worktree `/tmp/wt-art-078`；游戏根以 `ARTEMIS_CENSUS_GAME` 指定，路径不入库）：
+
+```
+cargo test -p crysirror-artemis --release --test vm
+ARTEMIS_CENSUS_GAME=<游戏根> \
+  cargo test -p crysirror-artemis --release --test vm \
+    -- --exact test_real_boot_passes_first_wait --nocapture
+```
+
+- **使用面**：`artemis_used_surface_contract_complete` 冻结 07.7 清点的 20 个原生
+  tag 与 28 个 `e:` 方法，逐名核对库存行、状态、证据（tag 引构造器注册的 handler
+  RVA；方法引 `CLua` 名表偏移）与非实现项的原因；5 个表外方法恰为
+  `var`/`tag`/`file`/`random`/`debug`。设置 `ARTEMIS_CENSUS_GAME` 时同一用例用
+  `Census::run` 复算并逐名比对，未设置时只做静态面（冻结命令即此路径）。
+- **原生 tag 分母更正**：构造器 RVA 0x148a70 注册 **152** 个名字 = 连续的 146 名
+  表 + 6 个字面量（`var` 0x178380、`skip` 0x165a20、`lua` 0xb7ee0、`print`
+  0x15ccb0、`rp` 0x15d5a0、`font` 0x15dca0）。`var`/`skip` 在框架内被实际发出
+  （`system/init.lua:79-85,498`），故入表；余四名在语料中无脚本以 tag 形态发出，
+  只入文档。
+- **重名裁决**：`artemis_duplicate_tag_precedence_has_evidence` 对六个双属名逐条
+  核对原生 handler RVA、框架 handler 的 `file:line` 与返回约定，并**驱动行为**：
+  合成 boot 中 `tags.stop` 返回 1 时 `[stop]` 被消费（流继续到下一项），返回 0 时
+  原生 `[stop]` 生效；`e:tag{"stop"}` 入队后**不经**过滤器而直接原生停止。
+- **`var` 实现**：`name`/`data`/`system` 三属性（handler 0x178380 的字面量
+  0x1784be/0x178514/0x178599）；`system=os|screen_width|screen_height` 为已立查询，
+  其余 `system=` 具名失败。`e:var` 读同一张表，未设名返回 `"0"`
+  （`system/adv/fileio.lua:262-267` 的 `p ~= "0"` 与 `image_sys.lua:31` 的
+  `s.clickskip = "0"` 为据；属推断，登记 SATD）。
+- **`flip` 实现**：handler 0x172810 只测停止标志并调用呈现，不读任何属性；宿主
+  每 tick 呈现一帧，故其契约即该帧边界。
+- **越过首个 `[wt]`**（gated，真目录只读双证同 07.7）：输出
+
+  ```
+  boot_passed_first_wait=top:6:error:system/first.iet:19 (label `top`, item 6): `[calllua function="system_dataloading"]` failed: [string "system/adv/fileio.lua"]:271: attempt to index a nil value (field 'persist')
+  ```
+
+  即：首个 `[wt]`（`top:5`）之后执行第 6 项 `[calllua system_dataloading]`，随后停在
+  `pluto.persist` —— 引擎自带的 Pluto 序列化库在共享 Lua 宿主中不存在。这是下一位
+  点，**未**伪造通过；用例只断言「已越过首等待」且「下一停点是具名脚本位置或具名
+  契约」。`pluto` 缺口登记 `SATD-artemis-lua-pluto`，超出本叶（tag 面）写面。
+- 编译：`cargo test -p crysirror-artemis --release` 全量 **47 passed / 0 failed**
+  （adapter 3 / bindings 5 / pfs 12 / readme 2 / script 13 / vm 12）。

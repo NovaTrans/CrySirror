@@ -63,7 +63,9 @@ self-identifying entry.
   dispatches the native entry; the original precedence is recorded in
   `SATD.md` and in the reference's Dynamic dispatch section.
 - **Unknown native denominator.** `macroadd`/`macrodel` and luabind register at
-  run time, so the 146 native tags and 44 `CLua` methods are a lower bound.
+  run time, so the 152 native tags (146 contiguous + `var`, `skip`, `lua`,
+  `print`, `rp`, `font` registered separately by constructor RVA 0x148a70) and
+  49 `CLua` methods are a lower bound.
   Contract state per name is `src/host_map.rs`; gaps are `SATD.md`.
 - **Native save schema.** `BOWG`/`BOWX` values (version 1003, zlib-inflated
   Pluto payload) are only partly mapped; save/load stay visible refusals.

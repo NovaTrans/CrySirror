@@ -359,13 +359,15 @@ end\r\n\
 /// The framework file defines the loading chain and the `tags.*` handler; the
 /// queued tag carries one positional argument and one named one. The table is
 /// installed the way `system/adv/var.lua` installs it, because dispatch reads
-/// the installed table and not a global.
+/// the installed table and not a global. The handler takes the engine and the
+/// parameter table, the signature all 112 framework handlers declare
+/// (`system/extend/script.lua`).
 const INIT_LUA_BOOT: &[u8] = b"tags = {}\n\
 e:setTagFilter(tags)\n\
 function system_loadinglua()\n\
 \te:tag{\"synthetic_probe\", \"first\", id=\"1\"}\n\
 end\n\
-function tags.synthetic_probe(p)\n\
+function tags.synthetic_probe(e, p)\n\
 \tsynthetic_probe_ran = p.id .. \":\" .. tostring(p[\"0\"])\n\
 end\n";
 
@@ -547,6 +549,95 @@ fn test_real_boot_reaches_first_wait() {
         items, 5,
         "label, `[lua]`, two `[calllua]` and the `[wt]` of `system/first.iet`"
     );
+}
+
+/// Gated real boot that continues past the first `[wt]`.
+///
+/// The first wait is a confirmed position, not the end of the probe: the next
+/// steps resume the stream and report the next stop. Every stop is printed as
+/// `boot_passed_first_wait=<label>:<executed items>:<next stop>`, and the test
+/// asserts only what was actually reached — that the machine advanced past the
+/// first wait and that a later stop is a named contract outcome (a wait, a
+/// halt, or a failure naming the contract), never a silent success.
+#[test]
+fn test_real_boot_passes_first_wait() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("test_real_boot_passes_first_wait: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let stamp = std::time::SystemTime::now();
+    let before = snapshot(&root);
+
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = host();
+    let mut first_wait = None;
+    let mut stop = String::new();
+    // Deterministic budget: a fixed number of steps, each with a fixed
+    // instruction budget, so a rerun stops at the same place.
+    for _ in 0..64 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) if first_wait.is_none() => {
+                let (label, items) = machine.position();
+                first_wait = Some((label.to_string(), items));
+            }
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(VmYield::WaitForInput) => {
+                stop = "input".to_string();
+                break;
+            }
+            Ok(VmYield::Halted) => {
+                stop = "halted".to_string();
+                break;
+            }
+            Ok(VmYield::BudgetExhausted) => {
+                stop = "budget".to_string();
+                break;
+            }
+            Err(error) => {
+                // Keep the first line: the source location and the contract.
+                let text = format!("{error:#}");
+                stop = format!("error:{}", text.lines().next().unwrap_or(""));
+                break;
+            }
+        }
+    }
+    let (label, items) = machine.position();
+    println!("boot_passed_first_wait={label}:{items}:{stop}");
+
+    let after = snapshot(&root);
+    assert_eq!(before, after, "the probe changed the game directory");
+    for (path, _, modified) in &after {
+        assert!(
+            *modified <= stamp,
+            "{path} was written during the probe ({modified:?} > {stamp:?})"
+        );
+    }
+
+    let (wait_label, wait_items) = first_wait.expect("the boot reaches the first `[wt]`");
+    assert_eq!(wait_label, "top");
+    assert_eq!(wait_items, 5);    assert!(
+        items > wait_items,
+        "the machine did not advance past the first wait: {label}:{items}"
+    );
+    // A later stop is one of the named outcomes. A failure has to name either
+    // the script location it came from or the contract that refused it, so a
+    // bare panic cannot pass as progress.
+    assert!(!stop.is_empty(), "the probe reached no stop");
+    if let Some(text) = stop.strip_prefix("error:") {
+        let located = text.contains(".lua\"")
+            || text.contains(".iet:")
+            || text.contains(".asb:")
+            || text.contains(".tbl\"");
+        let contract = text.contains(" is Open: ")
+            || text.contains(" is unsupported: ")
+            || text.contains("unknown tag");
+        assert!(
+            located || contract,
+            "the next stop names neither a script location nor a contract: {stop}"
+        );
+    }
 }
 
 // ---- 07.5 capability dispatch and the contract inventory -------------------
@@ -841,7 +932,10 @@ fn test_vm_inventory_rebuild_is_repeatable() {
     let first = host_map::Inventory::build();
     let second = host_map::Inventory::build();
     assert_eq!(first, second, "the inventory must rebuild identically");
-    assert_eq!(first.rows().len(), 218);
+    // 146 native tag names + the two extra tag names the constructor
+    // registers outside the contiguous table (`var`, `skip`) + 44 CLua methods
+    // + 5 off-table methods + 23 `.ast` commands.
+    assert_eq!(first.rows().len(), 220);
 
     // Table order, not hash order: the names of each namespace follow the
     // frozen static tables.
@@ -855,7 +949,15 @@ fn test_vm_inventory_rebuild_is_repeatable() {
             .filter(|row| row.namespace == namespace)
             .map(|row| row.entry.name)
             .collect();
-        let expected: Vec<&str> = table.iter().map(|entry| entry.name).collect();
+        let expected: Vec<&str> = if namespace == Namespace::Tag {
+            host_map::NATIVE_TAGS
+                .iter()
+                .chain(host_map::EXTRA_TAGS)
+                .map(|entry| entry.name)
+                .collect()
+        } else {
+            table.iter().map(|entry| entry.name).collect()
+        };
         assert_eq!(listed, expected, "namespace {namespace:?} order");
     }
 
@@ -884,4 +986,276 @@ fn test_vm_inventory_rebuild_is_repeatable() {
     assert_eq!(boot.fps, 60);
     assert_eq!(boot.save_path, "savedata");
     assert_eq!(Boot::read(&pack).unwrap(), boot);
+}
+
+// ---- 07.8 used surface and the dual-name ruling ---------------------------
+
+/// Reads a numeric Lua global the fixtures set to `1`.
+fn flag(machine: &Machine, name: &str) -> bool {
+    match machine.global(name) {
+        crysirror_lua::Value::Int(value) => value == 1,
+        crysirror_lua::Value::Num(value) => value == 1.,
+        _ => false,
+    }
+}
+
+/// Every name the shipped corpus exercises has a decided contract, and the
+/// contract cites the engine artefact it stands on.
+///
+/// The used surface is the 2026-12-05 census of the installed title
+/// (`native_tags_used=20`, `clua_used=28`). "Complete" here means: a row
+/// exists for each name, the row is one of the three decided states, a name
+/// that is not implemented carries its reason and its native entry, and the
+/// five `e:` names outside the 44-name table are exactly the observed five.
+#[test]
+fn artemis_used_surface_contract_complete() {
+    let inventory = host_map::Inventory::build();
+    let tags: Vec<&str> = host_map::USED_SURFACE
+        .iter()
+        .filter(|used| used.namespace == Namespace::Tag)
+        .map(|used| used.name)
+        .collect();
+    let methods: Vec<&str> = host_map::USED_SURFACE
+        .iter()
+        .filter(|used| used.namespace == Namespace::Method)
+        .map(|used| used.name)
+        .collect();
+    assert_eq!(tags.len(), 20, "the census recorded 20 native tags: {tags:?}");
+    assert_eq!(methods.len(), 28, "the census recorded 28 e: methods: {methods:?}");
+
+    // No used name may be missing from the inventory: that is the coverage
+    // claim `missing_used_names` makes.
+    assert_eq!(
+        host_map::missing_used_names(),
+        Vec::<(Namespace, &'static str)>::new()
+    );
+
+    // The five off-table methods are exactly the ones the 44-name table omits.
+    let off_table: Vec<&str> = methods
+        .iter()
+        .copied()
+        .filter(|name| host_map::static_method(name).is_none())
+        .collect();
+    assert_eq!(
+        off_table,
+        vec!["var", "tag", "file", "random", "debug"],
+        "the off-table set moved"
+    );
+
+    // The frozen state of every used name. A route change has to pass through
+    // this table, so a silent widening or a silent drop fails here.
+    let handled_tags = [
+        "call", "calllua", "exit", "flip", "jump", "lyc", "lydel", "return", "seplay",
+        "sestop", "stop", "wait",
+    ];
+    let open_tags = [
+        "@", "dialog", "if", "lyprop", "lytweendel", "reset", "tag",
+    ];
+    let handled_methods = [
+        "include", "enqueueTag", "getMousePoint", "getTouchCount", "isFileExists", "now",
+        "setFlickSensitivity", "setTagFilter", "setUseMultiTouch", "var", "tag",
+    ];
+    let open_methods = [
+        "bindSurface", "convertEncoding", "debugSkip", "getScriptStack", "getScriptStatus",
+        "getScriptWaitReason", "isDown", "isDownEdge", "isUpEdge", "overrideKey",
+        "restoreFontCache", "setEventHandler", "setMagicPath", "setScriptStatus", "file",
+        "random", "debug",
+    ];
+
+    for used in host_map::USED_SURFACE {
+        let row = inventory
+            .find(used.namespace, used.name)
+            .unwrap_or_else(|| panic!("`{}` has no inventory row", used.name));
+        let expected = match used.namespace {
+            Namespace::Tag if handled_tags.contains(&used.name) => State::Handled,
+            Namespace::Tag if used.name == "load" => State::Unsupported,
+            Namespace::Tag if open_tags.contains(&used.name) => State::Open,
+            Namespace::Method if handled_methods.contains(&used.name) => State::Handled,
+            Namespace::Method if open_methods.contains(&used.name) => State::Open,
+            other => panic!("`{}` has no frozen state: {other:?}", used.name),
+        };
+        assert_eq!(
+            row.entry.route.state(),
+            expected,
+            "`{}` changed state",
+            used.name
+        );
+        if row.entry.route.state() != State::Handled {
+            // A refusal names either its reason or the boundary it keeps.
+            assert!(
+                row.entry
+                    .route
+                    .reason()
+                    .is_some_and(|reason| !reason.is_empty())
+                    || !row.entry.route.capability().is_empty(),
+                "`{}` refuses without a reason or a boundary",
+                used.name
+            );
+        }
+        // The evidence names the artefact: a handler RVA for a tag, the name
+        // table entry for a method.
+        assert!(
+            !used.evidence.is_empty(),
+            "`{}` carries no evidence",
+            used.name
+        );
+        if used.namespace == Namespace::Tag {
+            assert!(
+                used.evidence.starts_with("exe 0x3d7")
+                    && used.evidence.contains("handler 0x1"),
+                "`{}` cites no constructor-table handler: {}",
+                used.name,
+                used.evidence
+            );
+        } else {
+            assert!(
+                used.evidence.contains("exe 0x3")
+                    || used.evidence.contains("44-name table"),
+                "`{}` cites no CLua entry: {}",
+                used.name,
+                used.evidence
+            );
+        }
+    }
+
+    // Every Open used tag names what is missing, so a caller sees the gap.
+    for name in ["@", "dialog", "if", "lyprop", "lytweendel", "reset", "tag"] {
+        let row = inventory.find(Namespace::Tag, name).expect(name);
+        assert_eq!(row.entry.route.state(), State::Open, "`{name}`");
+        assert!(!row.entry.route.reason().unwrap_or_default().is_empty());
+    }
+
+    // With the installed title at hand, the live census has to reproduce the
+    // frozen surface: same names, same counts. Without it the static side above
+    // is all this crate can prove.
+    if let Some(root) = std::env::var_os("ARTEMIS_CENSUS_GAME") {
+        let pack = mount(std::path::Path::new(&root)).expect("the four volumes mount");
+        let census = crysirror_artemis::bindings::Census::run(&pack).expect("census");
+        let mut live_tags: Vec<&str> = census.native_tags_used();
+        live_tags.sort_unstable();
+        let mut frozen_tags = tags.clone();
+        frozen_tags.sort_unstable();
+        assert_eq!(live_tags, frozen_tags, "native_tags_used drifted");
+        let mut live_methods: Vec<&str> = census.clua_used.iter().map(String::as_str).collect();
+        live_methods.sort_unstable();
+        let mut frozen_methods = methods.clone();
+        frozen_methods.sort_unstable();
+        assert_eq!(live_methods, frozen_methods, "clua_used drifted");
+    }
+}
+
+/// The six names both tables own are decided per name, with the native handler
+/// entry and the framework's own handler as evidence.
+///
+/// The ruling is a behaviour claim, so the test also drives it: a stream tag
+/// runs the Lua filter first and the native handler only on a `0` return, while
+/// a queued tag (`e:tag`) dispatches natively.
+#[test]
+fn artemis_duplicate_tag_precedence_has_evidence() {
+    use crysirror_artemis::bindings::DUAL_TAGS;
+
+    assert_eq!(host_map::DUAL_PRECEDENCE.len(), 6);
+    let mut ruled: Vec<&str> = host_map::DUAL_PRECEDENCE.iter().map(|dual| dual.name).collect();
+    ruled.sort_unstable();
+    let mut declared = DUAL_TAGS.to_vec();
+    declared.sort_unstable();
+    assert_eq!(ruled, declared, "the ruling and DUAL_TAGS disagree");
+
+    for dual in host_map::DUAL_PRECEDENCE {
+        // The native catalogue owns the name and registers a handler for it.
+        // Whether this adapter dispatches it yet is the row's own state
+        // (`goto`/`trans` stay Open until their semantics are established).
+        let native = host_map::native_tag(dual.name)
+            .unwrap_or_else(|| panic!("`{}` has no native entry", dual.name));
+        assert!(
+            !native.route.capability().is_empty() || native.route.reason().is_some(),
+            "`{}` has neither a capability nor a reason",
+            dual.name
+        );
+        assert!(
+            dual.native.starts_with("0x1") && dual.native.len() == 8,
+            "`{}` cites no handler RVA: {}",
+            dual.name,
+            dual.native
+        );
+        assert!(
+            dual.lua.contains(&format!("function tags.{}(", dual.name)),
+            "`{}` cites no framework handler: {}",
+            dual.name,
+            dual.lua
+        );
+        assert!(
+            dual.decision.contains("return") || dual.decision.contains("returns"),
+            "`{}` does not state the return contract: {}",
+            dual.name,
+            dual.decision
+        );
+    }
+
+    // Stream tag, filter returns 1: the command is consumed and `[stop]` does
+    // not halt the stream.
+    let boot = |stop_returns: &str| -> (tempfile::TempDir, Machine) {
+        let script = b"*top\n[lua]\nfunction boot(engine)\n  e = engine\n  \
+                       e:include(\"system/init.lua\")\nend\n[/lua]\n\
+                       [calllua function=\"boot\"]\n[stop]\n[lua]\nafter_stop = 1\n[/lua]\n";
+        let init = format!(
+            "tags = {{}}\ne:setTagFilter(tags)\nfunction tags.stop(e, p) return {stop_returns} end\n"
+        );
+        let (dir, pack) = mount_entries(&[
+            ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+            ("system/first.iet", script.to_vec()),
+            ("system/init.lua", init.into_bytes()),
+        ]);
+        (dir, Machine::boot(CLIENT, pack).expect("synthetic boot"))
+    };
+
+    let (_dir, mut machine) = boot("1");
+    let mut host_a = host();
+    let consumed = machine
+        .step(&mut host_a, Default::default(), 64)
+        .expect("the consumed `[stop]` leaves the stream running");
+    assert_eq!(consumed, VmYield::Halted, "the stream reaches its end");
+    assert!(
+        flag(&machine, "after_stop"),
+        "the framework filter returned 1 but the native `[stop]` still halted"
+    );
+
+    let (_dir, mut machine) = boot("0");
+    let mut host_b = host();
+    let halted = machine
+        .step(&mut host_b, Default::default(), 64)
+        .expect("the native `[stop]` halts");
+    assert_eq!(halted, VmYield::Halted);
+    assert!(
+        !flag(&machine, "after_stop"),
+        "the framework filter returned 0 but the native `[stop]` was skipped"
+    );
+
+    // Queued tag: `e:tag{"stop"}` is a native request, so the filter that
+    // consumes a stream `[stop]` cannot consume it, and the queue halts.
+    let script = b"*top\n[lua]\nfunction boot(engine)\n  e = engine\n  \
+                   e:include(\"system/init.lua\")\nend\nfunction go() e:tag{\"stop\"} end\n[/lua]\n\
+                   [calllua function=\"boot\"]\n[calllua function=\"go\"]\n[wt]\n\
+                   [lua]\nafter_queue = 1\n[/lua]\n";
+    let init = b"tags = {}\ne:setTagFilter(tags)\nfunction tags.stop(e, p) return 1 end\n";
+    let (dir, pack) = mount_entries(&[
+        ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+        ("system/first.iet", script.to_vec()),
+        ("system/init.lua", init.to_vec()),
+    ]);
+    let _keep = dir;
+    let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
+    let mut host_c = host();
+    let wait = machine
+        .step(&mut host_c, Default::default(), 64)
+        .expect("the `[wt]` waits for the queued tag");
+    assert_eq!(wait, VmYield::WaitUntil(NOW));
+    let drained = machine
+        .step(&mut host_c, Default::default(), 64)
+        .expect("the queue drains the native stop");
+    assert_eq!(drained, VmYield::Halted);
+    assert!(
+        !flag(&machine, "after_queue"),
+        "the queued `stop` went through the Lua filter instead of the native handler"
+    );
 }

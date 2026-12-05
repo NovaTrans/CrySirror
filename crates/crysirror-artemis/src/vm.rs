@@ -19,6 +19,18 @@
 //! frame is still Open, so the queue-conditional yield is the frozen model here.
 //! A `[wait]` tag that needs the player yields `WaitForInput`.
 //!
+//! Stream tags and queued tags dispatch differently, which is what settles the
+//! six names both tables own. A **stream** tag whose name the framework hands
+//! to its own `tags.<name>` handler runs that handler first: the game's
+//! executor rewrites such a command into `calllua tags.<name>`
+//! (`system/adv/mainloop.lua:186-191`) and the handlers return `1` to consume
+//! the command or `0` to let the native handler continue
+//! (`system/adv/system.lua:248-304`, `system/adv/func.lua:466`). A **queued**
+//! tag (`e:tag`/`e:enqueueTag`) is a native request: `syswait` queues
+//! `{"wait"}` from inside `tags.wait`, so routing the queue through the same
+//! filter would re-enter the handler forever. [`crate::host_map::DUAL_PRECEDENCE`]
+//! records the six names, their native handler entry and their Lua definition.
+//!
 //! Dispatched names carry their contract in [`crate::host_map`]: an entry that
 //! is `Open` or deliberately `Unsupported` fails visibly with its source file,
 //! label and item index, a name that is neither native nor a `tags.<name>`
@@ -236,6 +248,17 @@ enum Stage {
     Voice,
 }
 
+/// Where a dispatched tag came from.
+///
+/// The two streams answer the six dual names differently: a stream tag is the
+/// game framework's own command and passes the `tags.<name>` filter first, a
+/// queued tag is a native request the Lua side already decided to issue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Stream,
+    Queue,
+}
+
 #[derive(Clone, Debug)]
 struct PendingAudio {
     channel: u32,
@@ -407,7 +430,7 @@ impl Machine {
                     };
                     self.queued_index += 1;
                     used += 1;
-                    if let Some(yielded) = self.run_tag(host, tag)? {
+                    if let Some(yielded) = self.run_tag(host, tag, Origin::Queue)? {
                         return Ok(yielded);
                     }
                     continue;
@@ -453,7 +476,7 @@ impl Machine {
                         }
                         continue;
                     }
-                    if let Some(yielded) = self.run_tag(host, tag)? {
+                    if let Some(yielded) = self.run_tag(host, tag, Origin::Stream)? {
                         return Ok(yielded);
                     }
                 }
@@ -484,7 +507,28 @@ impl Machine {
         Ok(())
     }
 
-    fn run_tag(&mut self, host: &mut dyn HostServices, tag: Tag) -> Result<Option<VmYield>> {
+    fn run_tag(
+        &mut self,
+        host: &mut dyn HostServices,
+        tag: Tag,
+        origin: Origin,
+    ) -> Result<Option<VmYield>> {
+        // A stream name the framework routes through `tags.<name>` runs that
+        // handler first; `0`/`false`/`nil` lets the native handler continue.
+        // See the module note and `host_map::DUAL_PRECEDENCE`.
+        if origin == Origin::Stream {
+            if let Some(handler) = self.bindings.lua_tag(&self.lua, &tag.name) {
+                if self.call_lua_tag(handler, &tag)? {
+                    return Ok(None);
+                }
+                if let Some(entry) = host_map::native_tag(&tag.name) {
+                    return self.run_native(host, tag, entry.route);
+                }
+                // The framework's own handler declined a name with no native
+                // row: the command is consumed with no capability effect.
+                return Ok(None);
+            }
+        }
         if let Some(entry) = host_map::native_tag(&tag.name) {
             return self.run_native(host, tag, entry.route);
         }
@@ -637,6 +681,16 @@ impl Machine {
                 self.load_font(host, &tag)?;
                 Ok(None)
             }
+            "var" => {
+                self.set_variable(&tag)?;
+                Ok(None)
+            }
+            // The native `flip` (RVA 0x172810) tests the engine's stop flag and
+            // calls the renderer's present; it reads no attribute at all. The
+            // host presents one frame per step, so naming that boundary is the
+            // whole contract -- attributes are ignored exactly as the native
+            // body ignores its parameter.
+            "flip" => Ok(None),
             other => bail!(
                 "{}: native tag `{other}` is marked handled but has no dispatcher; \
                  the contract table and the dispatcher disagree",
@@ -828,6 +882,44 @@ impl Machine {
         Ok(())
     }
 
+    /// The native `var` tag: writes one variable of the engine's own table.
+    ///
+    /// The handler at RVA 0x178380 reads `name`, `data` and `system`
+    /// (`data`/`name`/`system` literals at 0x1784be/0x178514/0x178599; the
+    /// `writelocal` and `var_exist` branches are not established). A `data`
+    /// attribute stores its value; a `system` attribute stores the answer of
+    /// one established system query. Any other query fails visibly instead of
+    /// inventing a value, so the framework's own setters decide what exists.
+    fn set_variable(&mut self, tag: &Tag) -> Result<()> {
+        tag.only(&["name", "data", "system", "id"])?;
+        let name = tag.required_attr("name")?.to_string();
+        if let Some(data) = tag.attr("data") {
+            self.bindings.set_variable(&name, data);
+            return Ok(());
+        }
+        match tag.attr("system") {
+            Some("os") => self.bindings.set_variable(&name, "windows"),
+            Some("screen_width") => {
+                let value = self.boot.canvas[0].to_string();
+                self.bindings.set_variable(&name, &value);
+            }
+            Some("screen_height") => {
+                let value = self.boot.canvas[1].to_string();
+                self.bindings.set_variable(&name, &value);
+            }
+            Some(other) => bail!(
+                "{}: tag `var`: `system=\"{other}\"` is Open: only `os`, `screen_width` and \
+                 `screen_height` are established system queries (handler 0x178380)",
+                tag.origin()
+            ),
+            None => bail!(
+                "{}: tag `var`: one of `data` or `system` is required (handler 0x178380)",
+                tag.origin()
+            ),
+        }
+        Ok(())
+    }
+
     fn load_font(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
         tag.only(&["file", "name"])?;
         let file = tag.required_attr("file")?.to_string();
@@ -983,7 +1075,7 @@ impl Machine {
                 tag.name
             );
         };
-        let Value::Function(_) = handler else {
+        if !matches!(handler, Value::Function(_)) {
             bail!(
                 "{}: unknown tag `{}`: the native catalogue has no entry and `tags.{}` is \
                  not a function",
@@ -991,14 +1083,38 @@ impl Machine {
                 tag.name,
                 tag.name
             );
-        };
-        let command = self.command_table(&tag)?;
-        self.lua
-            .call(&handler, vec![command], &mut self.bindings)
+        }
+        self.call_lua_tag(handler, &tag)?;
+        Ok(None)
+    }
+
+    /// Calls one `tags.<name>` handler and reports whether it consumed the tag.
+    ///
+    /// The game's handlers are declared `function tags.<name>(e, param)`
+    /// (`system/extend/script.lua`, 112 definitions) and return `1` for
+    /// "handled" and `0` for "let the native handler run"
+    /// (`system/adv/system.lua:248-304`: `tags.jump`/`tags.call` return 0
+    /// unless `cond` suppresses the command, `tags.stop` returns 0 unless the
+    /// skip must be cancelled). A handler that returns nothing (like
+    /// `tags.wt`) counts as consumed: the script did its work.
+    fn call_lua_tag(&mut self, handler: Value, tag: &Tag) -> Result<bool> {
+        let command = self.command_table(tag)?;
+        let returned = self
+            .lua
+            .call(
+                &handler,
+                vec![self.bindings.object(), command],
+                &mut self.bindings,
+            )
             .with_context(|| {
                 format!("{}: Lua handler `tags.{}` failed", tag.origin(), tag.name)
             })?;
-        Ok(None)
+        Ok(match returned.first() {
+            Some(Value::Bool(value)) => *value,
+            Some(Value::Int(value)) => *value != 0,
+            Some(Value::Num(value)) => *value != 0.,
+            _ => true,
+        })
     }
 
     /// Bounded JSON diagnostics for the runtime's inspection surface.

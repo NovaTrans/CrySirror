@@ -44,6 +44,12 @@ pub enum Route {
     Text,
     /// `InputFrame` only; the host owns the event loop.
     Input,
+    /// One presented frame: the native `flip` swaps buffers, and the host
+    /// presents at the step boundary (`VmAdapter::step`), so the adapter only
+    /// names that boundary. The native handler (RVA 0x172810) reads no
+    /// attribute: it tests the engine's stop flag and calls the renderer's
+    /// present, nothing else.
+    Present,
     /// Game framework `tags.<name>` handler, run unchanged on the shared Lua
     /// VM. The adapter supplies the dispatch point only.
     LuaSide,
@@ -74,6 +80,7 @@ impl Route {
             | Route::Audio
             | Route::Text
             | Route::Input
+            | Route::Present
             | Route::LuaSide => State::Handled,
             Route::Save | Route::Unsupported(_) => State::Unsupported,
             Route::Open(_) => State::Open,
@@ -91,6 +98,7 @@ impl Route {
             }
             Route::Text => "font_library / text_measurement",
             Route::Input => "InputFrame",
+            Route::Present => "host presents one frame at the VmAdapter::step boundary",
             Route::LuaSide => "game framework tags.<name> on shared crysirror-lua",
             Route::Save => "export_original_save / import_original_save (default Unsupported)",
             Route::Unsupported(_) | Route::Open(_) => "",
@@ -141,9 +149,13 @@ pub struct Inventory {
 impl Inventory {
     pub fn build() -> Self {
         let mut rows = Vec::with_capacity(
-            NATIVE_TAGS.len() + CLUA_METHODS.len() + OFF_TABLE_METHODS.len() + AST_COMMANDS.len(),
+            NATIVE_TAGS.len()
+                + EXTRA_TAGS.len()
+                + CLUA_METHODS.len()
+                + OFF_TABLE_METHODS.len()
+                + AST_COMMANDS.len(),
         );
-        for entry in NATIVE_TAGS {
+        for entry in NATIVE_TAGS.iter().chain(EXTRA_TAGS) {
             rows.push(Row {
                 namespace: Namespace::Tag,
                 entry: *entry,
@@ -301,7 +313,7 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "delonvideofinish", route: Route::Unsupported("video completion callback has no shared decoder frame path") },
     Entry { name: "setonsoundfinish", route: Route::Open("event-callback registration model not established") },
     Entry { name: "delonsoundfinish", route: Route::Open("event-callback registration model not established") },
-    Entry { name: "flip", route: Route::Open("screen transition API not established") },
+    Entry { name: "flip", route: Route::Present },
     Entry { name: "trans", route: Route::Open("screen transition API not established") },
     Entry { name: "takess", route: Route::Capture },
     Entry { name: "savess", route: Route::Capture },
@@ -333,6 +345,21 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "macroadd", route: Route::Open("macro registration grammar not established") },
     Entry { name: "macrodel", route: Route::Open("macro registration grammar not established") },
     Entry { name: "EXIT", route: Route::Control },
+];
+
+/// Native tags the engine registers outside the contiguous 146-name table.
+///
+/// The constructor (RVA 0x148a70) registers the 146 table names and six more by
+/// literal: `lua` → 0xb7ee0 (the shared platform stub), `print` → 0x15ccb0,
+/// `rp` → 0x15d5a0, `font` → 0x15dca0, `skip` → 0x165a20, `var` → 0x178380.
+/// `var` and `skip` are issued by the shipped framework
+/// (`system/init.lua:79-85,498`, `system/adv/system.lua:...`), so the accepted
+/// command set is 152 names, not 146; the contiguous table is only its
+/// largest contiguous run. The four remaining names keep no row: nothing in
+/// the corpus issues them as tags.
+pub const EXTRA_TAGS: &[Entry] = &[
+    Entry { name: "var", route: Route::Control },
+    Entry { name: "skip", route: Route::Open("native skip control semantics not established") },
 ];
 
 /// The contiguous `CLua` bound-method name table: 44 names at 0x3e0308.
@@ -462,9 +489,154 @@ pub const USED_METHODS: &[&str] = &[
     "debug",
 ];
 
-/// Looks up a native tag name.
+/// One name of the shipped corpus' used surface, with the evidence its
+/// contract cites.
+///
+/// `evidence` names the engine artefact the contract stands on. Tag rows cite
+/// the handler the engine constructor (RVA 0x148a70) registers for the name;
+/// method rows cite the `CLua` name table (`exe` 0x3e0308–0x3e05d1, 44 names)
+/// or, for the five names the table omits, the corpus call. `exe` offsets are
+/// file offsets into `启动程序.exe`, the convention of
+/// `docs/native-api/artemis.md`; handler addresses are image-relative RVAs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UsedName {
+    pub namespace: Namespace,
+    pub name: &'static str,
+    pub evidence: &'static str,
+}
+
+/// The used surface the 2026-12-05 census of the installed title recorded:
+/// 20 native tags and 28 `e:` methods (`docs/validation/artemis.md`,
+/// `native_tags_used=20`, `clua_used=28`).
+///
+/// Every one has an inventory row; the test
+/// `artemis_used_surface_contract_complete` pins the state of each so a route
+/// cannot be widened or silently dropped.
+pub const USED_SURFACE: &[UsedName] = &[
+    UsedName { namespace: Namespace::Tag, name: "@", evidence: "exe 0x3d7150; handler 0x15c320" },
+    UsedName { namespace: Namespace::Tag, name: "call", evidence: "exe 0x3d707c; handler 0x157ad0" },
+    UsedName { namespace: Namespace::Tag, name: "calllua", evidence: "exe 0x3d7094; handler 0x158080" },
+    UsedName { namespace: Namespace::Tag, name: "dialog", evidence: "exe 0x3d70c8; handler 0x1590d0" },
+    UsedName { namespace: Namespace::Tag, name: "exit", evidence: "exe 0x3d708c; handler 0x157f40" },
+    UsedName { namespace: Namespace::Tag, name: "flip", evidence: "exe 0x3d75a0; handler 0x172810" },
+    UsedName { namespace: Namespace::Tag, name: "if", evidence: "exe 0x3d7654; handler 0x17d3f0" },
+    UsedName { namespace: Namespace::Tag, name: "jump", evidence: "exe 0x3d7074; handler 0x1577a0" },
+    UsedName { namespace: Namespace::Tag, name: "load", evidence: "exe 0x3d7128; handler 0x15aa80" },
+    UsedName { namespace: Namespace::Tag, name: "lyc", evidence: "exe 0x3d7264; handler 0x166f90" },
+    UsedName { namespace: Namespace::Tag, name: "lydel", evidence: "exe 0x3d7268; handler 0x167e80" },
+    UsedName { namespace: Namespace::Tag, name: "lyprop", evidence: "exe 0x3d727c; handler 0x168e50" },
+    UsedName { namespace: Namespace::Tag, name: "lytweendel", evidence: "exe 0x3d72b8; handler 0x16eb50" },
+    UsedName { namespace: Namespace::Tag, name: "reset", evidence: "exe 0x3d7138; handler 0x15afe0" },
+    UsedName { namespace: Namespace::Tag, name: "return", evidence: "exe 0x3d7084; handler 0x157df0" },
+    UsedName { namespace: Namespace::Tag, name: "seplay", evidence: "exe 0x3d75fc; handler 0x175280" },
+    UsedName { namespace: Namespace::Tag, name: "sestop", evidence: "exe 0x3d761c; handler 0x175fb0" },
+    UsedName { namespace: Namespace::Tag, name: "stop", evidence: "exe 0x3d706c; handler 0x157690" },
+    UsedName { namespace: Namespace::Tag, name: "tag", evidence: "exe 0x3d7068; handler 0x157300" },
+    UsedName { namespace: Namespace::Tag, name: "wait", evidence: "exe 0x3d7154; handler 0x15c480" },
+    UsedName { namespace: Namespace::Method, name: "bindSurface", evidence: "exe 0x3e042c" },
+    UsedName { namespace: Namespace::Method, name: "convertEncoding", evidence: "exe 0x3e0358" },
+    UsedName { namespace: Namespace::Method, name: "debugSkip", evidence: "exe 0x3e0328" },
+    UsedName { namespace: Namespace::Method, name: "enqueueTag", evidence: "exe 0x3e0368" },
+    UsedName { namespace: Namespace::Method, name: "getMousePoint", evidence: "exe 0x3e04ec" },
+    UsedName { namespace: Namespace::Method, name: "getScriptStack", evidence: "exe 0x3e03f8" },
+    UsedName { namespace: Namespace::Method, name: "getScriptStatus", evidence: "exe 0x3e03a4" },
+    UsedName { namespace: Namespace::Method, name: "getScriptWaitReason", evidence: "exe 0x3e03c4" },
+    UsedName { namespace: Namespace::Method, name: "getTouchCount", evidence: "exe 0x3e04dc" },
+    UsedName { namespace: Namespace::Method, name: "include", evidence: "exe 0x3e0308; def 0x1bc151" },
+    UsedName { namespace: Namespace::Method, name: "isDown", evidence: "exe 0x3e04bc" },
+    UsedName { namespace: Namespace::Method, name: "isDownEdge", evidence: "exe 0x3e04b0" },
+    UsedName { namespace: Namespace::Method, name: "isFileExists", evidence: "exe 0x3e0348" },
+    UsedName { namespace: Namespace::Method, name: "isUpEdge", evidence: "exe 0x3e04d0" },
+    UsedName { namespace: Namespace::Method, name: "now", evidence: "exe 0x3e0334" },
+    UsedName { namespace: Namespace::Method, name: "overrideKey", evidence: "exe 0x3e0558" },
+    UsedName { namespace: Namespace::Method, name: "restoreFontCache", evidence: "exe 0x3e0408" },
+    UsedName { namespace: Namespace::Method, name: "setEventHandler", evidence: "exe 0x3e0438" },
+    UsedName { namespace: Namespace::Method, name: "setFlickSensitivity", evidence: "exe 0x3e0520" },
+    UsedName { namespace: Namespace::Method, name: "setMagicPath", evidence: "exe 0x3e0374" },
+    UsedName { namespace: Namespace::Method, name: "setScriptStatus", evidence: "exe 0x3e03d8" },
+    UsedName { namespace: Namespace::Method, name: "setTagFilter", evidence: "exe 0x3e0394; def 0x1bc0c5/0x1c1640" },
+    UsedName { namespace: Namespace::Method, name: "setUseMultiTouch", evidence: "exe 0x3e04fc" },
+    UsedName { namespace: Namespace::Method, name: "var", evidence: "script usage only; the 44-name table omits it" },
+    UsedName { namespace: Namespace::Method, name: "tag", evidence: "exe 0x3d7068; script usage only" },
+    UsedName { namespace: Namespace::Method, name: "file", evidence: "exe 0x3d7668; script usage only" },
+    UsedName { namespace: Namespace::Method, name: "random", evidence: "script usage only; the 44-name table omits it" },
+    UsedName { namespace: Namespace::Method, name: "debug", evidence: "exe 0x3d70a8; script usage only" },
+];
+
+/// One name that both the native catalogue and the Lua `tags.*` set own.
+///
+/// The ruling is the framework's own: a script command whose name has a
+/// `tags.<name>` handler is rewritten into `calllua tags.<name>`
+/// (`system/adv/mainloop.lua:186-191`), so the Lua handler runs first and its
+/// return value decides. `1` consumes the command; `0` lets the native handler
+/// run. A queued tag (`e:tag`) is a native request the Lua side already issued,
+/// so it dispatches natively — `syswait` queues `{"wait"}` from inside
+/// `tags.wait`, which would otherwise re-enter that handler forever.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DualTag {
+    pub name: &'static str,
+    /// Native handler the engine constructor (RVA 0x148a70) registers.
+    pub native: &'static str,
+    /// The framework's handler and where it is defined.
+    pub lua: &'static str,
+    /// What that handler returns and what the return means.
+    pub decision: &'static str,
+}
+
+/// The six names both tables own, with the static evidence that settles them.
+pub const DUAL_PRECEDENCE: &[DualTag] = &[
+    DualTag {
+        name: "call",
+        native: "0x157ad0",
+        lua: "system/adv/system.lua:298 `function tags.call(e, param)`",
+        decision: "returns 0 unless `cond` evaluates false, which returns 1 to skip the call; \
+                   a 0 return lets the native label call run",
+    },
+    DualTag {
+        name: "goto",
+        native: "0x157230",
+        lua: "system/extend/script.lua:109 `function tags.goto(e, p) gotoScript(p) return 1`",
+        decision: "returns 1 unconditionally after `gotoScript`, so the native entry is \
+                   unreachable from the framework path",
+    },
+    DualTag {
+        name: "jump",
+        native: "0x1577a0",
+        lua: "system/adv/system.lua:287 `function tags.jump(e, param)`",
+        decision: "returns 0 unless `cond` evaluates false, which returns 1 to skip the jump; \
+                   a 0 return lets the native label jump run",
+    },
+    DualTag {
+        name: "stop",
+        native: "0x157690",
+        lua: "system/adv/system.lua:268 `function tags.stop(e, param)`",
+        decision: "returns 0 normally and 1 only to cancel a high-speed skip (`exskip`); \
+                   a 0 return lets the native stop run",
+    },
+    DualTag {
+        name: "trans",
+        native: "0x172830",
+        lua: "system/adv/system.lua:248 `function tags.trans(e, param)`",
+        decision: "runs `trans(param)` or queues `{\"trans\"}` and returns 1; returns 0 only \
+                   when the parameters name neither a fade/coma nor a type, which lets the \
+                   native transition run",
+    },
+    DualTag {
+        name: "wait",
+        native: "0x15c480",
+        lua: "system/adv/func.lua:466 `function tags.wait(e, p) eqwait(p) return 1`",
+        decision: "returns 1 unconditionally after queueing `wait{time=…}`; the native wait \
+                   is reached through the queue, which is why a queued tag skips the filter",
+    },
+];
+
+/// Looks up a native tag name: the contiguous table first, then the six names
+/// the constructor registers beside it.
 pub fn native_tag(name: &str) -> Option<&'static Entry> {
-    NATIVE_TAGS.iter().find(|entry| entry.name == name)
+    NATIVE_TAGS
+        .iter()
+        .chain(EXTRA_TAGS)
+        .find(|entry| entry.name == name)
 }
 
 /// Looks up a `CLua` method the static table holds.
@@ -507,6 +679,16 @@ pub fn missing_used_names() -> Vec<(Namespace, &'static str)> {
     for entry in AST_COMMANDS {
         if ast_command(entry.name).is_none() {
             missing.push((Namespace::AstCommand, entry.name));
+        }
+    }
+    for used in USED_SURFACE {
+        let known = match used.namespace {
+            Namespace::Tag => native_tag(used.name).is_some(),
+            Namespace::Method => method(used.name).is_some(),
+            Namespace::AstCommand => ast_command(used.name).is_some(),
+        };
+        if !known {
+            missing.push((used.namespace, used.name));
         }
     }
     missing
