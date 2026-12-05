@@ -2145,6 +2145,7 @@ dependencies = [
  "crysirror-resource",
  "encoding_rs",
  "log",
+ "serde",
  "serde_json",
 ]
 

@@ -15,4 +15,5 @@ crysirror-image.workspace = true
 crysirror-lua.workspace = true
 crysirror-resource.workspace = true
 encoding_rs = "0.8"
+serde.workspace = true
 serde_json.workspace = true
