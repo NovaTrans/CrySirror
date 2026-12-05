@@ -1,5 +1,6 @@
 //! crysirror-prison: Prison native logic port: image, text, save, input, rules.
 
+#[cfg(feature = "runtime")]
 pub mod adapter;
 pub mod audio;
 pub mod data;

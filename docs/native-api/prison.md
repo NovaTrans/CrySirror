@@ -226,10 +226,10 @@ functions: thousands of inlined call sites collapse into one row.
 | Behaviour | Anchor | Size |
 | --- | --- | --- |
 | `.tad` header tokeniser (`<Num> q<size>…`), bounds and OOR checks, PNG signature validation per segment | `0x6240`, `0x62d2`, `0x6370`, `0x64c0`; strings `0x50410`–`0x506d4` | S |
-| Texture segment selection by index and upload | `0x6240`–`0x64c0` | S |
+| `.tad` texture segment selection by index and upload (`[SetTex2S] idx OOR` past the header count) | `0x6240`–`0x64c0` | S |
 | 209 hard-coded `pic\*.tad` load sites (per-screen loaders, no resource table) | literals `0x5096c`–`0x0523f0`, `0x076348`–`0x0766c0` | M (mechanical) |
 | RIFF WAV load and `XAudio2` source-voice playback | `0x6e60`, `0x6db0`, `0x6fd0` | S |
-| 186 inlined SE/BGM/voice trigger sites calling the WAV loader directly (`sound\se`, `sound\bgm`, `sound\voice`) | `0x1240`, `0x1d9e`, `0x26f17`, `0x28259`… | M (mechanical) |
+| 186 inlined SE/BGM/voice audio trigger sites calling the WAV loader directly (`sound\se`, `sound\bgm`, `sound\voice`) | `0x1240`, `0x1d9e`, `0x26f17`, `0x28259`… | M (mechanical) |
 
 ### 4.3 Text and narrative
 
@@ -254,8 +254,8 @@ functions: thousands of inlined call sites collapse into one row.
 | Incubation/outbreak counters (`发病天数`, `外出中……`) | `0x47b82`, `0x144a0` (`莉莉　 27岁`) | M |
 | Probability and outcome rolls (`rand` at 92 call sites in 46 bodies, `srand` seeded from `GetTickCount` at `0x41017`) | `0x1240`, `0x32a5`, `0x7b88`, `0x8100`, `0x9daa`, `0x378c3`, `0x39130` | M |
 | Action selection (`行动`) and map/room navigation | `0x43575`, `0x19520` | M |
-| Gallery/CG unlock view (`gal`) | `pic\menu\gal.tad`, `pic\icon\gal.tad` | S |
-| Save/load slots: `DATA  %d`, `-AUTOSAVE-`, 1,044 B blob (25 write sites) + 65,016 B blob (2 write sites) | `0x24270`, `0x30b60`, `0x40ed0` | M |
+| Gallery/CG unlock view (`gal`) | literals `0x76504` (`pic\menu\gal.tad`), `0x766c0` (`pic\icon\gal.tad`) | S |
+| Save/load slots: `DATA  %d`, `-AUTOSAVE-`, the 1,044 B and 65,016 B blobs (25 + 2 write sites) | `0x24270`, `0x30b60`, `0x40ed0` | M |
 
 Aggregate: 6 S-sized host behaviours, 8 S-sized asset/text behaviours,
 roughly 20 M behaviours and 3 L behaviours. **Overall: L** — 876 functions,
@@ -414,8 +414,12 @@ Segment definition (the census contract):
 
 `examples/prison_extract.rs` prints a `key=value` summary (`exe_sha256`,
 `segments`, `kana_segments`, `format_s`, `format_d`, `pool_segments`,
-`pool_chars`) from the directory named by `PRISON_GAME_DIR`; an unset variable
-fails by name and no segment content is printed. The tool only reads.
+`pool_chars`, `tad_files`, `tad_segments`, `system_slots`) from the directory
+named by `PRISON_GAME_DIR`; an unset variable fails by name and no segment
+content is printed. The picture keys come from decoding every `.tad` under
+`pic` (§7) and the save key from parsing `system\system.dat` (§9), so one run
+re-checks the three measured censuses against the user's own installation. The
+tool only reads.
 ## 9. Port save notes (08.4)
 
 - Installed `system/system.dat`: 1,044 B, every word in `{0,1}`, slots 0–4

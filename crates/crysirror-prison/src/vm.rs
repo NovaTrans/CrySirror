@@ -17,7 +17,7 @@
 //! and the pacing arithmetic.
 
 use crate::input::{InputMap, SampledInput};
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use crysirror_core::service::{HostServices, InputFrame};
 use crysirror_core::vm::VmYield;
 
@@ -35,6 +35,13 @@ pub const TICK_SECONDS: f64 = 1.0 / 60.0;
 /// 16.67 ms; the program's own timer is armed with 16 (`SetTimer` uElapse
 /// `0x10` at RVA `0x44cef`), which is the value used here.
 pub const TICK_INTERVAL_MS: u64 = 16;
+
+/// Machine snapshot magic; a foreign blob fails before any section parses.
+const SNAPSHOT_MAGIC: [u8; 8] = *b"PRISMTIC";
+/// Machine snapshot layout version.
+const SNAPSHOT_SCHEMA: u32 = 1;
+/// Magic, schema, tick ordinal and the stage-section length.
+const SNAPSHOT_HEADER_BYTES: usize = 24;
 
 /// Converts a `QueryPerformanceCounter` delta to seconds the way the original
 /// pump does.
@@ -63,6 +70,11 @@ pub struct Tick {
 
 /// The stages one tick runs, in the order the native tick handler reaches them.
 /// Every method is a slot for a later leaf; the defaults do nothing.
+///
+/// The stage methods take no host: a stage that must submit a frame, write a
+/// save slot or lay out text does that work in the adapter's `step`, which
+/// holds the host and runs the host-facing part of the same stage right after
+/// the machine admitted the tick. The order above is what the hooks fix.
 pub trait TickHooks {
     /// Input poll (RVA `0x25b20`, `0x448a0`); runs before everything else.
     fn poll_input(&mut self, _input: &SampledInput) -> Result<()> {
@@ -79,6 +91,25 @@ pub trait TickHooks {
     /// Frame submission through the shared scene commands (08.6).
     fn draw(&mut self, _tick: &Tick) -> Result<()> {
         Ok(())
+    }
+    /// The stage's own port section, carried verbatim inside
+    /// [`Machine::snapshot`]. Empty means the stage holds nothing a snapshot
+    /// must carry.
+    fn snapshot(&self) -> Vec<u8> {
+        Vec::new()
+    }
+    /// Replace the stage state from its port section, after every check passed.
+    /// A stage that carries no section refuses a non-empty one instead of
+    /// ignoring bytes it does not understand.
+    fn restore(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.is_empty() {
+            Ok(())
+        } else {
+            bail!(
+                "this stage carries no port section: refusing {} unexpected bytes",
+                bytes.len()
+            )
+        }
     }
 }
 
@@ -105,6 +136,12 @@ impl<H: TickHooks> Machine<H> {
     /// The stage slots, for inspection by the owner of the machine.
     pub fn hooks(&self) -> &H {
         &self.hooks
+    }
+
+    /// The stage slots, for the owner's state transitions: a validated
+    /// restore, or a day advance the host drives at a screen boundary.
+    pub fn hooks_mut(&mut self) -> &mut H {
+        &mut self.hooks
     }
 
     /// Ticks admitted since boot.
@@ -141,13 +178,51 @@ impl<H: TickHooks> Machine<H> {
         self.ticks = 0;
     }
 
-    /// Serialisation is wired with the save and adapter leaves.
+    /// Serialises the tick ordinal and the stage section.
+    ///
+    /// The input latch is deliberately not carried: a press or release edge is
+    /// a host fact, and restoring one would synthesize an edge the host never
+    /// sent. A restored machine therefore starts with no latch, which can only
+    /// drop an edge across the restore, never invent one.
     pub fn snapshot(&self) -> Result<Vec<u8>> {
-        bail!("prison snapshot integration lands in 08.10")
+        let stages = self.hooks.snapshot();
+        let length = u32::try_from(stages.len()).context("stage section length")?;
+        let mut out = Vec::with_capacity(SNAPSHOT_HEADER_BYTES + stages.len());
+        out.extend_from_slice(&SNAPSHOT_MAGIC);
+        out.extend_from_slice(&SNAPSHOT_SCHEMA.to_le_bytes());
+        out.extend_from_slice(&self.ticks.to_le_bytes());
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&stages);
+        Ok(out)
     }
 
-    /// Restores at a safepoint; see [`Machine::snapshot`].
-    pub fn restore(&mut self, _bytes: &[u8]) -> Result<()> {
-        bail!("prison snapshot integration lands in 08.10")
+    /// Restores at a safepoint; the stage section is applied only after every
+    /// header field and the section length validate.
+    pub fn restore(&mut self, bytes: &[u8]) -> Result<()> {
+        if bytes.len() < SNAPSHOT_HEADER_BYTES {
+            bail!(
+                "machine snapshot length {} < {SNAPSHOT_HEADER_BYTES}",
+                bytes.len()
+            );
+        }
+        if bytes[..8] != SNAPSHOT_MAGIC {
+            bail!("machine snapshot magic {:?} != {:?}", &bytes[..8], SNAPSHOT_MAGIC);
+        }
+        let schema = u32::from_le_bytes(bytes[8..12].try_into().unwrap());
+        if schema != SNAPSHOT_SCHEMA {
+            bail!("machine snapshot schema {schema} != {SNAPSHOT_SCHEMA}");
+        }
+        let ticks = u64::from_le_bytes(bytes[12..20].try_into().unwrap());
+        let length = u32::from_le_bytes(bytes[20..24].try_into().unwrap()) as usize;
+        if bytes.len() != SNAPSHOT_HEADER_BYTES + length {
+            bail!(
+                "machine snapshot length {} != {} (stage section {length})",
+                bytes.len(),
+                SNAPSHOT_HEADER_BYTES + length
+            );
+        }
+        self.hooks.restore(&bytes[SNAPSHOT_HEADER_BYTES..])?;
+        self.ticks = ticks;
+        Ok(())
     }
 }

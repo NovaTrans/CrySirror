@@ -514,7 +514,7 @@ pub const DAYS_PER_WEEK: u32 = 7;
 /// The day-36 milestone (`cmp esi,0x24` at `0x27be3`).
 pub const DAY_MILESTONE: u32 = 0x24;
 /// `%d` placeholders the HUD and slot labels carry.
-const HUD_DAY_FORMAT: &str = "DAY   %d";
+pub const HUD_DAY_FORMAT: &str = "DAY   %d";
 const SLOT_FORMAT: &str = "DATA  %d";
 const SLOT_AUTOSAVE_FORMAT: &str = "DATA  %d  -AUTOSAVE-";
 /// Byte size of one `save.dat` slot record (`imul eax,[ebp+8],0xC18` at
