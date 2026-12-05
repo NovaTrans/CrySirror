@@ -1,0 +1,12 @@
+[package]
+name = "crysirror-bishop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Bishop native archive, image and script adapter (adopt)"
+
+[dependencies]
+anyhow.workspace = true
+log = "0.4"

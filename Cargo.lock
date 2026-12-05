@@ -2135,6 +2135,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-bishop"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "log",
+]
+
+[[package]]
 name = "crysirror-capfs"
 version = "0.2.0"
 dependencies = [
