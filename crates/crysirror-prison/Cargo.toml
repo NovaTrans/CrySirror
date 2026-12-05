@@ -1,0 +1,12 @@
+[package]
+name = "crysirror-prison"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Prison native logic port: image, text, save, input, rules"
+
+[dependencies]
+anyhow.workspace = true
+log = "0.4"
