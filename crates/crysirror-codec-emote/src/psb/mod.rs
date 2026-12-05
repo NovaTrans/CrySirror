@@ -42,6 +42,13 @@ const PSB_FLAG_BODY_ENCRYPTED: u16 = 0x0002;
 const PSB_HEADER_FIXED_SIZE_V2: usize = 0x28;
 const PSB_HEADER_ENCRYPTED_BYTES_V2: usize = 0x20;
 const PSB_HEADER_ENCRYPTED_BYTES_V3: usize = 0x24;
+fn header_fields_len(version: u16) -> usize {
+    match version {
+        4 => 0x30, // Three additional offsets for the extra-resource pool.
+        3.. => PSB_HEADER_ENCRYPTED_BYTES_V3,
+        _ => PSB_HEADER_ENCRYPTED_BYTES_V2,
+    }
+}
 const MAX_WRAPPER_DEPTH: usize = 4;
 const MAX_VALUE_DEPTH: usize = 512;
 
@@ -588,7 +595,18 @@ impl PsbFile {
             header.resource_length_offset as u64,
             header.resource_data_offset as u64,
         )?;
-        let extra_resources = Vec::new();
+        let extra_resources = if header.version == 4 {
+            let offsets = read_u32_at(data, 0x2c)?;
+            let lengths = read_u32_at(data, 0x30)?;
+            let pool = read_u32_at(data, 0x34)?;
+            if [offsets, lengths, pool] == [0; 3] {
+                Vec::new()
+            } else {
+                read_resource_ranges_at(data, offsets.into(), lengths.into(), pool.into())?
+            }
+        } else {
+            Vec::new()
+        };
         let root = read_value_at(data, &names, &strings, header.root_offset as u64, 0)?;
 
         Ok(Self {
@@ -712,11 +730,7 @@ fn emote_key_candidate_fast_check(data: &[u8], key: u32) -> bool {
     let mut cipher = PsbDecryptor::new(PsbDecryptionKey::emote_key(key));
 
     if header.flags & PSB_FLAG_HEADER_ENCRYPTED != 0 {
-        let encrypted_header_len = if header.version >= 3 {
-            PSB_HEADER_ENCRYPTED_BYTES_V3
-        } else {
-            PSB_HEADER_ENCRYPTED_BYTES_V2
-        };
+        let encrypted_header_len = header_fields_len(header.version);
         let end = match 0x8usize.checked_add(encrypted_header_len) {
             Some(end) => end,
             None => return false,
@@ -902,11 +916,7 @@ fn apply_psb_decryption(data: &mut [u8], key: Option<PsbDecryptionKey>) -> Resul
     let mut cipher = PsbDecryptor::new(key);
 
     if header.flags & PSB_FLAG_HEADER_ENCRYPTED != 0 {
-        let encrypted_header_len = if header.version >= 3 {
-            PSB_HEADER_ENCRYPTED_BYTES_V3
-        } else {
-            PSB_HEADER_ENCRYPTED_BYTES_V2
-        };
+        let encrypted_header_len = header_fields_len(header.version);
         let start = 0x8usize;
         let end = start
             .checked_add(encrypted_header_len)
@@ -1239,6 +1249,11 @@ fn read_uint_array(r: &mut Reader<'_>) -> Result<Vec<u64>, PsbError> {
     let len = r.read_partial_u64(len_ty - PSB_TYPE_INTEGER_ARRAY_N)?;
 
     let item_ty = r.read_u8()?;
+    // An empty PSB array may encode an element width of zero. The width
+    // byte still belongs to this array, including inside lists and objects.
+    if len == 0 && item_ty == PSB_TYPE_INTEGER_ARRAY_N {
+        return Ok(Vec::new());
+    }
     if !(PSB_TYPE_INTEGER_ARRAY_N + 1..=PSB_TYPE_INTEGER_ARRAY_N + 8).contains(&item_ty) {
         return Err(PsbError::InvalidArrayType(item_ty));
     }
@@ -1352,6 +1367,45 @@ impl<'a> Reader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_offset_arrays_accept_zero_width_and_consume_the_width_byte() {
+        let data = [0x0d, 0, 0x0c, 0x0d, 1, 0x0d, 7];
+        let mut reader = Reader::new_at(&data, 0).unwrap();
+        assert_eq!(read_uint_array(&mut reader).unwrap(), []);
+        assert_eq!(read_uint_array(&mut reader).unwrap(), [7]);
+        let mut nonempty = Reader::new_at(&[0x0d, 1, 0x0c], 0).unwrap();
+        assert!(matches!(read_uint_array(&mut nonempty), Err(PsbError::InvalidArrayType(0x0c))));
+    }
+
+    #[test]
+    fn v4_extra_pool_is_distinct_from_the_same_regular_resource_index() {
+        let mut data = vec![0; 0x38];
+        data[..4].copy_from_slice(&PSB_SIGNATURE.to_le_bytes());
+        data[4..6].copy_from_slice(&4u16.to_le_bytes());
+        let append = |data: &mut Vec<u8>, field: usize, section: &[u8]| {
+            let offset = data.len() as u32;
+            data[field..field + 4].copy_from_slice(&offset.to_le_bytes());
+            data.extend_from_slice(section);
+        };
+        let empty = [0x0d, 0, 0x0d];
+        append(&mut data, 8, &[]);
+        append(&mut data, 12, &empty.repeat(3));
+        append(&mut data, 16, &empty);
+        append(&mut data, 20, &[0]);
+        append(&mut data, 36, &[0x22, 0]);
+        for (base, byte) in [(0x18, 0x77), (0x2c, 0x55)] {
+            append(&mut data, base, &[0x0d, 1, 0x0d, 0]);
+            append(&mut data, base + 4, &[0x0d, 1, 0x0d, 1]);
+            append(&mut data, base + 8, &[byte]);
+        }
+        let file = PsbFile::parse(&data).unwrap();
+        assert_eq!(file.root, PsbValue::ExtraResource(0));
+        assert_eq!(file.resource_bytes(&data, 0), Some([0x77].as_slice()));
+        assert_eq!(file.extra_resource_bytes(&data, 0), Some([0x55].as_slice()));
+        data.pop();
+        assert!(PsbFile::parse(&data).is_err());
+    }
 
     #[test]
     fn decryptor_matches_reference_sequence_shape() {
