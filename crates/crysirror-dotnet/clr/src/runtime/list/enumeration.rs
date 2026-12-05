@@ -10,7 +10,7 @@ impl Runtime {
         let current = self.default_value(&ty.generic_args[0])?;
         Ok(Some(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(ty, OWNER), Value::Null),
                 (field(ty, POSITION), Value::I32(0)),
                 (field(ty, VERSION), Value::I32(0)),

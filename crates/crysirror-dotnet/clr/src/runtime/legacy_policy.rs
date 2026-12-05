@@ -28,6 +28,11 @@ const HANDLE_VALUE: u32 = 0xfd31_7007;
 const CURRENT_DOMAIN: u32 = 0xfd31_7010;
 
 impl Runtime {
+    /// The same rooted, domain-local object as managed AppDomain.CurrentDomain.
+    pub fn current_app_domain(&mut self) -> Result<Value> {
+        current_domain(self)
+    }
+
     /// Select only PermissionSet's three actual Object virtual overrides.
     /// The loader calls this after guest overrides have had their normal
     /// opportunity to resolve. A direct nonvirtual Object call stays local.
@@ -70,7 +75,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = e.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
 }
@@ -348,7 +353,7 @@ fn current_domain(vm: &mut Runtime) -> Result<Value> {
     }
     let value = Value::Object(vm.heap.allocate(ObjectData::Instance {
         ty,
-        fields: HashMap::new(),
+        fields: crate::value::FieldMap::new(),
     })?);
     vm.statics.insert(key, value.clone());
     Ok(value)
@@ -443,6 +448,10 @@ pub(super) fn call(
                 }
             }
         }
+    }
+    // Run-only dynamic assemblies (Reflection.Emit builders).
+    if owner == DOMAIN && e.signature.has_this && e.name == "DefineDynamicAssembly" {
+        return Some(vm.emit_define_dynamic_assembly(&args[1]).map(Some));
     }
     let mark = vm.transient_roots.len();
     vm.transient_roots.extend_from_slice(args);

@@ -21,7 +21,7 @@ fn timer_graph(
         .heap
         .allocate(ObjectData::Instance {
             ty: TypeHandle::builtin(28),
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })
         .unwrap();
     let state_root = vm.heap.root(state).unwrap();

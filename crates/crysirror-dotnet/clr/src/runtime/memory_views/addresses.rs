@@ -14,7 +14,7 @@ impl Runtime {
                 .flags
                 & 0x18
                 == 0x10
-            && !self.type_contains_references(&record.ty, &mut HashSet::new())?
+            && !self.type_contains_references(&record.ty, &mut HashSet::default())?
         {
             let layout = self.reference_free_value_layout(&record.ty)?;
             let NativeValueKind::Fields(fields) = &layout.kind else {

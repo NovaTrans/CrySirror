@@ -596,6 +596,9 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
         standalone_signatures: Vec::new(),
         generic_params: Vec::new(),
         nested_types: Vec::new(),
+        type_def_names: Default::default(),
+        type_def_index: Default::default(),
+        attribute_index: Default::default(),
         class_layouts: Vec::new(),
         field_layouts: Vec::new(),
         impl_maps: Vec::new(),
@@ -1031,6 +1034,10 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     // its arguments. A guest attribute with the same full name may legitimately
     // have another signature, and invalid attribute values fail when queried.
     a.strong_name_verification = super::strong_name::unverified(&a);
+    // Names observed while the tables were incomplete are not retained.
+    a.type_def_names = Default::default();
+    a.type_def_index = Default::default();
+    a.attribute_index = Default::default();
     Ok(a)
 }
 

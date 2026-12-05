@@ -306,7 +306,7 @@ pub fn migrate_graph(
     let mut budget = Budget::new(limits)?;
     budget.collection(plan.types.len())?;
     budget.collection(plan.fields.len())?;
-    let mut identities = HashSet::new();
+    let mut identities = HashSet::default();
     for rule in &plan.types {
         check_type(&rule.from, &mut budget, 0)?;
         check_type(&rule.to, &mut budget, 0)?;
@@ -314,7 +314,7 @@ pub fn migrate_graph(
             return Err(mismatch("duplicate or redundant migration type map"));
         }
     }
-    let mut edited = HashSet::new();
+    let mut edited = HashSet::default();
     for rule in &plan.fields {
         match rule {
             GraphFieldMigration::Rename {
@@ -363,8 +363,8 @@ pub fn migrate_graph(
             .enumerate()
             .map(|(index, rule)| (&rule.from, index))
             .collect(),
-        field_edits: HashMap::new(),
-        additions: HashMap::new(),
+        field_edits: HashMap::default(),
+        additions: HashMap::default(),
         budget: Budget::new(limits)?,
     };
     for (index, rule) in plan.fields.iter().enumerate() {

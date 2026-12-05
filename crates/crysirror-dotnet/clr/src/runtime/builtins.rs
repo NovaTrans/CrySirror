@@ -6,6 +6,7 @@ mod array_intrinsics;
 mod collections_marshal;
 mod dispatch_intrinsics;
 mod game_intrinsics;
+pub(super) use game_intrinsics::mono_hash::installed_string_hash;
 mod math_intrinsics;
 mod reflection_intrinsics;
 mod scalar_intrinsics;
@@ -150,6 +151,33 @@ fn signature(has_this: bool, params: Vec<TypeSig>, return_type: TypeSig) -> Meth
 }
 
 impl Runtime {
+    /// Construct the managed InvalidCastException(String) for translated code.
+    pub fn invalid_cast_error(&mut self, message: &str) -> Error {
+        self.translated_exception("System.InvalidCastException", message)
+    }
+
+    /// Construct ArgumentOutOfRangeException(String), whose argument is ParamName.
+    pub fn argument_out_of_range_error(&mut self, param_name: &str) -> Error {
+        self.translated_exception("System.ArgumentOutOfRangeException", param_name)
+    }
+
+    fn translated_exception(&mut self, class: &str, text: &str) -> Error {
+        let result = (|| -> VmResult<ObjectRef> {
+            let ty = self.builtin_type(class);
+            let object = self.new_object(&ty)?;
+            let _object_root = self.root(object)?;
+            let argument = self.string(text)?;
+            let _argument_root = self.root(argument)?;
+            let method = ExternalMethod { owner: ty, name: ".ctor".into(),
+                signature: signature(true, vec![TypeSig::String], TypeSig::Void),
+                assembly: usize::MAX, method_args: vec![], method_token: None };
+            let key = MethodKey::new(class, ".ctor", &["System.String"], false);
+            self.exception_call(&method, &[Value::Object(object), Value::Object(argument)], &key)?;
+            Ok(object)
+        })();
+        self.transport_error(match result { Ok(object) => Trap::Exception(object), Err(error) => error })
+    }
+
     pub(crate) fn call_external(
         &mut self,
         e: &ExternalMethod,
@@ -159,8 +187,8 @@ impl Runtime {
         self.transient_roots.push(Value::MethodPtr(MethodHandle {
             assembly: e.assembly,
             token: e.method_token.unwrap_or(0),
-            type_args: vec![e.owner.clone()],
-            method_args: e.method_args.clone(),
+            type_args: (vec![e.owner.clone()]).into(),
+            method_args: (e.method_args.clone()).into(),
         }));
         let result = dispatch_intrinsics::call(self, e, args);
         self.transient_roots.truncate(mark);
@@ -431,7 +459,7 @@ impl Runtime {
                             method_token: None,
                         };
                         if let CallTarget::Managed(m) =
-                            self.virtual_target(CallTarget::External(ext), &value)?
+                            self.virtual_target(CallTarget::External(std::sync::Arc::new(ext)), &value)?
                         {
                             let result = self
                                 .invoke_managed(m, vec![value.clone()])?
@@ -544,16 +572,29 @@ fn parse_scalar(name: &str, text: &str) -> Result<Value> {
 }
 
 impl Runtime {
+    /// Tell the heap whether `ty` array elements can hold references, once
+    /// per element type, so collections skip reference-free elements.
+    pub(crate) fn note_array_elements(&mut self, ty: &TypeHandle) -> Result<()> {
+        if !self.heap.element_type_known(ty) {
+            let free = self.is_value_type(ty)? && self.is_reference_free(ty)?;
+            self.heap.note_element_type(ty.clone(), free);
+            if free && let Some(layout) = self.packed_value_layout(ty)? {
+                self.heap.note_packed_layout(layout);
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn make_array(
         &mut self,
         element_type: TypeHandle,
         elements: Vec<Value>,
     ) -> Result<ObjectRef> {
+        self.note_array_elements(&element_type)?;
         self.heap.allocate(ObjectData::Array {
             element_type,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
     pub(crate) fn array_elements(&self, value: &Value) -> Result<Vec<Value>> {
@@ -561,11 +602,11 @@ impl Runtime {
             return Err(null_argument("array"));
         }
         match self.heap.get(value.as_object()?)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => Err(argument("object is not an array")),
         }
     }
-    fn array_shape(
+    pub(crate) fn array_shape(
         &self,
         value: &Value,
     ) -> Result<(TypeHandle, Vec<usize>, Vec<isize>, Vec<Value>)> {
@@ -582,7 +623,7 @@ impl Runtime {
                 element_type.clone(),
                 lengths.clone(),
                 lower_bounds.clone(),
-                elements.clone(),
+                elements.to_vec(),
             )),
             _ => Err(argument("object is not an array")),
         }
@@ -645,7 +686,7 @@ impl Runtime {
                 Ok(Some(
                     elements
                         .get(index as usize)
-                        .cloned()
+                        
                         .ok_or_else(|| range("index"))?,
                 ))
             }
@@ -684,6 +725,29 @@ impl Runtime {
         }
         // The Int64[] overload converts its input before delegating to the
         // Int32[] overload, including before that overload checks elementType.
+        use arrays::ArrayCreationShape;
+        let shape = if long_lengths {
+            ArrayCreationShape::LongLengths
+        } else if scalar {
+            ArrayCreationShape::Scalar
+        } else if explicit_bounds {
+            ArrayCreationShape::ExplicitBounds
+        } else {
+            ArrayCreationShape::Lengths
+        };
+        self.array_create_from_dimensions(args, shape)
+    }
+
+    pub(crate) fn array_create_from_dimensions(
+        &mut self,
+        args: &[Value],
+        shape: arrays::ArrayCreationShape,
+    ) -> VmResult<Option<Value>> {
+        use arrays::ArrayCreationShape::*;
+        let long_lengths = matches!(shape, LongLengths);
+        let scalar = matches!(shape, Scalar);
+        let explicit_bounds = matches!(shape, ExplicitBounds) || (matches!(shape, MonoInternal) && !args[2].is_null());
+        let mono = self.game_host || self.corlib_il.is_some();
         if long_lengths {
             if matches!(args[1], Value::Null) {
                 return Err(
@@ -726,11 +790,14 @@ impl Runtime {
             return Err(argument("lengths and lowerBounds ranks differ").into());
         }
         if raw_lengths.is_empty() {
+            if mono && !explicit_bounds {
+                return Err(self.completion_parameter_error("System.ArgumentException", "lengths"));
+            }
             let ty = self.builtin_type("System.ArgumentException");
             let message = self.string("array must have at least one dimension")?;
             let object = self.heap.allocate(ObjectData::Instance {
                 ty: ty.clone(),
-                fields: HashMap::from([
+                fields: crate::value::FieldMap::from_iter([
                     (synthetic(&ty, EXCEPTION_MESSAGE), Value::Object(message)),
                     // A recorded null parameter differs from an older error
                     // whose parameter metadata is unavailable.
@@ -748,6 +815,13 @@ impl Runtime {
                 i64::from(length.as_i32()?)
             };
             if length < 0 {
+                if mono {
+                    return Err(if matches!(shape, ExplicitBounds) {
+                        self.completion_parameter_error("System.ArgumentOutOfRangeException", "lengths")
+                    } else {
+                        managed("System.ArgumentOutOfRangeException", "negative array length").into()
+                    });
+                }
                 let parameter = if scalar {
                     match dimension {
                         0 => "length1".to_string(),
@@ -803,18 +877,12 @@ impl Runtime {
             return Err(managed("System.TypeLoadException", "array rank exceeds 32").into());
         }
         for (&length, &lower) in lengths.iter().zip(&lower_bounds) {
-            if lower as i64 + length as i64 - 1 > i64::from(i32::MAX) {
+            let past_end = lower as i64 + length as i64;
+            if past_end - 1 > i64::from(i32::MAX) ||
+                (mono && matches!(shape, ExplicitBounds) && past_end > i64::from(i32::MAX)) {
                 return Err(self
                     .completion_parameter_error("System.ArgumentOutOfRangeException", "lengths"));
             }
-        }
-        if matches!(
-            self.compound_elements.get(&element),
-            Some((_, CompoundTypeKind::Pointer))
-        ) {
-            return Err(
-                Error::Unsupported("Array.CreateInstance pointer element layout".into()).into(),
-            );
         }
         let count = lengths
             .iter()
@@ -839,7 +907,7 @@ impl Runtime {
                 element_type: element,
                 lengths,
                 lower_bounds,
-                elements,
+                elements: elements.into(),
             },
         )?)))
     }
@@ -897,6 +965,15 @@ impl Runtime {
             }
         }
         let bytes = assembly.rva_bytes(rva, size)?.to_vec();
+        // Packed storage of the same width takes the little-endian image as is.
+        if cfg!(target_endian = "little") {
+            if let ObjectData::Array { elements, .. } = self.heap.get_mut(array.as_object()?)? {
+                if let Some(p) = elements.packed_mut().filter(|p| p.stride() == width && p.bytes().len() == bytes.len()) {
+                    p.bytes_mut().copy_from_slice(&bytes);
+                    return Ok(());
+                }
+            }
+        }
         let mut decoded = Vec::with_capacity(values.len());
         for data in bytes.chunks_exact(width) {
             decoded.push(match storage.token {
@@ -912,7 +989,7 @@ impl Runtime {
             });
         }
         if let ObjectData::Array { elements, .. } = self.heap.get_mut(array.as_object()?)? {
-            *elements = decoded;
+            elements.replace(decoded)?;
         }
         Ok(())
     }
@@ -1038,7 +1115,7 @@ impl Runtime {
     }
     pub(crate) fn delegate_type(&mut self, ty: &TypeHandle) -> Result<bool> {
         let mut current = ty.clone();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         loop {
             if !visited.insert(current.clone()) || visited.len() > 128 {
                 return Err(Error::TypeLoad(
@@ -1062,6 +1139,8 @@ impl Runtime {
                     || name == "System.Text.RegularExpressions.MatchEvaluator"
                     || name == "System.Collections.Specialized.NotifyCollectionChangedEventHandler"
                     || name == "System.ComponentModel.PropertyChangedEventHandler"
+                    || name == "System.EventHandler"
+                    || (name == "System.EventHandler`1" && current.generic_args.len() == 1)
                 || (name == "System.Runtime.CompilerServices.ConditionalWeakTable`2+CreateValueCallback" && ty.generic_args.len() == 2)
                     || name.starts_with("System.Action`")
                     || name.starts_with("System.Func`")
@@ -1072,7 +1151,7 @@ impl Runtime {
                 return Ok(true);
             }
             if current.is_builtin() {
-                return Ok(false);
+                return self.corlib_delegate(&current, &name);
             }
             match self
                 .assembly(current.assembly)?
@@ -1086,6 +1165,23 @@ impl Runtime {
                 None => return Ok(false),
             }
         }
+    }
+    /// An intrinsic type whose definition in the installed core library
+    /// derives from System.MulticastDelegate (EventHandler, UnhandledExceptionEventHandler, …).
+    fn corlib_delegate(&mut self, ty: &TypeHandle, name: &str) -> Result<bool> {
+        if let Some(&known) = self.builtin_delegates.get(&ty.token) {
+            return Ok(known);
+        }
+        let Some(corlib) = self.corlib_il else { return Ok(false) };
+        let assembly = self.assembly_arc(corlib)?;
+        let mut known = false;
+        if let Some(def) = assembly.type_def_by_name(&name).and_then(|t| assembly.type_def(t).ok())
+            && let Some(base) = def.extends
+        {
+            known = assembly.type_name(base).is_ok_and(|b| b == "System.MulticastDelegate");
+        }
+        self.builtin_delegates.insert(ty.token, known);
+        Ok(known)
     }
     fn delegate_parts(&self, value: &Value) -> Result<Option<(TypeHandle, Vec<DelegateTarget>)>> {
         if matches!(value, Value::Null) {
@@ -1276,7 +1372,7 @@ impl Runtime {
         }
         let (array, count) = self.list_storage(object)?;
         match self.heap.get(array)? {
-            ObjectData::Array { elements, .. } => Ok(elements[..count].to_vec()),
+            ObjectData::Array { elements, .. } => elements.range_to_vec(0, count),
             _ => Err(invalid("List<T> backing store is not an array")),
         }
     }
@@ -1320,7 +1416,8 @@ impl Runtime {
                 elements, lengths, ..
             } => {
                 lengths[0] = values.len();
-                *elements = values;
+                elements.replace(values)?;
+
             }
             _ => return Err(invalid("container backing store is not an array")),
         }
@@ -1682,16 +1779,16 @@ impl Runtime {
         } else {
             Value::I32(0)
         };
-        let fields = HashMap::from([
+        let fields = HashMap::from_iter([
             (synthetic(&ty, ENUM_OWNER), Value::Object(collection)),
             (synthetic(&ty, ENUM_INDEX), Value::I32(-1)),
             (synthetic(&ty, ENUM_VERSION), version),
         ]);
         if by_value {
-            Ok(Some(Value::Struct(Box::new(StructValue { ty, fields }))))
+            Ok(Some(Value::Struct(Box::new(StructValue { ty, fields: fields.into() }))))
         } else {
             Ok(Some(Value::Object(
-                self.heap.allocate(ObjectData::Instance { ty, fields })?,
+                self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?,
             )))
         }
     }
@@ -1913,8 +2010,8 @@ impl Runtime {
                                             MethodHandle {
                                                 assembly: actual.assembly,
                                                 token,
-                                                type_args: actual.generic_args.clone(),
-                                                method_args: vec![],
+                                                type_args: (actual.generic_args.clone()).into(),
+                                                method_args: (vec![]).into(),
                                             },
                                             vec![left.clone(), right.clone()],
                                         )?
@@ -1933,7 +2030,7 @@ impl Runtime {
                             method_token: None,
                         };
                         if let CallTarget::Managed(method) =
-                            self.virtual_target(CallTarget::External(ext), left)?
+                            self.virtual_target(CallTarget::External(std::sync::Arc::new(ext)), left)?
                         {
                             Ok(self
                                 .invoke_managed(method, vec![left.clone(), right.clone()])?
@@ -2048,12 +2145,24 @@ impl Runtime {
                 _ => (None, false),
             };
             match (e.name.as_str(), args.len()) {
+                ("set_HResult", 2)
+                    if e.signature.params == [TypeSig::I4]
+                        && e.signature.return_type == TypeSig::Void
+                        && e.signature.generic_arity == 0
+                        && e.method_args.is_empty() =>
+                {
+                    self.set_exception_hresult(object, args[1].as_i32()?)?;
+                    Ok(None)
+                }
                 ("get_HResult", 1)
                     if e.signature.params.is_empty()
                         && e.signature.return_type == TypeSig::I4
                         && e.signature.generic_arity == 0
                         && e.method_args.is_empty() =>
                 {
+                    if let Some(code) = self.explicit_exception_hresult(object)? {
+                        return Ok(Some(Value::I32(code)));
+                    }
                     // Defaults observed for the exceptions used by the fixed
                     // legacy-disabled profile. Explicit native HRESULT payloads
                     // are handled before this fallback by native_hresult_call.
@@ -2138,7 +2247,7 @@ impl Runtime {
                 }
                 ("GetBaseException", 1) => {
                     let mut current = object;
-                    let mut seen = HashSet::new();
+                    let mut seen = HashSet::default();
                     loop {
                         if !seen.insert(current) {
                             return Err(invalid("cyclic exception chain").into());
@@ -2201,7 +2310,7 @@ impl Runtime {
         } else { message };
         let (ty, mut fields) = match self.heap.get(object)?.clone() {
             ObjectData::Instance { ty, fields } => (ty, fields),
-            ObjectData::Exception { ty, .. } => (ty, HashMap::new()),
+            ObjectData::Exception { ty, .. } => (ty, crate::value::FieldMap::new()),
             _ => return Err(invalid("argument exception constructor requires an exception instance").into()),
         };
         for (token, value) in [
@@ -2318,7 +2427,7 @@ impl Runtime {
                 ObjectData::Array {
                     elements, lengths, ..
                 } => {
-                    elements.push(Value::Object(line));
+                    elements.push(Value::Object(line))?;
                     lengths[0] = elements.len();
                 }
                 _ => return Err(invalid("exception stack storage is not an array")),
@@ -2331,11 +2440,17 @@ impl Runtime {
     }
 
     pub(crate) fn reflection_object(&mut self, target: RuntimeToken) -> Result<ObjectRef> {
+        // A core-library definition of a natively implemented type (bound by
+        // name, e.g. Assembly.GetType) is the same System.Type as the intrinsic.
+        let target = match target {
+            RuntimeToken::Type(ty) if self.corlib_il.is_some() => RuntimeToken::Type(self.canonical_corlib_type(&ty)?),
+            other => other,
+        };
         let mut intrinsic_cache = None;
         if let RuntimeToken::Field(field) = &target {
             if self.intrinsic_literal_field(field)?.is_some() {
                 let mut cache_owner = self.builtin_type("UnityClr.IntrinsicLiteralFieldInfoCache");
-                cache_owner.generic_args = vec![field.owner.clone()];
+                cache_owner.generic_args = (vec![field.owner.clone()]).into();
                 let key = FieldHandle::new(usize::MAX, field.token, cache_owner);
                 if let Some(value) = self.statics.get(&key) { return value.as_object(); }
                 intrinsic_cache = Some(key);
@@ -2349,7 +2464,7 @@ impl Runtime {
                     return self.ca_member_object("System.Reflection.ConstructorInfo", &owner, method.token)?.as_object();
                 }
                 let mut cache_owner = self.builtin_type("System.Reflection.MethodInfo");
-                cache_owner.generic_args = vec![owner];
+                cache_owner.generic_args = (vec![owner]).into();
                 cache_owner.generic_args.extend(method.method_args.iter().cloned());
                 let key = FieldHandle::new(usize::MAX, method.token, cache_owner);
                 if let Some(value) = self.statics.get(&key) { return value.as_object(); }
@@ -2431,9 +2546,12 @@ impl Runtime {
             | "System.UInt64" | "System.IntPtr" | "System.UIntPtr" | "System.Single"
             | "System.Double" | "System.Void" => "System.ValueType",
             _ => {
+                if let Some(base) = self.corlib_reflection_base(ty) {
+                    return base;
+                }
                 return Err(Error::Unsupported(format!(
                     "reflection BaseType for intrinsic {name}"
-                )))
+                )));
             }
         };
         Ok(Some(self.builtin_type(parent)))
@@ -2501,6 +2619,9 @@ impl Runtime {
             if let Some(definition) = self.intrinsic_delegate_definition(method.token) {
                 return definition;
             }
+            if let Some(definition) = self.corlib_reflection_definition(method.token) {
+                return definition;
+            }
             return object_reflection_methods()
                 .into_iter()
                 .find(|definition| definition.token == method.token)
@@ -2520,7 +2641,7 @@ impl Runtime {
         let mut owner = TypeHandle {
             assembly: method.assembly,
             token: definition.owner,
-            generic_args: method.type_args.clone(),
+            generic_args: (method.type_args.clone()).into(),
         };
         if self.intrinsic_member_metadata_token(method).is_some() && !owner.generic_args.is_empty() {
             let open = TypeHandle::builtin(definition.owner);
@@ -2651,7 +2772,7 @@ impl Runtime {
             return Ok(vec![]);
         }
         let mut current = Some(ty.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         let mut result = Vec::new();
         while let Some(owner) = current {
             if !visited.insert(owner.clone()) || visited.len() > 128 {
@@ -2808,14 +2929,14 @@ impl Runtime {
         definition: &MethodDef,
     ) -> CallTarget {
         if method.assembly == usize::MAX {
-            CallTarget::External(ExternalMethod {
+            CallTarget::External(std::sync::Arc::new(ExternalMethod {
                 owner: self.reflection_method_owner(method, definition),
                 name: definition.name.clone(),
                 signature: definition.signature.clone(),
                 assembly: usize::MAX,
                 method_args: vec![],
                 method_token: None,
-            })
+            }))
         } else {
             CallTarget::Managed(method.clone())
         }
@@ -2838,7 +2959,7 @@ impl Runtime {
             }
         }
         let mut current = Some(ty.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         let mut slots: Vec<CallTarget> = Vec::new();
         let mut result = Vec::new();
         while let Some(owner) = current {
@@ -2888,11 +3009,19 @@ impl Runtime {
                         .iter().map(|method| self.reflection_method_definition(method))
                         .collect::<Result<Vec<_>>>()?
                 } else if builtin != "System.Object" {
-                    return Err(Error::Unsupported(format!(
-                        "method reflection for intrinsic {}",
-                        self.type_name(&owner)?
-                    ))
-                    .into());
+                    match self.corlib_reflection_members(&owner) {
+                        Some(methods) => methods?
+                            .iter()
+                            .map(|method| self.reflection_method_definition(method))
+                            .collect::<Result<Vec<_>>>()?,
+                        None => {
+                            return Err(Error::Unsupported(format!(
+                                "method reflection for intrinsic {}",
+                                self.type_name(&owner)?
+                            ))
+                            .into())
+                        }
+                    }
                 } else {
                     object_reflection_methods()
                 }
@@ -2917,8 +3046,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token: definition.token,
-                    type_args: if owner.is_builtin() { self.reflection_type_context(&owner)? } else { owner.generic_args.clone() },
-                    method_args: vec![],
+                    type_args: if owner.is_builtin() { (self.reflection_type_context(&owner)?).into() } else { (owner.generic_args.clone()).into() },
+                    method_args: (vec![]).into(),
                 };
                 if definition.flags & 0x40 != 0 {
                     let target = self.reflection_call_target(&method, &definition);
@@ -2979,7 +3108,7 @@ impl Runtime {
     ) -> VmResult<Option<MethodHandle>> {
         let candidates = self.reflect_methods(ty, flags, Some(name))?;
         let mut found = Vec::new();
-        let mut signatures: HashMap<(Vec<TypeHandle>, bool, u32), TypeHandle> = HashMap::new();
+        let mut signatures: HashMap<(Vec<TypeHandle>, bool, u32), TypeHandle> = HashMap::default();
         for method in candidates {
             let definition = self.reflection_method_definition(&method)?;
             let (type_args, method_args) = self.reflection_method_context(&method)?;
@@ -3054,8 +3183,42 @@ impl Runtime {
     }
 
     fn interlocked_call(&mut self, e: &ExternalMethod, args: &[Value]) -> VmResult<Option<Value>> {
-        if args.is_empty() || e.signature.has_this {
+        let sig = &e.signature;
+        if e.name == "MemoryBarrier" && args.is_empty()
+            && !sig.has_this && !sig.explicit_this && sig.calling_convention == 0
+            && sig.sentinel.is_none() && sig.params.is_empty() && sig.return_type == TypeSig::Void
+            && sig.generic_arity == 0 && e.method_args.is_empty() {
+            std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+            return Ok(None);
+        }
+        let Some((TypeSig::ByRef(element), operands)) = sig.params.split_first() else {
             return Err(unsupported(e));
+        };
+        if sig.has_this || sig.explicit_this || sig.calling_convention != 0 || sig.sentinel.is_some()
+            || args.len() != sig.params.len() || sig.return_type != **element
+            || !operands.iter().all(|op| op == element.as_ref()) {
+            return Err(unsupported(e));
+        }
+        let generic = match (sig.generic_arity, e.method_args.as_slice(), element.as_ref()) {
+            (0, [], TypeSig::MVar(_)) => return Err(unsupported(e)),
+            (0, [], _) => false,
+            (1, [ty], TypeSig::MVar(0)) if !self.is_value_type(ty)? => true,
+            _ => return Err(unsupported(e)),
+        };
+        let integer = matches!(element.as_ref(), TypeSig::I4 | TypeSig::I8 | TypeSig::U4 | TypeSig::U8);
+        let exchangeable = integer || generic || matches!(element.as_ref(),
+            TypeSig::I | TypeSig::U | TypeSig::R4 | TypeSig::R8 | TypeSig::Object);
+        let valid = match (e.name.as_str(), operands.len()) {
+            ("CompareExchange", 2) | ("Exchange", 1) => exchangeable,
+            ("Add", 1) | ("Increment" | "Decrement", 0) => integer,
+            ("Read", 0) => matches!(element.as_ref(), TypeSig::I8 | TypeSig::U8),
+            _ => false,
+        };
+        if !valid { return Err(unsupported(e)); }
+        if generic {
+            for operand in &args[1..] {
+                if !self.assignable(operand, &e.method_args[0])? { return Err(unsupported(e)); }
+            }
         }
         let reference = match &args[0] {
             Value::ByRef(reference) => reference,
@@ -3065,6 +3228,7 @@ impl Runtime {
         // single managed-thread execution profile, not an OS threading stub.
         let old = self.read_byref(reference)?;
         match e.name.as_str() {
+            "Read" => Ok(Some(old)),
             "CompareExchange" if args.len() == 3 => {
                 if atomic_equal(&old, &args[2])? {
                     self.write_byref(reference, args[1].clone())?;
@@ -3470,7 +3634,7 @@ mod tests {
             .heap
             .allocate(ObjectData::Instance {
                 ty: ty.clone(),
-                fields: HashMap::from([(ordinary.clone(), Value::I32(17))]),
+                fields: crate::value::FieldMap::from_iter([(ordinary.clone(), Value::I32(17))]),
             })
             .unwrap();
         let message = Value::Object(vm.string("marker").unwrap());
@@ -3597,7 +3761,7 @@ mod tests {
             .unwrap();
         assert_eq!(result, Value::Null);
         let updated = match vm.heap.get(parameters).unwrap() {
-            ObjectData::Array { elements, .. } => elements[0].clone(),
+            ObjectData::Array { elements, .. } => elements.at(0),
             _ => panic!("expected parameter array"),
         };
         assert_eq!(

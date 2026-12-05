@@ -450,6 +450,11 @@ fn parse_spawn(cx: &mut EngineContext, spec: &Value, id: u32) -> Result<EntitySp
             .field("irradianceVolume")
             .map(parse_volume)
             .transpose()?,
+        shadow_casting: spec
+            .field("shadowCasting")
+            .map(|v| serde_json::from_value(v.to_json()).context("shadowCasting"))
+            .transpose()?
+            .unwrap_or_default(),
     })
 }
 fn parse_volume(v: &Value) -> Result<crysirror_scene::components::IrradianceVolumeSpec> {

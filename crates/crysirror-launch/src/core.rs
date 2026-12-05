@@ -275,9 +275,14 @@ pub fn materialize_canvases(renderer: &mut Renderer, rt: &mut Runtime) -> Result
     rt.prepare_world_photos(|scene,size,assets| renderer.world_photo(scene,size,assets));
     rt.prepare_frame_captures(|rt| {
         let _span = profiler.span(frame, "canvas.frame_capture");
-        let canvas = rt.project.canvas;
-        renderer.set_engine_frame(rt.host.engine.frame(canvas)?)?;
-        let image = renderer.capture(&rt.host.scene, &mut rt.assets, canvas, rt.project.background)?;
+        // The whole presented frame: 3D world and PBR views as well as layers.
+        let snapshot = rt.schedule_render_snapshot()?.wait(rt)?;
+        renderer.set_scene3d(snapshot.simple.as_ref())?;
+        renderer.set_pbr_scene(snapshot.pbr)?;
+        renderer.set_engine_frame(snapshot.layers)?;
+        renderer.set_transition(snapshot.transition)?;
+        let (canvas, background) = (rt.project.canvas, rt.project.background);
+        let image = rt.assets.with_frame_surfaces(snapshot.surfaces, |assets| renderer.capture(&snapshot.scene, assets, canvas, background))?;
         Ok(image.into_raw())
     })?;
     rt.prepare_canvas_images(|request,assets| {

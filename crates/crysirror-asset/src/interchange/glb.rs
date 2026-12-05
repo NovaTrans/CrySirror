@@ -22,7 +22,7 @@ pub struct Primitive {
     /// mesh carries the same targets; their names are the mesh's
     /// `targetNames`.
     pub targets: Vec<Vec<[f32; 3]>>,
-    /// Dense normal deltas per morph target; empty, or one per target.
+    /// Dense normal deltas per morph target; an empty entry omits the normal accessor.
     pub target_normals: Vec<Vec<[f32; 3]>>,
     pub target_names: Vec<String>,
 }
@@ -115,6 +115,9 @@ pub struct Document {
     pub materials: Vec<Material>,
     /// Encoded PNG or JPEG bytes and their MIME type.
     pub images: Vec<(Vec<u8>, &'static str)>,
+    /// Images (by index into `images`) written as a relative URI instead of
+    /// embedded bytes; their `images` bytes are ignored.
+    pub image_uris: std::collections::BTreeMap<usize, String>,
     pub nodes: Vec<Node>,
     pub roots: Vec<usize>,
     pub skins: Vec<Skin>,
@@ -295,7 +298,7 @@ impl Document {
                     for (k, t) in p.targets.iter().enumerate() {
                         ensure!(t.len() == n, "mesh `{name}`: morph target vertex count");
                         let mut target = json!({"POSITION": w.floats(t, "VEC3", true, Some(34962))});
-                        if let Some(normals) = p.target_normals.get(k) {
+                        if let Some(normals) = p.target_normals.get(k).filter(|n| !n.is_empty()) {
                             ensure!(normals.len() == n, "mesh `{name}`: morph normal vertex count");
                             target["NORMAL"] = json!(w.floats(normals, "VEC3", false, Some(34962)));
                         }
@@ -322,8 +325,12 @@ impl Document {
         let mut images = Vec::new();
         let mut textures = Vec::new();
         for (i, (bytes, mime)) in self.images.iter().enumerate() {
-            let view = w.view(bytes, None);
-            images.push(json!({"bufferView":view,"mimeType":mime}));
+            if let Some(uri) = self.image_uris.get(&i) {
+                images.push(json!({"uri":uri,"mimeType":mime}));
+            } else {
+                let view = w.view(bytes, None);
+                images.push(json!({"bufferView":view,"mimeType":mime}));
+            }
             textures.push(json!({"source":i}));
         }
         let materials: Vec<Value> = self

@@ -377,7 +377,7 @@ impl Runtime {
                 "resource IgnoreCase for non-ASCII keys".into(),
             ));
         }
-        let mut folded = HashMap::new();
+        let mut folded = HashMap::default();
         for entry in entries {
             let key = self.string_value(&self.rm_get(entry, NAME)?)?;
             if key.iter().any(|c| *c > 127) {

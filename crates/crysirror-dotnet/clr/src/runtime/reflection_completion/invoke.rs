@@ -431,7 +431,7 @@ impl Runtime {
                     element_type: element.clone(),
                     lengths: vec![1],
                     lower_bounds: vec![0],
-                    elements: vec![raw],
+                    elements: vec![raw].into(),
                 })?;
                 self.transient_roots.push(Value::Object(storage));
                 args.push(Value::ByRef(ManagedByRef::ArrayElement {
@@ -506,7 +506,7 @@ impl Runtime {
                 let (raw, ty) = match writeback {
                     WriteBack::Direct(value, ty) => (value, ty),
                     WriteBack::Reference(storage, ty) => match self.heap.get(storage)? {
-                        ObjectData::Array { elements, .. } => (elements[0].clone(), ty),
+                        ObjectData::Array { elements, .. } => (elements.at(0), ty),
                         _ => return Err(invalid("reflection byref storage is not an array").into()),
                     },
                 };
@@ -525,10 +525,9 @@ impl Runtime {
                 }
                 match self.heap.get_mut(array)? {
                     ObjectData::Array { elements, .. } => {
-                        *elements
-                            .get_mut(index)
-                            .ok_or_else(|| invalid("reflection parameter array changed shape"))? =
-                            value
+                        elements
+                            .set(index, value)
+                            .map_err(|_| invalid("reflection parameter array changed shape"))?
                     }
                     _ => return Err(invalid("reflection parameter list is not an array").into()),
                 }

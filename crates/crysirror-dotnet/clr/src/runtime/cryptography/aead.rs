@@ -43,7 +43,7 @@ fn read(vm: &mut Runtime, value: &Value, array_input: bool) -> VmResult<Secret> 
         let ObjectData::Array { elements, .. } = vm.heap.get(value.as_object()?)? else { return Err(invalid("AEAD byte vector").into()); };
         let mut data = Vec::new();
         data.try_reserve_exact(elements.len()).map_err(|e| Error::ResourceLimit(e.to_string()))?;
-        for value in elements { data.push(value.as_i32()? as u8); }
+        for value in elements.iter() { data.push(value.as_i32()? as u8); }
         Ok(Secret(data))
     } else {
         let count = capacity(vm, value)?;
@@ -70,7 +70,7 @@ fn clear(vm: &mut Runtime, value: &Value, array_output: bool, count: usize) -> R
     if array_output {
         let object = vm.deref(value)?.as_object()?;
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(object)? else { return Err(invalid("AEAD byte vector")); };
-        for element in elements { *element = Value::I32(0); }
+        elements.fill(0, elements.len(), &Value::I32(0))?;
     } else {
         // Clear in bounded chunks; authentication failure must not allocate an
         // extra full-size buffer or publish any unauthenticated plaintext.

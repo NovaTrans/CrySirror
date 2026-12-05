@@ -56,7 +56,7 @@ impl Runtime {
         bound: &HashSet<ObjectRef>,
         depth: usize,
     ) -> VmResult<()> {
-        self.expr_validate_scope_inner(node, bound, &HashSet::new(), depth)
+        self.expr_validate_scope_inner(node, bound, &HashSet::default(), depth)
     }
 
     pub(super) fn expr_validate_scope_inner(
@@ -178,7 +178,7 @@ impl Runtime {
         environment: &Value,
     ) -> VmResult<ManagedByRef> {
         let mut at = environment.clone();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while !matches!(at, Value::Null) {
             self.expr_work(1)?;
             if !visited.insert(at.as_object()?) {
@@ -536,7 +536,7 @@ impl Runtime {
                         element_type: element,
                         lower_bounds: vec![0; lengths.len()],
                         lengths,
-                        elements,
+                        elements: elements.into(),
                     })?))
                 }
             }
@@ -799,8 +799,8 @@ impl Runtime {
                         method: MethodHandle {
                             assembly: owner.assembly,
                             token,
-                            type_args: owner.generic_args,
-                            method_args: Vec::new(),
+                            type_args: (owner.generic_args).into(),
+                            method_args: (Vec::new()).into(),
                         },
                     }
                 } else {
@@ -860,8 +860,8 @@ impl Runtime {
                 token: property
                     .getter
                     .ok_or_else(|| argument("property has no getter"))?,
-                type_args: owner.generic_args,
-                method_args: Vec::new(),
+                type_args: (owner.generic_args).into(),
+                method_args: (Vec::new()).into(),
             };
             return Ok(self
                 .expr_execute_method(&method, receiver, Vec::new())?

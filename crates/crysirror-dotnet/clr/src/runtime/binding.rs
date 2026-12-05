@@ -76,6 +76,15 @@ const CONTRACT_TOKEN: [u8; 8] = [0xcc, 0x7b, 0x13, 0xff, 0xcd, 0x2d, 0xdd, 0x51]
 /// Framework/Mono and modern .NET (including .NET 11) can request the same
 /// identity family, while individual unsupported methods still fail normally.
 /// This token comparison is not strong-name signature verification.
+/// Types of a selected managed facade that other assemblies still bind to
+/// the runtime's own implementation: their framework IL depends on raw
+/// pointers into managed strings.
+fn intrinsic_preferred(name: &str) -> bool {
+    matches!(name, "System.Uri" | "System.UriKind" | "System.UriComponents" | "System.UriFormat"
+        | "System.UriPartial" | "System.UriHostNameType" | "System.UriBuilder" | "System.UriFormatException")
+        || name.starts_with("System.Text.RegularExpressions.")
+}
+
 pub fn intrinsic_assembly_profile(identity: &AssemblyIdentity) -> Option<IntrinsicAssemblyProfile> {
     if (!identity.culture.is_empty() && !identity.culture.eq_ignore_ascii_case("neutral"))
         || identity.content_type != 0
@@ -189,6 +198,33 @@ impl Runtime {
     /// require explicit host bindings. Core-library replacement is deliberately
     /// excluded because primitive and intrinsic object layouts belong to this
     /// runtime. The policy is frozen with the existing typed-state boundary.
+    /// Execute the named core-library types (and their nested types) from
+    /// the loaded `mscorlib` image's IL. Every other core-library type,
+    /// method and field the IL refers to keeps the runtime's implementation,
+    /// so primitives, strings and arrays retain one identity.
+    pub fn select_core_library_types(&mut self, assembly: usize, names: &[&str]) -> Result<()> {
+        if self.binding_frozen {
+            return Err(Error::Host("core-library types must be selected before execution".into()));
+        }
+        let identity = canonical_identity(&self.assembly(assembly)?.identity()?)?;
+        if !matches!(intrinsic_assembly_profile(&identity), Some(IntrinsicAssemblyProfile::CoreLibrary)) {
+            return Err(Error::TypeLoad("core-library types require the core library image".into()));
+        }
+        self.corlib_il = Some(assembly);
+        self.corlib_il_types.extend(names.iter().map(|n| (*n).to_owned()));
+        Ok(())
+    }
+
+    pub(crate) fn corlib_il_allowed(&self, name: &str) -> bool {
+        // Namespaces the runtime does not implement (Mono.*, …) run from IL.
+        if self.corlib_il.is_some() && !name.starts_with("System.") && !name.starts_with("Microsoft.") && name.contains('.') {
+            return true;
+        }
+        self.corlib_il_types.iter().any(|t| {
+            name == t || name.strip_prefix(t.as_str()).is_some_and(|rest| rest.starts_with('/') || rest.starts_with('+'))
+        })
+    }
+
     pub fn select_managed_framework_assembly(&mut self, assembly: usize) -> Result<()> {
         if self.binding_frozen {
             return Err(Error::Host(
@@ -273,7 +309,7 @@ impl Runtime {
             };
         }
         let mut cursor = to.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         loop {
             if cursor == from || !seen.insert(cursor.clone()) || seen.len() > 128 {
                 return Err(Error::TypeLoad(
@@ -333,7 +369,7 @@ impl Runtime {
     ) -> Result<AssemblyBinding> {
         let requested = canonical_identity(requested)?;
         let mut effective = requested.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(next) = self.assembly_redirects.get(&effective) {
             if !seen.insert(effective.clone()) || seen.len() > 128 {
                 return Err(Error::TypeLoad(
@@ -389,7 +425,7 @@ impl Runtime {
     /// Resolve a definition or an ExportedType forwarder, including chained
     /// forwarding and nested types. `find_type` remains definition-only.
     pub fn resolve_named_type(&mut self, assembly: usize, name: &str) -> Result<TypeHandle> {
-        self.resolve_named_type_inner(assembly, name, &mut HashSet::new(), 0)
+        self.resolve_named_type_inner(assembly, name, &mut HashSet::default(), 0)
     }
 
     pub(crate) fn resolve_named_type_inner(
@@ -460,8 +496,23 @@ impl Runtime {
         depth: usize,
     ) -> Result<TypeHandle> {
         match binding {
+            AssemblyBinding::Loaded { assembly, effective, .. }
+                if self.managed_framework_assemblies.contains(&effective) && intrinsic_preferred(name) =>
+            {
+                let _ = assembly;
+                Ok(self.builtin_type(name))
+            }
             AssemblyBinding::Loaded { assembly, .. } => {
                 self.resolve_named_type_inner(assembly, name, active, depth)
+            }
+            AssemblyBinding::Intrinsic { effective, profile, .. }
+                if matches!(profile, IntrinsicAssemblyProfile::CoreLibrary)
+                    && self.corlib_il.is_some()
+                    && self.corlib_il_allowed(name) =>
+            {
+                let _ = effective;
+                let corlib = self.corlib_il.expect("checked");
+                self.resolve_named_type_inner(corlib, name, active, depth)
             }
             AssemblyBinding::Intrinsic { effective, .. } => {
                 if name.starts_with("System.") || name.starts_with("Microsoft.") {

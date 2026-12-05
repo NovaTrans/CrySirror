@@ -17,6 +17,20 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
+mod array_pool;
+mod closed_reference;
+mod delegate;
+mod hash_set;
+mod inline_values;
+mod lazy;
+mod literals;
+mod list;
+mod regex;
+pub(crate) mod reflection;
+mod stack;
+mod type_key_table;
+pub(crate) use closed_reference::empty_constructor;
+
 const MAX_OBJECTS: usize = 16_384;
 const MAX_TOTAL: usize = 32 << 20;
 const MAX_INSTANCE: usize = 1 << 20;
@@ -44,6 +58,13 @@ struct Shape {
 
 impl Shape {
     fn read(types: &RegisteredTypes, owner: u32) -> Result<Self> {
+        let parent = types.metadata.parent_type(owner)?;
+        let (_, multicast) = types.metadata.by_value_type_index("mscorlib", "System", "MulticastDelegate")?;
+        let concrete_delegate = parent == multicast && types.metadata.object_flags(owner)?.0 & 0x180 == 0x100;
+        Self::read_layout(types, owner, concrete_delegate)
+    }
+
+    fn read_layout(types: &RegisteredTypes, owner: u32, inherited: bool) -> Result<Self> {
         let (object, object_index) =
             types
                 .metadata
@@ -51,6 +72,7 @@ impl Shape {
         let mut seen = HashSet::new();
         let mut class = owner;
         let mut fields = Vec::new();
+        let mut inline_values = inline_values::InlineValues::default();
         let mut references = 0;
         let mut total = 0;
         loop {
@@ -63,7 +85,7 @@ impl Shape {
                 flags & (0x20 | 0x1000 | 0x10) == 0 && features & (1 | 2 | 4 | 32) == 0,
                 "object needs interface, explicit, value-type, finalizer, or interop semantics"
             );
-            if class == owner {
+            if class == owner && !inherited {
                 ensure!(flags & 0x80 == 0, "cannot allocate abstract IL2CPP class")
             }
             let layout = types.class_layout(class)?;
@@ -81,13 +103,12 @@ impl Shape {
                     && layout.namespace == "System"
                     && matches!(
                         layout.name,
-                        "String"
-                            | "Array"
-                            | "Delegate"
-                            | "MulticastDelegate"
-                            | "Exception"
-                            | "MarshalByRefObject"
+                        "String" | "Array" | "Exception" | "MarshalByRefObject"
                     ))
+                    && (inherited
+                        || !(layout.image == "mscorlib.dll"
+                            && layout.namespace == "System"
+                            && matches!(layout.name, "Delegate" | "MulticastDelegate")))
                     && !(layout.image == "UnityEngine.CoreModule.dll"
                         && layout.namespace == "UnityEngine"
                         && layout.name == "Object"),
@@ -97,18 +118,36 @@ impl Shape {
                 let FieldStorage::Instance { offset } = field.storage else {
                     continue;
                 };
-                let width = field
-                    .width
-                    .context("indeterminate IL2CPP instance field width")?;
+                let inline_generic = field.type_tag == 0x15 && field.width.is_none();
+                let width = if inline_generic {
+                    inline_values::nullable_width(types, &field)
+                        .with_context(|| format!("inline generic {}.{}", layout.name, field.name))?
+                } else {
+                    field.width.with_context(|| {
+                        format!(
+                            "indeterminate IL2CPP instance field width for {}.{}",
+                            layout.name, field.name
+                        )
+                    })?
+                };
                 ensure!(
                     field.type_modifiers == 0
                         && offset >= HEADER
                         && offset.checked_add(width).is_some_and(|end| end <= total)
                         && fields.len() < MAX_FIELDS,
-                    "invalid or excessive IL2CPP instance field"
+                    "invalid or excessive IL2CPP instance field {}.{}",
+                    layout.name,
+                    field.name
                 );
                 let reference = match field.type_tag {
                     2..=0x0d | 0x18 | 0x19 => None,
+                    0x11 => {
+                        inline_values.check(types, &field).with_context(|| {
+                            format!("inline instance field {}.{}", layout.name, field.name)
+                        })?;
+                        None
+                    }
+                    0x15 if inline_generic => None,
                     0x0e | 0x12 | 0x15 | 0x1c | 0x1d => {
                         ensure!(
                             width == 8 && offset.is_multiple_of(8),
@@ -121,7 +160,11 @@ impl Shape {
                         references += 1;
                         Some(index)
                     }
-                    tag => bail!("unsupported managed instance field tag {tag:#x}"),
+                    tag => bail!(
+                        "unsupported managed instance field {}.{} (tag {tag:#x})",
+                        layout.name,
+                        field.name
+                    ),
                 };
                 fields.try_reserve(1)?;
                 fields.push(Slot {
@@ -166,6 +209,8 @@ impl Shape {
 }
 
 struct Instance {
+    regex: Option<regex::CompiledRegex>,
+    set: Option<RootedObject>,
     shape: Arc<Shape>,
     bytes: Vec<u8>,
     root: RootedObject,
@@ -207,10 +252,14 @@ struct Store {
     registration: Option<Arc<()>>,
     heap_id: Option<u64>,
     instances: HashMap<i32, Instance>,
-    vectors: HashMap<u32, Vector>,
-    vector_tickets: HashMap<i32, u32>,
+    vectors: HashMap<i32, Vector>,
+    literals: HashMap<i32, literals::Literal>,
+    pools: HashMap<i32, array_pool::Pool>,
+    reflection_types:HashMap<u32,i32>,
+    literal_indices: HashMap<u32, i32>,
+    empty_vectors: HashMap<u32, i32>,
     tickets: HashMap<clr::ObjectRef, i32>,
-    statics: HashMap<(u32, u32), RootedObject>,
+    statics: HashMap<(u32, u32, Option<u32>), RootedObject>,
     pending: usize,
     bytes: usize,
 }
@@ -234,9 +283,7 @@ impl<'a> Reservation<'a> {
         if st.heap_id != Some(heap) {
             return Err(clr::Error::Host("foreign IL2CPP allocation domain".into()));
         }
-        if st.instances.len() + st.vectors.len() + st.pending >= MAX_OBJECTS
-            || st.bytes + shape.charge > MAX_TOTAL
-        {
+        if st.tickets.len() + st.pending >= MAX_OBJECTS || st.bytes + shape.charge > MAX_TOTAL {
             return Err(clr::Error::ResourceLimit(
                 "IL2CPP managed object budget exhausted".into(),
             ));
@@ -264,6 +311,8 @@ impl<'a> Reservation<'a> {
         st.instances.insert(
             id,
             Instance {
+                regex: None,
+                set: None,
                 shape,
                 bytes,
                 root,
@@ -289,7 +338,7 @@ fn allocate(
     runtime: &mut Runtime,
     store: &Mutex<Store>,
     shape: &Arc<Shape>,
-    guard: &MethodHandle,
+    guard: Option<&MethodHandle>,
 ) -> clr::Result<i32> {
     let reservation = Reservation::new(store, shape, runtime.heap.id())?;
     let element_type = TypeHandle::builtin(0x1c); // private System.Object[] storage
@@ -311,12 +360,16 @@ fn allocate(
         element_type,
         lengths: vec![shape.references],
         lower_bounds: vec![0],
-        elements,
+        elements: elements.into(),
     })?;
     let root = runtime.root(object)?;
     // object_new allocates before running ClassInit. Reentrancy must not hold
     // the object-table lock; on exception the local root and budget are released.
-    if runtime.invoke(guard.clone(), &[])?.is_some() {
+    if let Some(guard) = guard
+        && runtime
+            .invoke_preserving_exception(guard.clone(), &[])?
+            .is_some()
+    {
         return Err(clr::Error::InvalidProgram(
             "non-void IL2CPP allocation class initializer".into(),
         ));
@@ -327,18 +380,122 @@ fn allocate(
 #[derive(Default)]
 pub(crate) struct ManagedObjects {
     store: Arc<Mutex<Store>>,
-    factories: HashMap<u32, (MethodHandle, MethodHandle)>,
+    factories: HashMap<UsageIdentity, (Option<MethodHandle>, MethodHandle)>,
     layout_bytes: usize,
-    empty_methods: HashMap<u32, MethodHandle>,
+    scalar_fields: HashMap<(u32, u32, u8, bool), MethodHandle>,
+    set_methods: HashMap<(u64, u32, u32, bool), MethodHandle>,
+    list_initializers: HashMap<UsageIdentity, MethodHandle>,
+    lazy_initializers: HashMap<UsageIdentity, MethodHandle>,
+    regex_methods: HashMap<(u32, bool), MethodHandle>,
+    literal_methods: HashMap<(u32, bool), MethodHandle>,
+    vector_methods: HashMap<(u32, VectorOp), MethodHandle>,
     field_methods: HashMap<(u32, u32, bool, bool), MethodHandle>,
 }
 impl ManagedObjects {
+    pub(crate) fn virtual_call(&self, vm:&mut ImageRuntime, owner:u32, compatible:HashSet<u32>, method:MethodHandle) -> Result<MethodHandle> {
+        let store=self.store.clone();
+        Ok(vm.shared_runtime().lock()?.define_scalar_callback(1,true,Arc::new(move |rt,args|{
+            let id=args[0].as_i32()?;
+            if id==0 {return Err(clr::Error::Managed{type_name:"System.NullReferenceException".into(),message:"null virtual method receiver".into(),stack_trace:Vec::new()})}
+            {
+                let st=lock(&store)?;
+                let object=st.instances.get(&id).filter(|o| st.heap_id==Some(rt.heap.id()) && o.shape.assignable.contains(&UsageIdentity::Class{type_def:owner})).ok_or_else(||clr::Error::Host("invalid virtual method receiver".into()))?;
+                if !compatible.contains(&object.shape.owner) {return Err(clr::Error::Unsupported("overridden IL2CPP virtual target".into()))}
+            }
+            rt.invoke_preserving_exception(method.clone(),args)
+        }))?)
+    }
+    pub(crate) fn scalar_field(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        owner: u32,
+        offset: u32,
+        width: u8,
+        write:bool,
+    ) -> Result<MethodHandle> {
+        let key = (owner,offset,width,write);
+        if let Some(m) = self.scalar_fields.get(&key) {
+            return Ok(m.clone());
+        }
+        let layout = types.class_layout(owner)?;
+        let field = layout
+            .fields
+            .iter()
+            .find(|f| f.storage == (FieldStorage::Instance { offset }))
+            .context("missing scalar instance field")?;
+        let packed_nullable=field.type_tag==0x15 && field.width.is_none() && inline_values::nullable_width(types,field)?==u32::from(width);
+        let inline_bits=field.type_tag==0x11 && field.width==Some(u32::from(width)) && inline_values::InlineValues::default().check(types,field).is_ok();
+        ensure!(
+            (inline_bits || packed_nullable || (field.width==Some(u32::from(width)) && matches!((width,field.type_tag),(1,2|4|5)|(2,3|6|7)|(4,8|9))))
+                && matches!(width,1|2|4)
+                && field.type_modifiers==0
+                && offset >= HEADER
+                && offset
+                    .checked_add(u32::from(width))
+                    .is_some_and(|end| end <= layout.instance_size),
+            "invalid scalar instance destination"
+        );
+        let store = self.store.clone();
+        let m = vm.shared_runtime().lock()?.define_scalar_callback(
+            1+usize::from(write),
+            !write,
+            Arc::new(move |rt, args| {
+                let id = args[0].as_i32()?;
+                if id == 0 {
+                    return Err(clr::Error::Managed {
+                        type_name: "System.NullReferenceException".into(),
+                        message: "null field receiver".into(),
+                        stack_trace: vec![],
+                    });
+                }
+                let mut st = lock(&store)?;
+                if st.heap_id != Some(rt.heap.id()) {
+                    return Err(clr::Error::Host("foreign field runtime".into()));
+                }
+                let o = st
+                    .instances
+                    .get_mut(&id)
+                    .filter(|o| {
+                        o.shape
+                            .assignable
+                            .contains(&UsageIdentity::Class { type_def: owner })
+                    })
+                    .ok_or_else(|| clr::Error::Host("invalid field receiver".into()))?;
+                let start = (offset - HEADER) as usize;
+                if !write {
+                    let mut data=[0u8;4];
+                    data[..width as usize].copy_from_slice(&o.bytes[start..start+width as usize]);
+                    return Ok(Some(Value::I32(i32::from_le_bytes(data))))
+                }
+                o.bytes[start..start + width as usize]
+                    .copy_from_slice(&args[1].as_i32()?.to_le_bytes()[..width as usize]);
+                Ok(None)
+            }),
+        )?;
+        self.scalar_fields.insert(key, m.clone());
+        Ok(m)
+    }
     pub(crate) fn allocator(
         &mut self,
         vm: &mut ImageRuntime,
         types: &RegisteredTypes,
         owner: u32,
         ensure_initialized: MethodHandle,
+    ) -> Result<MethodHandle> {
+        self.allocator_for(
+            vm,
+            types,
+            UsageIdentity::Class { type_def: owner },
+            Some(ensure_initialized),
+        )
+    }
+    pub(crate) fn allocator_for(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        identity: UsageIdentity,
+        ensure_initialized: Option<MethodHandle>,
     ) -> Result<MethodHandle> {
         let shared = vm.shared_runtime();
         let mut runtime = shared.lock()?;
@@ -352,7 +509,7 @@ impl ManagedObjects {
                 "foreign IL2CPP object domain"
             );
         }
-        if let Some((guard, method)) = self.factories.get(&owner) {
+        if let Some((guard, method)) = self.factories.get(&identity) {
             ensure!(
                 *guard == ensure_initialized,
                 "conflicting object initializer"
@@ -364,7 +521,17 @@ impl ManagedObjects {
             "IL2CPP object factory budget exhausted"
         );
         self.factories.try_reserve(1)?;
-        let shape = Arc::new(Shape::read(types, owner)?);
+        let shape = Arc::new(match (&identity, &ensure_initialized) {
+            (UsageIdentity::Class { type_def }, Some(_)) => Shape::read(types, *type_def)?,
+            (
+                UsageIdentity::GenericClass {
+                    type_def,
+                    arguments,
+                },
+                guard,
+            ) => closed_reference::instance_shape(types, *type_def, arguments, guard.is_some())?,
+            _ => bail!("unsupported allocation type or missing class guard"),
+        });
         let layout_bytes = self.layout_bytes
             + shape.fields.capacity() * std::mem::size_of::<Slot>()
             + std::mem::size_of::<Shape>();
@@ -374,13 +541,14 @@ impl ManagedObjects {
         );
         let store = self.store.clone();
         let guard = ensure_initialized.clone();
-        let method = runtime
-            .define_scalar_factory(move |runtime| allocate(runtime, &store, &shape, &guard))?;
+        let method = runtime.define_scalar_factory(move |runtime| {
+            allocate(runtime, &store, &shape, guard.as_ref())
+        })?;
         let mut st = lock(&self.store)?;
         st.registration = Some(types.registration_id.clone());
         st.heap_id = Some(runtime.heap.id());
         self.factories
-            .insert(owner, (ensure_initialized, method.clone()));
+            .insert(identity, (ensure_initialized, method.clone()));
         self.layout_bytes = layout_bytes;
         Ok(method)
     }
@@ -390,14 +558,16 @@ impl ManagedObjects {
 // kept alongside the root; CLR corlib TypeHandles from a different metadata
 // universe are never synthesized for game classes.
 struct Vector {
+    element: Option<u32>,
     root: RootedObject,
-    ticket: Ticket,
+    _ticket: Ticket,
     length: usize,
     array_bases: Arc<HashSet<UsageIdentity>>,
     element_types: Arc<HashSet<UsageIdentity>>,
+    target: Arc<FieldTarget>,
 }
 
-fn ref_identity(types: &RegisteredTypes, index: u32) -> Result<UsageIdentity> {
+pub(crate) fn ref_identity(types: &RegisteredTypes, index: u32) -> Result<UsageIdentity> {
     let va = types
         .table
         .get(index as usize)
@@ -435,7 +605,7 @@ fn ref_identity(types: &RegisteredTypes, index: u32) -> Result<UsageIdentity> {
     }
 }
 
-fn nominal_types(types: &RegisteredTypes, index: u32) -> Result<HashSet<UsageIdentity>> {
+pub(crate) fn nominal_types(types: &RegisteredTypes, index: u32) -> Result<HashSet<UsageIdentity>> {
     fn visit(
         types: &RegisteredTypes,
         index: u32,
@@ -537,17 +707,22 @@ impl FieldTarget {
             if o.shape.assignable.contains(&self.nominal) {
                 return Ok(Some(o.root.object()));
             }
-        } else if let Some(element) = st.vector_tickets.get(&id) {
-            let v = st
-                .vectors
-                .get(element)
-                .ok_or_else(|| clr::Error::Host("invalid array identity".into()))?;
+        } else if let Some(pool) = st.pools.get(&id) {
+            if pool.types.contains(&self.nominal) {
+                return Ok(Some(pool.root.object()));
+            }
+        } else if let Some(literal) = st.literals.get(&id) {
+            if literal.assignable.contains(&self.nominal) {
+                return Ok(Some(literal.root.object()));
+            }
+        } else if let Some(v) = st.vectors.get(&id) {
             if v.array_bases.contains(&self.nominal)
                 || self
                     .array_element
                     .as_ref()
                     .is_some_and(|(expected, class, covariant)| {
-                        expected == element || *covariant && v.element_types.contains(class)
+                        Some(*expected) == v.element
+                            || *covariant && v.element_types.contains(class)
                     })
             {
                 return Ok(Some(v.root.object()));
@@ -563,10 +738,14 @@ impl FieldTarget {
     }
 }
 
-fn empty_vector(
+fn allocate_vector(
     runtime: &mut Runtime,
     store: &Mutex<Store>,
-    element: u32,
+    element: Option<u32>,
+    length: i32,
+    cached: bool,
+    sources: Option<[clr::ObjectRef; 2]>,
+    target: &Arc<FieldTarget>,
     array_bases: &Arc<HashSet<UsageIdentity>>,
     element_types: &Arc<HashSet<UsageIdentity>>,
 ) -> clr::Result<i32> {
@@ -574,23 +753,56 @@ fn empty_vector(
     if st.heap_id != Some(runtime.heap.id()) {
         return Err(clr::Error::Host("foreign array runtime".into()));
     }
-    if let Some(v) = st.vectors.get(&element) {
-        return Ok(v.ticket.0);
+    if cached && element.is_none() {
+        return Err(clr::Error::Host("unregistered singleton vector".into()));
     }
-    let charge = std::mem::size_of::<Vector>() + 64;
-    if st.instances.len() + st.vectors.len() + st.pending >= MAX_OBJECTS
-        || st.bytes + charge > MAX_TOTAL
-    {
-        return Err(limit("managed empty array budget exhausted"));
+    if cached && let Some(id) = element.and_then(|e| st.empty_vectors.get(&e)) {
+        return Ok(*id);
+    }
+    let length = usize::try_from(length)
+        .map_err(|_| vector_error("OverflowException", "negative vector length"))?;
+    let charge = length
+        .checked_mul(std::mem::size_of::<Value>())
+        .and_then(|n| n.checked_add(std::mem::size_of::<Vector>() + 64))
+        .ok_or_else(|| limit("vector size overflow"))?;
+    if st.tickets.len() + st.pending >= MAX_OBJECTS || charge > MAX_TOTAL.saturating_sub(st.bytes) {
+        return Err(limit("managed reference array budget exhausted"));
     }
     st.vectors.try_reserve(1).map_err(limit)?;
-    st.vector_tickets.try_reserve(1).map_err(limit)?;
+    if cached {
+        st.empty_vectors.try_reserve(1).map_err(limit)?;
+    }
     st.tickets.try_reserve(1).map_err(limit)?;
+    let element_type = TypeHandle::builtin(0x1c);
+    runtime
+        .heap
+        .check_array_allocation_for_type(&element_type, length, 1, &Value::Null)?;
+    let mut elements = vec![];
+    elements.try_reserve_exact(length).map_err(limit)?;
+    if let Some(sources) = sources {
+        for object in sources {
+            let ObjectData::Array {
+                elements: source, ..
+            } = runtime.heap.get(object)?
+            else {
+                return Err(clr::Error::Host("invalid CLR array source".into()));
+            };
+            if source.len() > length - elements.len() {
+                return Err(clr::Error::Host("invalid vector copy extent".into()));
+            }
+            elements.extend(source.iter());
+        }
+        if elements.len() != length {
+            return Err(clr::Error::Host("short vector copy".into()));
+        }
+    } else {
+        elements.resize(length, Value::Null);
+    }
     let object = runtime.heap.allocate(ObjectData::Array {
-        element_type: TypeHandle::builtin(0x1c),
-        lengths: vec![0],
+        element_type,
+        lengths: vec![length],
         lower_bounds: vec![0],
-        elements: vec![],
+        elements: elements.into(),
     })?;
     let root = runtime.root(object)?;
     let ObjectData::Array { elements, .. } = runtime.heap.get(object)? else {
@@ -599,23 +811,110 @@ fn empty_vector(
     let length = elements.len();
     let ticket = Ticket::issue(object)?;
     let id = ticket.0;
-    st.vector_tickets.insert(id, element);
+    if cached {
+        st.empty_vectors
+            .insert(element.expect("validated singleton element"), id);
+    }
     st.tickets.insert(object, id);
     st.vectors.insert(
-        element,
+        id,
         Vector {
-            ticket,
+            element,
+            _ticket: ticket,
             root,
             length,
             array_bases: array_bases.clone(),
             element_types: element_types.clone(),
+            target: target.clone(),
         },
     );
     st.bytes += charge;
     Ok(id)
 }
 
+#[derive(Clone, Copy, Eq, PartialEq, Hash)]
+pub(crate) enum VectorOp {
+    New,
+    Empty,
+    Length,
+    Concat,
+    MaterializeConcat,
+    Load,
+    Store,
+}
+fn vector_error(name: &str, message: &str) -> clr::Error {
+    clr::Error::Managed {
+        type_name: format!("System.{name}"),
+        message: message.into(),
+        stack_trace: vec![],
+    }
+}
+fn vector_access(
+    rt: &mut Runtime,
+    store: &Mutex<Store>,
+    element: u32,
+    target: &FieldTarget,
+    op: VectorOp,
+    args: &[Value],
+) -> clr::Result<Option<Value>> {
+    let st = lock(store)?;
+    let id = args[0].as_i32()?;
+    if id == 0 {
+        return Err(vector_error("NullReferenceException", "null array"));
+    }
+    let v = st
+        .vectors
+        .get(&id)
+        .ok_or_else(|| clr::Error::Host("foreign or unknown vector".into()))?;
+    if st.heap_id != Some(rt.heap.id())
+        || (v.element != Some(element) && !v.element_types.contains(&target.nominal))
+    {
+        return Err(clr::Error::Host("wrong vector type or runtime".into()));
+    }
+    if op == VectorOp::Length {
+        return Ok(Some(Value::I32(v.length as i32)));
+    }
+    let value = if op == VectorOp::Store {
+        let id = args[2].as_i32()?;
+        if id != 0
+            && !st.instances.contains_key(&id)
+            && !st.vectors.contains_key(&id)
+            && !st.literals.contains_key(&id)
+            && !st.pools.contains_key(&id)
+        {
+            return Err(clr::Error::Host("foreign vector element handle".into()));
+        }
+        v.target
+            .checked(&st, id)
+            .map_err(|_| vector_error("ArrayTypeMismatchException", "incompatible array element"))?
+    } else {
+        None
+    };
+    let index = usize::try_from(args[1].as_i32()?)
+        .ok()
+        .filter(|i| *i < v.length)
+        .ok_or_else(|| vector_error("IndexOutOfRangeException", "array index out of range"))?;
+    let object = v.root.object();
+    let ObjectData::Array { elements, .. } = rt.heap.get_mut(object)? else {
+        return Err(clr::Error::Host("invalid vector backing".into()));
+    };
+    if op == VectorOp::Store {
+        elements.set(index, value.map_or(Value::Null, Value::Object))?;
+        return Ok(None);
+    }
+    let id = match elements.at(index) {
+        Value::Null => 0,
+        Value::Object(o) => *st
+            .tickets
+            .get(&o)
+            .ok_or_else(|| clr::Error::Host("untracked vector element".into()))?,
+        _ => return Err(clr::Error::Host("invalid vector element storage".into())),
+    };
+    Ok(Some(Value::I32(id)))
+}
+
 struct ReferenceField {
+    class_argument: Option<u32>,
     key: (u32, u32),
     target: FieldTarget,
     receiver: Option<UsageIdentity>,
@@ -655,6 +954,13 @@ impl ReferenceField {
                     "incompatible IL2CPP field receiver".into(),
                 ));
             }
+            if let Some(regex) = &o.regex
+                && (write || self.key != (o.shape.owner, regex.pattern_token))
+            {
+                return Err(clr::Error::Unsupported(
+                    "raw reference access to the shared Regex implementation".into(),
+                ));
+            }
             let slot = o
                 .shape
                 .fields
@@ -672,16 +978,17 @@ impl ReferenceField {
                 let ObjectData::Array { elements, .. } = runtime.heap.get_mut(object)? else {
                     return Err(clr::Error::Host("invalid object reference storage".into()));
                 };
-                let field = elements
-                    .get_mut(slot)
-                    .ok_or_else(|| clr::Error::Host("invalid object reference slot".into()))?;
-                *field = target.map_or(Value::Null, Value::Object);
+                elements
+                    .set(slot, target.map_or(Value::Null, Value::Object))
+                    .map_err(|_| clr::Error::Host("invalid object reference slot".into()))?;
             } else if let Some(obj) = target {
                 let root = runtime.root(obj)?;
                 st.statics.try_reserve(1).map_err(limit)?;
-                st.statics.insert(self.key, root);
+                st.statics
+                    .insert((self.key.0, self.key.1, self.class_argument), root);
             } else {
-                st.statics.remove(&self.key);
+                st.statics
+                    .remove(&(self.key.0, self.key.1, self.class_argument));
             }
             Ok(None)
         } else {
@@ -691,11 +998,14 @@ impl ReferenceField {
                 };
                 match elements.get(slot) {
                     Some(Value::Null) => None,
-                    Some(Value::Object(o)) => Some(*o),
+                    Some(Value::Object(o)) => Some(o),
                     _ => return Err(clr::Error::Host("invalid object reference slot".into())),
+
                 }
             } else {
-                st.statics.get(&self.key).map(|r| r.object())
+                st.statics
+                    .get(&(self.key.0, self.key.1, self.class_argument))
+                    .map(|r| r.object())
             };
             let id = object
                 .map(|o| {
@@ -726,20 +1036,36 @@ impl ManagedObjects {
         st.heap_id = Some(heap);
         Ok(())
     }
+    pub(crate) fn read_initialized_empty(&self, vm:&mut ImageRuntime, element:u32)->Result<MethodHandle>{
+        let store=self.store.clone();
+        Ok(vm.shared_runtime().lock()?.define_scalar_factory(move |rt|{
+            let st=lock(&store)?;
+            st.empty_vectors.get(&element).copied().filter(|_|st.heap_id==Some(rt.heap.id())).ok_or_else(||clr::Error::Host("empty vector static read before class initialization".into()))
+        })?)
+    }
     pub(crate) fn link_empty(
         &mut self,
         vm: &mut ImageRuntime,
         types: &RegisteredTypes,
         element: u32,
     ) -> Result<MethodHandle> {
+        self.link_vector(vm, types, element, VectorOp::Empty)
+    }
+    pub(crate) fn link_vector(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        element: u32,
+        op: VectorOp,
+    ) -> Result<MethodHandle> {
         let shared = vm.shared_runtime();
         let mut runtime = shared.lock()?;
         self.bind_domain(runtime.heap.id(), types)?;
-        if let Some(m) = self.empty_methods.get(&element) {
+        if let Some(m) = self.vector_methods.get(&(element, op)) {
             return Ok(m.clone());
         }
         ensure!(
-            self.empty_methods.len() < 1024,
+            self.vector_methods.len() < 4096,
             "managed empty-array link limit"
         );
         let va = types
@@ -757,13 +1083,137 @@ impl ManagedObjects {
             .by_value_type_index("mscorlib", "System", "Array")?
             .1;
         let bases = Arc::new(nominal_types(types, array)?);
-        self.empty_methods.try_reserve(1)?;
+        self.vector_methods.try_reserve(1)?;
         let store = self.store.clone();
-        let method = runtime.define_scalar_factory(move |rt| {
-            empty_vector(rt, &store, element, &bases, &elements)
-        })?;
-        self.empty_methods.insert(element, method.clone());
+        let target = Arc::new(FieldTarget::read(types, element)?);
+        let method = match op {
+            VectorOp::New | VectorOp::Empty => {
+                let singleton = op == VectorOp::Empty;
+                runtime.define_scalar_callback(
+                    usize::from(!singleton),
+                    true,
+                    Arc::new(move |rt, args| {
+                        let len = if singleton { 0 } else { args[0].as_i32()? };
+                        Ok(Some(Value::I32(allocate_vector(
+                            rt,
+                            &store,
+                            Some(element),
+                            len,
+                            singleton,
+                            None,
+                            &target,
+                            &bases,
+                            &elements,
+                        )?)))
+                    }),
+                )?
+            }
+            VectorOp::Concat | VectorOp::MaterializeConcat => {
+                let materialize = op == VectorOp::MaterializeConcat;
+                runtime.define_scalar_callback(
+                    2,
+                    materialize,
+                    Arc::new(move |rt, args| {
+                        let (sources, len) = {
+                            let st = lock(&store)?;
+                            if st.heap_id != Some(rt.heap.id()) {
+                                return Err(clr::Error::Host("foreign LINQ enumeration".into()));
+                            }
+                            let source = |arg: &Value, name: &str| -> clr::Result<&Vector> {
+                                let id = arg.as_i32()?;
+                                if id == 0 {
+                                    return Err(vector_error("ArgumentNullException", name));
+                                }
+                                let v = st.vectors.get(&id).ok_or_else(|| {
+                                    clr::Error::Host(
+                                        "LINQ source requires a supported enumerator".into(),
+                                    )
+                                })?;
+                                if !v.element_types.contains(&target.nominal) {
+                                    return Err(clr::Error::Host(
+                                        "incompatible LINQ element type".into(),
+                                    ));
+                                }
+                                Ok(v)
+                            };
+                            let [first, second] = args else {
+                                return Err(clr::Error::InvalidProgram(
+                                    "invalid LINQ source count".into(),
+                                ));
+                            };
+                            let first = source(first, "first")?;
+                            let second = source(second, "second")?;
+                            let length = first
+                                .length
+                                .checked_add(second.length)
+                                .ok_or_else(|| limit("oversized LINQ source"))?;
+                            ([first.root.object(), second.root.object()], length)
+                        };
+                        if !materialize {
+                            return Ok(None);
+                        }
+                        let length = i32::try_from(len).map_err(|_| {
+                            vector_error("OverflowException", "concatenated array length")
+                        })?;
+                        Ok(Some(Value::I32(allocate_vector(
+                            rt,
+                            &store,
+                            Some(element),
+                            length,
+                            false,
+                            Some(sources),
+                            &target,
+                            &bases,
+                            &elements,
+                        )?)))
+                    }),
+                )?
+            }
+            _ => {
+                let args = match op {
+                    VectorOp::Length => 1,
+                    VectorOp::Load => 2,
+                    VectorOp::Store => 3,
+                    _ => unreachable!(),
+                };
+                runtime.define_scalar_callback(
+                    args,
+                    op != VectorOp::Store,
+                    Arc::new(move |rt, args| vector_access(rt, &store, element, &target, op, args)),
+                )?
+            }
+        };
+        self.vector_methods.insert((element, op), method.clone());
         Ok(method)
+    }
+    // The caller validates FieldDef, owner and T before linking a closed static.
+    pub(crate) fn closed_reference_accessors(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        owner: u32,
+        arg: u32,
+        token: u32,
+    ) -> Result<[MethodHandle; 2]> {
+        let shared = vm.shared_runtime();
+        let mut runtime = shared.lock()?;
+        self.bind_domain(runtime.heap.id(), types)?;
+        let access = Arc::new(ReferenceField {
+            class_argument: Some(arg),
+            key: (owner, token),
+            target: FieldTarget::read(types, arg)?,
+            receiver: None,
+        });
+        let mut link = |write: bool| {
+            let store = self.store.clone();
+            let access = access.clone();
+            runtime.define_scalar_callback(
+                usize::from(write),
+                !write,
+                Arc::new(move |rt, args| access.access(rt, &store, args, write)),
+            )
+        };
+        Ok([link(false)?, link(true)?])
     }
     pub(crate) fn link_ref_field(
         &mut self,
@@ -824,6 +1274,7 @@ impl ManagedObjects {
             "unsupported managed reference field storage"
         );
         let access = ReferenceField {
+            class_argument: None,
             key: (field.owner, field.token),
             target: FieldTarget::read(types, field.type_index)?,
             receiver: (!static_field).then_some(UsageIdentity::Class { type_def: owner }),
@@ -868,7 +1319,7 @@ impl ManagedObjects {
     pub(crate) fn static_reference(&self, owner: u32, field_token: u32) -> Result<Option<i32>> {
         let st = lock(&self.store)?;
         st.statics
-            .get(&(owner, field_token))
+            .get(&(owner, field_token, None))
             .map(|r| {
                 st.tickets
                     .get(&r.object())
@@ -883,11 +1334,38 @@ impl ManagedObjects {
             .tickets
             .get(&reference)
             .context("foreign or unknown vector")?;
-        let element = *st.vector_tickets.get(id).context("expected empty array")?;
+        let v = st.vectors.get(id).context("expected vector")?;
         Ok((
-            element,
-            st.vectors.get(&element).context("missing array")?.length,
+            v.element.context("vector element is RGCTX-inflated")?,
+            v.length,
         ))
+    }
+    pub(crate) fn vector_elements(
+        &self,
+        runtime: &Runtime,
+        element: u32,
+        length: usize,
+    ) -> Result<Vec<Vec<i32>>> {
+        let st = lock(&self.store)?;
+        st.vectors
+            .values()
+            .filter(|v| (v.element, v.length) == (Some(element), length))
+            .map(|v| {
+                let ObjectData::Array { elements, .. } = runtime.heap.get(v.root.object())? else {
+                    bail!("invalid vector backing");
+                };
+                elements
+                    .iter()
+                    .map(|v| match v {
+                        Value::Null => Ok(0),
+                        Value::Object(o) => {
+                            st.tickets.get(o).copied().context("missing vector element")
+                        }
+                        _ => bail!("invalid vector state"),
+                    })
+                    .collect()
+            })
+            .collect()
     }
     pub(crate) fn instances(&self, owner: u32) -> Result<Vec<i32>> {
         let st = lock(&self.store)?;
@@ -976,7 +1454,7 @@ mod tests {
             saved.fetch_add(1, Ordering::Relaxed);
             Ok(())
         })?;
-        let id = allocate(&mut clr, &store, &shape, &success)?;
+        let id = allocate(&mut clr, &store, &shape, Some(&success))?;
         assert!(id < 0);
         assert_eq!(called.load(Ordering::Relaxed), 1);
         clr.collect_garbage()?;
@@ -987,7 +1465,7 @@ mod tests {
             rt.collect_garbage()?;
             Err(clr::Error::Host("initializer failed".into()))
         })?;
-        assert!(allocate(&mut clr, &store, &shape, &failure).is_err());
+        assert!(allocate(&mut clr, &store, &shape, Some(&failure)).is_err());
         assert_eq!(clr.heap.stats().rooted_objects, 1);
         assert_eq!(lock(&store)?.instances.len(), 1);
         assert_eq!(lock(&store)?.pending, 0);
@@ -996,7 +1474,7 @@ mod tests {
             let mut st = lock(&store)?;
             st.bytes = MAX_TOTAL;
         }
-        assert!(allocate(&mut clr, &store, &shape, &success).is_err());
+        assert!(allocate(&mut clr, &store, &shape, Some(&success)).is_err());
         assert_eq!(called.load(Ordering::Relaxed), 1);
         drop(store);
         clr.collect_garbage()?;
@@ -1115,6 +1593,64 @@ mod tests {
         let resolver_arr = objects.link_empty(&mut vm, &ty, 29522)?;
         let generated_element = md.definition_byval(13004)?;
         let generated_arr = objects.link_empty(&mut vm, &ty, generated_element)?;
+        let new = objects.link_vector(&mut vm, &ty, 29522, VectorOp::New)?;
+        let new_generated = objects.link_vector(&mut vm, &ty, generated_element, VectorOp::New)?;
+        let load = objects.link_vector(&mut vm, &ty, 29522, VectorOp::Load)?;
+        let store = objects.link_vector(&mut vm, &ty, 29522, VectorOp::Store)?;
+        let len = objects.link_vector(&mut vm, &ty, 29522, VectorOp::Length)?;
+        let arr = call(&mut vm, &new, &[2])?.unwrap();
+        assert_ne!(call(&mut vm, &new, &[2])?, Some(arr));
+        assert_ne!(
+            call(&mut vm, &new, &[0])?,
+            call(&mut vm, &resolver_arr, &[])?
+        );
+        assert_eq!(call(&mut vm, &len, &[arr])?, Some(2));
+        assert_eq!(call(&mut vm, &load, &[arr, 0])?, Some(0));
+        assert_eq!(call(&mut vm, &store, &[arr, 1, generated])?, None);
+        vm.shared_runtime().lock()?.collect_garbage()?;
+        assert_eq!(call(&mut vm, &load, &[arr, 1])?, Some(generated));
+        let concat = objects.link_vector(&mut vm, &ty, 29522, VectorOp::Concat)?;
+        let materialize = objects.link_vector(&mut vm, &ty, 29522, VectorOp::MaterializeConcat)?;
+        let right = call(&mut vm, &new, &[1])?.unwrap();
+        call(&mut vm, &concat, &[arr, right])?;
+        call(&mut vm, &store, &[right, 0, resolver])?;
+        let joined = call(&mut vm, &materialize, &[arr, right])?.unwrap();
+        assert_eq!(call(&mut vm, &len, &[joined])?, Some(3));
+        assert_eq!(call(&mut vm, &load, &[joined, 0])?, Some(0));
+        assert_eq!(call(&mut vm, &load, &[joined, 1])?, Some(generated));
+        assert_eq!(call(&mut vm, &load, &[joined, 2])?, Some(resolver));
+        call(&mut vm, &store, &[right, 0, 0])?;
+        assert_eq!(call(&mut vm, &load, &[joined, 2])?, Some(resolver));
+        assert!(
+            format!("{:#}", call(&mut vm, &concat, &[0, right]).unwrap_err())
+                .contains("ArgumentNullException")
+        );
+        let empty = call(&mut vm, &resolver_arr, &[])?.unwrap();
+        let joined_empty = call(&mut vm, &materialize, &[empty, empty])?.unwrap();
+        assert_ne!(empty, joined_empty);
+        assert_eq!(call(&mut vm, &len, &[joined_empty])?, Some(0));
+        let covariant = call(&mut vm, &new_generated, &[2])?.unwrap();
+        assert_eq!(call(&mut vm, &store, &[covariant, 0, generated])?, None);
+        for (method, args, error) in [
+            (&new, vec![-1], "OverflowException"),
+            (&new, vec![i32::MAX], "budget"),
+            (&load, vec![arr, -1], "IndexOutOfRangeException"),
+            (&load, vec![arr, 2], "IndexOutOfRangeException"),
+            (&store, vec![arr, 2, 0], "IndexOutOfRangeException"),
+            (
+                &store,
+                vec![covariant, 0, resolver],
+                "ArrayTypeMismatchException",
+            ),
+            (&store, vec![arr, 1, arr], "ArrayTypeMismatchException"),
+            (&load, vec![0, 0], "NullReferenceException"),
+        ] {
+            let why = format!("{:#}", call(&mut vm, method, &args).unwrap_err());
+            assert!(why.contains(error), "{why}");
+        }
+        assert_eq!(call(&mut vm, &load, &[arr, 1])?, Some(generated));
+        assert_eq!(call(&mut vm, &store, &[arr, 1, 0])?, None);
+        assert_eq!(call(&mut vm, &load, &[arr, 1])?, Some(0));
         let formatters = call(&mut vm, &formatter_arr, &[])?.unwrap();
         assert_eq!(call(&mut vm, &formatter_arr, &[])?, Some(formatters));
         let resolvers = call(&mut vm, &resolver_arr, &[])?.unwrap();
@@ -1176,6 +1712,8 @@ mod tests {
         let other_empty = other_store.link_empty(&mut other_vm, &ty, 29643)?;
         let foreign = call(&mut other_vm, &other_empty, &[])?.unwrap();
         assert_ne!(foreign, formatters);
+        assert!(call(&mut vm, &load, &[foreign, 0]).is_err());
+        assert!(call(&mut vm, &store, &[arr, 1, foreign]).is_err());
         assert!(call(&mut vm, &set_formatters, &[resolver, foreign]).is_err());
         assert_eq!(
             call(&mut vm, &get_formatters, &[resolver])?,
@@ -1186,5 +1724,30 @@ mod tests {
         assert_eq!(call(&mut vm, &set_instance, &[0])?, None);
         assert_eq!(call(&mut vm, &get_instance, &[])?, Some(0));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+impl ManagedObjects {
+    // Provide an opaque, domain-owned scene component reference for testing
+    // static assignment and collection without constructing a Unity scene.
+    pub(crate) fn fixture_component(
+        &mut self,
+        vm: &mut ImageRuntime,
+        types: &RegisteredTypes,
+        ty: u32,
+    ) -> Result<i32> {
+        let shared = vm.shared_runtime();
+        let mut rt = shared.lock()?;
+        self.bind_domain(rt.heap.id(), types)?;
+        let shape = Arc::new(Shape {
+            owner: ty,
+            assignable: HashSet::from([UsageIdentity::Class { type_def: ty }]),
+            payload: 0,
+            charge: HEADER as usize + std::mem::size_of::<Instance>(),
+            references: 0,
+            fields: vec![],
+        });
+        Ok(allocate(&mut rt, &self.store, &shape, None)?)
     }
 }

@@ -13,7 +13,7 @@ pub(super) fn prepare_owner(vm: &mut Runtime, context: usize) -> Result<Option<O
         vm.managed_loading.tombstone = Some(Arc::new(Assembly::unloaded_placeholder()));
     }
     let ty = vm.builtin_type("UnityClr.LoadContextReleaseOwner");
-    vm.heap.allocate(ObjectData::Instance { ty, fields: HashMap::new() }).map(Some)
+    vm.heap.allocate(ObjectData::Instance { ty, fields: crate::value::FieldMap::new() }).map(Some)
 }
 
 fn add_owned(graph: &mut MetadataRoots, roots: &mut Vec<Value>, owners: HashSet<ObjectRef>, values: &[Value]) {
@@ -24,7 +24,7 @@ fn add_owned(graph: &mut MetadataRoots, roots: &mut Vec<Value>, owners: HashSet<
 impl Runtime {
     pub(in crate::runtime) fn capture_loader_exception_metadata(&mut self, object: ObjectRef, reset: bool) -> Result<()> {
         if self.managed_loading.loader_owners.is_empty() { return Ok(()); }
-        let methods = self.frames.iter().map(|frame| frame.method.clone()).collect::<Vec<_>>();
+        let methods = self.frames.iter().map(|frame| (*frame.method).clone()).collect::<Vec<_>>();
         self.managed_loading.exception_metadata.try_reserve(1)
             .map_err(|error| Error::ResourceLimit(error.to_string()))?;
         let entry = self.managed_loading.exception_metadata.entry(object).or_default();

@@ -747,6 +747,11 @@ impl View {
 /// One drawable for the PBR path, with its world matrix (column-major).
 #[derive(Clone, Debug, PartialEq)]
 pub enum PbrDrawable {
+    /// A program draw (client shader programs over a package asset).
+    Program {
+        client: u32,
+        spec: crate::program::ProgramSpec,
+    },
     /// glTF mesh by client-scoped asset path.
     Model {
         client: u32,
@@ -807,6 +812,7 @@ pub struct PbrInstance {
     pub key: u64,
     pub drawable: PbrDrawable,
     pub matrix: [[f32; 4]; 4],
+    pub shadow_casting: crate::components::ShadowCasting,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct ParticleEmitter {
@@ -923,6 +929,7 @@ impl World {
                         color: m.color,
                     },
                     matrix: t.matrix().to_cols_array_2d(),
+                    shadow_casting: Default::default(),
                 });
             }
         }
@@ -1063,6 +1070,7 @@ impl World {
                             .map(|(n, p)| (n.clone(), *p))
                             .collect(),
                     },
+                    Geometry::Program(p) => PbrDrawable::Program { client, spec: p.clone() },
                     Geometry::Lines { positions, colors, overlay } => PbrDrawable::Lines {
                         positions: positions.clone(),
                         colors: colors.clone(),
@@ -1094,6 +1102,7 @@ impl World {
                     key: (u64::from(client) << 32) | u64::from(id),
                     drawable,
                     matrix,
+                    shadow_casting: spec.shadow_casting,
                 });
             }
         }

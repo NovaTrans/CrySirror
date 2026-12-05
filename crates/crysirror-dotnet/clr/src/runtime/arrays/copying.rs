@@ -104,7 +104,8 @@ impl Runtime {
                 if ty == *target {
                     return Ok(value);
                 }
-                if self.enum_storage_type(target)?.is_some() {
+                let mono = self.game_host || self.corlib_il.is_some();
+                if !mono && self.enum_storage_type(target)?.is_some() {
                     return Err(managed(
                         "System.InvalidCastException",
                         "boxed type does not match enum array element",
@@ -114,10 +115,13 @@ impl Runtime {
                 if self.arr_can_widen(&ty, target)? {
                     return Ok(self.arr_widen(value, &ty, target)?);
                 }
-                if self.arr_numeric_storage(&ty)?.is_builtin()
-                    && self.arr_numeric_storage(target)?.is_builtin()
-                {
-                    return Err(argument().into());
+                let src = self.arr_numeric_storage(&ty)?;
+                let dst = self.arr_numeric_storage(target)?;
+                if src.is_builtin() && dst.is_builtin() {
+                    if !mono { return Err(argument().into()); }
+                    if (2..=13).contains(&src.token) && (2..=13).contains(&dst.token) {
+                        return Err(self.completion_parameter_error("System.ArgumentException", "value"));
+                    }
                 }
             }
         }

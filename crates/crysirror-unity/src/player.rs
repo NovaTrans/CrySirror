@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Standalone player bootstrap. Build assets select scripts, assemblies and the first scene.
+#[path = "player_camera.rs"]
+mod camera;
+use camera::DisplayClears;
 use crate::{
     SerializedFile, class_id, classes,
     managed_runtime::load_player_domain,
@@ -38,6 +41,8 @@ struct Config {
 }
 
 struct Prepared {
+    native: Option<crate::native::session::Setup>,
+    display: DisplayClears,
     canvas: [u32; 2],
     domain: SharedRuntime,
     identity: PlayerIdentity,
@@ -142,8 +147,16 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
             canvas,
         });
     }
+    let display = DisplayClears::read(&level, &scene, canvas)?;
+    let mut tree_log = Vec::new();
+    let started = std::time::Instant::now();
+    let registry = crate::native::trees::build(&*storage, &config.data_dir, &|| Ok(cancel.check()?), &mut tree_log)?;
+    tree_log.push(format!("type tree discovery took {:.1} s", started.elapsed().as_secs_f32()));
+    for line in &tree_log {
+        eprintln!("unity: {line}");
+    }
     let resources = crate::player_resources::prepare(&managers, serialized)?;
-    let roots: BTreeSet<_> = callbacks
+    let mut roots: BTreeSet<_> = callbacks
         .iter()
         .map(|c| filename(&c.assembly))
         .chain(scene.behaviours.iter().map(|b| filename(&b.assembly)))
@@ -154,10 +167,20 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
                 .filter(|name| shipped.contains(name)),
         )
         .collect();
+    // MonoManager lists scripts. Framework DLLs also supply the guest's
+    // method bodies and the defining assemblies of serialized type names.
+    for framework in ["mscorlib.dll", "System.Core.dll"].into_iter().chain(crate::managed_runtime::MANAGED_FACADES.iter().copied()) {
+        if storage.exists(&data_path(&format!("Managed/{framework}"))?) {
+            roots.insert(framework.to_owned());
+        }
+    }
     let mut limits = ResourceLimits::default();
     limits.max_loaded_assemblies = Some(1024);
     limits.max_metadata_bytes = Some(512 << 20);
-    limits.heap.max_live_payload_bytes = Some(512 << 20);
+    // Payload byte admission walks the whole heap per store; the player
+    // bounds object and array counts instead (see docs/MEMORY_MANAGEMENT.md).
+    limits.heap.max_live_payload_bytes = None;
+    limits.heap.max_object_payload_bytes = None;
     limits.max_native_buffer_bytes = Some(128 << 20);
     limits.max_native_allocation_bytes = Some(64 << 20);
     limits.max_guest_threads = Some(32);
@@ -168,15 +191,39 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
         "Assembly-CSharp.dll",
         &roots.into_iter().collect::<Vec<_>>(),
         RuntimeConfig {
-            max_steps: Some(2_000_000),
+            // Cumulative over the session: finite (guest threads require it), not a frame budget.
+            max_steps: Some(1 << 62),
             ..Default::default()
         },
         limits,
         open,
     )?;
-    crate::player_paths::install(&mut vm, &config.data_dir);
-    crate::player_resources::install(&mut vm, resources);
+    // Core-library types the runtime does not implement run from the
+    // player's own mscorlib IL.
+    let corlib = vm.assemblies().find(|(_, a)| a.name == "mscorlib").map(|(id, _)| id);
+    if let Some(corlib) = corlib {
+        vm.select_core_library_types(corlib, crate::native::CORLIB_IL_TYPES)?;
+    }
+    // The game domain has a scoped storage provider and no network adapters.
+    vm.set_game_network_interfaces(Vec::new())?;
+    player_bindings::install_platform(&mut vm, managers.platform);
+    crate::player_objects::install_legacy_constructor(&mut vm, &managers.unity_version)?;
+    crate::player_prefs::install(&mut vm, storage.clone(), &identity.company_name, &identity.product_name)?;
+    crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
+    drop(resources);
+    let native = crate::native::session::Setup {
+        storage,
+        data_dir: config.data_dir.clone(),
+        registry,
+        build_scenes: build_scenes.clone(),
+        unity_version: managers.unity_version.clone(),
+        identity: vec![identity.product_name.clone(), identity.company_name.clone(), String::new(), String::new()],
+        canvas,
+        log: tree_log,
+    };
     Ok(Boot::Mono(Prepared {
+        native: Some(native),
+        display,
         canvas,
         domain: vm.into_shared(),
         identity,
@@ -227,6 +274,8 @@ fn initialize(vm: &mut Runtime, c: &Callback) -> Result<()> {
 }
 
 struct Live {
+    session: Option<crate::native::session::Session>,
+    display: DisplayClears,
     native_module: Option<LoadedModule>,
     domain: SharedRuntime,
     scene_name: String,
@@ -234,6 +283,7 @@ struct Live {
     startup_callbacks: usize,
     clock: PlayerClock,
     scripts: SceneScripts,
+    graph: Option<std::sync::Arc<crate::player_objects::SceneGraph>>,
     started: u64,
     previous: u64,
     frame: i32,
@@ -279,6 +329,8 @@ impl Live {
                 }
                 (
                     Prepared {
+                        native: None,
+                        display: DisplayClears::default(),
                         domain: domain.shared_runtime(),
                         identity,
                         canvas,
@@ -293,6 +345,27 @@ impl Live {
         };
         let mut vm = p.domain.lock()?;
         let scene_name = p.build_scenes[0].clone();
+        if let Some(setup) = p.native {
+            crate::burst::install(&mut vm);
+            crate::scene_utility::install(&mut vm, p.build_scenes);
+            let session = crate::native::session::Session::start(&mut vm, setup, &p.callbacks, now)?;
+            drop(vm);
+            return Ok(Self {
+                session: Some(session),
+                display: p.display,
+                native_module,
+                domain: p.domain,
+                scene_name,
+                receiver_count: p.scene.behaviours.len(),
+                startup_callbacks: p.callbacks.len(),
+                clock: PlayerClock::default(),
+                scripts: SceneScripts::empty(),
+                graph: None,
+                started: now,
+                previous: now,
+                frame: 0,
+            });
+        }
         player_bindings::install_screen(&mut vm, p.canvas)?;
         crate::burst::install(&mut vm);
         crate::scene_utility::install(&mut vm, p.build_scenes);
@@ -309,17 +382,23 @@ impl Live {
                 )
             })
         };
+        let graph = crate::player_objects::install_early(&mut vm)?;
         for c in p.callbacks.iter().filter(|c| c.phase != 0) {
             run(&mut vm, c)?;
         }
-        let mut scripts =
-            SceneScripts::instantiate(&mut vm, &p.scene).with_context(|| scene_name.clone())?;
+        if let Some(graph) = &graph {
+            graph.load_scene(&mut vm, &p.scene)?;
+        }
+        let mut scripts = SceneScripts::instantiate_with_graph(&mut vm, &p.scene, graph.as_deref())
+            .with_context(|| scene_name.clone())?;
         scripts.awake_and_enable(&mut vm)?;
         for c in p.callbacks.iter().filter(|c| c.phase == 0) {
             run(&mut vm, c)?;
         }
         drop(vm);
         Ok(Self {
+            session: None,
+            display: p.display,
             native_module,
             domain: p.domain,
             scene_name,
@@ -327,6 +406,7 @@ impl Live {
             startup_callbacks: p.callbacks.len() + aot_callbacks,
             clock,
             scripts,
+            graph,
             started: now,
             previous: now,
             frame: 0,
@@ -341,7 +421,19 @@ impl Live {
         ))?;
         self.previous = now;
         let mut vm = self.domain.lock()?;
+        if let Some(session) = &mut self.session {
+            session.update(&mut vm, now)?;
+            let mut out = vm.take_output();
+            for line in session.take_log() {
+                out.push_str(&line);
+                out.push('\n');
+            }
+            return Ok(out);
+        }
         self.scripts.start_and_update(&mut vm)?;
+        if let Some(graph) = &self.graph {
+            graph.dynamic_update(&mut vm, &mut self.scripts)?;
+        }
         Ok(vm.take_output())
     }
 }
@@ -373,7 +465,7 @@ struct Player {
     state: State,
 }
 impl Player {
-    fn tick(&mut self, host: &mut dyn HostServices) -> Result<VmYield> {
+    fn tick(&mut self, host: &mut dyn HostServices, input: InputFrame) -> Result<VmYield> {
         match &mut self.state {
             State::Dormant => {
                 let storage = host.storage(self.client)?;
@@ -396,7 +488,27 @@ impl Player {
                     self.state = State::Live(Live::start(p, now)?);
                 }
                 if let State::Live(live) = &mut self.state {
+                    if let Some(session) = &live.session {
+                        let size = crate::native::bind::core::screen_size(&session.engine);
+                        session.engine.input()?.receive(input, size.y);
+                        let mut vm = live.domain.lock()?;
+                        crate::native::bind::web::poll(&session.engine, &mut vm, &mut |request| host.begin_http(self.client, request), &self.pool)?;
+                    }
                     let output = live.update(now)?;
+                    if let Some(session) = &mut live.session {
+                        let mut vm = live.domain.lock()?;
+                        session.sound.sync(&session.engine, host, self.client, &self.pool)?;
+                        if let Some(batch) = session.present(&mut vm, host, self.client)? {
+                            // The native session presents its own camera clears.
+                            live.display.batch = None;
+                            drop(vm);
+                            host.submit_engine(self.client, 1, &batch)?;
+                        }
+                    }
+                    if let Some(batch) = &live.display.batch {
+                        host.submit_engine(self.client, 1, batch)?;
+                        live.display.batch = None;
+                    }
                     for line in output.lines() {
                         host.append_log(self.client, line)?;
                     }
@@ -418,6 +530,7 @@ impl VmAdapter for Player {
         serde_json::to_vec(&serde_json::json!({
             "scene": live.scene_name, "scripts": live.receiver_count,
             "startup_callbacks": live.startup_callbacks, "frame": live.frame,
+            "camera_solid_clears": live.display.count, "camera_skyboxes_pending": live.display.skyboxes,
             "compiled_native_methods": live.native_module.as_ref().map(LoadedModule::compiled_count),
         }))
         .unwrap_or_default()
@@ -431,10 +544,10 @@ impl VmAdapter for Player {
     fn step(
         &mut self,
         host: &mut dyn HostServices,
-        _: InputFrame,
+        input: InputFrame,
         _: u32,
     ) -> crysirror_core::Result<VmYield> {
-        self.tick(host).map_err(|e| Error::Io(format!("{e:#}")))
+        self.tick(host, input).map_err(|e| Error::Io(format!("{e:#}")))
     }
     fn snapshot(&self) -> crysirror_core::Result<Vec<u8>> {
         Err(Error::Unsupported("Unity player snapshots"))
@@ -477,6 +590,41 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
+    #[ignore = "UNITY_MONO_DATA must point to the 2017.4 EC installation; UNITY_QA_STATE is isolated storage"]
+    fn installed_ec_configuration_script_layouts_consume_original_objects() -> Result<()> {
+        let (live, _) = super::installed_profiles::boot("ec-config-layout")?;
+        let engine = &live.session.as_ref().context("Mono session")?.engine;
+        ensure!(engine.unity_version == "2017.4.24f1", "requires EC's original settings scene");
+        let mut files = engine.files()?;
+        let file = files.player_file("level10")?;
+        let mut failures = Vec::new();
+        let mut checked = 0;
+        let mut saw_group = false;
+        for object in files.files[file].file.objects.iter().filter(|o| o.class_id == 114) {
+            let src = crate::native::assets::Source { file, path_id: object.path_id };
+            match files.decode(src) {
+                Ok(fields) => {
+                    if object.path_id == 1173 {
+                        saw_group = true;
+                        let padding = fields.fields("m_Padding").context("layout padding")?;
+                        for side in ["m_Left", "m_Right", "m_Top", "m_Bottom"] {
+                            ensure!(padding.int(side) == Some(0));
+                        }
+                        ensure!(fields.float("m_Spacing") == Some(17.));
+                        ensure!(fields.bool("m_ChildControlHeight") == Some(true));
+                    }
+                    checked += 1;
+                }
+                Err(err) => failures.push(format!("{err:#}")),
+            }
+        }
+        ensure!(failures.is_empty(), "{} layout errors: {}", failures.len(), failures.join("\n"));
+        ensure!(saw_group, "missing original HorizontalLayoutGroup fixture");
+        eprintln!("decoded {checked} original MonoBehaviour objects in EC settings");
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "set UNITY_MONO_DATA to a Mono player's Data directory and UNITY_QA_STATE to a scratch directory"]
     fn installed_mono_bootstrap_through_three_updates() -> Result<()> {
         let data = PathBuf::from(std::env::var_os("UNITY_MONO_DATA").context("UNITY_MONO_DATA")?);
@@ -505,3 +653,35 @@ mod tests {
         Ok(())
     }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/scenes/installed.rs"]
+mod installed_addressables_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/physics/installed.rs"]
+mod installed_physics_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/animation/installed.rs"]
+mod installed_animator_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/web/installed.rs"]
+mod installed_web_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/mesh/installed.rs"]
+mod installed_mesh_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/scenes/streamed_installed.rs"]
+mod installed_streamed_scene_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/installed_profiles.rs"]
+mod installed_profiles;
+
+#[cfg(test)]
+#[path = "native/bind/graphics/installed.rs"]
+mod installed_graphics_tests;

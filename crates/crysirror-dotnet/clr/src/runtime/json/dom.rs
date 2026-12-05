@@ -123,7 +123,7 @@ pub(super) fn node(vm: &Runtime, element: &Value) -> Result<(Value, i32, Value)>
     let value = usize::try_from(index)
         .ok()
         .and_then(|i| elements.get(i))
-        .cloned()
+        
         .ok_or_else(|| invalid("JSON element index"))?;
     Ok((owner, index, value))
 }
@@ -135,7 +135,7 @@ pub(super) fn children(vm: &Runtime, node: &Value) -> Result<Vec<i32>> {
     };
     let mut out = Vec::new();
     reserve(&mut out, elements.len())?;
-    for value in elements {
+    for value in elements.iter() {
         out.push(value.as_i32()?);
     }
     Ok(out)
@@ -154,7 +154,7 @@ fn child_at(vm: &Runtime, node: &Value, at: usize) -> Result<Option<i32>> {
     let ObjectData::Array { elements, .. } = vm.heap.get(storage)? else {
         return Err(invalid("JSON children storage"));
     };
-    elements.get(at).map(Value::as_i32).transpose()
+    elements.get(at).map(|v| v.as_i32()).transpose()
 }
 
 pub(super) fn raw(vm: &Runtime, owner: &Value, node: &Value, property: bool) -> Result<Vec<u16>> {

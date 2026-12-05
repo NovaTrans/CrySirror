@@ -864,9 +864,20 @@ impl Machine {
     pub(crate) fn play(&mut self, host: &mut dyn HostServices, channel: u32, slot: &str, file: &str, looping: bool, music: bool, volume: i16) -> Result<()> {
         let setting = if self.system.loaded { self.lua_call(host, "getSoundVolume", vec![crysirror_lua::Value::str(slot)])?.first().and_then(crysirror_lua::Value::as_f64).unwrap_or(1000.) } else { 1000. };
         let gain = f32::from(volume.clamp(0, 10)) / 10. * (setting / 1000.).clamp(0., 1.) as f32;
-        let path = self.resolve(host, file)?;
+        let path = match self.resolve(host, file) {
+            Ok(path) => path,
+            // A sound that cannot be acquired never starts and the slot stays
+            // unloaded; the command completes as if it had finished.
+            Err(error) => {
+                log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                return Ok(());
+            }
+        };
         let bus = if music { PcmBus::Music } else if slot.starts_with("char") { PcmBus::Voice } else { PcmBus::Sfx };
-        start_audio(host, self.client, &mut self.state, channel, &path, looping, gain, bus)?;
+        if let Err(error) = start_audio(host, self.client, &mut self.state, channel, &path, looping, gain, bus) {
+            log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+            return Ok(());
+        }
         if looping {
             self.state.music.insert(slot.to_owned(), (file.to_owned(), looping, volume));
         }
@@ -1786,8 +1797,20 @@ impl Bridge<'_> {
                 let gain = (crate::system::num(a, 3)? / 1000.).clamp(0., 1.) as f32;
                 let music = name == "BgmPlay";
                 let channel = sound_channel(&slot);
-                let path = self.res.resolve(self.services, &file)?;
-                start_audio(self.services, self.client, self.state, channel, &path, music, gain, if music { PcmBus::Music } else { PcmBus::Ui })?;
+                //A sound that cannot be acquired never starts and the slot
+                //stays unloaded; the Lua call completes without it.
+                let path = match self.res.resolve(self.services, &file) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                        return Ok(vec![]);
+                    }
+                };
+                let started = start_audio(self.services, self.client, self.state, channel, &path, music, gain, if music { PcmBus::Music } else { PcmBus::Ui });
+                if let Err(error) = started {
+                    log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                    return Ok(vec![]);
+                }
                 self.state.lua_sounds.insert(slot);
                 vec![]
             }
@@ -2207,7 +2230,12 @@ pub(crate) fn poll_audio(host: &mut dyn HostServices, client: ClientId, state: &
             AudioPreparePhase::Ready => host.release_audio(client, ticket)?,
             AudioPreparePhase::Failed => {
                 host.release_audio(client, ticket)?;
-                bail!("AdvHD audio preparation: {}", prepared.error.unwrap_or_default());
+                // The sound never started, so whatever asked for it completes
+                // as if it had finished.
+                log::warn!(
+                    "AdvHD audio unavailable, continuing without it: {}",
+                    prepared.error.unwrap_or_else(|| "preparation failed".into())
+                );
             }
         }
     }

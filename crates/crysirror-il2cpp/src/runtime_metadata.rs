@@ -20,6 +20,9 @@ use std::{
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum UsageIdentity {
+    StringLiteral {
+        index: u32,
+    },
     Class {
         type_def: u32,
     },
@@ -69,7 +72,7 @@ pub struct RuntimeMethod<'a> {
 impl<'m> RegisteredTypes<'m, '_> {
     pub fn class_identity(&self, index: u32) -> Result<UsageIdentity> {
         ensure!(
-            self.arch == Architecture::Amd64 && self.metadata.version() == 27,
+            self.arch == Architecture::Amd64 && matches!(self.metadata.version(), 27 | 29),
             "unsupported runtime class registration ABI"
         );
         let va = self
@@ -79,6 +82,16 @@ impl<'m> RegisteredTypes<'m, '_> {
         let row = data(&self.pe, self.arch, va, 16)?;
         let bits = u32::from_le_bytes(row[8..12].try_into()?);
         match bits >> 16 {
+            tag @ (0x01..=0x0e | 0x16 | 0x18 | 0x19 | 0x1c) => {
+                let name = match tag {
+                    1=>"Void",2=>"Boolean",3=>"Char",4=>"SByte",5=>"Byte",6=>"Int16",7=>"UInt16",8=>"Int32",9=>"UInt32",10=>"Int64",11=>"UInt64",12=>"Single",13=>"Double",14=>"String",0x16=>"TypedReference",0x18=>"IntPtr",0x19=>"UIntPtr",0x1c=>"Object",_=>unreachable!(),
+                };
+                let (type_def, canonical)=self.metadata.by_value_type_index("mscorlib","System",name)?;
+                let pointer=self.table.get(canonical as usize).context("unregistered intrinsic type")?;
+                let expected=data(&self.pe,self.arch,pointer,16)?;
+                ensure!(self.arch.word(row)==u64::from(type_def) && expected[10..12]==row[10..12] && self.arch.word(expected)==u64::from(type_def),"intrinsic TypeInfo disagrees with its class definition");
+                Ok(UsageIdentity::Class{type_def})
+            }
             0x1d => Ok(UsageIdentity::VectorClass {
                 element: ClosedTypes::new(self).argument(self.arch.word(row))?,
             }),
@@ -154,6 +167,30 @@ struct State {
 pub struct RuntimeMetadata(Arc<Mutex<State>>);
 
 impl State {
+    fn intern(&mut self, registration: &Arc<()>, identity: &UsageIdentity) -> Result<u64> {
+        ensure!(
+            self.registration
+                .as_ref()
+                .is_none_or(|old| Arc::ptr_eq(old, registration)),
+            "metadata registration mismatch"
+        );
+        ensure!(
+            self.handles.contains_key(identity) || self.identities.len() < MAX_SLOTS,
+            "metadata identity budget exhausted"
+        );
+        let handle = if let Some(&known) = self.handles.get(identity) {
+            known
+        } else {
+            let handle = HANDLE_BASE + HANDLE_STRIDE * self.identities.len() as u64;
+            self.identities.push(identity.clone());
+            self.handles.insert(identity.clone(), handle);
+            handle
+        };
+        self.registration
+            .get_or_insert_with(|| registration.clone());
+        Ok(handle)
+    }
+
     fn lookup(&self, handle: u64) -> Result<ResolvedUsage> {
         let offset = handle
             .checked_sub(HANDLE_BASE)
@@ -217,8 +254,8 @@ impl RuntimeMetadata {
         slot_rva: u32,
     ) -> Result<UsageIdentity> {
         ensure!(
-            types.metadata.version() == 27 && types.arch == Architecture::Amd64,
-            "runtime metadata initialization requires v27 AMD64"
+            matches!(types.metadata.version(), 27 | 29) && types.arch == Architecture::Amd64,
+            "unsupported runtime metadata initialization ABI"
         );
         ensure!(
             slot_rva.is_multiple_of(8)
@@ -229,6 +266,10 @@ impl RuntimeMetadata {
         );
         let word = u64::from_le_bytes(types.pe.rva_slice(slot_rva, 8)?.try_into()?);
         let (kind, index) = encoded_reference(word)?;
+        ensure!(
+            types.metadata.version() != 29 || matches!(kind, 1 | 2 | 3 | 6),
+            "unsupported v29 runtime metadata usage {kind} at index {index}"
+        );
         let identity = match kind {
             1 => types.class_identity(index)?,
             2 => {
@@ -253,6 +294,10 @@ impl RuntimeMetadata {
                     class_arguments: vec![],
                     method_arguments: vec![],
                 }
+            }
+            5 => {
+                types.metadata.string_literal(index)?;
+                UsageIdentity::StringLiteral { index }
             }
             6 => method_spec(types, index)?,
             _ => bail!("unsupported IL2CPP runtime metadata usage {kind} at index {index}"),
@@ -284,22 +329,33 @@ impl RuntimeMetadata {
             return state.lookup(handle);
         }
         ensure!(state.slots.len() < MAX_SLOTS, "IL2CPP metadata slot limit");
-        let handle = if let Some(&known) = state.handles.get(identity) {
-            known
-        } else {
-            let handle = HANDLE_BASE + HANDLE_STRIDE * state.identities.len() as u64;
-            state.identities.push(identity.clone());
-            state.handles.insert(identity.clone(), handle);
-            handle
-        };
-        state
-            .registration
-            .get_or_insert_with(|| registration.clone());
+        let handle = state.intern(registration, identity)?;
         state.slots.insert(slot_rva, handle);
         Ok(ResolvedUsage {
             handle,
             identity: identity.clone(),
         })
+    }
+
+    pub(crate) fn intern_type(&self, registration:&Arc<()>, type_index:u32)->Result<u64>{
+        self.0.lock().map_err(|_|anyhow::anyhow!("metadata lock poisoned"))?.intern(registration,&UsageIdentity::Type{type_index})
+    }
+
+    /// An inflated method reached through a class RGCTX need not have a global
+    /// writable PE usage slot. It shares the same per-domain identity space.
+    pub(crate) fn intern_context_method(
+        &self,
+        registration: &Arc<()>,
+        identity: &UsageIdentity,
+    ) -> Result<u64> {
+        ensure!(
+            matches!(identity, UsageIdentity::Method { .. }),
+            "expected RGCTX method"
+        );
+        self.0
+            .lock()
+            .map_err(|_| anyhow::anyhow!("metadata lock poisoned"))?
+            .intern(registration, identity)
     }
 
     /// Identify the native v27 disabled ILPP path once per loaded registration.
@@ -406,6 +462,38 @@ impl RuntimeMetadata {
     }
 }
 
+/// Unity 2021.3 AMD64 emits a direct metadata resolver instead of two thunks.
+/// Check the atomic fast path, packed usage decoder, Class / Type switch
+/// destinations and conditional publication before admitting this ABI.
+pub(crate) fn is_v29_initialize(types: &RegisteredTypes, va: u64) -> bool {
+    let check = || -> Option<()> {
+        let rva = u32::try_from(va.checked_sub(types.pe.image_base())?).ok()?;
+        let body = crate::burst_delegate::executable(&types.pe, rva, 0x13d).ok()?;
+        if !body.starts_with(&[
+            0x40, 0x57, 0x48, 0x83, 0xec, 0x20, 0x45, 0x33, 0xc0, 0x48, 0x8b, 0xf9, 0x41, 0x8b,
+            0xc8, 0xf0, 0x48, 0x0f, 0xc1, 0x0f,
+        ]) || body[0x2c..0x40]
+            != [
+                0x8b, 0xc1, 0xc1, 0xe8, 0x1d, 0x8b, 0xd9, 0xd1, 0xeb, 0x81, 0xe3, 0xff, 0xff, 0xff,
+                0x0f, 0xff, 0xc8, 0x83, 0xf8, 0x06,
+            ]
+            || body[0x4f..0x53] != [0x41, 0x8b, 0x94, 0x81]
+            || body[0x6f..0x77] != [0x48, 0x8b, 0x48, 0x38, 0x4c, 0x8b, 0x04, 0xd9]
+            || body[0x127..0x12f] != [0x4d, 0x85, 0xc0, 0x74, 3, 0x4c, 0x89, 0x07]
+        {
+            return None;
+        }
+        let table = u32::from_le_bytes(body[0x53..0x57].try_into().ok()?);
+        let entries = types.pe.rva_slice(table, 24).ok()?;
+        (u32::from_le_bytes(entries[..4].try_into().ok()?) == rva.checked_add(0x5c)?
+            && u32::from_le_bytes(entries[4..8].try_into().ok()?) == rva.checked_add(0x68)?
+            && u32::from_le_bytes(entries[8..12].try_into().ok()?) == rva.checked_add(0x7c)?
+            && entries[20..24] == entries[8..12])
+            .then_some(())
+    };
+    types.metadata.version() == 29 && check().is_some()
+}
+
 /// V27 AMD64 metadata resolver reached from generated code in any assembly.
 /// Validate both relative thunks, the atomic read, the untagged fast return
 /// and the encoded usage tag/index extraction before using the Rust resolver.
@@ -441,6 +529,47 @@ pub(crate) fn is_initialize_thunk(pe: &crysirror_resource::pe::PeData, va: u64) 
     check().is_some()
 }
 
+/// The fifth jump table entry reads an 8-byte (length, offset) record and
+/// atomically caches the string returned by the exported String::NewLen body.
+pub(crate) fn literal_resolver(types: &RegisteredTypes, va: u64) -> Result<()> {
+    use crate::burst_delegate::{executable, helper_target};
+    let pe = &types.pe;
+    let entry = u32::try_from(
+        va.checked_sub(pe.image_base())
+            .context("foreign metadata initializer")?,
+    )?;
+    let shim = helper_target(pe, entry, &[0xe9])?;
+    let resolver = helper_target(pe, shim, &[0xb2, 1, 0xe9])?;
+    let jump = executable(pe, resolver + 0x5f, 7)?;
+    ensure!(jump[..3] == [0x8b, 0x94, 0x81], "unknown metadata switch");
+    let table = u32::from_le_bytes(jump[3..].try_into()?);
+    let case = u32::from_le_bytes(
+        pe.rva_slice(
+            table
+                .checked_add(16)
+                .context("invalid metadata jump table")?,
+            4,
+        )?
+        .try_into()?,
+    );
+    ensure!(
+        executable(pe, case + 7, 17)?
+            == [
+                0x4a, 0x8d, 0x1c, 0xc5, 0, 0, 0, 0, 0x4c, 0x8b, 0x0c, 3, 0x4d, 0x85, 0xc9, 0x75,
+                0x5b
+            ]
+            && executable(pe, case + 0x26, 0x1a)?
+                == [
+                    0x48, 0x63, 0x50, 8, 0x48, 0x63, 0x40, 0x10, 0x48, 3, 0xd3, 0x49, 3, 0xc0,
+                    0x4a, 0x63, 0x4c, 2, 4, 0x42, 0x8b, 0x14, 2, 0x48, 3, 0xc8
+                ]
+            && helper_target(pe, case + 0x40, &[0xe8])?
+                == helper_target(pe, pe.export_rva("il2cpp_string_new_len")?, &[0xe9])?
+            && executable(pe, case + 0x51, 6)? == [0xf0, 0x48, 0x0f, 0xb1, 0x34, 0x0b],
+        "unknown literal cache ABI"
+    );
+    Ok(())
+}
 // In this ABI the direct-call path is materially different from the normal
 // CompileFunctionPointer path. Check the registered methods and relocatable
 // branches before accepting its null return on another v27 installation.

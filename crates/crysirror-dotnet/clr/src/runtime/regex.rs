@@ -231,6 +231,13 @@ fn string_arg(vm: &Runtime, value: &Value, param: &str) -> Result<Vec<u16>> {
 }
 fn params(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<(Vec<String>, String)> {
     let owner = vm.base_type_name(&e.owner)?;
+    // Composite formatting asks an object for its virtual string value through
+    // a CLR-synthesized signature. Regex captures and groups return their text.
+    if owner == "System.Object" && e.name == "ToString"
+        && vm.collection_internal_signature(e, args, &[], &TypeHandle::builtin(14))
+    {
+        return Ok((vec![], "System.String".into()));
+    }
     if e.name == "GetEnumerator" && e.assembly == usize::MAX && e.method_token.is_none() {
         let expected = if owner == "System.Collections.Generic.IEnumerable`1"
             && e.owner.generic_args.len() == 1
@@ -450,7 +457,7 @@ pub(crate) fn parents(
             if ty.generic_args.len() == 1 {
                 parents.push((
                     "System.Collections.Generic.IEnumerator`1",
-                    ty.generic_args.clone(),
+                    (ty.generic_args.clone()).into(),
                 ))
             }
             parents
@@ -944,7 +951,7 @@ pub(crate) fn call(
                     for parent in [REGEX, runner_tables::TABLE] {
                         let parent_type = vm.builtin_type(parent);
                         if vm.type_assignable(&ty, &parent_type).unwrap_or(false) {
-                            actual = Some(parent.to_string());
+                            actual = Some((parent.to_string()).into());
                             break;
                         }
                     }
@@ -1217,7 +1224,7 @@ fn dispatch(
                 ("get_Length", "System.Int32") => return Ok(Some(get(vm, &args[0], LENGTH)?)),
                 ("get_ValueSpan", CHAR_SPAN) => {
                     let mut ty = vm.builtin_type("System.ReadOnlySpan`1");
-                    ty.generic_args = vec![TypeHandle::builtin(3)];
+                    ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                     let input = get(vm, &args[0], INPUT)?;
                     let index = number(vm, &args[0], INDEX)?;
                     let length = number(vm, &args[0], LENGTH)?;
@@ -1416,4 +1423,53 @@ fn unescape(input: &[u16]) -> Result<Vec<u16>> {
         output.push(value)
     }
     Ok(output)
+}
+
+impl Runtime {
+    /// Construct a BCL Regex for a native managed frontend that already ran the
+    /// guest class initializer. The supplied timeout is expressed in CLR ticks.
+    pub fn regex_with_timeout(
+        &mut self,
+        pattern: Value,
+        options: i32,
+        ticks: i64,
+    ) -> Result<(RootedObject, i32)> {
+        let build = (|| -> VmResult<_> {
+            string_arg(self, &pattern, "pattern")?;
+            engine::validate_options(options)?;
+            let regex = create(self, pattern, options, validate_timeout_ticks(ticks)?, None)?;
+            let groups = number(self, &regex, runner_metadata::CAP_SIZE)?;
+            Ok((self.root(regex.as_object()?)?, groups))
+        })();
+        build.map_err(|trap| self.transport_error(trap))
+    }
+
+    /// Execute IsMatch(string) on a rooted BCL instance in this runtime.
+    pub fn regex_is_match(&mut self, instance: &RootedObject, input: Value) -> Result<bool> {
+        let regex = Value::Object(instance.object());
+        let outcome = (|| -> VmResult<_> {
+            let units = string_arg(self, &input, "input")?;
+            let start = if number(self, &regex, OPTIONS)? & engine::RTL != 0 {
+                units.len()
+            } else {
+                0
+            };
+            runner::batch(self, &regex, &input, false, |vm, session| {
+                Ok(find(
+                    vm,
+                    &regex,
+                    &units,
+                    &input,
+                    0,
+                    units.len(),
+                    start,
+                    start,
+                    0,
+                    session,
+                )?
+                .is_some())
+            })
+        })();
+        outcome.map_err(|trap| self.transport_error(trap))
+    }
 }

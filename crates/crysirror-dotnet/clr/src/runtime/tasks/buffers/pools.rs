@@ -19,13 +19,13 @@ pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<Typ
         return vec![];
     }
     match name {
-        SHARED => vec![(POOL, ty.generic_args.clone())],
+        SHARED => vec![(POOL, (ty.generic_args.clone()).into())],
         POOL => vec![("System.IDisposable", vec![])],
         RENTAL => vec![
-            (OWNER, ty.generic_args.clone()),
+            (OWNER, (ty.generic_args.clone()).into()),
             ("System.IDisposable", vec![]),
         ],
-        WRITER => vec![(CONTRACT, ty.generic_args.clone())],
+        WRITER => vec![(CONTRACT, (ty.generic_args.clone()).into())],
         _ => vec![],
     }
 }
@@ -130,12 +130,12 @@ fn ensure(vm: &mut Runtime, object: &Value, element: &TypeHandle, hint: i32) -> 
         let ObjectData::Array { elements, .. } = vm.heap.get(old.as_object()?)? else {
             return Err(invalid("buffer writer backing storage").into());
         };
-        let values = elements[..count as usize].to_vec();
+        let values = elements.slice_vec(..count as usize)?;
         vm.heap.mutate_data(new, |data| {
             let ObjectData::Array { elements, .. } = data else {
                 return Err(invalid("new buffer storage"));
             };
-            elements[..values.len()].clone_from_slice(&values);
+            elements.write_range(0, &values)?;
             Ok(())
         })?;
     }
@@ -441,7 +441,7 @@ fn invoke(
                     let ObjectData::Array { elements, .. } = data else {
                         return Err(invalid("buffer backing storage"));
                     };
-                    elements[..used as usize].fill(value);
+                    elements.fill(0, used as usize, &value)?;
                     Ok(())
                 })?;
             }

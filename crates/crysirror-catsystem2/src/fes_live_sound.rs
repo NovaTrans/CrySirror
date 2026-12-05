@@ -111,11 +111,25 @@ impl Sounds {
       return Ok(false);
      }
      let load=self.frames.get_mut(&owner).unwrap().load.as_mut().unwrap();ensure!(load.id==id,"CatSystem2 SOUND pending resource target changed");
-     if load.path.is_none(){let Some(path)=load.worker.as_mut().unwrap().try_take()?else{return Ok(false);};load.path=Some(path);load.worker=None;}
-     if load.ticket.is_none(){load.ticket=Some(host.begin_audio_resource(client,AudioAsset{path:load.path.as_ref().unwrap().path.clone(),frame_limit:None},false)?);return Ok(false);}
-     if load.ready.is_none(){
+     //An unavailable or undecodable SOUND keeps the object without a channel:
+     //the original's channel check ignores every later transport call. Clear
+     //the pending load instead of retrying it.
+     let mut unavailable=None;
+     if load.path.is_none(){
+      match load.worker.as_mut().unwrap().try_take(){Ok(Some(path))=>{load.path=Some(path);load.worker=None;},Ok(None)=>return Ok(false),Err(error)=>unavailable=Some(format!("{error:#}"))}
+     }
+     if unavailable.is_none()&&load.ticket.is_none(){
+      match host.begin_audio_resource(client,AudioAsset{path:load.path.as_ref().unwrap().path.clone(),frame_limit:None},false){
+       Ok(ticket)=>{load.ticket=Some(ticket);return Ok(false);},
+       Err(error)=>unavailable=Some(format!("{error:#}")),
+      }
+     }
+     if unavailable.is_none()&&load.ready.is_none(){
       let result=host.audio_resource_preparation(client,load.ticket.unwrap())?;
-      match result.phase{AudioPreparePhase::Pending=>return Ok(false),AudioPreparePhase::Failed=>anyhow::bail!("CatSystem2 shared SOUND resource: {}",result.error.unwrap_or_default()),AudioPreparePhase::Ready=>{
+      match result.phase{AudioPreparePhase::Pending=>return Ok(false),AudioPreparePhase::Failed=>{
+       host.release_audio_resource_preparation(client,load.ticket.unwrap())?;
+       unavailable=Some(result.error.unwrap_or_default());
+      },AudioPreparePhase::Ready=>{
        let resource=result.resource.context("CatSystem2 SOUND preparation no resource")?;
        ensure!(resource.client==client.0,"CatSystem2 foreign SOUND resource completion");
        let info=result.info.context("CatSystem2 SOUND preparation no metadata")?;
@@ -123,13 +137,22 @@ impl Sounds {
        load.ready=Some((resource,info));
       }}
      }
-     let (channel,path,loop_key,resource,info,ticket)={let load=self.frames[&owner].load.as_ref().unwrap();let (resource,info)=load.ready.unwrap();(load.channel,load.path.as_ref().unwrap().path.relative().to_string(),load.path.as_ref().unwrap().loop_key.clone(),resource,info,load.ticket.unwrap())};
-     self.retire_slot(host,client,channel)?;
-     //Resource preparation receipt release does not retire its published lease.
-     host.release_audio_resource_preparation(client,ticket)?;
-     self.slots.insert(channel,Slot{owner,object:id,path,loop_key,resource,info,grouped:!sound.group.is_empty(),percent:u32::MAX,pan:i32::MIN});
-     sound.channel=channel as i32;sound.load_dirty=false;
-     self.frames.get_mut(&owner).unwrap().load=None;
+     match unavailable{
+      Some(error)=>{
+       log::warn!("catsystem2: sound '{}' unavailable, continuing without it: {error}",String::from_utf8_lossy(&sound.filename));
+       self.frames.get_mut(&owner).unwrap().load=None;
+       sound.channel=-1;sound.load_dirty=false;
+      }
+      None=>{
+       let (channel,path,loop_key,resource,info,ticket)={let load=self.frames[&owner].load.as_ref().unwrap();let (resource,info)=load.ready.unwrap();(load.channel,load.path.as_ref().unwrap().path.relative().to_string(),load.path.as_ref().unwrap().loop_key.clone(),resource,info,load.ticket.unwrap())};
+       self.retire_slot(host,client,channel)?;
+       //Resource preparation receipt release does not retire its published lease.
+       host.release_audio_resource_preparation(client,ticket)?;
+       self.slots.insert(channel,Slot{owner,object:id,path,loop_key,resource,info,grouped:!sound.group.is_empty(),percent:u32::MAX,pan:i32::MIN});
+       sound.channel=channel as i32;sound.load_dirty=false;
+       self.frames.get_mut(&owner).unwrap().load=None;
+      }
+     }
     }
    }
    let channel=u32::try_from(sound.channel).ok();
@@ -170,7 +193,11 @@ impl Sounds {
     if let Some((target,ticket))=self.frames[&owner].play{
      ensure!(target==id,"CatSystem2 SOUND playback completion target changed");
      let result=host.audio_preparation(client,ticket)?;ensure!(result.channel==channel,"CatSystem2 foreign SOUND playback completion");
-     match result.phase{AudioPreparePhase::Pending=>return Ok(false),AudioPreparePhase::Failed=>anyhow::bail!("CatSystem2 shared SOUND playback: {}",result.error.unwrap_or_default()),AudioPreparePhase::Ready=>{
+     match result.phase{AudioPreparePhase::Pending=>return Ok(false),AudioPreparePhase::Failed=>{
+      host.release_audio(client,ticket)?;self.frames.get_mut(&owner).unwrap().play=None;
+      log::warn!("catsystem2: sound '{}' playback unavailable, continuing silently: {}",String::from_utf8_lossy(&sound.filename),result.error.unwrap_or_default());
+      sound.playing=false;
+     },AudioPreparePhase::Ready=>{
       host.release_audio(client,ticket)?;self.frames.get_mut(&owner).unwrap().play=None;
       //Play replaces the voice, so independent stereo attenuation is applied
       //to the newly admitted voice, never only to its retired predecessor.

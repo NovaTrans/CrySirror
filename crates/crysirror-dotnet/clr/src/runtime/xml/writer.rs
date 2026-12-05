@@ -6,8 +6,13 @@ pub(super) fn encoding(vm: &mut Runtime, unicode: bool) -> VmResult<Value> {
 }
 
 fn append(vm: &mut Runtime, r: &Value, s: &str) -> Result<()> {
+    let value = appended(vm, r, DATA, s)?;
+    set(vm, r, DATA, value)
+}
+
+fn appended(vm: &mut Runtime, r: &Value, field: u32, s: &str) -> Result<Value> {
     work(vm, s.len())?;
-    let old_value = get(vm, r, DATA)?;
+    let old_value = get(vm, r, field)?;
     let old_units = match &old_value {
         Value::Null => 0,
         Value::Object(reference) => match vm.heap.get(*reference)? {
@@ -25,8 +30,7 @@ fn append(vm: &mut Runtime, r: &Value, s: &str) -> Result<()> {
     old.try_reserve(s.len())
         .map_err(|_| Error::ResourceLimit("XML output buffer".into()))?;
     old.push_str(s);
-    let val = string(vm, &old)?;
-    set(vm, r, DATA, val)
+    string(vm, &old)
 }
 fn frames(vm: &Runtime, r: &Value) -> Result<Vec<Value>> {
     values(vm, &get(vm, r, STACK)?)
@@ -294,6 +298,18 @@ pub(super) fn attribute(
     ns: Option<&str>,
     value: &str,
 ) -> VmResult<()> {
+    attribute_text(vm, r, prefix, local, ns, value, None)
+}
+
+fn attribute_text(
+    vm: &mut Runtime,
+    r: &Value,
+    prefix: &str,
+    local: &str,
+    ns: Option<&str>,
+    value: &str,
+    encoded: Option<&str>,
+) -> VmResult<()> {
     if int(vm, r, START_OPEN)? == 0 {
         return Err(state_error("An attribute requires an open start element.").into());
     }
@@ -423,8 +439,15 @@ pub(super) fn attribute(
     } else {
         append(vm, r, " ")?;
     }
-    let escaped = escaped(vm, r, value, true)?;
-    append(vm, r, &format!("{name}=\"{escaped}\""))?;
+    let escaped;
+    let output = match encoded {
+        Some(value) => value,
+        None => {
+            escaped = self::escaped(vm, r, value, true)?;
+            &escaped
+        }
+    };
+    append(vm, r, &format!("{name}=\"{output}\""))?;
     set(vm, r, STATE, Value::I32(2))?;
     Ok(())
 }
@@ -442,8 +465,8 @@ fn end_attribute(vm: &mut Runtime, r: &Value) -> VmResult<()> {
         Some(text(vm, &ns)?)
     };
     let value = optional_text(vm, &get(vm, &a, TEXT)?)?;
-    set(vm, r, STATE, Value::I32(2))?;
-    attribute(vm, r, &prefix, &local, uri.as_deref(), &value)?;
+    let encoded = optional_text(vm, &get(vm, &a, DATA)?)?;
+    attribute_text(vm, r, &prefix, &local, uri.as_deref(), &value, Some(&encoded))?;
     set(vm, r, PENDING_ATTRIBUTE, Value::Null)?;
     Ok(())
 }
@@ -470,19 +493,47 @@ pub(super) fn end_element(vm: &mut Runtime, r: &Value, full: bool) -> VmResult<(
     set(vm, r, STATE, Value::I32(4))?;
     Ok(())
 }
+fn char_slice(vm: &mut Runtime, args: &[Value]) -> Result<String> {
+    if args[1].is_null() {
+        return Err(null("buffer"));
+    }
+    let object = args[1].as_object()?;
+    let start = usize::try_from(args[2].as_i32()?).map_err(|_| range("index"))?;
+    let count = usize::try_from(args[3].as_i32()?).map_err(|_| range("count"))?;
+    let ObjectData::Array { elements, .. } = vm.heap.get(object)? else {
+        return Err(invalid("XML character buffer"));
+    };
+    let end = start.checked_add(count).ok_or_else(|| range("count"))?;
+    let slice = elements.get_range(start..end).ok_or_else(|| range("count"))?;
+    vm.heap.check_string_allocation(count)?;
+    let mut units = Vec::new();
+    units.try_reserve_exact(count).map_err(|_| Error::ResourceLimit("XML character buffer".into()))?;
+    for value in slice {
+        units.push(value.as_i32()? as u16);
+    }
+    String::from_utf16(&units).map_err(|_| argument("Invalid UTF-16 surrogate pair."))
+}
+
 pub(super) fn write_text(vm: &mut Runtime, r: &Value, value: &str, raw: bool) -> VmResult<()> {
+    write_content(vm, r, value, value, raw)
+}
+
+// A namespace declaration tracks the logical URI as well as its lexical XML.
+// WriteRaw contributes its literal spelling; WriteCharEntity contributes the character.
+fn write_content(vm: &mut Runtime, r: &Value, value: &str, logical: &str, raw: bool) -> VmResult<()> {
     if int(vm, r, STATE)? == 3 {
-        if raw {
-            return Err(Error::Unsupported(
-                "WriteRaw in an open attribute is not implemented".into(),
-            )
-            .into());
-        }
         let a = get(vm, r, PENDING_ATTRIBUTE)?;
-        let mut old = optional_text(vm, &get(vm, &a, TEXT)?)?;
-        old.push_str(value);
-        let v = string(vm, &old)?;
-        set(vm, &a, TEXT, v)?;
+        let encoded = if raw { value.to_owned() } else { escaped(vm, r, value, true)? };
+        let text = appended(vm, &a, TEXT, logical)?;
+        let encoded = appended(vm, &a, DATA, &encoded)?;
+        let object = a.as_object()?;
+        let mut pending = vm.heap.get(object)?.clone();
+        let ObjectData::Instance { ty, fields } = &mut pending else {
+            return Err(invalid("XML pending attribute").into());
+        };
+        fields.insert(field(ty, TEXT), text);
+        fields.insert(field(ty, DATA), encoded);
+        vm.heap.replace_data(object, pending)?;
         return Ok(());
     }
     if int(vm, r, STATE)? == 0 {
@@ -910,6 +961,20 @@ pub(super) fn call(
             "WriteEndAttribute" if p.is_empty() => {
                 end_attribute(vm, r)?;
             }
+            "WriteChars" | "WriteRaw" if p == ["System.Char[]", "System.Int32", "System.Int32"] => {
+                let value = char_slice(vm, args)?;
+                write_text(vm, r, &value, e.name == "WriteRaw")?;
+            }
+            "WriteSurrogateCharEntity" => {
+                let low = args[1].as_i32()? as u32;
+                let high = args[2].as_i32()? as u32;
+                if !(0xdc00..=0xdfff).contains(&low) || !(0xd800..=0xdbff).contains(&high) {
+                    return Err(argument("Invalid UTF-16 surrogate pair.").into());
+                }
+                let code = 0x10000 + ((high - 0xd800) << 10) + low - 0xdc00;
+                let character = char::from_u32(code).ok_or_else(|| argument("Invalid XML scalar."))?;
+                write_content(vm, r, &format!("&#x{code:X};"), character.encode_utf8(&mut [0; 4]), true)?;
+            }
             "WriteString" | "WriteRaw" | "WriteWhitespace" if p == ["System.String"] => {
                 let value = optional_text(vm, &args[1])?;
                 if e.name == "WriteWhitespace" && !parser::whitespace(&value) {
@@ -976,13 +1041,22 @@ pub(super) fn call(
                 if !parser::valid_name(&name, false) {
                     return Err(argument("Invalid entity name.").into());
                 }
-                write_text(vm, r, &format!("&{name};"), true)?;
+                let entity = format!("&{name};");
+                let logical = match name.as_str() {
+                    "amp" => "&",
+                    "lt" => "<",
+                    "gt" => ">",
+                    "quot" => "\"",
+                    "apos" => "'",
+                    _ => &entity,
+                };
+                write_content(vm, r, &entity, logical, true)?;
             }
             "WriteCharEntity" if p == ["System.Char"] => {
                 let c = char::from_u32(args[1].as_i32()? as u32)
                     .filter(|c| parser::valid_char(*c))
                     .ok_or_else(|| argument("Invalid XML character."))?;
-                write_text(vm, r, &format!("&#x{:X};", c as u32), true)?;
+                write_content(vm, r, &format!("&#x{:X};", c as u32), c.encode_utf8(&mut [0; 4]), true)?;
             }
             "WriteValue" if p.len() == 1 => {
                 let value = match p[0].as_str() {

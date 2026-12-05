@@ -2,6 +2,7 @@
 //! in the managed heap. Creating a delegate freezes an executable snapshot;
 //! no process-global registry extends the lifetime of a generated method.
 use super::*;
+mod builders;
 mod exception_builder;
 mod exceptions;
 pub(super) mod execute;
@@ -139,7 +140,7 @@ impl Runtime {
         elements
             .try_reserve(1)
             .map_err(|_| managed("System.OutOfMemoryException", "emitted collection capacity"))?;
-        elements.push(value);
+        elements.push(value)?;
         lengths[0] += 1;
         Ok(())
     }
@@ -242,7 +243,7 @@ impl Runtime {
         let ty = self.builtin_type(name);
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(&ty, token), Value::I32(value))]),
+            fields: crate::value::FieldMap::from_iter([(field(&ty, token), Value::I32(value))]),
         }))
     }
     pub(super) fn emit_default_value(&mut self, ty: &TypeHandle) -> Option<Result<Value>> {
@@ -553,8 +554,8 @@ impl Runtime {
                 method: MethodHandle {
                     assembly: usize::MAX,
                     token: DELEGATE_TOKEN,
-                    type_args: vec![delegate],
-                    method_args: Vec::new(),
+                    type_args: (vec![delegate]).into(),
+                    method_args: (Vec::new()).into(),
                 },
                 target: context,
             }],
@@ -601,7 +602,7 @@ impl Runtime {
             };
             let mut values = vec![invocation.target.clone()];
             values.extend_from_slice(arguments);
-            Ok((CallTarget::External(external), values))
+            Ok((CallTarget::External(std::sync::Arc::new(external)), values))
         })())
     }
     pub(crate) fn reflection_generated_delegate_property(
@@ -640,6 +641,29 @@ impl Runtime {
                 owner.as_str(),
                 "System.Reflection.ParameterInfo" | "System.Object"
             );
+        // A builder object answers inherited Module/Assembly/Type members.
+        let builder_receiver = if e.signature.has_this
+            && owner.starts_with("System.Reflection.")
+            && !owner.starts_with("System.Reflection.Emit.")
+            && matches!(args.first(), Some(Value::Object(_)))
+        {
+            let receiver = args[0].clone();
+            self.value_type(&receiver).ok().and_then(|t| self.base_type_name(&t).ok())
+                .filter(|name| Self::emit_builder_owner(name))
+        } else {
+            None
+        };
+        if let Some(receiver) = builder_receiver.filter(|r| *r != owner) {
+            let mark = self.transient_roots.len();
+            self.transient_roots.extend_from_slice(args);
+            let result = (|| {
+                let (parameters, returned) = self.reflection_shape(e, args, 0)?;
+                let parameters = parameters.iter().map(String::as_str).collect::<Vec<_>>();
+                self.emit_builder_call(e, args, &parameters, &returned, &receiver)
+            })();
+            self.transient_roots.truncate(mark);
+            return Some(result);
+        }
         if !owner.starts_with("System.Reflection.Emit.")
             && owner != INTERNAL
             && !dynamic_receiver
@@ -707,6 +731,9 @@ impl Runtime {
             }
             if owner == OPCODE || owner == LABEL_TYPE {
                 return self.emit_value_api(e, args, &parameters, &returned, &owner);
+            }
+            if Self::emit_builder_owner(&owner) && e.signature.has_this && !dynamic_receiver {
+                return self.emit_builder_call(e, args, &parameters, &returned, &owner);
             }
             if !e.signature.has_this {
                 return Err(emit_unsupported(e));

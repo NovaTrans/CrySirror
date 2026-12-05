@@ -27,6 +27,8 @@ pub fn load_script_domain(
 
 /// Scene scripts and build-time initialization methods can belong to DLLs
 /// outside the transitive references of Assembly-CSharp.
+pub(crate) const MANAGED_FACADES: &[&str] = &["System.dll", "System.Xml.dll"];
+
 pub(crate) fn load_player_domain(
     directory: &VfsPath,
     script: &str,
@@ -75,6 +77,10 @@ pub(crate) fn load_player_domain(
         if !vm.assemblies().any(|(_, a)| a.name.eq_ignore_ascii_case(name)) {
             let id = load(&mut vm, filename)?;
             ensure!(vm.assembly(id)?.name.eq_ignore_ascii_case(name), "Unity script assembly name mismatch for {filename}");
+            if MANAGED_FACADES.contains(&filename.as_str()) {
+                vm.select_managed_framework_assembly(id)
+                    .with_context(|| format!("select managed {filename}"))?;
+            }
             pending.push_back(id);
         }
     }

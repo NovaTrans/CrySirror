@@ -22,7 +22,7 @@ fn builder(vm: &mut Runtime, text: &str, capacity: usize) -> ObjectRef {
     let object =
         vm.heap.allocate(ObjectData::Instance {
                     ty: owner,
-                    fields: HashMap::new(),
+                    fields: crate::value::FieldMap::new(),
                 }).unwrap();
     let mut state =
         State {
@@ -36,7 +36,7 @@ fn builder(vm: &mut Runtime, text: &str, capacity: usize) -> ObjectRef {
     object
 }
 fn field_snapshot(vm: &Runtime, object: ObjectRef)
-    -> HashMap<FieldHandle, Value> {
+    -> crate::value::FieldMap {
     let ObjectData::Instance { fields, .. } =
         vm.heap.get(object).unwrap() else { unreachable!() };
     fields.clone()

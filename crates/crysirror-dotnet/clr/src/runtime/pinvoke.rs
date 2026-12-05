@@ -359,7 +359,7 @@ pub(super) fn native_symbol(module: &str, symbol: &str) -> Result<usize> {
             "native dynamic-library loading is not implemented on this platform".into(),
         ));
     }
-    let libraries = LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let libraries = LIBRARIES.get_or_init(|| Mutex::new(HashMap::default()));
     let cached = libraries
         .lock()
         .map_err(|_| Error::Host("native library cache is poisoned".into()))?

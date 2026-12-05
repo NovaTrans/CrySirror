@@ -44,7 +44,7 @@ pub(super) fn new(vm: &mut Runtime, state: i32) -> Result<Value> {
     let creator = i64::try_from(vm.thread_id).map_err(|_| {
         Error::ResourceLimit("load context iterator thread identity overflow".into())
     })?;
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (
             FieldHandle::new(usize::MAX, STATE, ty.clone()),
             Value::I32(state),
@@ -67,7 +67,7 @@ pub(super) fn new(vm: &mut Runtime, state: i32) -> Result<Value> {
         ),
     ]);
     Ok(Value::Object(
-        vm.heap.allocate(ObjectData::Instance { ty, fields })?,
+        vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?,
     ))
 }
 
@@ -102,7 +102,7 @@ fn move_next(vm: &mut Runtime, receiver: &Value) -> VmResult<bool> {
         .map_err(|_| invalid("invalid load context snapshot position"))?;
     loop {
         let id = match vm.heap.get(snapshot)? {
-            ObjectData::Array { elements, .. } => elements.get(next).cloned(),
+            ObjectData::Array { elements, .. } => elements.get(next),
             _ => return Err(invalid("load context snapshot is not an array").into()),
         };
         let Some(id) = id else {
@@ -225,7 +225,7 @@ pub(super) fn call(
                     expected.generic_args = if generic {
                         e.owner.generic_args.clone()
                     } else {
-                        vec![element]
+                        (vec![element]).into()
                     };
                 }
                 if returned != expected {

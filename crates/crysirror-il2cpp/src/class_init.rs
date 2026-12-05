@@ -23,7 +23,7 @@ pub(crate) const VOLATILE: [usize; 7] = [0, 1, 2, 8, 9, 10, 11];
 
 pub(crate) fn helper_va(types: &RegisteredTypes<'_, '_>) -> Result<u64> {
     ensure!(
-        types.metadata.version() == 27 && types.arch == Architecture::Amd64,
+        matches!(types.metadata.version(), 27 | 29) && types.arch == Architecture::Amd64,
         "unsupported IL2CPP runtime class-init ABI"
     );
     let pe = &types.pe;
@@ -39,6 +39,19 @@ pub(crate) fn helper_va(types: &RegisteredTypes<'_, '_>) -> Result<u64> {
         u32::try_from(target).context("class-init implementation outside image")?,
         0x35,
     )?;
+    if types.metadata.version() == 29 {
+        // In 2021.3, generated callers call the destination of the exported JMP.
+        // The helper tests cctor_finished at +0xe0 against a cleared R15D.
+        ensure!(
+            body[0x21..0x25] == [0x45, 0x33, 0xff, 0x44]
+                && body[0x28..0x31] == [0x44, 0x39, 0xb9, 0xe0, 0, 0, 0, 0x0f, 0x85],
+            "unknown v29 class-init implementation"
+        );
+        return pe
+            .image_base()
+            .checked_add(u64::try_from(target)?)
+            .context("class-init implementation VA overflow");
+    }
     // Both early returns lead to the same epilogue: no has_cctor flag,
     // or an atomic read of cctor_finished equal to one.
     ensure!(

@@ -540,6 +540,16 @@ fn rounded_digits(digits: &str, keep: usize) -> (String, bool) {
     (String::from_utf8(out).unwrap(), false)
 }
 
+fn custom_decimal(value: &Decimal, format: &str) -> String {
+    let text = value.text();
+    let negative = text.starts_with('-');
+    let body = text.trim_start_matches('-');
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let digits = |s: &str| s.bytes().map(|b| b - b'0').collect::<Vec<_>>();
+    let d = super::custom_format::Decimal { negative, int: digits(int), frac: digits(frac) };
+    super::custom_format::format(&d, format, (".", ",", "-", "%"))
+}
+
 fn decimal_format(value: Decimal, format: &str) -> Result<String> {
     if format.is_empty() || matches!(format, "G" | "g") {
         return Ok(value.text());
@@ -550,12 +560,10 @@ fn decimal_format(value: Decimal, format: &str) -> Result<String> {
         if bytes[0].is_ascii_alphabetic() && bytes[1..].iter().all(u8::is_ascii_digit) {
             return Err(format_error());
         }
-        return Err(Error::Unsupported("custom Decimal formatting is not implemented".into()));
+        return Ok(custom_decimal(&value, format));
     }
     if !bytes[1..].iter().all(u8::is_ascii_digit) {
-        return Err(Error::Unsupported(
-            "custom Decimal formatting is not implemented".into(),
-        ));
+        return Ok(custom_decimal(&value, format));
     }
     let mut precision = if bytes.len() == 1 {
         if matches!(kind, 'E' | 'e') {
@@ -942,7 +950,7 @@ fn conversion_type(method: &str) -> Option<&'static str> {
 impl Runtime {
     fn decimal_value_for(ty: TypeHandle, value: Decimal) -> Value {
         Value::Struct(Box::new(StructValue {
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, LOW), Value::I64(value.coefficient as i64)),
                 (
                     field(&ty, HIGH),
@@ -1196,7 +1204,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
     pub(crate) fn decimal_virtual_call(
@@ -1402,7 +1410,7 @@ impl Runtime {
                             {
                                 elements
                                     .iter()
-                                    .map(Value::as_i32)
+                                    .map(|v| v.as_i32())
                                     .collect::<Result<Vec<_>>>()?
                             }
                             _ => return Err(invalid("Decimal bits must be Int32[]").into()),

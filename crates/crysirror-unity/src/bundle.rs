@@ -190,6 +190,26 @@ impl Bundle {
         Ok(Self { player_version, engine_version, nodes, inner: Arc::new(Inner { source, blocks, cache: Mutex::new(Vec::new()) }) })
     }
 
+    /// CRC32 used by AssetBundle.LoadFromFile, over the uncompressed data blocks.
+    #[cfg(feature = "player")]
+    pub(crate) fn content_crc(&self) -> Result<u32> {
+        self.content_crc_checked(|| Ok(()))
+    }
+
+    #[cfg(feature = "player")]
+    pub(crate) fn content_crc_checked(&self, mut check: impl FnMut() -> Result<()>) -> Result<u32> {
+        let mut crc = crc32fast::Hasher::new();
+        let mut buffer = [0u8; 32768];
+        let mut pos = 0;
+        loop {
+            check()?;
+            let n = self.inner.read(pos, &mut buffer)?;
+            if n == 0 { return Ok(crc.finalize()); }
+            crc.update(&buffer[..n]);
+            pos += n as u64;
+        }
+    }
+
     pub fn node(&self, path: &str) -> Option<&Node> {
         self.nodes.iter().find(|n| n.path == path)
     }

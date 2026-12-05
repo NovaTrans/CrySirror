@@ -26,8 +26,153 @@ before dispatching `Awake`, `OnEnable`, `Start` and per-frame `Update`.
 Application identity comes from the installation and frame timing from the
 host. Both SceneUtility queries use the ordered paths in BuildSettings.
 Managed execution uses the game CLR profile with explicit Unity bindings.
-Scene changes, arbitrary Unity native methods and general-purpose
-scene presentation still require additional host bindings.
+For Unity 2017.4 through 2019.4, see the [Mono player validation](../../docs/validation/unity-mono-2017-2019.md) for installed-game runs, original managed API checks and remaining coverage.
+
+### Mono player native subsystems
+
+These Unity 2017.4–2019.4 internal-call families are adopt-mode
+implementations over CrySirror capabilities (`src/native/bind`):
+
+- `video.rs`: VideoPlayer/VideoClip. The clip's external resource (or a
+  scoped `url`) is decoded by `crysirror-video`, advanced with game time ×
+  `playbackSpeed`, and published to the RenderTexture target; the other
+  render modes use a player-owned Texture2D (`texture`): MaterialOverride
+  sets it on the target renderer's `targetMaterialProperty` through the
+  renderer property block, and camera far/near planes are screen layers
+  just behind/in front of the target camera's world view, fitted by
+  `aspectRatio` and faded by `targetCameraAlpha`. Prepare, start, frame,
+  loop-point, seek and error hooks call the managed
+  `Invoke*Callback_Internal` methods. The first embedded audio track is
+  decoded by `crysirror-audio` (AAC/MP4 through Symphonia) on a worker and
+  plays as a runtime AudioClip on the track's target AudioSource or, for
+  Direct output, on a player-owned source, following Play/Pause/Stop.
+  Other tracks, the APIOnly sample provider and tracks over ten minutes
+  are not played.
+- `terrain.rs`: Terrain/TerrainData heightmaps (16-bit samples over 32766),
+  splat alphamaps from the alpha textures, detail layers, tree/prototype
+  arrays, `SampleHeight` (two triangles per cell) and interpolated normals.
+  Script edits are kept per asset.
+- `physics2d.rs`: Physics2D queries over world-space 2D primitives
+  (polygons, circles, capsules, edges; ear-clipped polygon paths) with
+  ContactFilter2D trigger/layer/depth filtering. Rigidbody2D runs in a
+  separate `crysirror-physics` world with shapes extruded along z and
+  z/tilt locked. Results write back x/y and z rotation only. Contact
+  messages are not dispatched, the same as 3D physics.
+- `culling.rs`: CullingGroup frustum and distance-band states. Each frame
+  reads the managed BoundingSphere array, and changes raise `onStateChanged`.
+- `compute.rs`: ComputeBuffer data round-trips on the CPU. Compute kernels
+  are not executed: `supportsComputeShaders` is false and Dispatch warns
+  once per shader.
+- `lines.rs`: Line/TrailRenderer positions and colour gradients,
+  SpriteRenderer sprite. Renderer arrays (`Set*ArrayImpl`) keep their
+  values for materials and property blocks.
+- Audio: `GetOutputData`/`GetSpectrumData` tap the playing clip at the voice
+  cursor, post-volume, through a per-clip seeking decoder. The spectrum is a
+  radix-2 FFT with Unity's FFTWindow shapes.
+- NavMesh: triangulation and `FindClosestEdge` over baked DNAV surfaces.
+  Runtime links (`AddLink`) join surfaces during path planning. Path corners
+  come from a funnel over portals oriented by the step between polygon
+  centres.
+- Runtime NavMesh building (`NavMeshBuilder`, `crate::navmesh::build`):
+  `CollectSources` gathers enabled render meshes and terrains, or box,
+  sphere, capsule, mesh and terrain colliders (no triggers), by layer and
+  root or bounds, with the innermost markup's area/ignore.
+  `BuildNavMeshData`/`UpdateNavMeshData` (async completes before
+  returning) then build in the data's local frame:
+  - voxelize the sources, Recast-style: spans walkable by agent slope and
+    merged within the climb height;
+  - filter low-hanging obstacles and spans without agent clearance;
+  - link cells within the climb height and erode them by the agent radius;
+  - drop regions smaller than `minRegionArea`;
+  - mark modifier boxes' areas;
+  - merge cells into rectangle polygons with portals.
+
+  Every registered instance of that data then uses the result. Edges follow
+  the voxel grid (no contour simplification). Spheres are tessellated and
+  capsules approximated by their boxes. Builds larger than 4M cells use
+  coarser voxels.
+- Texture2DArray reuses the Texture3D volume storage, with slices kept across
+  mips. `Texture2D.ReadPixels` reads the active RenderTexture. With none
+  active it reads the latest presented frame: a host frame capture served
+  at the host's next present (`bind/capture.rs`). Each read requests a newer
+  capture, so a read after a pause gets an older frame, and the first read
+  before any capture leaves the texture unchanged (reported once).
+  `ScreenCapture.CaptureScreenshot` writes the next captured frame
+  (super-size by pixel repetition) to the guest file system; a refused write
+  is reported. Host frame captures include the 3D world and PBR views
+  (`crysirror-launch` renders the presenter's full snapshot for them).
+- `auto.rs` maps unbound accessors of composite Unity value types (joint
+  limits and similar) field by field to their serialized structs.
+
+- Particles: each active ParticleSystem with an enabled renderer becomes
+  an engine VFX entity (`crysirror_vfx`), converted by
+  `particles::convert` from its serialized modules plus script-assigned
+  module values (`bind/particles.rs effective_fields`). Playback maps to
+  the system's enable/pause flags; Clear and clearing Stop restart it.
+  Conversions are cached per input revision, and modules or shaders
+  without an engine equivalent are reported per system SubModule
+  birth/collision/death children become event emitters of the parent
+  system (each spawns its total burst count once per event; a birth child
+  does not keep emitting over the parent's life); trigger/manual children
+  are reported. Script reads (`GetParticles`, `particleCount`) replay the
+  presented system on a CPU mirror to its elapsed time (catch-up bounded to
+  30 s); `SetParticles` replaces the presented particles until playback
+  restarts (they are not simulated further); `Emit(count)` spawns with the
+  system's own initial values (EmitParams overrides are reported).
+- Shaders: `shader.rs` decodes a Shader's parsed form into passes
+  (fixed-function state, keyword variants, constant buffer, texture and
+  sampler tables, property default textures; tag keys are stored
+  upper-case) and extracts each variant's D3D11 DXBC program for
+  `crysirror-dxbc`. A variant is the one matching the most enabled
+  keywords, then with the fewest others, then the first listed; the pixel
+  variant is chosen against the vertex variant's keywords.
+- Program draws (`render/static_world/programs.rs`, opt-in with
+  `CRYSIRROR_UNITY_PROGRAMS=1`): a MeshRenderer or SkinnedMeshRenderer
+  whose every submesh
+  material has a ForwardBase (else unlit) pass with a translatable
+  vertex/pixel pair is drawn by those original programs as an engine
+  `Geometry::Program`. The adapter fills Unity's constant buffers by name
+  (object/camera matrices with Direct3D reversed-depth projection, time,
+  brightest scene directional light, flat or trilight ambient as L0/L1
+  SH, fog, colour-space constants, material and global properties,
+  `_ST`/`_TexelSize`), binds Texture2D pixels bottom row first as Unity's
+  Direct3D textures are laid out, maps `_CameraDepthTexture`,
+  `_GrabTexture`/GrabPass targets and `_CameraOpaqueTexture` to the
+  renderer's opaque depth (reversed) and colour, and converts the pass
+  state and queue. Unset textures use the property's declared default
+  (`white`/`black`/`gray`/`bump`/`red`), undeclared ones gray; reflection
+  cubemaps fall back to the flat ambient colour. Resolved draws are cached
+  per (mesh, submesh, deformed, material) and only constants are rebuilt
+  per frame; uploads are bounded per frame by bytes. Shaders that cannot
+  be translated or linked are reported once and drawn by the PBR
+  approximation.
+  - Skinned renderers deform before the vertex program, as Unity's
+    skinning does: the package carries joints, weights and blend-shape
+    frame deltas (`ProgramSkin`), each frame supplies the bone palette
+    `root⁻¹ · bone · bindpose` and active frame weights (interpolated as
+    the PBR path does), and `unity_ObjectToWorld` is the root bone (the
+    renderer without bones).
+  - Shadows: when the brightest directional light casts shadows, the
+    quality level enables them and the renderer receives shadows,
+    variants are selected with
+    `SHADOWS_SCREEN`; `_ShadowMapTexture` is the engine's screen-space
+    sun shadow mask (strength applied) and `_LightShadowData` is
+    `(1 − strength, 0, 0, 0)` (no distance fade; the engine's cascades
+    end the shadows). Casting uses the renderer's PBR form as a
+    shadow-only entity (`ShadowCasting::Only`), so cast shadows follow the
+    PBR geometry and alpha cutoff, not the original ShadowCaster pass.
+    `Renderer.shadowCastingMode` maps Off/On/TwoSided/ShadowsOnly to
+    Off/On/On/Only for all renderers.
+  - Renderer property blocks (per material slot, else renderer-wide) are
+    merged over the material for constants and textures, as on the PBR
+    path.
+  - Not yet: additional-light (ForwardAdd) and deferred passes, light
+    probes beyond the ambient term, reflection probes and lightmaps,
+    ShadowCaster passes.
+
+`GetComponentFastPath`/`TryGetComponentFastPath` stay unbound. The generic
+`GetComponent<T>`/`TryGetComponent<T>` definitions are bound directly, and
+their CastHelper address has no reference-free native layout.
 
 The standalone player loads Windows i386 and AMD64 IL2CPP images through
 [`crysirror-il2cpp`](../crysirror-il2cpp/README.md). The loaded module stays
@@ -141,6 +286,12 @@ and `ResourceManager` have fixed readers).
   field by dotted path, so adapters can apply runtime parameter changes
   before export.
 - `msgpack.rs`: bounded MessagePack decoding (MessagePack-CSharp payloads).
+  The native `MessagePackSerializer` binding (`native/bind/msgpack.rs`)
+  covers the 1.x built-in formatters these games reach: primitives,
+  strings, enums, Nullable, List/Dictionary/HashSet/Queue/Stack, one- to
+  four-dimensional arrays, Unity vectors and colours, DateTime (timestamp
+  extension, UTC), TimeSpan (ticks) and Version (string); other types fail
+  visibly.
 - `memorypack.rs`: Cysharp MemoryPack reading/writing (varints, object
   headers, version-tolerant member tables, UTF-8/UTF-16 strings, arrays).
 - `animator.rs`: Mecanim without Unity — `AnimationClip` muscle clips

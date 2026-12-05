@@ -649,7 +649,7 @@ pub fn emitter(effect: &Effect, id: &str, placement: &Placement, texture: Option
     let rate_param = |t: f32| effect.param(effect.emission, t).max(0.);
     let (spawn, capacity) = if effect.flags & FLAG_BURST != 0 {
         let count = (rate_param(0.) as u32).min(4096);
-        (SpawnSpec { rate: 0f32.into(), bursts: vec![Burst { time: 0., count }], duration: lifetime[1], looping: infinite, burst_looping: infinite, auto_start: true }, count.max(1))
+        (SpawnSpec { rate: 0f32.into(), bursts: vec![Burst { time: 0., count }], duration: lifetime[1], looping: infinite, delay: 0., burst_looping: infinite, auto_start: true }, count.max(1))
     } else {
         // The mean of a rate curve over its period.
         let period = match effect.emission {
@@ -658,7 +658,7 @@ pub fn emitter(effect: &Effect, id: &str, placement: &Placement, texture: Option
         };
         let rate = (0..64).map(|i| rate_param(period * i as f32 / 64.)).sum::<f32>() / 64.;
         let rate = rate.min(1000.);
-        (SpawnSpec { rate: rate.into(), bursts: vec![], duration: period, looping: true, burst_looping: true, auto_start: true }, ((rate * lifetime[1] * 1.25) as u32 + 4).clamp(1, 16384))
+        (SpawnSpec { rate: rate.into(), bursts: vec![], duration: period, looping: true, delay: 0., burst_looping: true, auto_start: true }, ((rate * lifetime[1] * 1.25) as u32 + 4).clamp(1, 16384))
     };
     // Birth velocity: the shape's speed terms (the volume terms by their
     // dominant direction) and the force nodes as shared modules.

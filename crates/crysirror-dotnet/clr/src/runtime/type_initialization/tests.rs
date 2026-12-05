@@ -14,7 +14,7 @@ fn initialization_real_memberrefs_reject_forged_shapes_without_side_effects() {
     let name = Value::Object(runtime.string("fixture").unwrap());
     let tokens: Vec<_> = runtime.assembly(assembly).unwrap().member_refs.iter().map(|row| row.token).collect();
     let mut checked = 0;
-    let mut members = HashSet::new();
+    let mut members = HashSet::default();
     for token in tokens {
         let Ok(CallTarget::External(good)) = runtime.resolve_method(assembly, token, &[], &[]) else { continue; };
         let owner = runtime.base_type_name(&good.owner).unwrap();

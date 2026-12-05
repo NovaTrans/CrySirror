@@ -262,7 +262,7 @@ fn memory(vm: &mut Runtime, input: &[u8]) -> Value {
         vm.heap
             .allocate(ObjectData::Instance {
                 ty: ty.clone(),
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap(),
     );

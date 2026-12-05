@@ -41,6 +41,12 @@ fn invalid_region(message: &str) -> Trap {
     managed("System.InvalidOperationException", message).into()
 }
 
+/// Young objects that make an automatic (minor) collection due.
+const YOUNG_COLLECTION_OBJECTS: usize = 1 << 16;
+/// Old-generation payload at which a full collection becomes due at the
+/// earliest (then twice the payload after the last full collection).
+const FULL_COLLECTION_BYTES: u64 = 256 << 20;
+
 impl Runtime {
     fn gc_control_shape(&mut self, e: &ExternalMethod, args: &[Value], parameters: &[&str], result: &str) -> bool {
         if !e.owner.is_builtin() || !e.owner.generic_args.is_empty() { return false; }
@@ -54,12 +60,12 @@ impl Runtime {
             let ty = self.builtin_type(ty);
             let name = self.string(parameter)?;
             let message = self.string(message)?;
-            let mut fields = HashMap::new();
+            let mut fields = HashMap::default();
             fields.try_reserve(3).map_err(|e| Error::ResourceLimit(e.to_string()))?;
             fields.insert(FieldHandle::new(usize::MAX, 0xff00_0021, ty.clone()), Value::Object(message));
             fields.insert(FieldHandle::new(usize::MAX, 0xff00_0024, ty.clone()), Value::Object(name));
             fields.insert(FieldHandle::new(usize::MAX, 0xff00_0026, ty.clone()), Value::I32(1));
-            self.heap.allocate(ObjectData::Instance { ty, fields })
+            self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
         })();
         match result { Ok(o) => Trap::Exception(o), Err(e) => e.into() }
     }
@@ -98,15 +104,28 @@ impl Runtime {
     pub(crate) fn collect_garbage_automatic(&mut self) -> Result<()> {
         if self.heap.no_gc_region_active() { self.gc_accounting_work()?; }
         self.heap.check_no_gc_region_growth()?;
-        if !self.heap.no_gc_region_active() { self.collect_garbage()?; }
+        if !self.heap.no_gc_region_active() {
+            // A full collection when the old generation doubled (objects or
+            // payload) since the last one; otherwise only the young generation.
+            if self.config.gc_stress {
+                // Stress exercises the minor path, then keeps full semantics.
+                self.collect_garbage_minor()?;
+                self.collect_garbage()?;
+            } else if self.heap.full_collection_due(self.config.gc_threshold, FULL_COLLECTION_BYTES) {
+                self.collect_garbage()?;
+            } else {
+                self.collect_garbage_minor()?;
+            }
+        }
         Ok(())
     }
 
+    #[inline(always)]
     pub(crate) fn gc_safepoint(&mut self) -> Result<()> {
         if self.config.gc_stress || self.heap.memory_pressure_collection_due()
             || (self.config.gc_threshold > 0
-                && self.heap.stats().live_objects >= self.config.gc_threshold
-                && self.steps % 256 == 0)
+                && (self.heap.young_object_count() >= self.config.gc_threshold.max(YOUNG_COLLECTION_OBJECTS)
+                    || self.heap.allocation_collection_due()))
         {
             self.collect_garbage_automatic()?;
         }

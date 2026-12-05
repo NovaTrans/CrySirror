@@ -20,6 +20,19 @@ fn read(vm: &Runtime, object: ObjectRef, key: u32) -> Result<Value> {
     }
 }
 
+impl Runtime {
+    pub(in crate::runtime) fn set_exception_hresult(&mut self, object: ObjectRef, code: i32) -> Result<()> {
+        store(self, object, &[(HRESULT, Value::I32(code))])
+    }
+
+    pub(in crate::runtime) fn explicit_exception_hresult(&self, object: ObjectRef) -> Result<Option<i32>> {
+        match read(self, object, HRESULT)? {
+            Value::Null => Ok(None),
+            value => value.as_i32().map(Some),
+        }
+    }
+}
+
 fn store(vm: &mut Runtime, object: ObjectRef, values: &[(u32, Value)]) -> Result<()> {
     let _object = vm.heap.root(object)?;
     let mut pinned = Vec::new();
@@ -51,7 +64,7 @@ fn store(vm: &mut Runtime, object: ObjectRef, values: &[(u32, Value)]) -> Result
         };
         data = ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, EXCEPTION_MESSAGE), Value::Object(message)),
                 (
                     field(&ty, EXCEPTION_INNER),

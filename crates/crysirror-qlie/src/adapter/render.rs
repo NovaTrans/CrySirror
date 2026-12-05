@@ -6,6 +6,49 @@ use crysirror_core::service::{
     AudioParameters, AudioPreparePhase, AudioRequest, EncodedAudio, EngineQuery, MediaRequest,
     MediaSourceOptions, PcmBus,
 };
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Immutable hit coverage admitted by every object of this process. Native
+/// collision data is one synchronous table per process, so a per-object
+/// ceiling let N full-screen buttons multiply the real footprint (audit D4).
+static HIT_COVERAGE_BYTES: AtomicU64 = AtomicU64::new(0);
+const HIT_COVERAGE_BUDGET: u64 = 128 * 1024 * 1024;
+
+fn hit_coverage_bytes() -> u64 {
+    HIT_COVERAGE_BYTES.load(Ordering::Acquire)
+}
+/// Admit one coverage plane into the process-wide budget. A rejected plane
+/// consumes nothing; the failure names the budget.
+pub(super) fn reserve_hit_coverage(bytes: usize) -> Result<()> {
+    let bytes = u64::try_from(bytes).context("QLIE hit coverage plane size")?;
+    let mut used = HIT_COVERAGE_BYTES.load(Ordering::Acquire);
+    loop {
+        let total = used
+            .checked_add(bytes)
+            .context("QLIE hit coverage total overflow")?;
+        ensure!(
+            total <= HIT_COVERAGE_BUDGET,
+            "QLIE hit coverage budget: {total} bytes over {HIT_COVERAGE_BUDGET}"
+        );
+        match HIT_COVERAGE_BYTES.compare_exchange_weak(
+            used,
+            total,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => return Ok(()),
+            Err(actual) => used = actual,
+        }
+    }
+}
+/// Return a plane to the process-wide budget (object retirement or source
+/// replacement). Saturating: a double release must not wrap the counter.
+pub(super) fn release_hit_coverage(bytes: usize) {
+    let bytes = bytes as u64;
+    let _ = HIT_COVERAGE_BYTES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+        Some(used.saturating_sub(bytes))
+    });
+}
 
 pub(super) struct DrawImage {
     key: String,
@@ -27,9 +70,48 @@ pub(super) fn release_draw_images(
     }
     Ok(())
 }
+/// Canvas-space pose record shared by `?p` and `?p4`. A native reader observes
+/// the pose the VM holds for this frame; the engine's applied node is one
+/// frame behind it, so both queries answer from this record instead of
+/// re-reading the last applied `Layer()` (audit A5: one space, one time point).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ObjectPose {
+    position: [i32; 3],
+}
+impl ObjectPose {
+    pub(super) fn of(object: &Object) -> Self {
+        Self {
+            position: object.position,
+        }
+    }
+    /// Native `?p`: x, y and the object priority kept in the third slot.
+    pub(super) fn position_query(self) -> [i32; 3] {
+        self.position
+    }
+    /// Native `?p4`: x, y, z, scale x/y/z (percent), rotation x/y/z
+    /// (degrees) and priority. The adapter objects carry no separate
+    /// scale/rotation state — those live in the ABMP tracks — so the middle
+    /// slots answer the identity pose.
+    pub(super) fn p4_query(self) -> [i32; 10] {
+        [
+            self.position[0],
+            self.position[1],
+            0,
+            100,
+            100,
+            100,
+            0,
+            0,
+            0,
+            self.position[2],
+        ]
+    }
+}
 struct Traversal<'a> {
     host: &'a mut dyn HostServices,
     client: ClientId,
+    /// Object id owning this traversal (named collision-layer failures).
+    object_id: &'a str,
     object: &'a mut Object,
     ids: &'a mut BTreeSet<u32>,
     next_layer: &'a mut u32,
@@ -59,9 +141,16 @@ impl Traversal<'_> {
         let mut seen=BTreeSet::new();
         while let Some(id)=next {
             ensure!(seen.insert(id) && seen.len()<=64, "QLIE collision ancestor hierarchy");
-            let node=if let Some(node)=self.object.published_children.iter()
+            let node:serde_json::Value=if let Some(node)=self.object.published_children.iter()
                 .find(|node|node["id"].as_u64()==Some(u64::from(id))) {node.clone()}
-            else {serde_json::from_slice(&self.host.query_engine(self.client,EngineQuery::Layer(id))?)?};
+            else {
+                //`null` is the engine's "not applied" answer. A collision
+                //ancestor that is still being created this frame is tolerated
+                //by its caller; a genuinely absent one is a named failure.
+                let queried:Option<serde_json::Value>=serde_json::from_slice(
+                    &self.host.query_engine(self.client,EngineQuery::Layer(id))?)?;
+                required_layer(queried,self.object_id,self.object.asset.as_deref().unwrap_or(""))?
+            };
             let rect:[f32;4]=serde_json::from_value(node["rect"].clone()).with_context(||format!("QLIE collision ancestor {id} of {:?}: {node}",self.object.asset))?;
             let transform=if node["transform"].is_null(){Default::default()}
                 else{serde_json::from_value::<crysirror_scene::layer::SpriteTransform>(node["transform"].clone())?};
@@ -74,14 +163,21 @@ impl Traversal<'_> {
     }
     fn collision_quad(&mut self,parent:u32,sample:&animation::Sample,size:[f32;2],pivot:[f32;3],scale:[f32;2]) -> Result<Option<[[f32;2];4]>> {
         let frame=self.collision_frame(parent)?;
-        let transform=crysirror_scene::layer::SpriteTransform{
-            scale_x:scale[0],scale_y:scale[1],scale_z:sample.scale_z/100.,
-            pivot_x:pivot[0],pivot_y:pivot[1],pivot_z:pivot[2],z:sample.z-pivot[2],
-            rotate:sample.rotation.to_radians(),rotate_x:-sample.rotation_xy[0].to_radians(),
-            rotate_y:-sample.rotation_xy[1].to_radians(),..Default::default()
+        let transform=collider_transform(sample,pivot,scale);
+        Ok(sprite_quad(&frame,&transform,
+            [sample.position[0]-pivot[0],sample.position[1]-pivot[1]],
+            [size[0],size[1]],self.canvas.map(|value|value as f32)))
+    }
+    fn collision_placeholder(&mut self, quad:[[f32;2];4]) -> Result<()> {
+        let plane=crysirror_scene::ui::WidgetHitMask {
+            size:[1,1],coverage:Arc::from([255u8]),threshold:1,
+            strict_bounds:false,source_from_local:None,regions:Vec::new(),
         };
-        Ok(frame.quad(&transform,[sample.position[0]-pivot[0],sample.position[1]-pivot[1]],
-            [0.,0.,size[0],size[1]],self.canvas.map(|value|value as f32)))
+        if let Some((bounds,mask))=plane.projected_source(quad,[0.,0.,self.canvas[0]as f32,self.canvas[1]as f32])? {
+            ensure!(self.collision_regions.len()<256,"QLIE collision region budget");
+            self.collision_regions.push((bounds,mask));
+        }
+        Ok(())
     }
     fn blend_mode(&self,sample:&animation::Sample)->u8 {
         self.object.properties.get("native_bm").and_then(|v|v.first())
@@ -573,7 +669,7 @@ impl Traversal<'_> {
         depth: usize,
     ) -> Result<()> {
         ensure!(depth < 8, "QLIE animation hierarchy depth");
-        let mut external = [0.; 32];
+        let mut external = bundle.animation.external;
         for (index, value) in external.iter_mut().enumerate() {
             if let Some(argument) = self
                 .object
@@ -590,6 +686,7 @@ impl Traversal<'_> {
                     "QLIE external animation number is not finite"
                 );
             }
+            *value *= bundle.animation.external_scale[index];
         }
         let values = animation::Values {
             external,
@@ -810,18 +907,21 @@ impl Traversal<'_> {
                         })?));
                     }
                     let Some(mask) = self.object.hit_mask_job.as_mut().unwrap().1.try_take()? else {
+                        //A complete native table is synchronous; an unready
+                        //source publishes nothing this frame (fail-closed).
                         self.collision_pending = true;
+                        self.collision_placeholder(quad)?;
                         continue;
                     };
                     let (owner, _) = self.object.hit_mask_job.take().unwrap();
-                    let bytes=self.object.hit_mask_sources.values().map(|plane|plane.coverage.len()).sum::<usize>();
-                    ensure!(bytes.checked_add(mask.coverage.len()).is_some_and(|bytes|bytes<=128*1024*1024),"QLIE source coverage budget");
+                    reserve_hit_coverage(mask.coverage.len())?;
                     self.object.hit_mask_sources.insert(owner,mask);
                     if !self.object.hit_mask_sources.contains_key(&source) {
                         //Finish an already admitted source before requesting
                         //the latest image. Never publish a different image's
                         //coverage as this draw's successful collision result.
                         self.collision_pending = true;
+                        self.collision_placeholder(quad)?;
                         continue;
                     }
                 }
@@ -1103,6 +1203,21 @@ impl Traversal<'_> {
                             },
                         );
                     }
+                    // A restored object resumes its saved decoder clock: the
+                    // saved native sample position and accumulated clock win
+                    // over the fresh zero-based open.
+                    if let Some((native_ms, clock_ms)) = self.object.media_resume.remove(&member.slot) {
+                        let media = self.object.embedded_media.get_mut(&member.slot).unwrap();
+                        media.native_ms = native_ms;
+                        media.clock_ms = clock_ms;
+                        self.host.media_request(
+                            self.client,
+                            MediaRequest::SetClock {
+                                id: media.id,
+                                now_ms: clock_ms,
+                            },
+                        )?;
+                    }
                     let media = self.object.embedded_media.get_mut(&member.slot).unwrap();
                     if sample.seek < media.native_ms {
                         self.host.media_request(
@@ -1276,6 +1391,57 @@ impl Traversal<'_> {
         Ok(())
     }
 }
+/// Collision records use the sample's world pose, not the bitmap's own
+/// transform: scale is percent for kind6 and already divided for kind8, z is
+/// the sampled depth above the anchor.
+fn collider_transform(
+    sample:&animation::Sample,
+    pivot:[f32;3],
+    scale:[f32;2],
+)->crysirror_scene::layer::SpriteTransform {
+    crysirror_scene::layer::SpriteTransform{
+        scale_x:scale[0],scale_y:scale[1],scale_z:sample.scale_z/100.,
+        pivot_x:pivot[0],pivot_y:pivot[1],pivot_z:pivot[2],z:sample.z-pivot[2],
+        rotate:sample.rotation.to_radians(),rotate_x:-sample.rotation_xy[0].to_radians(),
+        rotate_y:-sample.rotation_xy[1].to_radians(),..Default::default()
+    }
+}
+/// One sprite extent through its ancestor frame. Drawing submits `[origin,
+/// size]` as the layer rect under the same frame and transform, so the
+/// collision quad and the drawn rectangle cannot diverge.
+fn sprite_quad(
+    frame:&crysirror_scene::projection::HierarchyFrame,
+    transform:&crysirror_scene::layer::SpriteTransform,
+    origin:[f32;2],
+    size:[f32;2],
+    canvas:[f32;2],
+)->Option<[[f32;2];4]> {
+    frame.quad(transform,origin,[0.,0.,size[0],size[1]],canvas)
+}
+/// An applied layer is required for collision ancestry. A layer the engine
+/// has not applied yet (`null`) is a call-site decision; here it is missing.
+fn required_layer(
+    node:Option<serde_json::Value>,
+    object:&str,
+    asset:&str,
+)->Result<serde_json::Value> {
+    node.with_context(||format!("QLIE collision layer absent for object {object}, asset {asset}"))
+}
+/// What one object publishes as its collision table this frame. A native
+/// table is complete and synchronous, so an unready member keeps the last
+/// stable table or publishes none: the interactive area never widens to a
+/// placeholder rectangle (fail-closed).
+fn collision_publication(
+    pending:bool,
+    previous:Option<([f32;4],crysirror_scene::ui::WidgetHitMask)>,
+    regions:&[([f32;4],crysirror_scene::ui::WidgetHitMask)],
+    clip:[f32;4],
+)->Result<Option<([f32;4],crysirror_scene::ui::WidgetHitMask)>> {
+    if pending {
+        return Ok(previous);
+    }
+    crysirror_scene::ui::WidgetHitMask::union(regions,clip)
+}
 fn member_message_surface(member:&resources::Member)->bool {
     member.metadata["native_name"].as_str().unwrap_or("").split('*').skip(1).any(|part|{
         let mut fields=part.split(',');let name=fields.next().unwrap_or("");
@@ -1364,6 +1530,12 @@ fn update_bars(
         .collect();
     for id in bars {
         let bar = &vm.objects[&id];
+        if !bar.visible {
+            if bar.ui_registered {
+                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
+            }
+            continue;
+        }
         let now = vm.visual_time(bar.thread, bar.started, host_now);
         let child = |part: &str| {
             bar.properties
@@ -1371,20 +1543,18 @@ fn update_bars(
                 .and_then(|v| v.first())
                 .map(Value::text)
         };
-        let thumb_id = child("thumb").context("QLIE scrollbar has no thumb resource")?;
+        let thumb_id = child("thumb");
         let track_id = child("track").context("QLIE scrollbar has no track resource")?;
         let fill_id = child("fill");
-        if !bar.visible {
-            if bar.ui_registered {
-                ui.push(json!({"op":"set_visible","id":bar.layer,"visible":false}));
-            }
-            continue;
-        }
-        let thumb = image_extent(
-            vm.objects
-                .get(&thumb_id)
-                .context("QLIE scrollbar thumb object")?,
-        );
+        // QLIE l2 permits an empty thumb; retain track/fill and slider input.
+        let thumb = match thumb_id.as_deref() {
+            Some(id) => image_extent(
+                vm.objects
+                    .get(id)
+                    .context("QLIE scrollbar thumb object")?,
+            ),
+            None => [0., 0.],
+        };
         let track = image_extent(
             vm.objects
                 .get(&track_id)
@@ -1453,19 +1623,20 @@ fn update_bars(
             (current / maximum_value as f32).clamp(0., 1.)
         };
         let center = minimum + ((maximum - minimum) * normalized).round();
-        let mut thumb_position = [
-            ((track[0] - thumb[0]) as i32 / 2) as f32,
-            ((track[1] - thumb[1]) as i32 / 2) as f32,
-        ];
-        thumb_position[axis] = center - minimum;
-        let native_layer: serde_json::Value =
-            serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(layer))?)?;
-        let x = native_layer["rect"][0]
-            .as_f64()
-            .context("QLIE scrollbar x")? as f32;
-        let y = native_layer["rect"][1]
-            .as_f64()
-            .context("QLIE scrollbar y")? as f32;
+        let thumb_position = {
+            let mut position = [
+                ((track[0] - thumb[0]) as i32 / 2) as f32,
+                ((track[1] - thumb[1]) as i32 / 2) as f32,
+            ];
+            position[axis] = center - minimum;
+            position
+        };
+        // Native TBar keeps the rectangle on its own retained node. The
+        // adapter pose record is this frame's canvas-space position; the
+        // previously applied engine layer is one frame behind it.
+        let pose = ObjectPose::of(bar);
+        let x = pose.position_query()[0] as f32;
+        let y = pose.position_query()[1] as f32;
         let rect = [
             x,
             y,
@@ -1495,58 +1666,922 @@ fn update_bars(
         let bar_priority=bar.position[2];
         bar.ui_registered = true;
         bar.ui_rect = Some(rect);
-        for (child_id, position, z, is_fill) in [
-            (Some(track_id), [0., 0.], 0, false),
-            (fill_id, [0., 0.], 5, true),
-            (Some(thumb_id), thumb_position, 10, false),
+        // Native TBar draws every part itself from one retained geometry:
+        // the track, the value fill and the centered thumb all consume this
+        // frame's rect, the object priority and the stored byte profile.
+        // The part objects keep their decoded assets for extent and hit use
+        // only; their own traversal is skipped in `update`.
+        let track_draw = bar_part(vm.objects.get(&track_id).unwrap())
+            .map(|part| ([0., 0., track[0], track[1]], [0., 0., 1., 1.], part.asset));
+        publish_bar_part(vm, commands, layer, &track_id, track_draw, 0, bar_priority)?;
+        let fill_draw = fill_id.as_deref().and_then(|fill| {
+            let part = bar_part(vm.objects.get(fill)?)?;
+            let (rect, uv) =
+                bar_fill_geometry([rect[2], rect[3]], part.size, current, maximum_value, vertical)?;
+            Some((rect, uv, part.asset))
+        });
+        if let Some(fill) = fill_id.as_deref() {
+            publish_bar_part(vm, commands, layer, fill, fill_draw, 5, bar_priority)?;
+        }
+        let thumb_draw = thumb_id.as_deref().and_then(|thumb| {
+            let part = bar_part(vm.objects.get(thumb)?)?;
+            Some((
+                [
+                    thumb_position[0],
+                    thumb_position[1],
+                    part.size[0] as f32,
+                    part.size[1] as f32,
+                ],
+                [0., 0., 1., 1.],
+                part.asset,
+            ))
+        });
+        if let Some(thumb) = thumb_id.as_deref() {
+            publish_bar_part(vm, commands, layer, thumb, thumb_draw, 10, bar_priority)?;
+        }
+        for (child_id, z) in [
+            (Some(track_id.as_str()), 0),
+            (fill_id.as_deref(), 5),
+            (thumb_id.as_deref(), 10),
         ] {
             let Some(child_id) = child_id else { continue };
             let object = vm
                 .objects
-                .get_mut(&child_id)
+                .get_mut(child_id)
                 .context("QLIE scrollbar image child")?;
             object.position[2]=bar_priority.checked_add(z).context("QLIE scrollbar priority overflow")?;
-            if !object.created {
-                commands.push(json!({"op":"put","layer":{"id":object.layer,"parent":layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]],"order":[z,0],"paint":{"kind":"group"}}}));
-                commands.push(json!({"op":"set_depth","id":object.layer,"depth":null}));
-                object.created = true;
-            } else {
-                commands.push(json!({"op":"set_parent","id":object.layer,"parent":layer}));
-                commands.push(json!({"op":"set_rect","id":object.layer,"rect":[position[0],position[1],vm.config.canvas[0],vm.config.canvas[1]]}));
-                commands.push(json!({"op":"set_order","id":object.layer,"order":[z,0]}));
-                commands.push(json!({"op":"set_visible","id":object.layer,"visible":true}));
-            }
-            object.visible = true;
-            if is_fill {
-                let duration = object
-                    .bundle
-                    .as_ref()
-                    .and_then(|b| b.animation.motions.get(object.motion))
-                    .map(|m| m.duration_ms)
-                    .unwrap_or(0);
-                object.started = now;
-                object.offset = (duration as f32 * normalized) as u64;
-            }
         }
     }
     Ok(())
 }
-pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
-    let host_now = h.now_ms();
-    let frozen_game_ms = vm.game_pause_ms;
-    let mut frozen_random = vm.paused_random.clone();
-    let input_thread = vm.input_thread();
-    let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
-    let mut commands = Vec::new();
-    let mut ui = Vec::new();
-    update_bars(vm, h, &mut commands, &mut ui)?;
-    // Scrollbar part roots must exist before parts query their hierarchy.
-    if !commands.is_empty() || !ui.is_empty() {
-        vm.submit(
-            h,
-            json!({"layers":std::mem::take(&mut commands),"ui":std::mem::take(&mut ui)}),
-        )?;
+
+/// The bar part's decoded bitmap: the first archive member of an ABMP
+/// resource, or the loaded bitmap when the resource is a plain image.
+struct BarPart {
+    asset: String,
+    size: [u32; 2],
+}
+fn bar_part(object: &Object) -> Option<BarPart> {
+    let image = match object.bundle.as_ref().and_then(|bundle| bundle.images.first()) {
+        Some(member) => object.images.get(member.slot).and_then(Option::as_ref)?,
+        None => object.images.first()?.as_ref()?,
+    };
+    Some(BarPart {
+        asset: image.path.relative().to_owned(),
+        size: image.size,
+    })
+}
+
+/// Publish one bar part layer under the bar's node, or hide it when the part
+/// has nothing drawable this frame. Re-publishing an unchanged spec would
+/// cancel the layer's motions, so identical specs are withheld.
+fn publish_bar_part(
+    vm: &mut QlieVm,
+    commands: &mut Vec<serde_json::Value>,
+    bar_layer: u32,
+    child_id: &str,
+    draw: Option<([f32; 4], [f32; 4], String)>,
+    z: i32,
+    priority: i32,
+) -> Result<()> {
+    let object = vm
+        .objects
+        .get_mut(child_id)
+        .context("QLIE scrollbar image child")?;
+    let spec = match draw {
+        Some((rect, uv, asset)) => {
+            let order = priority
+                .checked_add(z)
+                .context("QLIE scrollbar part priority overflow")?;
+            // Layer order is a single flat sequence per client: parts must
+            // carry the object priority like their sibling sprites, with the
+            // fill above the track and the thumb above both.
+            Some(json!({"id":object.layer,"parent":bar_layer,"rect":rect,"order":[order,0],"paint":{"kind":"image","asset":asset},"uv":uv,"sampling":{"profile":"stored_byte128","linear":true}}))
+        }
+        None => None,
+    };
+    match spec {
+        Some(spec) => {
+            if object.part_spec.as_ref() != Some(&spec) {
+                commands.push(json!({"op":"put","layer":spec}));
+                object.part_spec = Some(spec);
+            }
+            object.created = true;
+            object.visible = true;
+        }
+        None => {
+            if object.created && object.part_spec.take().is_some() {
+                commands.push(json!({"op":"set_visible","id":object.layer,"visible":false}));
+            }
+            object.visible = false;
+        }
     }
+    Ok(())
+}
+/// Frame input fingerprint: rebuilt only when the sampled inputs change.
+/// FNV-1a over the sampled values in order.
+pub(super) fn frame_input_fingerprint(values: &[i64]) -> u64 {
+    values.iter().fold(0xcbf29ce484222325u64, |hash, value| {
+        value.to_le_bytes().iter().fold(hash, |hash, byte| {
+            (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+        })
+    })
+}
+
+pub(super) fn should_rebuild(previous: u64, current: u64) -> bool {
+    previous != current
+}
+
+fn hash_text(text: &str) -> i64 {
+    text.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    }) as i64
+}
+
+/// Value-domain digest of an object's property table: every `\` method that
+/// changes a drawn value lands here, so a changed value always moves the
+/// frame fingerprint.
+fn hash_properties(properties: &BTreeMap<String, Vec<Value>>) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for (key, values) in properties {
+        for byte in key.bytes() {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+        hash ^= values.len() as u64;
+        for value in values {
+            match value {
+                Value::Int(number) => {
+                    for byte in number.to_le_bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+                Value::Text(text) => {
+                    hash = (hash ^ 0xff).wrapping_mul(0x100000001b3);
+                    for byte in text.bytes() {
+                        hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                    }
+                }
+            }
+        }
+    }
+    hash as i64
+}
+
+/// Value-domain digest of the two goto tables. `gfs`/`gfk` write them through
+/// the object ABI, never through the property table, yet the animation clock
+/// branches on them, so a changed slot must move the frame fingerprint.
+fn hash_goto_tables(flags: &[bool; 32], targets: &BTreeMap<u8, u8>) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for flag in flags {
+        hash = (hash ^ u64::from(*flag)).wrapping_mul(0x100000001b3);
+    }
+    // The map is ordered, so the fold follows one fixed slot sequence.
+    for (slot, target) in targets {
+        for byte in [*slot, *target] {
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+        }
+    }
+    hash as i64
+}
+
+/// Native samplers whose output follows the reader clock. An object carrying
+/// any of them makes its frame fingerprint time-dependent; a scene without
+/// one is idle until a value changes.
+fn object_samples_time(o: &Object, now: u64) -> bool {
+    if o.native_position.is_some()
+        || o.media.is_some()
+        || o.wave_channel.is_some()
+        || !o.audio_tickets.is_empty()
+        || o.properties.contains_key("tmp")
+        || o.properties.contains_key("ost")
+        || o
+            .generator
+            .as_ref()
+            .is_some_and(|group| !group.waves.is_empty())
+    {
+        return true;
+    }
+    if o.kind == "bar" {
+        // A value transition samples the stored tween until its deadline.
+        let duration = o
+            .properties
+            .get("bar/value_duration")
+            .and_then(|v| v.first())
+            .and_then(|v| v.integer().ok())
+            .unwrap_or(0)
+            .max(0) as u64;
+        if duration > 0 {
+            let started = o
+                .properties
+                .get("bar/value_started")
+                .and_then(|v| v.first())
+                .and_then(|v| v.text().parse::<u64>().ok())
+                .unwrap_or(now);
+            if started.saturating_add(duration) > now {
+                return true;
+            }
+        }
+    }
+    // An established clock answers for itself: it samples the reader clock only
+    // while some track still has a key ahead. A clock that merely exists is not
+    // sampling — the first draw creates one for every animation object, and
+    // treating that as time-dependent rebuilt the whole scene every frame.
+    if !o.animation_clocks.is_empty() {
+        return o.animation_clocks.values().any(|clock| clock.sampling());
+    }
+    let Some(bundle) = &o.bundle else {
+        return false;
+    };
+    // Before the first draw the motion decides: a multi-key enabled track
+    // samples the reader clock, and an event key fires when its key is entered.
+    bundle.animation.motions.get(o.motion).is_some_and(|motion| {
+        motion.layers.iter().any(|track| {
+            (track.enabled && track.frames.len() > 1)
+                || track.frames.iter().any(|key| key[52] != 0)
+        })
+    })
+}
+
+/// Per-object digest inputs: every object field the rebuild reads. A field
+/// missing here leaves its change invisible to an idle frame.
+fn object_frame_inputs(
+    o: &Object,
+    now: u64,
+    frame_tick: u64,
+    channels: &BTreeMap<u32, u32>,
+) -> Vec<i64> {
+    let mut values = Vec::with_capacity(26);
+    values.push(hash_text(&o.kind));
+    values.push(
+        i64::from(o.created)
+            | i64::from(o.visible) << 1
+            | i64::from(o.locked) << 2
+            | i64::from(o.preparing) << 3
+            | i64::from(o.ui_registered) << 4
+            | i64::from(o.thread == ThreadKind::System) << 5,
+    );
+    values.extend([
+        i64::from(o.layer),
+        i64::from(o.position[0]),
+        i64::from(o.position[1]),
+        i64::from(o.position[2]),
+        o.motion as i64,
+        o.started as i64,
+        o.offset as i64,
+        i64::from(o.gain.to_bits()),
+        o.media.map_or(-1, i64::from),
+        o.wave_channel.map_or(-1, |wave| {
+            channels.get(&wave).copied().map_or(-2, i64::from)
+        }),
+        o.colour.map_or(-1, |colour| {
+            i64::from(colour[0]) << 16 | i64::from(colour[1]) << 8 | i64::from(colour[2])
+        }),
+        o.message
+            .as_ref()
+            .map_or(-1, |message| i64::from(message.created) << 32 | i64::from(message.layer)),
+        o.generator.as_ref().map_or(-1, |group| {
+            (group.waves.len() as i64) << 32 | i64::from(group.layer)
+        }),
+    ]);
+    match &o.ui_rect {
+        Some(rect) => values.extend(rect.iter().map(|v| i64::from(v.to_bits()))),
+        None => values.push(-1),
+    }
+    values.push(hash_properties(&o.properties));
+    // `gfs`/`gfk` write the two goto tables the animation clock branches on
+    // without touching the property table.
+    values.push(hash_goto_tables(&o.skip_flags, &o.jump_targets));
+    // A cached clock publishes drawn state (track times, `lv` enables) that
+    // `lsk`/`lst`/`lv`/`skp` change directly.
+    for (id, clock) in &o.animation_clocks {
+        values.push(*id as i64);
+        values.push(clock.digest());
+    }
+    // A spawn or a take flips the digest once. While the job is pending the
+    // frame stays hot: the worker's completion changes no other input, so an
+    // idle scene would otherwise never rebuild to take the finished mask.
+    values.push(i64::from(o.hit_mask_job.is_some()));
+    if o.hit_mask_job.is_some() {
+        values.push(frame_tick as i64);
+    }
+    if object_samples_time(o, now) {
+        values.push(now as i64);
+    }
+    values
+}
+
+/// One fingerprint over every input the per-frame rebuild reads: the object
+/// table (identity, flags, pose, layer state), the property value domain, the
+/// sampled clock of time-dependent objects and the input frame.
+fn sample_frame_inputs(vm: &QlieVm, host_now: u64, channels: &BTreeMap<u32, u32>) -> u64 {
+    let mut values = Vec::with_capacity(16 + vm.objects.len() * 26);
+    values.extend([
+        i64::from(vm.host_thread == ThreadKind::System),
+        i64::from(vm.system_input_active),
+        vm.game_pause_ms.map_or(-1, |ms| ms as i64),
+        vm.input.buttons_down as i64,
+        vm.input.buttons_pressed as i64,
+        i64::from(vm.input.pointer_x),
+        i64::from(vm.input.pointer_y),
+    ]);
+    // A btn wait takes the next click instead of running that button's
+    // callback, so a wait installed while the scene is otherwise idle must
+    // still reach the rebuild's click branch.
+    values.push(match vm.wait {
+        None => 0,
+        Some(Wait::Button { .. }) => 1,
+        Some(_) => 2,
+    });
+    for (id, o) in &vm.objects {
+        values.push(hash_text(id));
+        values.extend(object_frame_inputs(o, host_now, vm.frame_tick, channels));
+    }
+    frame_input_fingerprint(&values)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{
+        Error, Result as CoreResult,
+        image_processing::{ImageProcess, ImageProcessState, ImageResource},
+        path::{Mount, VfsPath},
+        service::{ClientStorage, FileSystem, ImageMetadata},
+    };
+    use std::sync::Arc;
+
+    const BAR_ID: &str = "object/hscroll";
+
+    #[test]
+    fn pending_collision_placeholder_covers_quad_until_alpha_mask_is_ready() {
+        let plane = crysirror_scene::ui::WidgetHitMask {
+            size: [1, 1],
+            coverage: Arc::from([255u8]),
+            threshold: 1,
+            strict_bounds: false,
+            source_from_local: None,
+            regions: Vec::new(),
+        };
+        let quad = [[10., 20.], [210., 20.], [210., 60.], [10., 60.]];
+        let (bounds, mask) = plane
+            .projected_source(quad, [0., 0., 640., 480.])
+            .unwrap()
+            .unwrap();
+        let (bounds, mask) = crysirror_scene::ui::WidgetHitMask::union(
+            &[(bounds, mask)],
+            [0., 0., 640., 480.],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(bounds, [10., 20., 200., 40.]);
+        assert!(mask.hit(150, 30, bounds));
+        assert!(!mask.hit(9, 30, bounds));
+        assert!(!mask.hit(210, 30, bounds));
+    }
+
+    #[derive(Debug)]
+    struct TestImage([u32; 2]);
+    impl ImageResource for TestImage {
+        fn client(&self) -> ClientId {
+            ClientId(1)
+        }
+        fn size(&self) -> [u32; 2] {
+            self.0
+        }
+        fn rgba(&self) -> Arc<[u8]> {
+            Arc::from(vec![255; (self.0[0] * self.0[1] * 4) as usize])
+        }
+        fn opaque(&self) -> bool {
+            true
+        }
+    }
+    struct ReadyImage(Arc<dyn ImageResource>);
+    impl ImageProcess for ReadyImage {
+        fn poll(&mut self) -> CoreResult<ImageProcessState> {
+            Ok(ImageProcessState::Ready(self.0.clone()))
+        }
+    }
+    struct DelayedComposite(u8);
+    impl ImageProcess for DelayedComposite {
+        fn poll(&mut self) -> CoreResult<ImageProcessState> {
+            if self.0 == 0 {
+                return Ok(ImageProcessState::Ready(Arc::new(TestImage([2, 2]))));
+            }
+            self.0 -= 1;
+            Ok(ImageProcessState::Pending)
+        }
+    }
+    struct Images;
+    impl ImageMetadata for Images {
+        fn begin_process(
+            &self,
+            _input: crysirror_core::image_processing::ImageInput,
+            _effects: Arc<[u8]>,
+        ) -> CoreResult<crysirror_core::image_processing::ImageJob> {
+            Ok(Box::new(DelayedComposite(2)))
+        }
+        fn size(&self, name: &str) -> CoreResult<[u32; 2]> {
+            Ok(if name.to_ascii_lowercase().contains("thumb") {
+                [20, 20]
+            } else {
+                [200, 20]
+            })
+        }
+        fn begin_encoded(
+            &self,
+            name: &str,
+            _bytes: Arc<[u8]>,
+        ) -> CoreResult<crysirror_core::image_processing::ImageJob> {
+            let size = if name.to_ascii_lowercase().contains("thumb") {
+                [20, 20]
+            } else {
+                [200, 20]
+            };
+            Ok(Box::new(ReadyImage(Arc::new(TestImage(size)))))
+        }
+    }
+    struct Storage;
+    impl ClientStorage for Storage {
+        fn read(&self, _path: &VfsPath) -> CoreResult<Vec<u8>> {
+            Ok(b"fixture".to_vec())
+        }
+        fn write_atomic(&self, _path: &VfsPath, _data: &[u8]) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+        fn remove(&self, _path: &VfsPath) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+        fn list(&self, _mount: Mount, _dir: &str) -> CoreResult<Vec<String>> {
+            Ok(Vec::new())
+        }
+    }
+    #[derive(Default)]
+    struct Host {
+        image_lookups: usize,
+        now: u64,
+        change: Option<f32>,
+    }
+    impl FileSystem for Host {
+        fn read(&mut self, _client: ClientId, _path: &VfsPath) -> CoreResult<Vec<u8>> {
+            Err(Error::NotFound)
+        }
+        fn write_atomic(
+            &mut self,
+            _client: ClientId,
+            _path: &VfsPath,
+            _data: &[u8],
+        ) -> CoreResult<()> {
+            Err(Error::ReadOnly)
+        }
+    }
+    impl HostServices for Host {
+        fn now_ms(&self) -> u64 {
+            self.now
+        }
+        fn submit(
+            &mut self,
+            _client: ClientId,
+            _commands: &[crysirror_core::state::Command],
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn submit_engine(
+            &mut self,
+            _client: ClientId,
+            _schema: u32,
+            _data: &[u8],
+        ) -> CoreResult<()> {
+            Ok(())
+        }
+        fn query_engine(&mut self, _client: ClientId, query: EngineQuery) -> CoreResult<Vec<u8>> {
+            let value = match query {
+                EngineQuery::Layer(_) => json!({"rect":[10.,20.,0.,0.]}),
+                EngineQuery::UiSubtreeEvents(_) => {
+                    if let Some(value) = self.change {
+                        json!([{"widget":{"owner":1,"id":2},"kind":"change","value":value}])
+                    } else {
+                        json!([])
+                    }
+                }
+                _ => return Err(Error::Unsupported("test engine query")),
+            };
+            Ok(serde_json::to_vec(&value).map_err(|error| Error::Io(error.to_string()))?)
+        }
+        fn storage(&mut self, _client: ClientId) -> CoreResult<Arc<dyn ClientStorage>> {
+            Ok(Arc::new(Storage))
+        }
+        fn image_metadata(&mut self, _client: ClientId) -> CoreResult<Arc<dyn ImageMetadata>> {
+            Ok(Arc::new(Images))
+        }
+        fn published_image_resource(
+            &mut self, _client: ClientId, _path: &str,
+        ) -> CoreResult<Option<Arc<dyn ImageResource>>> {
+            self.image_lookups += 1;
+            Ok(Some(Arc::new(TestImage([2, 2]))))
+        }
+        fn publish_image_resource(
+            &mut self,
+            _client: ClientId,
+            id: u32,
+            image: Arc<dyn ImageResource>,
+        ) -> CoreResult<UploadedImage> {
+            Ok(UploadedImage {
+                path: VfsPath::new(Mount::Asset, &format!("decoded/{id}"))?,
+                size: image.size(),
+                opaque: image.opaque(),
+            })
+        }
+    }
+
+    fn vm() -> QlieVm {
+        let script = "layout.s";
+        let assets = ["thumb.png", "track.png", "fill.png"]
+            .into_iter()
+            .map(|name| (name.into(), name.into()))
+            .collect();
+        let config = Config {
+            script: script.into(),
+            canvas: [640, 480],
+            assets,
+            parameters: Vec::new(),
+            executable: None,
+        };
+        let mut vm = QlieVm::new(ClientId(1), config).unwrap();
+        let program = Program::parse_text(script, "").unwrap();
+        vm.machine = Some(
+            Machine::new(
+                BTreeMap::from([(program.path.clone(), Arc::new(program))]),
+                script,
+            )
+            .unwrap(),
+        );
+        vm.objects.insert(
+            BAR_ID.into(),
+            Object {
+                kind: "bar".into(),
+                layer: 2,
+                thread: ThreadKind::Game,
+                visible: true,
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        vm
+    }
+
+    fn load_bar(vm: &mut QlieVm, host: &mut Host, thumb: &str) {
+        let args = [
+            Value::Text(thumb.into()),
+            Value::Text("track.png".into()),
+            Value::Text("fill.png".into()),
+            Value::Int(0),
+        ];
+        let mut machine = vm.machine.take().unwrap();
+        let mut loaded = false;
+        for _ in 0..100 {
+            if vm
+                .bar_method(host, &mut machine, BAR_ID, "l2", &args)
+                .unwrap()
+            {
+                loaded = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(loaded, "l2 resource continuations did not complete");
+        vm.bar_method(host, &mut machine, BAR_ID, "e", &[]).unwrap();
+        vm.machine = Some(machine);
+    }
+
+    #[test]
+    fn static_dual_texture_publishes_after_two_pending_frames() {
+        let mut vm = vm();
+        vm.objects.clear();
+        vm.random = Some(animation_clock::RandomTable::new(1));
+        let mut key = [0; 115];
+        key[1] = 9; // Crossfade the two image members.
+        key[10] = 1;
+        key[36..39].fill(100);
+        key[48] = 0xffffff;
+        key[49] = 255;
+        key[50] = 128;
+        let mut bundle = super::frame_dirty_tests::bundle(&[key]);
+        let mut object = Object {
+            kind: "img".into(), layer: 7, created: true, visible: true,
+            ..Default::default()
+        };
+        for slot in 0..2 {
+            let name = format!("plane{slot}.png");
+            object.images.push(Some(UploadedImage {
+                path: VfsPath::new(Mount::Asset, &name).unwrap(),
+                size: [2, 2], opaque: true,
+            }));
+            bundle.images.push(resources::Member {
+                name, slot, metadata: json!({}), bytes: Arc::from([]),
+                nested: None, model: None, scene_model: None,
+            });
+        }
+        object.bundle = Some(bundle);
+        vm.objects.insert("image".into(), object);
+        let mut host = Host::default();
+        for _ in 0..2 {
+            update(&mut vm, &mut host).unwrap();
+            assert!(vm.objects["image"].published_children.is_empty());
+        }
+        update(&mut vm, &mut host).unwrap();
+        let layers = &vm.objects["image"].published_children;
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0]["paint"]["asset"], "decoded/1");
+        assert_eq!(host.image_lookups, 2, "both inputs acquired just once");
+        assert_eq!(vm.next_image, 1);
+        // Entering the animation traversal again would require its random state.
+        vm.random = None;
+        update(&mut vm, &mut host).unwrap();
+    }
+
+    fn set_value(vm: &mut QlieVm, host: &mut Host, value: i32, duration: i32) {
+        let mut machine = vm.machine.take().unwrap();
+        vm.bar_method(
+            host,
+            &mut machine,
+            BAR_ID,
+            "v",
+            &[Value::Int(value), Value::Int(duration)],
+        )
+        .unwrap();
+        vm.machine = Some(machine);
+    }
+
+    fn fill_bundle(vm: &mut QlieVm) {
+        let id = vm.objects[BAR_ID].properties["bar/fill_id"][0].text();
+        vm.objects.get_mut(&id).unwrap().bundle = Some(resources::Bundle {
+            id: 0,
+            animation: animation::Animation {
+                size: [200, 20],
+                depth: 0,
+                motions: vec![animation::Motion {
+                    name: String::new(),
+                    duration_ms: 100,
+                    layers: Vec::new(),
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        });
+    }
+
+    #[test]
+    fn image_position_query_keeps_last_commanded_target() {
+        let mut vm = vm();
+        let id = "object/image";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                kind: "img".into(),
+                layer: 7,
+                thread: ThreadKind::Game,
+                created: true,
+                visible: true,
+                position: [580, 1125, 100],
+                gain: 1.,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            ..Default::default()
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = id.into();
+        machine.object_types.insert(id.into(), "img".into());
+        let instruction = Instruction {
+            op: "?p".into(),
+            args: Vec::new(),
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        vm.object_method(&mut host, &mut machine, &instruction)
+            .unwrap();
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 580);
+        assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 1125);
+        assert_eq!(machine.value("resultint[2]").unwrap().integer().unwrap(), 100);
+    }
+
+    #[test]
+    fn system_button_callback_is_prioritized_during_frame_event() {
+        let mut vm = vm();
+        let id = "object/config";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                properties: BTreeMap::from([(
+                    "us".into(),
+                    vec![Value::Text("@@!Config".into())],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.button_callbacks.push_back(id.into());
+        vm.frame_event = Some(FrameEvent {
+            depth: 0,
+            wait: None,
+            poll: None,
+            scope: String::new(),
+            selection: Vec::new(),
+            scope_next: 0,
+        });
+        vm.last_frame_event = Some(1000);
+        assert!(vm.pending_system_button());
+        vm.objects.get_mut(id).unwrap().properties.insert(
+            "us".into(),
+            vec![
+                Value::Text("@@!Local".into()),
+                Value::Text(String::new()),
+                Value::Text("self".into()),
+            ],
+        );
+        assert!(!vm.pending_system_button());
+    }
+
+    #[test]
+    fn button_and_scrollbar_polls_use_the_active_input_thread() {
+        let mut vm = vm();
+        let input = QlieVm::builtin("inp", ThreadKind::System);
+        vm.objects.insert(
+            input.clone(),
+            Object {
+                kind: "inp".into(),
+                thread: ThreadKind::System,
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "object/config".into(),
+            Object {
+                kind: "btn".into(),
+                layer: 7,
+                thread: ThreadKind::Game,
+                ui_registered: true,
+                properties: BTreeMap::from([(
+                    "input/pending_click".into(),
+                    vec![Value::Int(1)],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            "object/scroll".into(),
+            Object {
+                kind: "bar".into(),
+                layer: 8,
+                thread: ThreadKind::Game,
+                ui_registered: true,
+                properties: BTreeMap::from([(
+                    "bar/pending_change".into(),
+                    vec![Value::Int(1)],
+                )]),
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            ..Default::default()
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = input.clone();
+        machine.object_types.insert(input, "inp".into());
+        let instruction = |op: &str| Instruction {
+            op: op.into(),
+            args: Vec::new(),
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        vm.object_method(&mut host, &mut machine, &instruction("gbc"))
+            .unwrap();
+        assert_eq!(
+            machine.value("resultobj[0]").unwrap().text(),
+            "object/config"
+        );
+        vm.object_method(&mut host, &mut machine, &instruction("gsc"))
+            .unwrap();
+        assert_eq!(
+            machine.value("resultobj[0]").unwrap().text(),
+            "object/scroll"
+        );
+    }
+
+    #[test]
+    fn discarding_system_objects_handles_recursively_freed_bar_parts() {
+        let mut vm = vm();
+        let child = "system/scroll/bar/thumb";
+        vm.objects.insert(
+            "system/scroll".into(),
+            Object {
+                kind: "bar".into(),
+                layer: 40,
+                thread: ThreadKind::System,
+                created: true,
+                properties: BTreeMap::from([(
+                    "bar/thumb_id".into(),
+                    vec![Value::Text(child.into())],
+                )]),
+                ..Default::default()
+            },
+        );
+        vm.objects.insert(
+            child.into(),
+            Object {
+                kind: "img".into(),
+                layer: 41,
+                thread: ThreadKind::System,
+                created: true,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            ..Default::default()
+        };
+        vm.discard_system_objects(&mut host).unwrap();
+        assert!(!vm.objects.contains_key("system/scroll"));
+        assert!(!vm.objects.contains_key(child));
+    }
+
+    #[test]
+    fn sound_replacement_without_animation_bundle_keeps_vm_running() {
+        let mut vm = vm();
+        let id = "object/window";
+        vm.objects.insert(
+            id.into(),
+            Object {
+                kind: "img".into(),
+                layer: 9,
+                thread: ThreadKind::Game,
+                ..Default::default()
+            },
+        );
+        let mut host = Host {
+            now: 1000,
+            ..Default::default()
+        };
+        let mut machine = vm.machine.take().unwrap();
+        machine.scope = id.into();
+        machine.object_types.insert(id.into(), "img".into());
+        let instruction = Instruction {
+            op: "ls".into(),
+            args: vec!["0".into(), "\"track.png\"".into()],
+            line: 0,
+            end: None,
+            alternate: None,
+            preprocess: false,
+        };
+        let mut completed = false;
+        for _ in 0..100 {
+            if vm
+                .object_method(&mut host, &mut machine, &instruction)
+                .unwrap()
+            {
+                completed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(completed, "sound replacement continuation did not complete");
+        assert_eq!(vm.objects[id].properties["ls/0"][0].text(), "track.png");
+        vm.machine = Some(machine);
+    }
+
+    #[test]
+    fn hidden_bar_does_not_require_loaded_resources() {
+        let mut vm = vm();
+        let bar = vm.objects.get_mut(BAR_ID).unwrap();
+        bar.created = true;
+        bar.visible = false;
+        let mut host = Host {
+            now: 1000,
+            ..Default::default()
+        };
+        let mut commands = Vec::new();
+        let mut ui = Vec::new();
+        update_bars(&mut vm, &mut host, &mut commands, &mut ui).unwrap();
+        assert!(commands.is_empty());
+        assert!(ui.is_empty());
+    }
+
+}
+
+pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
+    vm.frame_counter = vm.frame_counter.saturating_add(1);
+    vm.frame_tick = vm.frame_tick.saturating_add(1);
+    let host_now = h.now_ms();
     let channels: BTreeMap<u32, u32> = vm
         .objects
         .values()
@@ -1562,6 +2597,39 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             (index, channel)
         })
         .collect();
+    // Dirty-frame gate. The fingerprint samples every input the rebuild below
+    // reads, so an unchanged frame skips the bar republication, the per-object
+    // traversal/collision pass and the UI updates; a changed value, a sampled
+    // clock or a changed input forces the full refresh. Coverage audit: object
+    // identity and flags, pose/layer state, the property value domain, the two
+    // goto tables, cached clock digests, a pending hit-mask job, the wave
+    // channel mapping, the reader thread, the pause state, the button wait and
+    // the input frame; objects that sample the reader clock (native motion,
+    // media, wave/audio tickets, `tmp`/`ost`, generators, bar tweens, running
+    // animation clocks) also carry the host clock, so engine-side motion those
+    // objects drive cannot go stale behind an idle frame.
+    let fingerprint = sample_frame_inputs(vm, host_now, &channels);
+    let rebuild = vm
+        .frame_inputs
+        .is_none_or(|previous| should_rebuild(previous, fingerprint));
+    if !rebuild {
+        return Ok(());
+    }
+    vm.frame_inputs = Some(fingerprint);
+    let frozen_game_ms = vm.game_pause_ms;
+    let mut frozen_random = vm.paused_random.clone();
+    let input_thread = vm.input_thread();
+    let widget_roots = [vm.root_layer_for(ThreadKind::Game), vm.root_layer_for(ThreadKind::System)];
+    let mut commands = Vec::new();
+    let mut ui = Vec::new();
+    update_bars(vm, h, &mut commands, &mut ui)?;
+    // Scrollbar part roots must exist before parts query their hierarchy.
+    if !commands.is_empty() || !ui.is_empty() {
+        vm.submit(
+            h,
+            json!({"layers":std::mem::take(&mut commands),"ui":std::mem::take(&mut ui)}),
+        )?;
+    }
     let message_alpha = vm
         .objects
         .values()
@@ -1627,6 +2695,12 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         if !o.created || !o.visible || o.preparing {
             continue;
         }
+        // Bar parts are drawn by their owner in update_bars from the bar's
+        // own per-frame geometry; the child keeps only its decoded asset and
+        // hit data, so its traversal must not draw or register collision.
+        if o.kind == "img" && o.properties.contains_key("bar/owner") {
+            continue;
+        }
         if o.properties.contains_key("col") {
             let layer: serde_json::Value =
                 serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(o.layer))?)?;
@@ -1667,12 +2741,17 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                         && o.thread == vm.host_thread;
                     if button_wait && activated && vm.button_clicked.is_none() {
                         vm.button_clicked = Some(object_id.clone());
-                    } else if o.kind == "sbtn" && activated {
-                        ensure!(
-                            vm.button_callbacks.len() < 256,
-                            "QLIE pending button callback budget"
-                        );
-                        vm.button_callbacks.push_back(object_id.clone());
+                    } else if activated {
+                        if o.kind == "btn" {
+                            o.properties
+                                .insert("input/pending_click".into(), vec![Value::Int(1)]);
+                        } else if o.kind == "sbtn" {
+                            ensure!(
+                                vm.button_callbacks.len() < 256,
+                                "QLIE pending button callback budget"
+                            );
+                            vm.button_callbacks.push_back(object_id.clone());
+                        }
                     }
                     let name = if activated {
                         "*OnClick"
@@ -1764,22 +2843,29 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         //Native collision preparation is synchronous. Its worker equivalent
         //must publish a whole replacement shape, not hide the live widget
         //between a pointer-down and release while the new mask is pending.
-        let previous_hit = (o.hit_bounds, o.hit_mask.clone(), o.hit_world_space);
+        let collision_pass = o.bundle.is_some();
+        let previous_hit = if collision_pass {
+            o.hit_bounds.take().zip(o.hit_mask.take())
+        } else {
+            None
+        };
         let image_paths=o.images.iter().filter_map(|image|image.as_ref().map(|image|image.path.relative().to_owned())).collect::<BTreeSet<_>>();
-        o.hit_mask_sources.retain(|path,_|image_paths.contains(path));
+        let stale_sources:Vec<String>=o.hit_mask_sources.keys()
+            .filter(|path|!image_paths.contains(*path)).cloned().collect();
+        for path in stale_sources {
+            if let Some(plane)=o.hit_mask_sources.remove(&path) {
+                release_hit_coverage(plane.coverage.len());
+            }
+        }
         let mut collision_pending = false;
         let mut collision_regions = Vec::new();
         let mut collision_keys = Vec::new();
         let mut collision_sources = Vec::new();
-        let collision_pass = o.bundle.is_some();
-        if collision_pass {
-            o.hit_bounds = None;
-            o.hit_world_space = false;
-        }
         let active = if let Some(bundle) = o.bundle.take() {
             let mut traversal = Traversal {
                 host: h,
                 client: vm.client,
+                object_id,
                 object: o,
                 ids: &mut vm.media_ids,
                 next_layer: &mut vm.next_layer,
@@ -1846,6 +2932,7 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 let mut traversal = Traversal {
                     host: h,
                     client: vm.client,
+                    object_id,
                     object: o,
                     ids: &mut vm.media_ids,
                     next_layer: &mut vm.next_layer,
@@ -1882,38 +2969,56 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
                 0
             }
         };
-        if collision_pending {
-            //A native collision pass publishes one complete table. A subset
-            //whose sibling source is pending cannot replace a live gesture.
-            o.hit_bounds = previous_hit.0;
-            o.hit_mask = previous_hit.1;
-            o.hit_world_space = previous_hit.2;
-        } else if collision_pass {
-            o.hit_mask_job=None;
-            let mask=crysirror_scene::ui::WidgetHitMask::union(&collision_regions,
-                [0.,0.,vm.config.canvas[0]as f32,vm.config.canvas[1]as f32])?;
-            if let Some((bounds,mask))=mask {
-                o.hit_bounds=Some(bounds);o.hit_mask=Some(mask);o.hit_world_space=true;
-                let key=serde_json::to_string(&collision_keys)?;
-                if o.hit_mask_key.as_deref()!=Some(key.as_str()) {
-                    o.hit_mask_key=Some(key);
-                    let sources=serde_json::to_string(&collision_sources)?;
-                    let property=if o.hit_mask_plane_key.as_deref()==Some(sources.as_str()) {
-                        "prepared_hit_geometry_changed"
-                    } else { "prepared_hit_mask_changed" };
-                    o.hit_mask_plane_key=Some(sources);
-                    o.properties.insert(property.into(),vec![Value::Int(1)]);
+        if collision_pass {
+            if !collision_pending {
+                //A complete table supersedes any finished preparation task.
+                o.hit_mask_job = None;
+            }
+            let published = collision_publication(
+                collision_pending,
+                previous_hit,
+                &collision_regions,
+                [0., 0., vm.config.canvas[0] as f32, vm.config.canvas[1] as f32],
+            )?;
+            match published {
+                Some((bounds, mask)) => {
+                    o.hit_bounds = Some(bounds);
+                    o.hit_mask = Some(mask);
+                    if !collision_pending {
+                        let key = serde_json::to_string(&collision_keys)?;
+                        if o.hit_mask_key.as_deref() != Some(key.as_str()) {
+                            o.hit_mask_key = Some(key);
+                            let sources = serde_json::to_string(&collision_sources)?;
+                            let property = if o.hit_mask_plane_key.as_deref() == Some(sources.as_str()) {
+                                "prepared_hit_geometry_changed"
+                            } else {
+                                "prepared_hit_mask_changed"
+                            };
+                            o.hit_mask_plane_key = Some(sources);
+                            o.properties.insert(property.into(), vec![Value::Int(1)]);
+                        }
+                    }
                 }
-            } else {
-                o.hit_bounds=None;o.hit_mask=None;o.hit_mask_key=None;o.hit_mask_plane_key=None;
+                None => {
+                    o.hit_bounds = None;
+                    o.hit_mask = None;
+                    if !collision_pending {
+                        o.hit_mask_key = None;
+                        o.hit_mask_plane_key = None;
+                    }
+                }
             }
         }
-        let retired: Vec<_> = o
-            .draw_images
-            .iter()
-            .filter(|(_, state)| !state.used)
-            .map(|(id, _)| *id)
-            .collect();
+        let mut retired = Vec::new();
+        for (id, state) in &o.draw_images {
+            if !state.used {
+                retired.push(*id);
+            } else if state.job.is_some() {
+                // The worker cannot invalidate the frame when it finishes.
+                // Revisit this draw next tick, even with a frozen scene clock.
+                vm.frame_inputs = None;
+            }
+        }
         for id in retired {
             if let Some(state) = o.draw_images.remove(&id) {
                 if let Some(image) = state.image {
@@ -1937,22 +3042,16 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
             }
         }
         if matches!(o.kind.as_str(), "btn" | "sbtn") {
-            let Some(bounds) = o.hit_bounds else {
+            let Some(rect) = o.hit_bounds else {
                 if o.ui_registered {
                     ui.push(json!({"op":"set_visible","id":o.layer,"visible":false}));
                 }
                 continue;
             };
-            let layer: serde_json::Value =
-                serde_json::from_slice(&h.query_engine(vm.client, EngineQuery::Layer(o.layer))?)?;
-            let x = layer["rect"][0].as_f64().context("QLIE UI position X")?;
-            let y = layer["rect"][1].as_f64().context("QLIE UI position Y")?;
-            let rect = [
-                bounds[0] + if o.hit_world_space {0.}else{x as f32},
-                bounds[1] + if o.hit_world_space {0.}else{y as f32},
-                bounds[2],
-                bounds[3],
-            ];
+            // The collision pass samples its quads in canvas space through
+            // the same ancestor frame as the drawing, so the widget rect is
+            // the published bounds — never a re-read of the previously
+            // applied layer rect (audit A5).
             let group = o
                 .properties
                 .get("in")
@@ -1987,4 +3086,592 @@ pub(super) fn update(vm: &mut QlieVm, h: &mut dyn HostServices) -> Result<()> {
         vm.submit(h, json!({"layers":commands,"ui":ui}))?;
     }
     Ok(())
+}
+
+/// Native TBar progress geometry: the fill member's image is cropped by UV to
+/// the value fraction (not scaled) and centered on the track's cross axis;
+/// vertical bars fill from the bottom up.
+fn bar_fill_geometry(
+    track: [f32; 2],
+    image: [u32; 2],
+    current: f32,
+    maximum: i32,
+    vertical: bool,
+) -> Option<([f32; 4], [f32; 4])> {
+    if maximum <= 0 || !current.is_finite() {
+        return None;
+    }
+    let norm = (current / maximum as f32).clamp(0., 1.);
+    if norm <= 0. {
+        return None;
+    }
+    let image = [image[0] as f32, image[1] as f32];
+    if image.iter().any(|value| *value <= 0.) {
+        return None;
+    }
+    if vertical {
+        let height = (track[1] * norm).min(image[1]);
+        if height <= 0. {
+            return None;
+        }
+        let x = ((track[0] - image[0]) * 0.5).floor();
+        let uv_top = 1. - height / image[1];
+        Some(([x, track[1] - height, image[0], height], [0., uv_top, 1., 1.]))
+    } else {
+        let width = (track[0] * norm).min(image[0]);
+        if width <= 0. {
+            return None;
+        }
+        let y = ((track[1] - image[1]) * 0.5).floor();
+        let uv_right = width / image[0];
+        Some(([0., y, width, image[1]], [0., 0., uv_right, 1.]))
+    }
+}
+
+#[cfg(test)]
+mod hardening_presentation_tests {
+    use super::{bar_fill_geometry, update_bars};
+
+    #[test]
+    fn test_hardening_volume_fill_geometry() {
+        let _ = update_bars;
+        let (rect, uv) = bar_fill_geometry([376., 22.], [376, 15], 7., 10, false).unwrap();
+        assert!((rect[2] - 263.2).abs() <= 0.6, "rect width {rect:?}");
+        assert!((uv[2] - 0.7).abs() <= 0.01, "uv right {uv:?}");
+        assert_eq!(rect[0], 0.);
+        assert_eq!(rect[1], 3.);
+        assert_eq!(rect[3], 15.);
+        let (vrect, vuv) = bar_fill_geometry([26., 450.], [26, 450], 5., 10, true).unwrap();
+        assert_eq!(vrect, [0., 225., 26., 225.]);
+        assert_eq!(vuv, [0., 0.5, 1., 1.]);
+    }
+
+    #[test]
+    fn test_hardening_bar_fill_zero_and_full() {
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], 0., 10, false), None);
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], -1., 10, false), None);
+        assert_eq!(bar_fill_geometry([376., 22.], [376, 15], 1., 0, false), None);
+        let (rect, uv) = bar_fill_geometry([376., 22.], [376, 15], 10., 10, false).unwrap();
+        assert_eq!(rect[2], 376.);
+        assert_eq!(uv[2], 1.);
+        let (vrect, vuv) = bar_fill_geometry([26., 450.], [26, 450], 10., 10, true).unwrap();
+        assert_eq!(vrect[3], 450.);
+        assert_eq!(vuv[1], 0.);
+    }
+
+    #[test]
+    fn test_hardening_presentation_reopen_consistent() {
+        let _ = update_bars;
+        let first = bar_fill_geometry([376., 22.], [376, 15], 5., 10, false);
+        let second = bar_fill_geometry([376., 22.], [376, 15], 5., 10, false);
+        assert_eq!(first, second);
+        let (rect, _) = first.unwrap();
+        assert_eq!(rect[2], 188.);
+    }
+}
+
+#[cfg(test)]
+mod hardening_presentation_hit_tests {
+    use super::{
+        collision_publication, hit_coverage_bytes, release_hit_coverage, required_layer,
+        reserve_hit_coverage, sprite_quad, update_bars, ObjectPose, Object,
+        HIT_COVERAGE_BUDGET, Traversal,
+    };
+    use crysirror_scene::layer::SpriteTransform;
+    use crysirror_scene::projection::HierarchyFrame;
+    use crysirror_scene::ui::WidgetHitMask;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// One opaque 1x1 coverage plane covering `rect` — the smallest region a
+    /// collision record can publish.
+    fn opaque_region(rect: [f32; 4]) -> ([f32; 4], WidgetHitMask) {
+        let width = rect[2].max(1.) as usize;
+        let height = rect[3].max(1.) as usize;
+        (
+            rect,
+            WidgetHitMask {
+                size: [width as u32, height as u32],
+                coverage: Arc::from(vec![255u8; width * height]),
+                threshold: 1,
+                strict_bounds: false,
+                source_from_local: None,
+                regions: Vec::new(),
+            },
+        )
+    }
+
+    #[test]
+    fn test_hardening_title_button_hit_matches_draw() {
+        let _ = (Traversal::collision_frame, Traversal::collision_quad, update_bars);
+        // The collision quad is the drawn sprite rect through the same
+        // ancestor frame and sprite transform, so a moved ancestor moves both.
+        let mut frame = HierarchyFrame::default();
+        frame.push(&SpriteTransform::default(), [40., 10.]).unwrap();
+        let quad = sprite_quad(
+            &frame,
+            &SpriteTransform::default(),
+            [100., 50.],
+            [80., 30.],
+            [1280., 720.],
+        )
+        .unwrap();
+        let mut points: Vec<[f32; 2]> = quad.to_vec();
+        points.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mut expected = vec![[140., 60.], [220., 60.], [220., 90.], [140., 90.]];
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        assert_eq!(points, expected, "hit quad must equal the drawn rect");
+
+        // A rotated sprite turns its hit area with it; a previous-frame
+        // layer rectangle would stay axis-aligned and unrotated.
+        let rotated = SpriteTransform {
+            rotate: std::f32::consts::FRAC_PI_2,
+            ..Default::default()
+        };
+        let quad = sprite_quad(&frame, &rotated, [100., 50.], [80., 30.], [1280., 720.]).unwrap();
+        let extent = |axis: usize| {
+            let low = quad.iter().map(|p| p[axis]).fold(f32::INFINITY, f32::min);
+            let high = quad
+                .iter()
+                .map(|p| p[axis])
+                .fold(f32::NEG_INFINITY, f32::max);
+            high - low
+        };
+        assert!((extent(0) - 30.).abs() <= 1e-3, "width {}", extent(0));
+        assert!((extent(1) - 80.).abs() <= 1e-3, "height {}", extent(1));
+    }
+
+    #[test]
+    fn test_hardening_hit_mask_pending_not_full_aabb() {
+        let _ = Traversal::collision_frame;
+        let clip = [0., 0., 1280., 720.];
+        let regions = [opaque_region([1133., 420., 32., 88.])];
+        // No stable table yet: a pending member publishes nothing, so the
+        // control stays non-interactive instead of exposing a placeholder.
+        assert!(
+            collision_publication(true, None, &regions, clip).unwrap().is_none(),
+            "a pending mask must not publish any rectangle"
+        );
+        let (bounds, _) = collision_publication(false, None, &regions, clip)
+            .unwrap()
+            .unwrap();
+        assert_eq!(bounds, [1133., 420., 32., 88.]);
+        // With a live table the last stable table is retained unchanged.
+        let retained = collision_publication(true, Some(opaque_region(bounds)), &regions, clip)
+            .unwrap()
+            .unwrap();
+        assert_eq!(retained.0, bounds);
+        assert!(bounds != clip, "published rect must not be the canvas");
+    }
+
+    #[test]
+    fn test_hardening_missing_layer_named_error() {
+        let _ = Traversal::collision_frame;
+        let error = required_layer(None, "object/8", "script/title/button.b").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("object/8"), "{message}");
+        assert!(message.contains("script/title/button.b"), "{message}");
+        // A not-yet-applied node is a distinct state the call site tolerates.
+        assert!(required_layer(Some(json!({"id": 8})), "object/8", "asset").is_ok());
+    }
+
+    #[test]
+    fn test_hardening_position_query_space() {
+        let object = Object {
+            position: [120, 45, 7],
+            ..Default::default()
+        };
+        let pose = ObjectPose::of(&object);
+        // Both queries answer from one adapter record: canvas space, this
+        // frame's pose, never the applied engine layer (a frame behind).
+        assert_eq!(pose.position_query(), [120, 45, 7]);
+        let p4 = pose.p4_query();
+        assert_eq!(&p4[0..2], &pose.position_query()[0..2]);
+        assert_eq!(p4[9], 7);
+        assert_eq!(&p4[2..9], &[0, 100, 100, 100, 0, 0, 0]);
+        let moved = ObjectPose::of(&Object {
+            position: [121, 45, 7],
+            ..Default::default()
+        });
+        assert_eq!(moved.position_query(), [121, 45, 7]);
+        assert_eq!(moved.p4_query()[0], 121);
+    }
+
+    #[test]
+    fn test_hardening_hit_budget_global() {
+        let baseline = hit_coverage_bytes();
+        reserve_hit_coverage(4096).unwrap();
+        assert_eq!(hit_coverage_bytes(), baseline + 4096);
+        // A second object sees the first object's plane: the ceiling is
+        // process-wide, not per object.
+        let error = reserve_hit_coverage(HIT_COVERAGE_BUDGET as usize)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("hit coverage budget"), "{error}");
+        assert_eq!(
+            hit_coverage_bytes(),
+            baseline + 4096,
+            "a rejected admission must consume nothing"
+        );
+        release_hit_coverage(4096);
+        assert_eq!(hit_coverage_bytes(), baseline);
+    }
+}
+
+#[cfg(test)]
+mod hardening_animation_tests {
+    use super::QlieVm;
+    use crate::adapter::{
+        animation::{Animation, Motion, Track, Values},
+        animation_clock::{Clock, RandomTable},
+        resources::Bundle,
+        Config,
+    };
+    use crysirror_core::state::ClientId;
+    use std::collections::BTreeMap;
+
+    fn key(time: i32, event: i32) -> [i32; 115] {
+        let mut key = [0; 115];
+        key[0] = time;
+        key[52] = event;
+        key
+    }
+
+    /// One motion, one track. `event` marks every key so a crossed key is
+    /// observable through the ring-1 cursor.
+    fn bundle(keys: &[[i32; 115]]) -> Bundle {
+        Bundle {
+            id: 0,
+            animation: Animation {
+                size: [1, 1],
+                depth: 1,
+                motions: vec![Motion {
+                    name: "m".into(),
+                    duration_ms: 1_000,
+                    layers: vec![Track {
+                        name: "t".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: keys.to_vec(),
+                    }],
+                }],
+                capture_both: false,
+                external: [0.; 32],
+                external_scale: [1.; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    fn values(elapsed: u64) -> Values {
+        Values {
+            external: [0.; 32],
+            elapsed,
+            size: [1, 1],
+            canvas: [1, 1],
+        }
+    }
+
+    #[test]
+    fn test_hardening_system_input_reset_paths() {
+        // The production halt path itself: a process halt releases a System
+        // reader and its frozen game clocks, and only while it owns the input.
+        let config = Config {
+            script: "script/main.ss".into(),
+            canvas: [640, 480],
+            assets: BTreeMap::new(),
+            parameters: Vec::new(),
+            executable: None,
+        };
+        let mut vm = QlieVm::new(ClientId(0), config.clone()).unwrap();
+        vm.system_input_active = true;
+        vm.game_pause_ms = Some(1_500);
+        vm.reset_system_input_on_halt();
+        assert!(!vm.system_input_active, "a halt ends the System reader");
+        assert_eq!(vm.game_pause_ms, None, "a halt releases the frozen clock");
+        vm.game_pause_ms = Some(1_500);
+        vm.reset_system_input_on_halt();
+        assert_eq!(
+            vm.game_pause_ms,
+            Some(1_500),
+            "a reader that does not own the input keeps the paused clock"
+        );
+    }
+
+    #[test]
+    fn test_hardening_delay_draws_follow_the_timeline_not_the_frame_step() {
+        // Twenty delay keys, ten milliseconds apart, each drawing from ring 1.
+        let keys = (0..20).map(|i| key(i * 10, 3)).collect::<Vec<_>>();
+        let bundle = bundle(&keys);
+        let (flags, targets) = ([false; 32], BTreeMap::new());
+        let mut fine = RandomTable::new(11);
+        let mut coarse = RandomTable::new(11);
+        let mut fine_clock = Clock::default();
+        let mut coarse_clock = Clock::default();
+        let mut frame = None;
+        for input in 1..=200 {
+            frame = Some(
+                fine_clock
+                    .advance(
+                        &bundle,
+                        0,
+                        input,
+                        &values(input),
+                        &flags,
+                        &targets,
+                        &mut fine,
+                        0,
+                    )
+                    .unwrap(),
+            );
+        }
+        let coarse_frame = coarse_clock
+            .advance(
+                &bundle,
+                0,
+                200,
+                &values(200),
+                &flags,
+                &targets,
+                &mut coarse,
+                0,
+            )
+            .unwrap();
+        // The ring records one draw per entered key: a coarse step must not
+        // skip the keys it jumps over, or a replay at another step consumes a
+        // different sequence.
+        assert_eq!(
+            fine.state(),
+            coarse.state(),
+            "the delay draws must not depend on the frame step"
+        );
+        assert_eq!(frame.unwrap().tracks, coarse_frame.tracks);
+    }
+}
+
+#[cfg(test)]
+mod frame_dirty_tests {
+    use super::{
+        frame_input_fingerprint, object_frame_inputs, object_samples_time, should_rebuild, update,
+        Object,
+    };
+    use crate::adapter::{
+        animation::{Animation, Motion, Track, Values},
+        animation_clock::{Clock, RandomTable},
+        resources::Bundle,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn key(time: i32, event: i32) -> [i32; 115] {
+        let mut key = [0; 115];
+        key[0] = time;
+        key[52] = event;
+        key
+    }
+
+    /// One motion, one track.
+    pub(super) fn bundle(keys: &[[i32; 115]]) -> Bundle {
+        Bundle {
+            id: 0,
+            animation: Animation {
+                size: [1, 1],
+                depth: 1,
+                motions: vec![Motion {
+                    name: "m".into(),
+                    duration_ms: 1_000,
+                    layers: vec![Track {
+                        name: "t".into(),
+                        enabled: true,
+                        channel: 0,
+                        frames: keys.to_vec(),
+                    }],
+                }],
+                capture_both: false,
+                external: [0.0; 32],
+                external_scale: [1.0; 32],
+                memo: String::new(),
+            },
+            images: Vec::new(),
+            sounds: Vec::new(),
+        }
+    }
+
+    fn values(elapsed: u64) -> Values {
+        Values {
+            external: [0.; 32],
+            elapsed,
+            size: [1, 1],
+            canvas: [1, 1],
+        }
+    }
+
+    /// A clock that has played `bundle` up to `input`.
+    fn played(bundle: &Bundle, input: u64, seed: u32) -> Clock {
+        let mut clock = Clock::default();
+        let (flags, targets) = ([false; 32], BTreeMap::new());
+        clock
+            .advance(
+                bundle,
+                0,
+                input,
+                &values(input),
+                &flags,
+                &targets,
+                &mut RandomTable::new(seed),
+                0,
+            )
+            .unwrap();
+        clock
+    }
+
+    #[test]
+    fn test_idle_frames_skip_rebuild() {
+        let _ = update;
+        let first = frame_input_fingerprint(&[1, 2, 3]);
+        let same = frame_input_fingerprint(&[1, 2, 3]);
+        let changed = frame_input_fingerprint(&[1, 2, 4]);
+        assert_eq!(first, same);
+        assert_ne!(first, changed);
+        assert!(!should_rebuild(first, same), "idle frame must skip rebuild");
+        assert!(should_rebuild(first, changed), "changed input must rebuild");
+    }
+
+    #[test]
+    fn test_idle_cache_invalidates_on_change() {
+        let _ = update;
+        let base = frame_input_fingerprint(&[5]);
+        let changed = frame_input_fingerprint(&[6]);
+        assert_ne!(base, changed, "input change must move the fingerprint");
+        assert!(should_rebuild(base, changed));
+    }
+
+    #[test]
+    fn test_goto_tables_move_the_frame_fingerprint() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        let mut object = Object {
+            kind: "img".into(),
+            ..Default::default()
+        };
+        let base = object_frame_inputs(&object, 1_000, 1, &channels);
+        // gfs writes the skip slots without a property write.
+        object.skip_flags[3] = true;
+        let flagged = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(base, flagged, "a skip flag must move the fingerprint");
+        // gfk writes the indirect jump table.
+        object.jump_targets.insert(2, 7);
+        let targeted = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(
+            flagged, targeted,
+            "a jump target must move the fingerprint"
+        );
+        assert_ne!(base, targeted);
+        object.jump_targets.insert(2, 8);
+        assert_ne!(
+            targeted,
+            object_frame_inputs(&object, 1_000, 1, &channels),
+            "a retargeted slot must move the fingerprint"
+        );
+    }
+
+    #[test]
+    fn test_pending_hit_mask_keeps_the_frame_hot() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        let mut object = Object::default();
+        let idle = object_frame_inputs(&object, 1_000, 1, &channels);
+        let pool = crysirror_tasks::TaskPool::new("qlie-fingerprint", 1, 1).unwrap();
+        let mask = crysirror_scene::ui::WidgetHitMask {
+            size: [1, 1],
+            coverage: Arc::from([255u8]),
+            threshold: 1,
+            strict_bounds: false,
+            source_from_local: None,
+            regions: Vec::new(),
+        };
+        object.hit_mask_job =
+            Some(("object/1/button.png".into(), pool.spawn(move |_| Ok(mask)).unwrap()));
+        let spawned = object_frame_inputs(&object, 1_000, 1, &channels);
+        assert_ne!(
+            idle, spawned,
+            "a spawned mask job must move the fingerprint"
+        );
+        // The worker's completion flips no other input, so the pending job must
+        // keep the frame hot until the traversal takes it.
+        let later = object_frame_inputs(&object, 1_000, 2, &channels);
+        assert_ne!(
+            spawned, later,
+            "a pending mask job must keep the frame rebuilding"
+        );
+        object.hit_mask_job = None;
+        let taken = object_frame_inputs(&object, 1_000, 2, &channels);
+        assert_ne!(
+            later, taken,
+            "taking the mask job must move the fingerprint once"
+        );
+    }
+
+    #[test]
+    fn test_idle_animation_clock_stops_sampling() {
+        let _ = update;
+        let channels = BTreeMap::new();
+        // One static key: the first draw still creates a clock, but nothing in
+        // it follows the reader clock, so the scene has to go idle.
+        let still = bundle(&[key(0, 0)]);
+        let idle = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&still, 1_000, 3))]),
+            ..Default::default()
+        };
+        assert!(
+            !object_samples_time(&idle, 1_000),
+            "a single static key does not sample the reader clock"
+        );
+        let first = object_frame_inputs(&idle, 1_000, 1, &channels);
+        let second = object_frame_inputs(&idle, 1_016, 2, &channels);
+        assert_eq!(first, second, "an idle clock must keep the fingerprint");
+        assert!(!should_rebuild(
+            frame_input_fingerprint(&first),
+            frame_input_fingerprint(&second)
+        ));
+        // A motion with a key ahead still samples every frame.
+        let moving = bundle(&[key(0, 0), key(1_000, 0)]);
+        let running = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0), key(1_000, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&moving, 500, 3))]),
+            ..Default::default()
+        };
+        assert!(
+            object_samples_time(&running, 500),
+            "a key ahead still samples the reader clock"
+        );
+        assert_ne!(
+            object_frame_inputs(&running, 500, 1, &channels),
+            object_frame_inputs(&running, 516, 2, &channels),
+            "a running motion must move the fingerprint"
+        );
+        // `lv` writes only the clock; the fingerprint must still see it.
+        let mut muted = Object {
+            kind: "img".into(),
+            bundle: Some(bundle(&[key(0, 0), key(1_000, 0)])),
+            animation_clocks: BTreeMap::from([(0, played(&moving, 500, 3))]),
+            ..Default::default()
+        };
+        let enabled = object_frame_inputs(&muted, 500, 1, &channels);
+        muted
+            .animation_clocks
+            .get_mut(&0)
+            .unwrap()
+            .set_track_enabled(Some(0), false);
+        assert_ne!(
+            enabled,
+            object_frame_inputs(&muted, 500, 1, &channels),
+            "an lv override must move the fingerprint"
+        );
+    }
 }

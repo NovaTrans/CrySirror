@@ -163,6 +163,15 @@ pub(super) fn format(number: Number, format: &str) -> Result<String> {
             });
         }
     }
+    if crate::runtime::custom_format::is_custom(format) {
+        use crate::runtime::custom_format::{Decimal, format as custom};
+        let d = match number.kind {
+            Kind::Signed => Decimal::from_integer(number.signed() < 0, number.signed().unsigned_abs()),
+            Kind::Half => Decimal::from_f64(f64::from(number.float()), 5),
+            _ => Decimal::from_integer(false, number.bits),
+        };
+        return Ok(custom(&d, format, (".", ",", "-", "%")));
+    }
     let (code, precision) = specifier(format)?;
     let upper = code.to_ascii_uppercase();
     let negative = if number.kind == Kind::Half {
@@ -667,6 +676,11 @@ pub(super) fn format_arg(vm: &mut Runtime, input: &Value, span: bool) -> Result<
 /// Integer D/default-G and radix paths resolve a provider only when they need
 /// a sign. Explicit-precision G and all other standard formats resolve it once.
 pub(super) fn format_provider(vm: &mut Runtime, number: Number, pattern: &str, provider: &Value, utf8: bool, target: crate::runtime::globalization::NumberFormatTarget) -> VmResult<Option<Vec<u16>>> {
+    if crate::runtime::custom_format::is_custom(pattern) {
+        let invariant = format(number, pattern)?;
+        return vm.number_format_output(None, &invariant, pattern, utf8, target,
+            |vm, count| charge(vm, count).map_err(Into::into));
+    }
     if number.kind != Kind::Half {
         let (code, precision) = specifier(pattern)?;
         let code = code.to_ascii_uppercase();

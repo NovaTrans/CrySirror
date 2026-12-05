@@ -5,7 +5,10 @@
 //! addresses. Interior references preserve their owner so the collector can
 //! retain it without interpreting an integer as a pointer.
 
-use std::collections::HashMap;
+use crate::fast_hash::HashMap;
+
+mod elements;
+pub use elements::{Elements, Packed, PackedKind, PackedLayout, PackedScalar};
 
 use crate::{Error, Result};
 
@@ -16,7 +19,109 @@ pub type AssemblyId = usize;
 pub struct TypeHandle {
     pub assembly: AssemblyId,
     pub token: u32,
-    pub generic_args: Vec<TypeHandle>,
+    pub generic_args: TypeArgs,
+}
+
+/// Generic arguments of a [`TypeHandle`]. Handles are cloned on every
+/// type query, so the arguments are shared (copy on write) and the common
+/// empty case holds no allocation. Reads and writes go through `Vec`.
+#[derive(Clone, Default)]
+pub struct TypeArgs(Option<std::sync::Arc<Vec<TypeHandle>>>);
+
+static NO_TYPE_ARGS: Vec<TypeHandle> = Vec::new();
+
+impl std::ops::Deref for TypeArgs {
+    type Target = Vec<TypeHandle>;
+    #[inline]
+    fn deref(&self) -> &Vec<TypeHandle> {
+        self.0.as_deref().unwrap_or(&NO_TYPE_ARGS)
+    }
+}
+impl std::ops::DerefMut for TypeArgs {
+    fn deref_mut(&mut self) -> &mut Vec<TypeHandle> {
+        std::sync::Arc::make_mut(self.0.get_or_insert_with(Default::default))
+    }
+}
+impl From<Vec<TypeHandle>> for TypeArgs {
+    #[inline]
+    fn from(v: Vec<TypeHandle>) -> Self {
+        Self((!v.is_empty()).then(|| std::sync::Arc::new(v)))
+    }
+}
+impl From<&[TypeHandle]> for TypeArgs {
+    fn from(v: &[TypeHandle]) -> Self {
+        v.to_vec().into()
+    }
+}
+impl FromIterator<TypeHandle> for TypeArgs {
+    fn from_iter<I: IntoIterator<Item = TypeHandle>>(iter: I) -> Self {
+        iter.into_iter().collect::<Vec<_>>().into()
+    }
+}
+impl IntoIterator for TypeArgs {
+    type Item = TypeHandle;
+    type IntoIter = std::vec::IntoIter<TypeHandle>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.0.map(std::sync::Arc::unwrap_or_clone).unwrap_or_default().into_iter()
+    }
+}
+impl<'a> IntoIterator for &'a TypeArgs {
+    type Item = &'a TypeHandle;
+    type IntoIter = std::slice::Iter<'a, TypeHandle>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+impl PartialEq for TypeArgs {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => std::sync::Arc::ptr_eq(a, b) || a == b,
+            (None, None) => true,
+            _ => false,
+        }
+    }
+}
+impl Eq for TypeArgs {}
+impl PartialEq<Vec<TypeHandle>> for TypeArgs {
+    fn eq(&self, other: &Vec<TypeHandle>) -> bool {
+        **self == *other
+    }
+}
+impl PartialEq<[TypeHandle]> for TypeArgs {
+    fn eq(&self, other: &[TypeHandle]) -> bool {
+        self.as_slice() == other
+    }
+}
+impl<const N: usize> PartialEq<[TypeHandle; N]> for TypeArgs {
+    fn eq(&self, other: &[TypeHandle; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+impl PartialEq<&[TypeHandle]> for TypeArgs {
+    fn eq(&self, other: &&[TypeHandle]) -> bool {
+        self.as_slice() == *other
+    }
+}
+impl PartialEq<TypeArgs> for Vec<TypeHandle> {
+    fn eq(&self, other: &TypeArgs) -> bool {
+        *self == **other
+    }
+}
+impl From<TypeArgs> for Vec<TypeHandle> {
+    fn from(v: TypeArgs) -> Self {
+        v.0.map(std::sync::Arc::unwrap_or_clone).unwrap_or_default()
+    }
+}
+impl std::hash::Hash for TypeArgs {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        (**self).hash(state)
+    }
+}
+impl std::fmt::Debug for TypeArgs {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
 }
 
 impl TypeHandle {
@@ -24,7 +129,7 @@ impl TypeHandle {
         Self {
             assembly,
             token,
-            generic_args: Vec::new(),
+            generic_args: TypeArgs::default(),
         }
     }
 
@@ -33,6 +138,12 @@ impl TypeHandle {
         Self::new(usize::MAX, element_type)
     }
 
+    /// Boolean, Char, the integer and floating-point types and the native
+    /// integers: values that never hold references.
+    #[inline]
+    pub fn is_primitive_scalar(&self) -> bool {
+        self.is_builtin() && self.generic_args.is_empty() && matches!(self.token, 2..=13 | 24 | 25)
+    }
     pub fn is_builtin(&self) -> bool {
         self.assembly == usize::MAX
     }
@@ -42,8 +153,8 @@ impl TypeHandle {
 pub struct MethodHandle {
     pub assembly: AssemblyId,
     pub token: u32,
-    pub type_args: Vec<TypeHandle>,
-    pub method_args: Vec<TypeHandle>,
+    pub type_args: TypeArgs,
+    pub method_args: TypeArgs,
 }
 
 impl MethodHandle {
@@ -51,8 +162,8 @@ impl MethodHandle {
         Self {
             assembly,
             token,
-            type_args: Vec::new(),
-            method_args: Vec::new(),
+            type_args: (Vec::new()).into(),
+            method_args: (Vec::new()).into(),
         }
     }
 }
@@ -161,17 +272,177 @@ pub enum ManagedByRef {
     },
 }
 
+
+/// Instance and value-type field storage. A type has few fields and their
+/// handles share an owner, so a token-first linear scan replaces hashing the
+/// whole handle (owner generic arguments included) on every access.
+/// Iteration is in insertion order; equality ignores order.
+#[derive(Clone, Debug, Default)]
+pub struct FieldMap {
+    entries: Vec<(FieldHandle, Value)>,
+}
+
+impl PartialEq for FieldMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self.iter().all(|(k, v)| other.get(k).is_some_and(|w| w == v))
+    }
+}
+
+impl FieldMap {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn with_capacity(capacity: usize) -> Self {
+        Self { entries: Vec::with_capacity(capacity) }
+    }
+    #[inline]
+    fn position(&self, key: &FieldHandle) -> Option<usize> {
+        self.entries.iter().position(|(f, _)| {
+            f.token == key.token && f.assembly == key.assembly && f.owner == key.owner
+        })
+    }
+    #[inline]
+    pub fn get(&self, key: &FieldHandle) -> Option<&Value> {
+        self.position(key).map(|i| &self.entries[i].1)
+    }
+    #[inline]
+    pub fn get_mut(&mut self, key: &FieldHandle) -> Option<&mut Value> {
+        self.position(key).map(|i| &mut self.entries[i].1)
+    }
+    pub fn insert(&mut self, key: FieldHandle, value: Value) -> Option<Value> {
+        match self.position(&key) {
+            Some(i) => Some(std::mem::replace(&mut self.entries[i].1, value)),
+            None => {
+                self.entries.push((key, value));
+                None
+            }
+        }
+    }
+    pub fn remove(&mut self, key: &FieldHandle) -> Option<Value> {
+        self.position(key).map(|i| self.entries.remove(i).1)
+    }
+    pub fn contains_key(&self, key: &FieldHandle) -> bool {
+        self.position(key).is_some()
+    }
+    pub fn entry_or_insert(&mut self, key: FieldHandle, value: Value) -> &mut Value {
+        let i = match self.position(&key) {
+            Some(i) => i,
+            None => {
+                self.entries.push((key, value));
+                self.entries.len() - 1
+            }
+        };
+        &mut self.entries[i].1
+    }
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+    pub fn capacity(&self) -> usize {
+        self.entries.capacity()
+    }
+    pub fn try_reserve(
+        &mut self,
+        additional: usize,
+    ) -> std::result::Result<(), std::collections::TryReserveError> {
+        self.entries.try_reserve(additional)
+    }
+    pub fn iter(&self) -> impl Iterator<Item = (&FieldHandle, &Value)> + Clone {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&FieldHandle, &mut Value)> {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &FieldHandle> + Clone {
+        self.entries.iter().map(|(k, _)| k)
+    }
+    pub fn values(&self) -> impl Iterator<Item = &Value> + Clone {
+        self.entries.iter().map(|(_, v)| v)
+    }
+    pub fn values_mut(&mut self) -> impl Iterator<Item = &mut Value> {
+        self.entries.iter_mut().map(|(_, v)| v)
+    }
+    pub fn retain(&mut self, mut keep: impl FnMut(&FieldHandle, &mut Value) -> bool) {
+        self.entries.retain_mut(|(k, v)| keep(k, v));
+    }
+}
+
+impl std::ops::Index<&FieldHandle> for FieldMap {
+    type Output = Value;
+    fn index(&self, key: &FieldHandle) -> &Value {
+        self.get(key).expect("field is present")
+    }
+}
+
+impl IntoIterator for FieldMap {
+    type Item = (FieldHandle, Value);
+    type IntoIter = std::vec::IntoIter<(FieldHandle, Value)>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a FieldMap {
+    type Item = (&'a FieldHandle, &'a Value);
+    type IntoIter = std::iter::Map<
+        std::slice::Iter<'a, (FieldHandle, Value)>,
+        fn(&'a (FieldHandle, Value)) -> (&'a FieldHandle, &'a Value),
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter().map(|(k, v)| (k, v))
+    }
+}
+
+impl<'a> IntoIterator for &'a mut FieldMap {
+    type Item = (&'a FieldHandle, &'a mut Value);
+    type IntoIter = std::iter::Map<
+        std::slice::IterMut<'a, (FieldHandle, Value)>,
+        fn(&'a mut (FieldHandle, Value)) -> (&'a FieldHandle, &'a mut Value),
+    >;
+    fn into_iter(self) -> Self::IntoIter {
+        self.entries.iter_mut().map(|(k, v)| (&*k, v))
+    }
+}
+
+impl FromIterator<(FieldHandle, Value)> for FieldMap {
+    fn from_iter<I: IntoIterator<Item = (FieldHandle, Value)>>(iter: I) -> Self {
+        let mut map = Self::new();
+        map.extend(iter);
+        map
+    }
+}
+
+impl Extend<(FieldHandle, Value)> for FieldMap {
+    fn extend<I: IntoIterator<Item = (FieldHandle, Value)>>(&mut self, iter: I) {
+        for (k, v) in iter {
+            self.insert(k, v);
+        }
+    }
+}
+
+impl From<HashMap<FieldHandle, Value>> for FieldMap {
+    fn from(map: HashMap<FieldHandle, Value>) -> Self {
+        map.into_iter().collect()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct StructValue {
     pub ty: TypeHandle,
-    pub fields: HashMap<FieldHandle, Value>,
+    pub fields: FieldMap,
 }
 
 impl StructValue {
     pub fn new(ty: TypeHandle) -> Self {
         Self {
             ty,
-            fields: HashMap::new(),
+            fields: FieldMap::new(),
         }
     }
 }
@@ -275,7 +546,18 @@ impl Value {
     ///
     /// Argument/local/static byrefs are resolved by the executor, whose live
     /// frames and statics must already be among the collector roots.
+    #[inline]
     pub fn visit_object_refs(&self, mut visitor: impl FnMut(ObjectRef)) {
+        // Scalars and direct references need no work list.
+        match self {
+            Self::Object(object) => return visitor(*object),
+            Self::Struct(_) | Self::ByRef(_) => {}
+            _ => return,
+        }
+        self.visit_nested_refs(&mut visitor);
+    }
+
+    fn visit_nested_refs(&self, visitor: &mut impl FnMut(ObjectRef)) {
         enum Part<'a> {
             Value(&'a Value),
             ByRef(&'a ManagedByRef),
@@ -339,7 +621,7 @@ pub struct DelegateTarget {
 pub enum ObjectData {
     Instance {
         ty: TypeHandle,
-        fields: HashMap<FieldHandle, Value>,
+        fields: FieldMap,
     },
     /// UTF-16 code units are preserved, including unpaired surrogates.
     String(Vec<u16>),
@@ -347,7 +629,7 @@ pub enum ObjectData {
         element_type: TypeHandle,
         lengths: Vec<usize>,
         lower_bounds: Vec<isize>,
-        elements: Vec<Value>,
+        elements: Elements,
     },
     Boxed {
         ty: TypeHandle,
@@ -377,8 +659,11 @@ impl ObjectData {
                     value.visit_object_refs(&mut visitor);
                 }
             }
+            // Primitive elements cannot hold references.
+            Self::Array { element_type, .. } if element_type.is_primitive_scalar() => {}
+            // Packed elements hold no references.
             Self::Array { elements, .. } => {
-                for value in elements {
+                for value in elements.values().unwrap_or_default() {
                     value.visit_object_refs(&mut visitor);
                 }
             }
@@ -394,5 +679,108 @@ impl ObjectData {
             } => visitor(*object),
             Self::String(_) | Self::Exception { inner: None, .. } | Self::Reflection { .. } => {}
         }
+    }
+}
+
+/// A shared type display name. `base_type_name` is queried on every
+/// intrinsic dispatch; sharing avoids an allocation per query.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TypeName(std::sync::Arc<str>);
+
+impl Default for TypeName {
+    fn default() -> Self {
+        Self("".into())
+    }
+}
+impl std::ops::Add<&str> for TypeName {
+    type Output = String;
+    fn add(self, rhs: &str) -> String {
+        let mut s = self.0.to_string();
+        s.push_str(rhs);
+        s
+    }
+}
+
+impl TypeName {
+    #[inline]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+impl std::ops::Deref for TypeName {
+    type Target = str;
+    #[inline]
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+impl AsRef<str> for TypeName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+impl std::borrow::Borrow<str> for TypeName {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+impl From<String> for TypeName {
+    fn from(s: String) -> Self {
+        Self(s.into())
+    }
+}
+impl From<&str> for TypeName {
+    fn from(s: &str) -> Self {
+        Self(s.into())
+    }
+}
+impl From<std::sync::Arc<str>> for TypeName {
+    fn from(s: std::sync::Arc<str>) -> Self {
+        Self(s)
+    }
+}
+impl From<TypeName> for String {
+    fn from(s: TypeName) -> Self {
+        s.0.to_string()
+    }
+}
+impl PartialEq<str> for TypeName {
+    fn eq(&self, other: &str) -> bool {
+        &*self.0 == other
+    }
+}
+impl PartialEq<&str> for TypeName {
+    fn eq(&self, other: &&str) -> bool {
+        &*self.0 == *other
+    }
+}
+impl PartialEq<String> for TypeName {
+    fn eq(&self, other: &String) -> bool {
+        &*self.0 == other.as_str()
+    }
+}
+impl PartialEq<TypeName> for String {
+    fn eq(&self, other: &TypeName) -> bool {
+        self.as_str() == &*other.0
+    }
+}
+impl PartialEq<TypeName> for &str {
+    fn eq(&self, other: &TypeName) -> bool {
+        *self == &*other.0
+    }
+}
+impl PartialEq<TypeName> for str {
+    fn eq(&self, other: &TypeName) -> bool {
+        self == &*other.0
+    }
+}
+impl std::fmt::Display for TypeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::fmt::Debug for TypeName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0, f)
     }
 }

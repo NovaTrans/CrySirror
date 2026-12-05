@@ -144,7 +144,7 @@ impl Runtime {
         }
         let value = Value::Object(self.heap.allocate(ObjectData::Instance {
             ty,
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?);
         self.statics.insert(key, value.clone());
         Ok(value)
@@ -158,7 +158,7 @@ impl Runtime {
         let ty = self.builtin_type("System.DefaultBinder");
         let value = Value::Object(self.heap.allocate(ObjectData::Instance {
             ty,
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?);
         self.statics.insert(key, value.clone());
         Ok(value)
@@ -536,7 +536,7 @@ impl Runtime {
                     return_type: TypeSig::MVar(count as u32),
                 },
             };
-            let mut target = self.virtual_target(CallTarget::External(descriptor), &receiver)?;
+            let mut target = self.virtual_target(CallTarget::External(std::sync::Arc::new(descriptor)), &receiver)?;
             if let CallTarget::Managed(method) = &mut target {
                 if self
                     .assembly(method.assembly)?

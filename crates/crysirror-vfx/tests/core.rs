@@ -493,3 +493,41 @@ fn one_shot_bursts_can_coexist_with_continuous_rate() {
     let a = world.advance(&[i], 1000).unwrap();
     assert_eq!(particles(&a).len(), 13);
 }
+
+#[test]
+fn explicit_particles_replace_simulation_without_resetting_the_emitter() {
+    let mut world = CpuWorld::default();
+    let mut i = input();
+    let simulated = world.advance(&[i.clone()], 1000).unwrap();
+    assert_eq!(particles(&simulated).len(), 10);
+    let key = simulated.emitters[0].key;
+    let mut set = particles(&simulated)[..3].to_vec();
+    set[0].position = [1., 2., 3.];
+    i.spec.emitters[0].explicit = Some(set.clone());
+    let a = world.advance(&[i.clone()], 500).unwrap();
+    assert_eq!(particles(&a), set.as_slice());
+    assert_eq!(a.emitters[0].key, key);
+    // Explicit particles are not advanced.
+    let b = world.advance(&[i.clone()], 500).unwrap();
+    assert_eq!(particles(&b), set.as_slice());
+    i.spec.emitters[0].explicit = Some(vec![set[0].clone(); 129]);
+    assert!(world.advance(&[i], 10).is_err());
+}
+
+#[test]
+fn client_emission_counts_spawn_once_even_while_disabled() {
+    let mut world = CpuWorld::default();
+    let mut i = input();
+    i.spec.emitters[0].spawn.rate = 0.0.into();
+    i.spec.enabled = false;
+    world.advance(&[i.clone()], 200).unwrap();
+    i.spec.emitters[0].emitted = 7;
+    let a = world.advance(&[i.clone()], 200).unwrap();
+    assert_eq!(particles(&a).len(), 7);
+    let key = a.emitters[0].key;
+    let b = world.advance(&[i.clone()], 200).unwrap();
+    assert_eq!(particles(&b).len(), 7);
+    assert_eq!(b.emitters[0].key, key);
+    i.spec.emitters[0].emitted = 10;
+    assert_eq!(particles(&world.advance(&[i], 200).unwrap()).len(), 10);
+}

@@ -116,7 +116,7 @@ fn a_later_invalid_source_value_cannot_partially_publish_a_batch_write() {
     let ObjectData::Array { elements, .. } = vm.heap.get_mut(owner).unwrap() else {
         unreachable!()
     };
-    elements[1] = Value::Null;
+    elements.set(1, Value::Null)?;
     let original = vm.array_elements(&Value::Object(owner)).unwrap();
     assert!(vm
         .span_write_values(&alias, 0, &vec![Value::I32(0); 8])

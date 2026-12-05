@@ -19,13 +19,13 @@ fn color(vm: &mut Runtime, node: &Value, red: bool) -> Result<()> {
 fn node(vm: &mut Runtime, ty: &TypeHandle, entry: Value, is_red: bool) -> VmResult<Value> {
     charge(vm, 1)?;
     let ty = generic(vm, TEMP_NODE, &ty.generic_args);
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&ty, tree::ITEM), entry),
         (field(&ty, LEFT), Value::Null),
         (field(&ty, RIGHT), Value::Null),
         (field(&ty, COLOR), Value::I32(i32::from(is_red))),
     ]);
-    let result = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields })?);
+    let result = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?);
     vm.transient_roots.push(result.clone());
     Ok(result)
 }
@@ -314,10 +314,10 @@ fn sort_pairs(
     let array = vm.make_array(pair.clone(), values)?;
     let _array_root = vm.heap.root(array)?;
     let comparer_ty = generic(vm, PAIR_COMPARER, &ty.generic_args);
-    let fields = HashMap::from([(field(&comparer_ty, KEY_COMPARER), cmp.clone())]);
+    let fields = HashMap::from_iter([(field(&comparer_ty, KEY_COMPARER), cmp.clone())]);
     let comparer = Value::Object(vm.heap.allocate(ObjectData::Instance {
         ty: comparer_ty,
-        fields,
+        fields: fields.into(),
     })?);
     vm.transient_roots.push(comparer.clone());
     vm.array_sort_in_place(array, pair.clone(), 0, length, comparer, false)?;
@@ -567,7 +567,7 @@ mod tests {
                 .unwrap();
         }
         assert!(!red(&vm, &temporary.root).unwrap());
-        let mut ids = HashSet::new();
+        let mut ids = HashSet::default();
         let (_, count, min, max) = inspect_rb(&vm, &temporary.root, &mut ids);
         assert_eq!((count, min, max, ids.len()), (8192, 0, 8191, 8192));
         // Each search visit charges both this tree and linq_compare; a

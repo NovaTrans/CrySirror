@@ -131,7 +131,7 @@ fn offset(
         };
     }
     let mut node = first.clone();
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while !matches!(node, Value::Null) {
         tick(vm)?;
         if !visited.insert(node.as_object()?) {
@@ -180,7 +180,7 @@ fn seek(
     if !segmented {
         return Ok(pos(vm, node, index + distance as i32));
     }
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     loop {
         tick(vm)?;
         if !visited.insert(node.as_object()?) {
@@ -321,8 +321,8 @@ impl Runtime {
         ty: &TypeHandle,
         memory: Value,
         running: i64,
-    ) -> HashMap<FieldHandle, Value> {
-        HashMap::from([
+    ) -> crate::value::FieldMap {
+        crate::value::FieldMap::from_iter([
             (field(ty, MEMORY_VALUE), memory),
             (field(ty, RUNNING), Value::I64(running)),
             (field(ty, NEXT), Value::Null),

@@ -163,6 +163,26 @@ impl Dc1Vm {
     fn image(&mut self, host: &mut dyn HostServices, name: &str, key: bool) -> Result<bool> {
         self.image_with(host, name, if key { Kind::Key } else { Kind::Opaque })
     }
+    /// Publish a transparent one-texel stand-in so the native draw and the
+    /// story's "images ready" wait both complete for an absent asset.
+    fn blank_image(&mut self, host: &mut dyn HostServices, name: &str, kind: Kind) -> Result<()> {
+        self.image_serial = self
+            .image_serial
+            .checked_add(1)
+            .context("DC1 image identifier overflow")?;
+        let resource: Arc<dyn ImageResource> = Arc::new(
+            crysirror_core::image_processing::RgbaImage::new(
+                self.client,
+                [1, 1],
+                Arc::from([0u8, 0, 0, 0]),
+            )?,
+        );
+        let upload = host.publish_image_resource(self.client, SHEET + self.image_serial, resource.clone())?;
+        self.api_calls += 1;
+        self.images.insert((name.to_owned(), kind), Image { resource, upload });
+        self.loading = None;
+        Ok(())
+    }
     fn image_with(&mut self, host: &mut dyn HostServices, name: &str, kind: Kind) -> Result<bool> {
         if self.images.contains_key(&(name.to_owned(), kind)) {
             return Ok(true);
@@ -176,7 +196,11 @@ impl Dc1Vm {
                 use crysirror_core::image_encoding::ImageEncodingInfoState;
                 let receipt = match metadata.poll()? {
                     ImageEncodingInfoState::Pending => return Ok(false),
-                    ImageEncodingInfoState::Failed(error) => return Err(error.into()),
+                    ImageEncodingInfoState::Failed(error) => {
+                        log::warn!("circus: DC1 image '{name}' unavailable, continuing without it: {error}");
+                        self.blank_image(host, name, kind)?;
+                        return Ok(true);
+                    }
                     ImageEncodingInfoState::Ready(receipt) => receipt,
                 };
                 ensure!(receipt.client == self.client, "DC1 image metadata scope");
@@ -189,16 +213,24 @@ impl Dc1Vm {
                 if kind == Kind::Inverted {
                     effects.push(json!({"kind":"invert"}));
                 }
-                load.job = Some(
-                    host.image_metadata(self.client)?.begin_process(
-                        ImageInput::Asset {
-                            path: name.into(),
-                            size: receipt.encoding.size,
-                            fingerprint: Some(receipt.fingerprint),
-                        },
-                        serde_json::to_vec(&effects)?.into(),
-                    )?,
+                let input = ImageInput::Asset {
+                    path: name.into(),
+                    size: receipt.encoding.size,
+                    fingerprint: Some(receipt.fingerprint),
+                };
+                let job = host.image_metadata(self.client)?.begin_process(
+                    input,
+                    serde_json::to_vec(&effects)?.into(),
                 );
+                let job = match job {
+                    Ok(job) => job,
+                    Err(error) => {
+                        log::warn!("circus: DC1 image '{name}' unavailable, continuing without it: {error:#}");
+                        self.blank_image(host, name, kind)?;
+                        return Ok(true);
+                    }
+                };
+                load.job = Some(job);
                 load.metadata = None;
                 return Ok(false);
             }
@@ -209,7 +241,11 @@ impl Dc1Vm {
                 .poll()?
             {
                 ImageProcessState::Pending => return Ok(false),
-                ImageProcessState::Failed(error) => bail!("DC1 image {name}: {error}"),
+                ImageProcessState::Failed(error) => {
+                    log::warn!("circus: DC1 image '{name}' unavailable, continuing without it: {error}");
+                    self.blank_image(host, name, kind)?;
+                    return Ok(true);
+                }
                 ImageProcessState::Ready(image) => image,
             };
             ensure!(image.client() == self.client, "DC1 image resource scope");

@@ -125,11 +125,37 @@ pub(super) fn call(
         ("Atan2", 2) => x.atan2(number(&args[1])?),
         ("Log", 2) => x.log(number(&args[1])?),
         ("Round", 1) => x.round_ties_even(),
-        ("Round", 2) if key.parameter_types[1] == "System.MidpointRounding" => {
-            match args[1].as_i32()? {
-                0 => x.round_ties_even(),
-                1 => x.round(),
-                _ => return Err(unsupported(e)),
+        ("Round", 2 | 3) => {
+            let mut digits = 0;
+            let mut mode = 0;
+            for (param, arg) in key.parameter_types.iter().zip(args).skip(1) {
+                match param.as_str() {
+                    "System.Int32" => digits = arg.as_i32()?,
+                    "System.MidpointRounding" => mode = arg.as_i32()?,
+                    _ => return Err(unsupported(e)),
+                }
+            }
+            let single = key.type_name == "System.MathF";
+            if !(0..=if single { 6 } else { 15 }).contains(&digits) {
+                return Err(managed("System.ArgumentOutOfRangeException", "digits").into());
+            }
+            let apply = |v:f64| -> VmResult<f64> {
+                match mode {
+                    0 => Ok(v.round_ties_even()), 1 => Ok(v.round()),
+                    _ => Err(managed("System.ArgumentException", "unsupported MidpointRounding mode").into()),
+                }
+            };
+            // Multiplication above 1e16 (1e8 for Single) can change already
+            // integral values or overflow. The CLR preserves these inputs.
+            if x.abs() >= if single {1.0e8} else {1.0e16} || !x.is_finite() {
+                apply(0.0)?;
+                x
+            } else if single {
+                let scale = 10f32.powi(digits);
+                f64::from(apply(f64::from(x as f32 * scale))? as f32 / scale)
+            } else {
+                let scale = 10f64.powi(digits);
+                apply(x * scale)? / scale
             }
         }
         _ => return Err(unsupported(e)),

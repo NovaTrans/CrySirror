@@ -10,7 +10,7 @@ const MARSHAL: &str = "System.Runtime.InteropServices.MemoryMarshal";
 pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<TypeHandle>)> {
     match name {
         MANAGER if ty.generic_args.len() == 1 => vec![
-            (OWNER, ty.generic_args.clone()),
+            (OWNER, (ty.generic_args.clone()).into()),
             (PINNABLE, vec![]),
             ("System.IDisposable", vec![]),
         ],

@@ -1,18 +1,33 @@
 //! Native capture policy uses engine snapshots and immutable media leases.
 use super::*;
 use crysirror_core::service::EngineQuery;
+/// Only `thread` participates in a single-thread scene capture.
+pub(super) fn single_thread_capture(thread: ThreadKind) -> [bool; 2] {
+    match thread {
+        ThreadKind::Game => [true, false],
+        ThreadKind::System => [false, true],
+    }
+}
 impl QlieVm {
+    /// `threads` selects the visible roots feeding the capture: `[Game,
+    /// System]`. Object selection, media freezing and priority culling all
+    /// follow the same set, whatever thread drives the capture call.
     pub(super) fn capture_scene(
         &mut self,
         h: &mut dyn HostServices,
         commands: Vec<serde_json::Value>,
         priority: i32,
+        threads: [bool; 2],
     ) -> Result<bool> {
+        let visible_thread = |thread: ThreadKind| match thread {
+            ThreadKind::Game => threads[0],
+            ThreadKind::System => threads[1],
+        };
         let mut sources = BTreeMap::new();
         for o in self
             .objects
             .values()
-            .filter(|o| o.thread == self.host_thread && o.visible && o.position[2] <= priority)
+            .filter(|o| visible_thread(o.thread) && o.visible && o.position[2] <= priority)
         {
             for media in o.embedded_media.values() {
                 let Some(frame) = h.media_frame(self.client, media.id)? else {
@@ -37,7 +52,7 @@ impl QlieVm {
         ensure!(sources.len() <= 64, "QLIE captured media budget");
         let mut paints = Vec::new();
         for o in self.objects.values().filter(|o| {
-            o.created && o.thread == self.host_thread && o.visible && o.position[2] <= priority
+            o.created && visible_thread(o.thread) && o.visible && o.position[2] <= priority
         }) {
             for id in &o.children {
                 let layer: serde_json::Value =
@@ -83,11 +98,15 @@ impl QlieVm {
         // temporarily move inherited alpha from structural nodes to each
         // paint. Canvas still freezes/renders every actual paint.
         let mut tree = BTreeMap::<u32, serde_json::Value>::new();
-        let mut ids = vec![self.root_layer_for(self.host_thread)];
+        let mut ids = [ThreadKind::Game, ThreadKind::System]
+            .into_iter()
+            .filter(|thread| visible_thread(*thread))
+            .map(|thread| self.root_layer_for(thread))
+            .collect::<Vec<_>>();
         for o in self
             .objects
             .values()
-            .filter(|o| o.thread == self.host_thread && o.created)
+            .filter(|o| visible_thread(o.thread) && o.created)
         {
             ids.push(o.layer);
             ids.extend(o.children.iter().copied());
@@ -158,7 +177,7 @@ impl QlieVm {
         // Capture is below the native priority plane. Object selection is VM
         // policy; shared Layers/Canvas still own all sampling and composition.
         for o in self.objects.values().filter(|o| {
-            o.thread == self.host_thread
+            visible_thread(o.thread)
                 && o.created
                 && o.visible
                 && o.position[2] > priority

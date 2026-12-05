@@ -36,7 +36,7 @@ pub(super) fn call(
                 &reference,
             ) =>
         {
-            if !vm.type_contains_references(&element, &mut HashSet::new())? {
+            if !vm.type_contains_references(&element, &mut HashSet::default())? {
                 vm.memory_view_layout(&element)?;
             }
             let address = vm.span_reference(&args[0])?;
@@ -58,7 +58,7 @@ pub(super) fn call(
                 )
                 .into());
             }
-            if !vm.type_contains_references(&element, &mut HashSet::new())? {
+            if !vm.type_contains_references(&element, &mut HashSet::default())? {
                 vm.memory_view_layout(&element)?;
             }
             Ok(Some(Value::ByRef(ManagedByRef::ArrayElement {

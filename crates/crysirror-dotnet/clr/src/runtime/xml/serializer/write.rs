@@ -27,7 +27,7 @@ fn raw(vm:&mut Runtime,node:&Node,value:&Value)->VmResult<Value>{
     Ok(value.clone())
 }
 fn item_at(vm:&Runtime,value:&Value,index:usize)->Result<Value>{
-    match vm.heap.get(value.as_object()?)?{ObjectData::Array{elements,..}=>elements.get(index).cloned().ok_or_else(||invalid("XML array index")),_=>Err(invalid("XML array value"))}
+    match vm.heap.get(value.as_object()?)?{ObjectData::Array{elements,..}=>elements.get(index).ok_or_else(||invalid("XML array index")),_=>Err(invalid("XML array value"))}
 }
 fn array_length(vm:&Runtime,value:&Value)->Result<usize>{
     match vm.heap.get(value.as_object()?)?{ObjectData::Array{elements,lengths,lower_bounds,..}if lengths.len()==1&&lower_bounds==&[0]=>Ok(elements.len()),_=>Err(invalid("XML serializer requires a vector array"))}

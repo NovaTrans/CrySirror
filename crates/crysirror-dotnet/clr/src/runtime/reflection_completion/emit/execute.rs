@@ -555,7 +555,7 @@ impl Runtime {
         initialized.resize(types.len(), init);
         let mut direct = Vec::new();
         let mut fields = Vec::new();
-        let mut owned_cells = HashSet::new();
+        let mut owned_cells = HashSet::default();
         for (index, ty) in types.iter().enumerate() {
             let byref = matches!(
                 self.compound_elements.get(ty),

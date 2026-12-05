@@ -357,7 +357,7 @@ impl Runtime {
             .linq_interface(
                 source.clone(),
                 "System.Collections.Generic.ICollection`1",
-                ty.generic_args.clone(),
+                (ty.generic_args.clone()).into(),
                 "get_Count",
                 vec![],
                 TypeSig::I4,
@@ -384,7 +384,7 @@ impl Runtime {
                 .linq_interface(
                     source.clone(),
                     "System.Collections.Generic.IList`1",
-                    ty.generic_args.clone(),
+                    (ty.generic_args.clone()).into(),
                     "get_Item",
                     vec![TypeSig::I4],
                     TypeSig::Var(0),

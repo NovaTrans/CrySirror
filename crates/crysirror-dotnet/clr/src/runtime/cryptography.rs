@@ -363,12 +363,12 @@ pub(in crate::runtime) fn private_bridge(e: &ExternalMethod) -> bool {
 fn actual(vm: &mut Runtime, value: &Value) -> Result<String> {
     let value = vm.deref(value)?;
     let ty = vm.value_type(&value)?;
-    vm.base_type_name(&ty)
+    vm.base_type_name(&ty).map(Into::into)
 }
 fn receiver_family(vm: &mut Runtime, value: &Value) -> Result<Option<String>> {
     let value = vm.deref(value)?;
     let mut ty = vm.value_type(&value)?;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         if !seen.insert(ty.clone()) || seen.len() > 128 {
             return Err(Error::TypeLoad("cyclic cryptography base type".into()));
@@ -382,7 +382,7 @@ fn receiver_family(vm: &mut Runtime, value: &Value) -> Result<Option<String>> {
                 || name == crypto_stream::NAME
                 || random::handles(&name)
                 || matches!(name.as_str(), RFC2898 | DERIVE_BYTES | ALGORITHM_NAME))
-            .then_some(name));
+            .then_some((name).into()));
         }
         let def = vm.assembly(ty.assembly)?.type_def(ty.token)?.clone();
         let Some(base) = def.extends else {
@@ -469,7 +469,7 @@ fn virtual_typed_call(
                 return_type: TypeSig::MVar(count as u32),
             },
         };
-        let mut target = vm.virtual_target(CallTarget::External(e), receiver)?;
+        let mut target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(e)), receiver)?;
         if let CallTarget::Managed(method) = &mut target {
             if vm
                 .assembly(method.assembly)?
@@ -646,7 +646,7 @@ pub(crate) fn call(
                 | "System.Security.Cryptography.ICryptoTransform"
         )
     {
-        family = receiver_family(vm, args.first()?).ok()??;
+        family = (receiver_family(vm, args.first()?).ok()??).into();
         if matches!(
             owner.as_str(),
             "System.Object" | "System.ValueType" | "System.IEquatable`1"
@@ -744,7 +744,7 @@ impl Runtime {
             && matches!(external.name.as_str(), "GetBytes" | "Reset" | "Dispose")
         {
             let mut copy = external.clone();
-            copy.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut copy).owner = actual.clone();
             return Ok(Some(CallTarget::External(copy)));
         }
         if actual_name == crypto_stream::NAME
@@ -757,12 +757,12 @@ impl Runtime {
             )
         {
             let mut copy = external.clone();
-            copy.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut copy).owner = actual.clone();
             return Ok(Some(CallTarget::External(copy)));
         }
         if symmetric::handles(&actual_name) && symmetric::handles(&owner) {
             let mut copy = external.clone();
-            copy.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut copy).owner = actual.clone();
             return Ok(Some(CallTarget::External(copy)));
         }
         if !hash::handles(&actual_name)
@@ -780,7 +780,7 @@ impl Runtime {
                 && *ret == TypeSig::Void
             {
                 let mut copy = external.clone();
-                copy.owner = actual.clone();
+                std::sync::Arc::make_mut(&mut copy).owner = actual.clone();
                 return Ok(Some(CallTarget::External(copy)));
             }
             return Ok(None);
@@ -804,7 +804,7 @@ impl Runtime {
             };
         if key || provider {
             let mut copy = external.clone();
-            copy.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut copy).owner = actual.clone();
             return Ok(Some(CallTarget::External(copy)));
         }
         Ok(None)

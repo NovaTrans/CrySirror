@@ -459,10 +459,16 @@ impl Bridge<'_> {
             let prepared = self.host.audio_preparation(self.client, ticket)?;
             match prepared.phase {
                 AudioPreparePhase::Pending => return Ok(false),
-                AudioPreparePhase::Failed => bail!(
-                    "Circus audio preparation: {}",
-                    prepared.error.unwrap_or("unknown error".into())
-                ),
+                AudioPreparePhase::Failed => {
+                    let error = prepared
+                        .error
+                        .unwrap_or_else(|| "audio preparation failed".into());
+                    self.host.release_audio(self.client, ticket)?;
+                    self.services.audio = None;
+                    self.services.balance_tracks.remove(&channel);
+                    log::warn!("circus: sound '{name}' unavailable, continuing without it: {error}");
+                    return Ok(true);
+                }
                 AudioPreparePhase::Ready => {
                     //43C390 applies43B630 to the entire voice pool only after
                     //the new buffer has actually been published by its owner.
@@ -474,11 +480,18 @@ impl Bridge<'_> {
                 }
             }
         }
-        let Some(Prepared::Audio(bytes, archive)) = self
+        let prepared = match self
             .services
             .prepare(Work::Audio(name.into(), voice), self.client)?
-        else {
-            return Ok(false);
+        {
+            Some(prepared) => prepared,
+            None => return Ok(false),
+        };
+        let (bytes, archive) = match prepared {
+            Prepared::Audio(bytes, archive) => (bytes, archive),
+            //The worker already warned; the sound counts as finished.
+            Prepared::AudioUnavailable => return Ok(true),
+            _ => bail!("Circus audio worker type"),
         };
         if let Some(archive) = archive {
             self.services.voice_archive = Some(archive);
@@ -500,7 +513,13 @@ impl Bridge<'_> {
         let parameters=AudioParameters{bus:if voice{PcmBus::Voice}else if channel==0{PcmBus::Music}else{PcmBus::Sfx},mix_group:Some(GROUPS[kind].into()),looping,loop_start,loop_end,..Default::default()};
         let request=if resident {AudioRequest::PlayResident{channel,source,intro:None,parameters}}else{AudioRequest::Play{channel,source,intro:None,parameters}};
         self.services.resident_next_music=false;
-        let ticket=self.host.begin_audio(self.client,request)?;
+        let ticket=match self.host.begin_audio(self.client,request) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("circus: sound '{name}' unavailable, continuing without it: {error:#}");
+                return Ok(true);
+            }
+        };
         self.services.audio = Some((channel, name.into(), ticket));
         Ok(false)
     }

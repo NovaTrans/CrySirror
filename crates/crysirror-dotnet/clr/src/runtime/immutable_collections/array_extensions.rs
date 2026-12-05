@@ -450,7 +450,7 @@ pub(super) fn call(
                 vm.linq_interface(
                     result.clone(),
                     "System.Collections.Generic.IDictionary`2",
-                    r.generic_args.clone(),
+                    (r.generic_args.clone()).into(),
                     "Add",
                     vec![TypeSig::Var(0), TypeSig::Var(1)],
                     TypeSig::Void,

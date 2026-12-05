@@ -161,6 +161,15 @@ impl Storage {
         Ok(modules)
     }
 
+    fn asset_location(&self, name: &str) -> Result<String> {
+        let full = self.full_name(name)?;
+        let relative = full.trim_end_matches('/');
+        let asset = if self.root.is_empty() { relative.to_owned() } else if relative.is_empty() { self.root.clone() } else { format!("{}/{relative}", self.root) };
+        if !asset.is_empty() { VfsPath::new(Mount::Asset, &asset).map_err(err)?; }
+        Ok(asset)
+    }
+    /// Namespace of a lookup: the explicit `savedata/` alias, the shadow entry
+    /// in the write overlay, or the read-only asset tree.
     fn scoped_location(&self, name: &str) -> Result<(Mount, String)> {
         let full = self.full_name(name)?;
         ensure!(!full.contains("://"), "compound metadata is not supported");
@@ -169,9 +178,12 @@ impl Storage {
         if let Some(save) = relative.strip_prefix("savedata/") {
             return Ok((Mount::Save, VfsPath::new(Mount::Save, save).map_err(err)?.relative().to_owned()));
         }
-        let asset = if self.root.is_empty() { relative.to_owned() } else if relative.is_empty() { self.root.clone() } else { format!("{}/{relative}", self.root) };
-        if !asset.is_empty() { VfsPath::new(Mount::Asset, &asset).map_err(err)?; }
-        Ok((Mount::Asset, asset))
+        if let Some(shadow) = overlay_path(name)? {
+            if self.files.metadata(Mount::Save, shadow.relative()).map_err(err)?.is_some() {
+                return Ok((Mount::Save, shadow.relative().to_owned()));
+            }
+        }
+        Ok((Mount::Asset, self.asset_location(name)?))
     }
     pub fn metadata(&self, name: &str) -> Result<Option<crysirror_core::service::StorageMetadata>> {
         let (mount, relative) = self.scoped_location(name)?;
@@ -179,13 +191,25 @@ impl Storage {
     }
     pub fn directory_entries(&self, name: &str) -> Result<Vec<String>> {
         let (mount, relative) = self.scoped_location(name)?;
-        ensure!(self.files.metadata(mount, &relative).map_err(err)?.is_some_and(|m| m.is_directory), "Directory not found.");
-        let mut result = Vec::new();
-        for mut child in self.files.list(mount, &relative).map_err(err)? {
-            let full = if relative.is_empty() { child.clone() } else { format!("{relative}/{child}") };
-            if self.files.metadata(mount, &full).map_err(err)?.is_some_and(|m| m.is_directory) { child.push('/'); }
-            result.push(child);
+        let (save_side, asset_side) = match mount {
+            Mount::Save => (Some(relative.clone()), Some(self.asset_location(name)?)),
+            _ => (overlay_path(name)?.map(|path| path.relative().to_owned()), Some(relative.clone())),
+        };
+        let mut result: Vec<String> = Vec::new();
+        let mut found = false;
+        for (mount, side) in [(Mount::Save, save_side), (Mount::Asset, asset_side)] {
+            let Some(side) = side else { continue };
+            if !self.files.metadata(mount, &side).map_err(err)?.is_some_and(|m| m.is_directory) {
+                continue;
+            }
+            found = true;
+            for mut child in self.files.list(mount, &side).map_err(err)? {
+                let full = if side.is_empty() { child.clone() } else { format!("{side}/{child}") };
+                if self.files.metadata(mount, &full).map_err(err)?.is_some_and(|m| m.is_directory) { child.push('/'); }
+                if !result.contains(&child) { result.push(child); }
+            }
         }
+        ensure!(found, "Directory not found.");
         Ok(result)
     }
 
@@ -485,6 +509,11 @@ impl Storage {
         let Ok(path) = self.full_name(&uri) else {
             return false;
         };
+        if let Some(shadow) = overlay_path(&path).ok().flatten() {
+            if self.files.exists(&shadow) {
+                return true;
+            }
+        }
         let path = if self.root.is_empty() { path } else { format!("{}/{path}", self.root) };
         VfsPath::new(Mount::Asset, &path).is_ok_and(|p| self.files.exists(&p))
     }
@@ -819,9 +848,21 @@ impl Storage {
         name: &str,
         data: std::sync::Arc<[u8]>,
     ) -> Result<Box<dyn crysirror_core::service::StorageWrite>> {
-        let path =
-            save_path(name)?.context("writes require the virtual savedata/ capability root")?;
+        let path = overlay_path(name)?.with_context(|| {
+            format!("storage write `{name}` escapes the sandboxed savedata overlay")
+        })?;
+        ensure!(
+            !self.asset_collision(name),
+            "storage write `{name}` would shadow a read-only game asset"
+        );
         self.files.begin_write_atomic(&path, data).map_err(err)
+    }
+    /// Whether a write of this logical name would shadow an existing asset.
+    fn asset_collision(&self, name: &str) -> bool {
+        self.asset_location(name)
+            .ok()
+            .and_then(|asset| VfsPath::new(Mount::Asset, &asset).ok())
+            .is_some_and(|path| self.files.exists(&path))
     }
     /// Enforce the byte limit before allocating or reading the stream.
     pub fn read_limited(&self, path: &str, max_bytes: usize) -> Result<Vec<u8>> {
@@ -830,8 +871,13 @@ impl Storage {
             ensure!(bytes.len() <= max_bytes, "native storage byte limit");
             return Ok(bytes);
         }
-        let path =
-            save_path(path)?.map_or_else(|| VfsPath::new(Mount::Asset, path).map_err(err), Ok)?;
+        let path = match save_path(path)? {
+            Some(save) => save,
+            None => match overlay_path(path)? {
+                Some(shadow) if self.files.exists(&shadow) => shadow,
+                _ => VfsPath::new(Mount::Asset, path).map_err(err)?,
+            },
+        };
         let reader = self.files.open_read(&path).map_err(err)?;
         let len = reader.len().map_err(err)?;
         ensure!(len <= max_bytes as u64, "native storage byte limit");
@@ -894,15 +940,27 @@ impl Storage {
         if let Some(path) = save_path(path)? {
             return self.files.read(&path).map_err(err);
         }
+        if let Some(shadow) = overlay_path(path)? {
+            if self.files.exists(&shadow) {
+                return self.files.read(&shadow).map_err(err);
+            }
+        }
         let path = VfsPath::new(Mount::Asset, path).map_err(err)?;
         let bytes = self.files.read(&path).map_err(err).with_context(|| format!("read storage `{}`", path.relative()))?;
         Ok(self.lz4_passthrough(&path, bytes, 256 << 20))
     }
 
+    /// Whether the write overlay holds this exact logical name.
+    pub fn save_exists(&self, name: &str) -> bool {
+        overlay_path(name)
+            .ok()
+            .flatten()
+            .is_some_and(|path| self.files.exists(&path))
+    }
     /// fstat `deleteFile`: only the scoped save mount is writable; a missing
     /// file or an asset path (read-only, like an archive) answers false.
     pub fn delete_save(&self, name: &str) -> Result<bool> {
-        let Some(path) = save_path(name)? else { return Ok(false) };
+        let Some(path) = overlay_path(name)? else { return Ok(false) };
         if !self.files.exists(&path) {
             return Ok(false);
         }
@@ -911,9 +969,17 @@ impl Storage {
     }
     /// fstat `moveFile` within the save mount (replaces the destination).
     pub fn move_save(&self, from: &str, to: &str) -> Result<bool> {
-        let (Some(src), Some(dst)) = (save_path(from)?, save_path(to)?) else {
+        let (Some(src), Some(dst)) = (overlay_path(from)?, overlay_path(to)?) else {
             return Ok(false);
         };
+        // Distinct native names can resolve to the same overlay entry.
+        if src == dst {
+            return Ok(self.files.exists(&src));
+        }
+        ensure!(
+            !self.asset_collision(to),
+            "storage move `{to}` would shadow a read-only game asset"
+        );
         if !self.files.exists(&src) {
             return Ok(false);
         }
@@ -924,7 +990,11 @@ impl Storage {
     }
     /// fstat `copyFile` from any readable storage into the save mount.
     pub fn copy_to_save(&self, from: &str, to: &str) -> Result<bool> {
-        let Some(dst) = save_path(to)? else { return Ok(false) };
+        let Some(dst) = overlay_path(to)? else { return Ok(false) };
+        ensure!(
+            !self.asset_collision(to),
+            "storage copy `{to}` would shadow a read-only game asset"
+        );
         let Ok(data) = self.read_named(from) else { return Ok(false) };
         self.files.write_atomic(&dst, &data).map_err(err)?;
         Ok(true)
@@ -932,6 +1002,11 @@ impl Storage {
     pub fn read_named(&self, name: &str) -> Result<Vec<u8>> {
         if let Some(path) = save_path(name)? {
             return self.files.read(&path).map_err(err);
+        }
+        if let Some(shadow) = overlay_path(name)? {
+            if self.files.exists(&shadow) {
+                return self.files.read(&shadow).map_err(err);
+            }
         }
         let path = self
             .resolve(name)
@@ -943,7 +1018,8 @@ impl Storage {
     }
 }
 
-/// Only this virtual prefix grants native writes; it never denotes an OS path.
+/// The explicit `savedata/` alias inside the sandboxed write overlay; it never
+/// denotes an OS path.
 pub fn save_path(name: &str) -> Result<Option<VfsPath>> {
     let normalized = normalize(name);
     let Some(relative) = normalized.strip_prefix("savedata/") else {
@@ -955,6 +1031,52 @@ pub fn save_path(name: &str) -> Result<Option<VfsPath>> {
         .collect::<Vec<_>>()
         .join("/");
     Ok(Some(VfsPath::new(Mount::Save, &relative).map_err(err)?))
+}
+
+/// Sandboxed write overlay: every logical name maps into the private save
+/// mount. Absolute, drive-qualified, URL-schemed and up-level names are
+/// virtualised here instead of failing: they resolve inside the overlay
+/// deterministically (the same name always lands on the same entry, so a
+/// later read finds the game's write), and the OS path space stays
+/// unreachable. An empty name has nothing to write and stays a failure.
+pub fn overlay_path(name: &str) -> Result<Option<VfsPath>> {
+    if let Some(path) = save_path(name)? {
+        return Ok(Some(path));
+    }
+    let normalized = normalize(name);
+    if normalized.is_empty() || normalized.contains('>') {
+        return Ok(None);
+    }
+    let (scheme, rest) = match normalized.split_once("://") {
+        Some((scheme, rest)) => (Some(scheme), rest),
+        None => (None, normalized.as_str()),
+    };
+    let mut segments: Vec<String> = Vec::new();
+    if let Some(scheme) = scheme {
+        segments.push(virtual_segment(scheme));
+    }
+    for segment in rest.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                // Clamp at the overlay root: an up-level name can never
+                // climb outside the private save mount.
+                segments.pop();
+            }
+            other => segments.push(virtual_segment(other)),
+        }
+    }
+    if segments.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(VfsPath::new(Mount::Save, &segments.join("/")).map_err(err)?))
+}
+
+/// One name component of a virtualised path. A drive or host colon has no
+/// meaning inside the overlay, so it becomes an underscore; everything else
+/// keeps the game's spelling so listings and round-trips stay recognisable.
+fn virtual_segment(segment: &str) -> String {
+    segment.replace(':', "_")
 }
 
 /// Strip KiriKiri's `file://./` and archive prefixes into a slash path.

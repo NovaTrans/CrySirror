@@ -3,6 +3,7 @@
 //! These implementations retain typed, GC-visible values. They do not parse
 //! C# source or make a language-version claim beyond the checked-in corpus.
 use super::*;
+mod nullable;
 mod interpolation;
 mod search_values;
 mod spans;
@@ -62,7 +63,7 @@ impl Runtime {
             && external.name == "GetObjectData"
             && self.base_type_name(actual)? == "System.Text.StringBuilder"
         {
-            let mut forwarded = external.clone(); forwarded.owner = actual.clone();
+            let mut forwarded = external.clone(); std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
             return Ok(Some(CallTarget::External(forwarded)));
         }
         // Keep the original closed interface descriptor until its exact tuple
@@ -107,7 +108,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
 
@@ -287,7 +288,7 @@ impl Runtime {
         };
         Ok(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(ty, NULLABLE_HAS), Value::I32(i32::from(has))),
                 (field(ty, NULLABLE_VALUE), value),
             ]),
@@ -313,17 +314,17 @@ impl Runtime {
             if arity != ty.generic_args.len() {
                 return Err(Error::TypeLoad("ValueTuple arity mismatch".into()));
             }
-            let mut fields = HashMap::new();
+            let mut fields = HashMap::default();
             for (n, arg) in ty.generic_args.iter().enumerate() {
                 fields.insert(field(ty, TUPLE_FIRST + n as u32), self.default_value(arg)?);
             }
             fields
         } else if name == "System.Index" {
-            HashMap::from([(field(ty, INDEX_VALUE), Value::I32(0))])
+            HashMap::from_iter([(field(ty, INDEX_VALUE), Value::I32(0))])
         } else if name == "System.Range" {
             let index = self.builtin_type("System.Index");
             let zero = self.index_value(&index, 0, false);
-            HashMap::from([
+            HashMap::from_iter([
                 (field(ty, RANGE_START), zero.clone()),
                 (field(ty, RANGE_END), zero),
             ])
@@ -332,7 +333,7 @@ impl Runtime {
         };
         Ok(Some(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields,
+            fields: fields.into(),
         }))))
     }
 
@@ -527,11 +528,11 @@ impl Runtime {
             } else {
                 self.builtin_type(&format!("System.ValueTuple`{}", args.len()))
             };
-            ty.generic_args = e.method_args.clone();
+            ty.generic_args = (e.method_args.clone()).into();
             let mut values = args.to_vec();
             if args.len() == 8 {
                 let mut rest = self.builtin_type("System.ValueTuple`1");
-                rest.generic_args = vec![e.method_args[7].clone()];
+                rest.generic_args = (vec![e.method_args[7].clone()]).into();
                 ty.generic_args[7] = rest.clone();
                 values[7] = self.tuple_value(&rest, &args[7..])?;
             }
@@ -674,7 +675,7 @@ impl Runtime {
     fn index_value(&self, ty: &TypeHandle, value: i32, from_end: bool) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(
+            fields: crate::value::FieldMap::from_iter([(
                 field(ty, INDEX_VALUE),
                 Value::I32(if from_end { !value } else { value }),
             )]),
@@ -757,7 +758,7 @@ impl Runtime {
     fn range_value(&self, ty: &TypeHandle, start: Value, end: Value) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(ty, RANGE_START), start), (field(ty, RANGE_END), end)]),
+            fields: crate::value::FieldMap::from_iter([(field(ty, RANGE_START), start), (field(ty, RANGE_END), end)]),
         }))
     }
 
@@ -838,7 +839,7 @@ impl Runtime {
             ("GetOffsetAndLength", 2) => {
                 let (offset, length) = self.range_offsets(&args[0], args[1].as_i32()?)?;
                 let mut pair = self.builtin_type("System.ValueTuple`2");
-                pair.generic_args = vec![TypeHandle::builtin(8), TypeHandle::builtin(8)];
+                pair.generic_args = (vec![TypeHandle::builtin(8), TypeHandle::builtin(8)]).into();
                 Ok(Some(self.tuple_value(
                     &pair,
                     &[Value::I32(offset), Value::I32(length)],
@@ -898,13 +899,13 @@ impl Runtime {
         let length =
             i32::try_from(elements.len()).map_err(|_| range_error("array exceeds Int32 length"))?;
         let (offset, count) = self.range_offsets(&args[1], length)?;
-        let elements = elements[offset as usize..(offset + count) as usize].to_vec();
+        let elements = elements.slice_vec(offset as usize..(offset + count) as usize)?;
         Ok(Some(Value::Object(self.heap.allocate(
             ObjectData::Array {
                 element_type,
                 lengths: vec![count as usize],
                 lower_bounds: vec![0],
-                elements,
+                elements: elements.into(),
             },
         )?)))
     }
@@ -1008,9 +1009,12 @@ impl Runtime {
                 hash
             }
             Value::Object(object) => match self.heap.get(object)?.clone() {
-                ObjectData::String(text) => text
-                    .into_iter()
-                    .fold(5381i32, |hash, unit| hash.wrapping_mul(33) ^ (unit as i32)),
+                ObjectData::String(text) => {
+                    if self.game_host && let Some(hash) = builtins::installed_string_hash(self, &text)? {
+                        return Ok(hash);
+                    }
+                    text.into_iter().fold(5381i32, |hash, unit| hash.wrapping_mul(33) ^ (unit as i32))
+                }
                 ObjectData::Boxed { ty, value } => self.modern_hash(&value, &ty)?,
                 ObjectData::Reflection {
                     target: RuntimeToken::Type(reflected),

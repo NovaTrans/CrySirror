@@ -18,7 +18,7 @@ fn unsupported(e: &ExternalMethod) -> Trap {
 }
 fn base(vm: &mut Runtime, ty: &TypeHandle) -> Result<Option<TypeHandle>> {
     let mut current = ty.clone();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         if current.is_builtin() {
             return Ok((arity(&vm.base_type_name(&current)?) ==
@@ -145,7 +145,7 @@ pub(crate) fn virtual_target(vm: &Runtime, target: &CallTarget,
         };
     if !valid { return Ok(None); }
     let mut forwarded = e.clone();
-    forwarded.owner = actual.clone();
+    std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
     Ok(Some(CallTarget::External(forwarded)))
 }
 
@@ -401,7 +401,7 @@ fn compare(vm: &mut Runtime, left: &Value, right: &Value,
 }
 fn length(vm: &mut Runtime, value: &Value) -> VmResult<usize> {
     let mut current = value.clone();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     let mut count = 0usize;
     loop {
         vm.comparer_work()?;
@@ -422,7 +422,7 @@ fn length(vm: &mut Runtime, value: &Value) -> VmResult<usize> {
 fn item(vm: &mut Runtime, value: &Value, mut index: usize)
     -> VmResult<Value> {
     let mut current = value.clone();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         vm.comparer_work()?;
         if !seen.insert(current.as_object()?) {
@@ -472,7 +472,7 @@ fn hash_component(vm: &mut Runtime, value: &Value, ty: &TypeHandle,
 fn hash_inner(vm: &mut Runtime, value: &Value, comparer: Option<&Value>)
     -> VmResult<i32> {
     let mut current = value.clone();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         vm.comparer_work()?;
         if !seen.insert(current.as_object()?) {
@@ -524,7 +524,7 @@ fn text_inner(vm: &mut Runtime, value: &Value) -> VmResult<Vec<u16>> {
     append(vm, &mut output, &[b'(' as u16])?;
     let mut current = value.clone();
     let mut first = true;
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     loop {
         vm.comparer_work()?;
         if !seen.insert(current.as_object()?) {
@@ -578,7 +578,7 @@ fn chain_type(vm: &mut Runtime, family: &str, flat: &[TypeHandle])
         return Err(invalid("tuple extension arity"));
     }
     let mut ty = vm.builtin_type(&format!("{family}`{}", flat.len().min(8)));
-    ty.generic_args = flat[..flat.len().min(7)].to_vec();
+    ty.generic_args = (flat[..flat.len().min(7)].to_vec()).into();
     if flat.len() > 7 {
         ty.generic_args.push(chain_type(vm, family, &flat[7..])?);
     }

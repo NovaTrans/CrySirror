@@ -4,7 +4,7 @@ use crate::value::{FieldHandle, TypeHandle};
 fn allocate(heap: &mut Heap) -> ObjectRef {
     heap.allocate(ObjectData::Instance {
         ty: TypeHandle::builtin(28),
-        fields: HashMap::new(),
+        fields: crate::value::FieldMap::new(),
     })
     .unwrap()
 }

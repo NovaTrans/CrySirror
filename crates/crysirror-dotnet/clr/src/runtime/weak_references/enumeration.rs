@@ -81,7 +81,7 @@ impl Runtime {
                         "System.Collections.Generic.IEnumerator`1"
                     });
                     if !nongeneric {
-                        ty.generic_args = vec![pair.clone()];
+                        ty.generic_args = (vec![pair.clone()]).into();
                     }
                     Shape::Type(ty)
                 }
@@ -105,7 +105,7 @@ impl Runtime {
                 let mut ty = self.builtin_type(ENUMERATOR);
                 ty.generic_args = actual.generic_args;
                 let current = self.ordered_pair(&pair, Value::Null, Value::Null);
-                let fields = HashMap::from([
+                let fields = HashMap::from_iter([
                     (
                         field(&ty, OWNER),
                         if empty {
@@ -119,7 +119,7 @@ impl Runtime {
                     (field(&ty, CURRENT), current),
                 ]);
                 return Ok(Some(Value::Object(
-                    self.heap.allocate(ObjectData::Instance { ty, fields })?,
+                    self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?,
                 )));
             }
             let ObjectData::Instance { fields, .. } = self.heap.get(object)? else {

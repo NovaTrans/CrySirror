@@ -5,7 +5,8 @@
 //! replacement for Unity's Mono embedding ABI. [`TestHost`] deliberately binds
 //! only the original `UnityEngine.TestShim` fixture shipped in this repository.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::BTreeMap;
+use crate::fast_hash::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use crate::heap::RootedObject;
@@ -44,7 +45,7 @@ pub fn serialized_fields<'a>(assembly: &'a Assembly, type_token: u32) -> Result<
 
     let mut chain = Vec::new();
     let mut current = Some(type_token);
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::default();
     while let Some(token) = current {
         if !visited.insert(token) {
             return Err(Error::BadImage(

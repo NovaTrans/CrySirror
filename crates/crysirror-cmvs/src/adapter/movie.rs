@@ -2,7 +2,7 @@
 //! CMVS movie-slot lifetime and queries over the CrySirror media owner.
 
 use crate::vm::CmvsVm;
-use anyhow::{bail, Result};
+use anyhow::Result;
 use crysirror_core::{
     service::{
         AssetReader, AudioPcm16Gain, HostServices, MediaPhase, MediaRequest, MediaSourceOptions,
@@ -78,7 +78,15 @@ impl Movies {
         }
         let info = host.media_info(client, FULLSCREEN)?;
         if info.phase == MediaPhase::Failed {
-            bail!("CMVS fullscreen movie decoder failed");
+            //A movie that cannot be opened or decoded is treated as ended:
+            //the slot is released and the script continues without it.
+            log::warn!(
+                "CMVS: movie '{}' unavailable, continuing without it: decoder failed",
+                movie.asset
+            );
+            self.stop(host, client)?;
+            vm.finish_owner_call(1, Some(0), vm.profile() == crate::vm::VmProfile::Cvns20040515X86)?;
+            return Ok(false);
         }
         if host.media_frame(client, FULLSCREEN)?.is_none() {
             return Ok(true);
@@ -100,7 +108,18 @@ impl Movies {
         }
         let info = host.media_info(client, FULLSCREEN)?;
         match info.phase {
-            MediaPhase::Failed => bail!("CMVS fullscreen movie playback failed"),
+            MediaPhase::Failed => {
+                let asset = self
+                    .fullscreen
+                    .as_ref()
+                    .map(|movie| movie.asset.clone())
+                    .unwrap_or_default();
+                log::warn!(
+                    "CMVS: movie '{asset}' unavailable, continuing without it: playback failed"
+                );
+                self.stop(host, client)?;
+                Ok(u32::MAX)
+            }
             MediaPhase::Ended | MediaPhase::Stopped => {
                 self.stop(host, client)?;
                 Ok(u32::MAX)

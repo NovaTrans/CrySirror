@@ -19,6 +19,13 @@ const KEY_PAIR: &str = "System.Reflection.StrongNameKeyPair";
 const HIDDEN_FLAGS: i32 = 0xef0;
 
 pub(super) use full_name as display;
+/// The simple name stored in an AssemblyName object.
+pub(crate) fn simple_name(vm: &Runtime, value: &Value) -> Option<String> {
+    let Value::Object(o) = value else { return None };
+    let ObjectData::Instance { ty, fields } = vm.heap.get(*o).ok()? else { return None };
+    let name = fields.get(&FieldHandle::new(usize::MAX, NAME, ty.clone()))?;
+    vm.string_value(name).ok().map(|s| String::from_utf16_lossy(&s))
+}
 pub(crate) use reflection::call as reflection_call;
 pub(crate) use reflection::profile_only as profile_only_assembly;
 pub(crate) fn loading_name_from_string(vm:&mut Runtime,value:&Value)->VmResult<Value> {

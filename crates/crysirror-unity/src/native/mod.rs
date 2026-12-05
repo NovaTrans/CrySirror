@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: MPL-2.0
+//! Native side of a standalone Unity Mono player: the object registry,
+//! serialized-object loading, the script lifecycle and the internal calls the
+//! shipped UnityEngine assemblies make into the engine.
+//!
+//! Locks are never held while guest code runs: a binding collects the
+//! callbacks it must deliver, releases the registry and then invokes them.
+pub(crate) mod assets;
+pub(crate) mod bind;
+pub(crate) mod classes;
+pub(crate) mod gfx;
+pub(crate) mod lifecycle;
+pub(crate) mod loader;
+pub(crate) mod math;
+pub(crate) mod render;
+pub(crate) mod serial;
+pub(crate) mod session;
+pub(crate) mod trees;
+pub(crate) mod world;
+
+use crysirror_dotnet::clr::{Error, MethodHandle, ObjectRef, Runtime, TypeHandle, Value};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, MutexGuard},
+};
+use world::World;
+
+pub(crate) type R<T> = Result<T, Error>;
+
+/// mscorlib types executed from the player's IL (the runtime's core library
+/// has no implementation of them).
+pub(crate) const CORLIB_IL_TYPES: &[&str] = &[
+    "System.Collections.ObjectModel.ReadOnlyDictionary`2",
+    "System.ThrowHelper",
+    "System.ExceptionArgument",
+    "System.ExceptionResource",
+];
+
+pub(crate) fn host(message: impl Into<String>) -> Error {
+    Error::Host(message.into())
+}
+pub(crate) fn anyhow_err(e: anyhow::Error) -> Error {
+    match e.downcast::<Error>() {
+        Ok(e) => e,
+        Err(e) => Error::Host(format!("{e:#}")),
+    }
+}
+
+mod clock;
+
+/// Frame timing published to `UnityEngine.Time`.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Clock {
+    pub frame: i32,
+    pub time: f64,
+    pub delta: f32,
+    pub unscaled_time: f64,
+    pub unscaled_delta: f32,
+    pub time_scale: f32,
+    pub level_load_time: f64,
+    pub fixed_delta: f32,
+    pub realtime: f64,
+    pub maximum_delta: f32,
+    pub capture_rate: i32,
+    /// `Time.captureDeltaTime`; a fixed step that need not be 1/n seconds.
+    pub capture_delta: f32,
+    pub fixed_time: f64,
+    pub fixed_unscaled_time: f64,
+    pub in_fixed: bool,
+    pub accumulator: f64,
+}
+
+pub(crate) struct Engine {
+    pub world: Mutex<World>,
+    pub files: Mutex<assets::Files>,
+    pub layouts: math::Layouts,
+    pub web: Mutex<bind::web::Requests>,
+    pub nav_settings: Mutex<bind::nav_settings::Settings>,
+    pub captures: Mutex<bind::capture::Captures>,
+    pub probes: Mutex<bind::probes::Probes>,
+    pub dynamics: Mutex<Option<bind::physics::body::Dynamics>>,
+    pub physics_meshes: Mutex<bind::physics::MeshCache>,
+    /// Receivers per broadcast message, keyed by `World::membership`.
+    pub broadcast_cache: Mutex<HashMap<String, (u64, Vec<i32>)>>,
+    pub loaded: Mutex<HashMap<assets::Source, i32>>,
+    pub lifecycle: Mutex<lifecycle::Schedule>,
+    pub clock: Mutex<Clock>,
+    pub types: Mutex<HashMap<String, TypeHandle>>,
+    pub messages: Mutex<crysirror_dotnet::clr::fast_hash::HashMap<(TypeHandle, String), Option<MethodHandle>>>,
+    pub log: Mutex<Vec<String>>,
+    pub natives: Mutex<(HashMap<isize, bind::values::NativeValue>, isize)>,
+    pub screen: Mutex<[u32; 2]>,
+    pub settings: Mutex<bind::runtime::Settings>,
+    pub input: Mutex<bind::runtime::InputState>,
+    /// Product name, company name, version and identifier.
+    pub identity: Vec<String>,
+    pub ops: Mutex<(HashMap<isize, bind::scenes::Operation>, isize)>,
+    pub collection_memory: Mutex<bind::collections::Allocations>,
+    pub transform_arrays: Mutex<bind::jobs::Arrays>,
+    pub scene_requests: Mutex<Vec<bind::scenes::SceneRequest>>,
+    pub bundles: Mutex<bind::assets::Bundles>,
+    pub storage: Arc<dyn crysirror_core::service::ClientStorage>,
+    /// Objects created during a restore or clone, rooted until the
+    /// outermost operation finishes (guest constructors can collect).
+    pub gfx: Mutex<gfx::Gfx>,
+    pub msgpack: bind::msgpack::Cache,
+    pub audio: Mutex<bind::audio::Audio>,
+    pub bags: Mutex<bind::imgui::Bags>,
+    pub fonts: Mutex<bind::text::Fonts>,
+    pub player_loop: Mutex<bind::playerloop::Loop>,
+    pub auto: Mutex<bind::auto::Statics>,
+    pub command_buffers: Mutex<bind::commandbuffer::Buffers>,
+    pub animators: Mutex<bind::animation::Animators>,
+    pub particles: Mutex<bind::particles::Particles>,
+    pub attachments: Mutex<bind::instrument::Attachments>,
+    pub temp: Mutex<(usize, Vec<crysirror_dotnet::clr::heap::RootedObject>)>,
+    pub tags: Vec<String>,
+    pub layers: Vec<String>,
+    /// Sorting layers in order: (name, unique id).
+    pub sorting_layers: Vec<(String, u32)>,
+    pub build_scenes: Vec<String>,
+    pub data_dir: String,
+    pub unity_version: String,
+}
+
+impl Engine {
+    pub fn world(&self) -> R<MutexGuard<'_, World>> {
+        lock(&self.world, "world")
+    }
+    /// The registry locked once, with the instance id of a wrapper argument.
+    pub fn at(&self, v: &Value) -> R<At<'_>> {
+        let w = self.world()?;
+        let i = w.id(v)?;
+        Ok(At { w, i })
+    }
+    pub fn keep(&self, vm: &Runtime, v: &Value) -> R<()> {
+        if let Value::Object(o) = v {
+            let r = vm.root(*o)?;
+            self.temp.lock().map_err(|_| host("temp roots"))?.1.push(r);
+        }
+        Ok(())
+    }
+    pub fn scope(&self) -> TempScope<'_> {
+        if let Ok(mut t) = self.temp.lock() {
+            t.0 += 1;
+        }
+        TempScope(self)
+    }
+    pub fn files(&self) -> R<MutexGuard<'_, assets::Files>> {
+        lock(&self.files, "files")
+    }
+    pub fn schedule(&self) -> R<MutexGuard<'_, lifecycle::Schedule>> {
+        lock(&self.lifecycle, "schedule")
+    }
+    pub fn clock(&self) -> R<Clock> {
+        Ok(*self.clock.lock().map_err(|_| host("Unity clock lock poisoned"))?)
+    }
+    pub fn warn(&self, message: impl Into<String>) {
+        if let Ok(mut log) = self.log.lock() {
+            let m = message.into();
+            if log.len() < 10_000 && !log.contains(&m) {
+                log.push(m);
+            }
+        }
+    }
+
+    /// A managed type by full name across the loaded assemblies, preferring
+    /// UnityEngine modules.
+    pub fn managed_type(&self, vm: &Runtime, name: &str) -> R<TypeHandle> {
+        if let Some(t) = self.types.lock().map_err(|_| host("type lock"))?.get(name) {
+            return Ok(t.clone());
+        }
+        let ty = crate::player_resources::managed_type(vm, name, None)
+            .or_else(|_| {
+                let mut found = vm.assemblies().filter_map(|(id, _)| vm.find_type(id, name).ok());
+                found.next().ok_or_else(|| anyhow::anyhow!("type {name} is not loaded"))
+            })
+            .map_err(anyhow_err)?;
+        self.types
+            .lock()
+            .map_err(|_| host("type lock"))?
+            .insert(name.to_owned(), ty.clone());
+        Ok(ty)
+    }
+
+    /// A parameterless instance message (Awake, Start, …) on the most
+    /// derived declaring type.
+    pub fn message(&self, vm: &mut Runtime, ty: &TypeHandle, name: &str) -> R<Option<MethodHandle>> {
+        let key = (ty.clone(), name.to_owned());
+        if let Some(m) = self.messages.lock().map_err(|_| host("message lock"))?.get(&key) {
+            return Ok(m.clone());
+        }
+        let m = crate::player_scene::message(vm, ty, name).map_err(anyhow_err)?;
+        self.messages
+            .lock()
+            .map_err(|_| host("message lock"))?
+            .insert(key, m.clone());
+        Ok(m)
+    }
+
+    pub fn derives(&self, vm: &mut Runtime, ty: &TypeHandle, base: &str) -> R<bool> {
+        let base = self.managed_type(vm, base)?;
+        crate::player_resources::derives(vm, ty, &base).map_err(anyhow_err)
+    }
+
+    /// A new managed wrapper for a native class (no constructor runs).
+    pub fn new_wrapper(&self, vm: &mut Runtime, ty: &TypeHandle) -> R<ObjectRef> {
+        vm.new_object(ty)
+    }
+
+    pub fn string(&self, vm: &mut Runtime, s: &str) -> R<Option<Value>> {
+        Ok(Some(Value::Object(vm.string(s)?)))
+    }
+}
+
+/// Guest code runs on one thread; a busy registry lock is re-entry.
+fn lock<'a, T>(m: &'a Mutex<T>, what: &str) -> R<MutexGuard<'a, T>> {
+    m.try_lock().map_err(|e| match e {
+        std::sync::TryLockError::WouldBlock => host(format!("reentrant Unity {what} lock")),
+        std::sync::TryLockError::Poisoned(_) => host(format!("Unity {what} lock poisoned")),
+    })
+}
+
+pub(crate) fn text(vm: &Runtime, v: &Value) -> R<String> {
+    if v.is_null() {
+        return Err(Error::Managed {
+            type_name: "System.ArgumentNullException".into(),
+            message: "Value cannot be null.".into(),
+            stack_trace: Vec::new(),
+        });
+    }
+    Ok(String::from_utf16_lossy(&vm.string_value(v)?))
+}
+
+pub(crate) type Shared = Arc<Engine>;
+
+pub(crate) struct At<'a> {
+    pub w: MutexGuard<'a, World>,
+    pub i: i32,
+}
+
+impl At<'_> {
+    pub fn obj(&self) -> R<&world::Obj> {
+        self.w.obj(self.i)
+    }
+    pub fn obj_mut(&mut self) -> R<&mut world::Obj> {
+        self.w.obj_mut(self.i)
+    }
+    pub fn go(&self) -> R<&world::GameObject> {
+        self.w.go(self.i)
+    }
+    pub fn go_mut(&mut self) -> R<&mut world::GameObject> {
+        self.w.go_mut(self.i)
+    }
+}
+
+pub(crate) struct TempScope<'a>(&'a Engine);
+
+impl Drop for TempScope<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut t) = self.0.temp.lock() {
+            t.0 = t.0.saturating_sub(1);
+            if t.0 == 0 {
+                t.1.clear();
+            }
+        }
+    }
+}
+
+mod shader_program;
+#[cfg(test)]
+mod shader_corpus_tests;

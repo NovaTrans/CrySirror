@@ -11,6 +11,7 @@ members = [
     "crates/crysirror-io",
     "crates/crysirror-tasks",
     "crates/crysirror-vfx",
+    "crates/crysirror-dxbc",
     "crates/crysirror-core",
     "crates/crysirror-compat",
     "crates/crysirror-host",
@@ -134,6 +135,7 @@ crysirror-network = { path = "crates/crysirror-network", default-features = fals
 crysirror-io = { path = "crates/crysirror-io" }
 crysirror-tasks = { path = "crates/crysirror-tasks" }
 crysirror-vfx = { path = "crates/crysirror-vfx" }
+crysirror-dxbc = { path = "crates/crysirror-dxbc" }
 crysirror-core = { path = "crates/crysirror-core" }
 crysirror-compat = { path = "crates/crysirror-compat" }
 crysirror-host = { path = "crates/crysirror-host" }

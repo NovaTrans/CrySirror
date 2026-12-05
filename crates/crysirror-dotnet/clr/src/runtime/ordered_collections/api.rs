@@ -627,7 +627,7 @@ impl Runtime {
         let values = self.ordered_materialize(source, &element)?;
         let _root = self.heap.root(values.as_object()?)?;
         let values = match self.heap.get(values.as_object()?)? {
-            ObjectData::Array { elements, .. } => elements.clone(),
+            ObjectData::Array { elements, .. } => elements.to_vec(),
             _ => unreachable!(),
         };
         let result = self.with_exception_boundary(|vm| {
@@ -729,7 +729,7 @@ impl Runtime {
                 let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? else {
                     unreachable!()
                 };
-                elements[index as usize + offset] = item;
+                elements.set(index as usize + offset, item)?;
             }
             Ok(())
         })();

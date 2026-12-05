@@ -369,6 +369,7 @@ impl Physics {
                         },
                         enabled: c.enabled,
                         contact_force_threshold: c.contact_force_threshold,
+                        tag: 0,
                     };
                     let body = self.worlds.get_mut().get_mut(&client).unwrap().upsert(
                         bodykey(h),
