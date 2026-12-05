@@ -3369,6 +3369,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-srpgstudio"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "log",
+]
+
+[[package]]
 name = "crysirror-sugarpot"
 version = "0.2.0"
 dependencies = [

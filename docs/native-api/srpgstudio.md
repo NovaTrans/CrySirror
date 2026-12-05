@@ -1,0 +1,318 @@
+# SRPG Studio / DTS developer reference
+
+[All engines](README.md)
+
+Mode: `adopt`.
+
+Status: W0 static probe. No adapter code exists; every table below is a static
+reading of one retail copy and is a contract to implement, not a claim of
+connected behaviour. The header/offset fields marked ✅ were read from the bytes;
+marked ⚠️ are the most plausible reading and remain unverified until the loader
+code is reversed.
+
+## ABI and host contract
+
+The engine is SRPG Studio (`game.exe`, VERSIONINFO `SRPG Studio Game Engine`,
+CompanyName `SapphireSoft`, FileVersion `1.316`, `Copyright (c) 2015
+SapphireSoft.`, language `0411`/`04b0`). The binary is a 32-bit Windows PE with
+standard sections and is not packed (see `srpg-exe-1.316` below), which is why
+the host vocabulary could be read out of `.rdata` and the resource type library.
+
+Scripts are JavaScript text, not engine bytecode: `data.dts` carries 255
+UTF-16LE JavaScript sources in one plaintext store, the script host is the
+Windows JScript engine (`jScript` plus two CLSIDs and embedded helper functions
+in `game.exe`), and the host object is described by the embedded `MyScriptLib`
+type library (interface `IRootItem`) whose members the scripts reach as `root.*`.
+
+| Native area | CrySirror service / implementation | Return / completion |
+| --- | --- | --- |
+| `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; the bulk region's transform is open (denominator row `opaque:bulk`) |
+| `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Decode is index/offset driven; 1,308 PNG + 122 JPEG + 1,424 Ogg + 3 MP3 in this copy |
+| 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | Shared `crysirror-script-js` (Boa, ADR 0005) as candidate host | Host calls go through an adapter-provided `root` object; JScript/ES3 compatibility unassessed |
+| `MyScriptLib` / `IRootItem` host API | Adapter dispatch over the shared script host | 101 distinct members exercised by this game's scripts; total declared members unknown |
+| `ScriptCall_*` engine→script hooks | Adapter callback slots (27 named hooks) | Native call sites and argument shapes recorded only from script bodies |
+| Event commands (`BaseEventCommand` cycle) | Adapter event cycle over the shared script host | 32 `eventcommand-*.js` classes in this copy; parameters come from data records |
+| `system.dat` (SDAT v0), `environment.evs`, `localization.dat`, `language.dat` | Adapter readers; scoped mounts | Unknown until the record transform is identified |
+| Saves (`save%02d.sav`, `interruption.sav`) | Client Save mount only | Format unobserved |
+| Window/GPU/input | CrySirror desktop host | The original uses GDI/USER32 + DInput8/DSound; no d3d/ddraw import |
+
+### ABI profiles
+
+| Profile ID | Recognition evidence | Reference identity | State |
+| --- | --- | --- | --- |
+| `srpg-exe-1.316` | PE32 i386, 5 sections (`.text/.rdata/.data/.rsrc/.reloc`), entry RVA `0x9B31E` inside `.text`, 252 imports from 14 DLLs, no exports, no CLR directory, whole-file entropy 6.4257, RT_VERSION strings above | `game.exe` 1,558,600 B, SHA-256 `af4038e9dcc53dd9fd0ef2055c4312337453060f7dfd1989327ffabb4f40d23e` | Recognised ✅ (not packed) |
+| `srpg-dts-v1` | `SDTS` @0, version u32 1 @4, field table below | `data.dts` 610,358,052 B, SHA-256 `07da783eb66fdc9fcd3d9da13e4dacb238566c665b41bbeee07c85ee0bf35d38` | Header/store walk verified ✅; bulk transform open ❓ |
+| `srpg-rts-v10` | `SRTS` @0, version u32 `0xA` @4, index @8 `0x378A01C`, table pointer `0x98` @0xC | `runtime.rts` 58,236,960 B, SHA-256 `ce72039deb7b152b65900b1f44d16abaadb36b71672377ee520956a08e8b1286` | Container recognised ✅; index semantics open ❓ |
+| `srpg-sdat-v0` | `SDAT` @0, u32 0 @4, 16-byte digest @8 | `system.dat` 24 B, SHA-256 `da3f8d257e84005707d9502f679e4b574ff6012af3d52a875d5d2b5680ef5052` | Bytes read ✅; role (key? hash?) unverified ❓ |
+| `srpg-script-store-v1` | `u32 count` then records `{u32 name_len, UTF-16 name+NUL, u32 data_len, data}`; exact end alignment at 0x230DF2B6 | 255 JS + 19 PNG records, both stores in `data.dts` | Verified ✅ |
+| `srpg-js-host` | Type library `MyScriptLib` (MSFT, 162,616 B, LCID 1033, imports `stdole2.tlb`), interface `IRootItem`; `.rdata` literals `jScript`, `{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}`, `{16D51579-A30B-4C8B-A276-0FF4DC41E755}`; embedded prelude functions `sys_getObjectFromString`, `sys_isCondition`, `sys_executeCode`, `sys_inputArray` | `game.exe` resources + `.rdata` | Recognised ✅; argument contracts open ❓ |
+
+The two CLSIDs are recorded as literals. The first is the published
+`CLSID_JScript` GUID (⚠️ knowledge, not verified against a registry on this
+machine); the second's role is unassigned.
+
+## Container formats
+
+### `data.dts` (SDTS, version 1)
+
+Header (file offsets):
+
+| Offset | Bytes / value | Reading |
+| --- | --- | --- |
+| `0x00` | `SDTS` | magic ✅ |
+| `0x04` | u32 `1` | version ✅ |
+| `0x08` | u32 `0x524` | unassigned ⚠️ |
+| `0x0C` | u32 `1` | unassigned ⚠️ |
+| `0x10` | u32 `0x3F` (63) | unassigned count ⚠️ |
+| `0x14` | u32 `0x2312D986` | checksum/hash candidate ⚠️ |
+| `0x18` | u32 `0` | unassigned |
+| `0x1C..=0xA4` | 35 × u32, strictly increasing `0x16ED6E` … `0x22B9BD20` | candidate group offsets ⚠️; the last entry lands `0xA8` bytes before the plaintext store run |
+| `0xA8` | u32 `0x11` (17) | count candidate ⚠️ |
+| `0xAC` | u32 `0x48` | unassigned ⚠️ |
+| `0xB0..=0xEF` | 16 × u32 `0x21565` … `0x16DF2F` | candidate sub-offsets, all below the first `0x1C` entry ⚠️ |
+| `0xF0` | u32 `22` | byte length of the following UTF-16 name ✅ |
+| `0xF4` | UTF-16LE `genndai32W\0` | only plaintext name in the header ✅ |
+| `0x10A..=0x11F` | zero padding, then `01 00 00 00`, `F3 14 02 00`, `52 3C 0B BB` | unassigned |
+| `0x120..` | high-entropy payload (7.960 mean over 64 KiB probes per MiB) | opaque ⚠️ |
+
+There is no plaintext file-name table for the bulk. The readable part of the
+file is a run of stores at `0x22B9BDC8..0x2312DA2E`; the last table entry at
+`0x1C..=0xA4` (`0x22B9BD20`) sits 168 bytes before that run.
+
+Store record format (verified by walking every record and landing exactly on the
+next store):
+
+```
+store  := u32 count, count × record
+record := u32 name_len (bytes), UTF-16LE name + NUL, u32 data_len (bytes), data
+```
+
+| Store | Offset | Count | Payload | Bytes |
+| --- | --- | ---: | --- | ---: |
+| Scripts | `0x22B9BDC8` | 255 | UTF-16LE JavaScript source | 5,503,002 |
+| Images | `0x230DF2B6` | 19 | PNG files (e.g. `CursorEx\カーソル.png`, `PyonPyon\number.png`) | 320,204 |
+
+The remaining ≈583 MB before the store run and ≈20 MB after it are opaque:
+global entropy 7.960, no PNG/Ogg/JPEG/zlib magic, and raw-inflate decoding fails
+within 17 input bytes at the four offsets tried. The region is encrypted per
+record rather than compressed: one 16-byte ciphertext block
+(`0e970ab8c4a3422fae8ea3d585a240de`) recurs at the same in-record offset in at
+least 71 records between `0x2014EBA` and `0x2FDD6BF`, which is what a block
+cipher with a fixed key/IV does to repeated plaintext. `game.exe` imports
+`CryptEncrypt`, `CryptDecrypt`, `CryptDeriveKey`, `CryptCreateHash`,
+`CryptHashData`, `CryptAcquireContextW` and `CryptGetHashParam`, and ships the
+24-byte `system.dat`. Which cipher, and where the key comes from, is not
+established.
+
+Script sources are plain JavaScript with CRLF line endings:
+`base\base-top.js` begins `\r\nif (!Array.indexOf) {`; event commands are
+classes built with `defineObject(BaseEventCommand, { enterEventCommandCycle,
+moveEventCommandCycle, … })`. Directory groups in this copy: `base` 4,
+`attack` 7, `constants` 2, `eventcommand` 32, `executive` 6, `item` 20, `map` 8,
+`scene` 8, `screen` 25, `singleton` 15, `utility` 17, `window` 13, root 76,
+`OT_AddStatus` 3, `OT_ExtraConfigSkill` 10, `OT_ExtraItem` 2, `OT_NGSortie` 2,
+`OT_skill` 5. The `OT_*` groups and the Japanese-named root scripts are the
+title's own plugins.
+
+### `runtime.rts` (SRTS, version 10)
+
+Header (file offsets):
+
+| Offset | Bytes / value | Reading |
+| --- | --- | --- |
+| `0x00` | `SRTS` | magic ✅ |
+| `0x04` | u32 `0xA` | version ✅ |
+| `0x08` | u32 `0x378A01C` (58,303,516) | logical size; the file is 66,556 bytes shorter ⚠️ |
+| `0x0C` | u32 `0x98` | offset of the second table ✅ |
+| `0x10..=0x94` | 33 × u32 increasing `0x29BA6` … `0x378A01C` (last two equal) | pointers into per-type tables ⚠️ |
+| `0x98` | u32 `7`, u32 `0x20`, then 6 × u32 `0x14014` … `0x2716E` | unassigned ⚠️ |
+| `0xB8` | u32 `6`, u32 `0x59165BA4`, zeros, `0x00010000`, `0x3FDA0000` (float 1.703125), u16 `1` | unassigned ⚠️ |
+| `0xD2` | `89 50 4E 47 …` | first resource: PNG 320×1408, 8-bit palette ✅ |
+
+The pool is name-less; no UTF-16 resource name was found in the file. Full-file
+census: 1,308 PNG, 122 JPEG, 1,424 `OggS`, 3 `ID3` (MP3), no `RIFF`. Per-MiB
+entropy probes stay between 6.577 and 7.996 (mean 7.842), i.e. the bodies are
+already-compressed media, not ciphertext.
+
+### `system.dat` and the opaque text files
+
+`system.dat` is 24 bytes: `SDAT`, u32 `0`, then
+`b70ad216c0ac8360c78bc3c3ca238425`. The 16-byte body is digest-sized (MD5
+width); whether it is a hash, a key or a licence ticket is unproven.
+
+`environment.evs` (344 B, entropy 7.318), `localization.dat` (4,998,880 B,
+entropy 8.000) and `language.dat` (47,400 B, entropy 7.996) start with
+ciphertext-density bytes and carry no magic. `game.exe` resolves all three by
+name and the type library exposes `getLanguageCode`/`getLocalizationFolder`;
+the language list in `.rdata` is `english japanese schinese spanish french
+german italia tchinese thai vietnam`. `option.dat`, `gamemenu.dat`, `suser`
+paths and `ISRPG`/`SAVS`/`SUPO`/`SOPT`/`SMNU` magics appear as strings; none of
+those files exist in this copy.
+
+## Execution
+
+Recorded from static evidence only:
+
+1. `game.exe` reads `game.ini` with `GetPrivateProfileStringW`/
+   `GetPrivateProfileIntW` (keys `HighPerf`, `WindowMode`,
+   `HardwareAcceleration`, `HardwareFullScreen`, `GamePadDInput`,
+   `NonActiveMusicPlay`, `ResourceErrorNotify`, `ScriptErrorTerminate`,
+   `NonActiveAnimationPlay`, `ConfirmGameExit`, `MemoryErrorNotify`; this copy's
+   `game.ini` carries Simplified-Chinese comments and UTF-8 without BOM).
+2. It then opens `system.dat`, `data.dts`, `runtime.rts` and the language files;
+   the four container magics `SDTS`/`SRTS`/`SDAT`/`ISRPG` appear as UTF-16
+   literals in `.rdata` and are compared with SSE 8-byte moves in `.text`
+   (`0x45C748` reads `[0x4E25BC]`, the `SDTS` literal; `0x4919AA` reads the same
+   address again from a second loader path).
+3. Scripts are handed to the Windows Script Host: `CoCreateInstance` with the
+   recorded JScript CLSID, the prelude functions installed as globals, and the
+   type-library object published as `root`. Script errors are formatted with
+   `%s Line %u: %s %s` and `<PATH>`/`<LINE>` tokens.
+4. The event layer drives script classes: each event command is a JS object
+   derived from `BaseEventCommand` with `enterEventCommandCycle` and
+   `moveEventCommandCycle`; the native side calls the 27 `ScriptCall_*` globals
+   (`Initialize`, `Enter`, `Move`, `Draw`, `Setup`, `Backup`, `Retry`, `Load`,
+   `Save`, `Reset`, `DebugAction`, `CheckDebugAction`, `CheckInput`,
+   `GetWeapon`, `CheckItem`, `isItemReused`, `GetUnitAttackRange`,
+   `GetUnitMoveCource`, `GetSimulationFilterFlag`, `GetMoveCostArray`,
+   `AppearEventUnit`, `TurnEnd`, `DisableTurnSkip`, `CheckGameAcceleration`,
+   `NewCustomRenderer`, `GetFriendDirectoryName`, `EraseMessage`).
+5. Event "execute code" commands evaluate JS through `sys_executeCode` /
+   `sys_isCondition` (`eval`); the title's plugin scripts document exactly this
+   usage. This game's 255 scripts contain no `eval`, `new Function`,
+   `ActiveXObject` or `WScript` use of their own.
+6. Arguments and results cross as `IDispatch`/VARIANT values; `oleaut32` is
+   imported by ordinal only, and `root.*` returns opaque handles
+   (`createResourceHandle`, `createStateInvocation`) that other members consume.
+   Return shapes and pending/waits were not observed.
+
+## Shared services
+
+| Shared capability | Used for | Boundary kept in the adapter |
+| --- | --- | --- |
+| `crysirror-script-js` (Boa, ADR 0005) | The 255 JS units and event "code execution" | Candidate host only. The crate is currently the authoring script host; exposing `root`/`ScriptCall_*` and matching JScript (ES3) semantics are unassessed work. |
+| `crysirror_image::{ImageDecoder, DecoderRegistry}` | `runtime.rts` PNG/JPEG pool and the 19 `data.dts` PNGs | Decode only; frame composition stays engine-side. |
+| `crysirror_audio` (Ogg Vorbis/Opus path) | 1,424 Ogg streams; 3 MP3 streams are a codec gap | Channel/cue policy stays native. |
+| `crysirror_text` / GlyphRun / retained UI | Message windows, menus, 320×1408 palette atlas resources | Glyph layout only; window placement is data-driven. |
+| `crysirror_resource` archives/mounts | `data.dts` and `runtime.rts` as scoped readers | Mount order and record addressing stay native. |
+| Client Save mount | `save%02d.sav`, `interruption.sav` | Native container only; nothing read or written yet. |
+
+## Implementation tables
+
+### Native API denominator
+
+Denominator: 分母未知 (unknown). Three measured facts bound it, and none of them
+is a complete catalogue:
+
+1. There is no native opcode dispatcher to count. `game.exe` contains no
+   bytecode loop: the script layer is JavaScript text and the event layer is 32
+   JS classes; the only native numeric dispatch evidence is the `no command %d`
+   error string, whose table lives in the data side.
+2. The declared host surface is the `MyScriptLib` type library (162,616 B). Its
+   name records are stored in the MIDL compressed form; a record scan recovered
+   125 printable names (81 verb-prefixed), and a whole-file string census
+   returns 1,847 printable runs whose suffix-compression artifacts are not fully
+   stripped. The exact `FUNCDESC` total is therefore not asserted.
+3. The exercised surface is measurable: the 255 scripts call 101 distinct
+   `root.*` members. That is game coverage, not the declared total.
+
+The rows below are a lower bound seeded from this copy. Status vocabulary:
+`Handled` (executable source branch exists), `Open` (unfinished contract),
+`OriginalNoop` (confirmed empty native entry). No row is `Handled` yet.
+
+| Native API id | Purpose | Evidence (RVA / file offset) | Status |
+| --- | --- | --- | --- |
+| `container:SDTS` | Parse header, group table, stores | `data.dts` `0x00..0x11F`, stores `0x22B9BDC8`/`0x230DF2B6` | Open |
+| `opaque:bulk` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08` | Open |
+| `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0xD1`, first resource `0xD2` | Open |
+| `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17` | Open |
+| `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records | Open |
+| `store:image` | Load a named PNG resource | `data.dts` `0x230DF2B6`, 19 records | Open |
+| `lang:localization` | Load `localization.dat`/`language.dat` tables | `localization.dat` @`0x00`, `language.dat` @`0x00` | Open |
+| `host:IRootItem.*` | 101 exercised members (`getCurrentSession`, `getMetaSession`, `queryTextUI`, `getEventCommandObject`, `queryCommand`, `getGraphicsManager`, `getExternalData`, …) | Type library @`.rsrc` file `0x1457C0`; call sites in every script | Open |
+| `host:executeCode` | Evaluate script text from an event command | `.rdata` prelude `sys_executeCode`, `sys_isCondition` | Open |
+| `hook:ScriptCall_*` | 27 engine→script callbacks listed under Execution | `.rdata` hook names; bodies in `executive\executive-scriptcall.js` and `OT_*` | Open |
+| `event:BaseEventCommand` | Per-command enter/move cycle and parameters | `eventcommand\eventcommand-*.js` (32 classes) | Open |
+| `save:save%02d.sav` | Native save/load slot envelope | `.rdata` `save%02d.sav`, `save%03d.sav`, `interruption.sav` | Open |
+
+### Opcode catalogue ownership
+
+There is no opcode list to own. The language surface belongs to the shared
+script crate: if the adapter adopts `crysirror-script-js`, the JS dialect profile
+(Boa today; JScript/ES3 compatibility where the scripts need it) is documented
+there, **not** in `crysirror-lua` — this is JavaScript, not Lua, and no Lua
+profile applies. What stays in this reference and in `crysirror-srpgstudio` is the
+title/version-specific host catalogue (`MyScriptLib`/`IRootItem`), the
+`ScriptCall_*` hook set, the event-command classes shipped in this game's
+script store, and the container profiles.
+
+## Dynamic dispatch
+
+Lookup is name-based in five separate namespaces; they are not merged:
+
+| Namespace | Shape | Sample | Count |
+| --- | --- | --- | ---: |
+| Host object members | `root.<name>` resolved through `IDispatch`, CamelCase | `getCurrentSession`, `getMetaSession`, `queryTextUI`, `getEventCommandObject`, `queryCommand`, `getGameAreaWidth`, `getRandomNumber` | 101 exercised |
+| Engine→script hooks | Global `ScriptCall_<Name>` functions the native side looks up | `ScriptCall_Initialize`, `ScriptCall_GetUnitMoveCource`, `ScriptCall_CheckGameAcceleration` | 27 |
+| Event command classes | Global constructor per command, registered with `defineObject` | `ChoiceShowEventCommand`, `BackgroundChangeEventCommand`, `DamageHitEventCommand` | 32 |
+| Script-defined data ids | Author-mode lookup by name; `OT_*` plugins re-wrap globals (`alias12 = ScriptCall_AppearEventUnit`) | `シングル`-style Japanese root scripts, `難易度.js` | 22 `OT_*` units |
+| Record paths | Backslash-separated, UTF-16, per store | `base\base-top.js`, `CursorEx\カーソル.png` | 274 records |
+
+Rules that follow from the evidence:
+
+- `root` is a singleton host object; the scripts never construct a second one.
+  `executive\executive-scriptcall.js` notes that `ScriptCall_Initialize` "cannot
+  refer to the root", so the hook namespace must be callable without a host
+  object bound.
+- Event command behaviour is per class, not a numeric switch: any numeric
+  command id in the data resolves to a class through the data records, and a
+  missing class is a visible error (`no command %d`).
+- The `OT_*` and Japanese-named units re-assign engine globals (`var alias12 =
+  ScriptCall_AppearEventUnit; ScriptCall_AppearEventUnit = function(unit){…}`),
+  so hook registration is late-bound and must keep definition order.
+- `data.dts` store paths are per-store namespaces: the same basename may occur in
+  two stores, and lookups must not deduplicate by name across stores.
+
+## Evidence
+
+### Source and static evidence
+
+All numbers come from read-only probes of the owner's installed copy at
+`~/Downloads/新说魔法少女/L2217/L2217/新説魔法少女/`, run on 2026-12-05 (host
+macOS arm64, Python 3.12, capstone 5.0.9). No file under the game root was
+written, moved or renamed; no original binary was executed and no debugger or
+emulator was involved.
+
+| Artefact | Size | SHA-256 |
+| --- | ---: | --- |
+| `game.exe` | 1,558,600 | `af4038e9dcc53dd9fd0ef2055c4312337453060f7dfd1989327ffabb4f40d23e` |
+| `data.dts` | 610,358,052 | `07da783eb66fdc9fcd3d9da13e4dacb238566c665b41bbeee07c85ee0bf35d38` |
+| `runtime.rts` | 58,236,960 | `ce72039deb7b152b65900b1f44d16abaadb36b71672377ee520956a08e8b1286` |
+| `system.dat` | 24 | `da3f8d257e84005707d9502f679e4b574ff6012af3d52a875d5d2b5680ef5052` |
+| `environment.evs` | 344 | `4bc1b6df1d3d183649cb898ee8580530ea5aabdc6fd52a3d80406057fd320909` |
+| `localization.dat` | 4,998,880 | `c3c758c5153ee359cfacc00ed63a7d8915a45ed84842b90af9ff747975b1a59b` |
+| `language.dat` | 47,400 | `76904e7bf37eb898787a935fa1a07c7c6de77c4ef72adc0396f9b59ebd2ad94d` |
+| `game.ini` | 1,653 | `506464a91577f7adb51112dc74876b7a8437b3d091fc9e96d79f3b11ccec97f3` |
+
+Probe methods: PE header/section/import/debug/resource walk; per-section and
+per-64 KiB Shannon entropy; ASCII and UTF-16LE string census per section;
+`RT_VERSION`, `RT_MANIFEST` and `RT_TYPELIB` extraction; capstone xref scan for
+the container literals; container header parse; store walk with exact
+end-alignment; full-file magic census for PNG/JPEG/OggS/RIFF/ID3; duplicate
+16-byte block analysis; UTF-16 script extraction and `root.*` call census;
+raw-deflate attempts at four opaque offsets. The typelib's MIDL name compression
+was decoded partially (125 records); no claim rests on the census total of 1,847.
+
+### Compilation
+
+未做 (not done). This change adds documentation only: `crates/crysirror-srpgstudio/`
+holds a README and no `Cargo.toml`, so the crate is not a workspace member and
+nothing was built. No shared crate was modified.
+
+### Behaviour
+
+未观察 (not observed). No CrySirror run covers this engine and the original
+engine was not executed: dynamic analysis is outside the current task's
+authorisation and needs separate approval. Every `Open` row above is a contract
+to implement. Behaviour evidence, when it exists, belongs in
+`docs/validation/dts.md` with the command and date; this file stays a reference.
