@@ -12,7 +12,9 @@ anyhow.workspace = true
 crysirror-core.workspace = true
 crysirror-resource.workspace = true
 crysirror-lua.workspace = true
+crysirror-runtime.workspace = true
 log = "0.4"
+serde.workspace = true
 serde_json.workspace = true
 sha1 = "0.11"
 

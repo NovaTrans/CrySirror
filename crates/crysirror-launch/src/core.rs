@@ -61,6 +61,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     #[cfg(feature = "unity-player")]
     crysirror_unity::player::register(&mut registry)?;
     crysirror_naughty_dog::register(&mut registry)?;
+    crysirror_artemis::adapter::register(&mut registry)?;
     Ok(registry)
 }
 pub fn load_project(path: &Path) -> Result<Project> {
@@ -106,6 +107,9 @@ pub fn load_project(path: &Path) -> Result<Project> {
     }
     for c in project.clients.iter().filter(|c| c.adapter == "avg32") {
         serde_json::from_value::<crysirror_avg32::Config>(c.config.clone())?.validate()?;
+    }
+    for c in project.clients.iter().filter(|c| c.adapter == "artemis") {
+        serde_json::from_value::<crysirror_artemis::adapter::Config>(c.config.clone())?.validate()?;
     }
     Ok(project)
 }
