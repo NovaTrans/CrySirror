@@ -33,7 +33,7 @@
 //! they are recorded verbatim and the surface extent comes from the decoder.
 
 use anyhow::Result;
-use crysirror_core::path::{Mount as Capability, VfsPath};
+use crysirror_core::path::VfsPath;
 use crysirror_core::state::{Color, Rect, Sprite, Visual, VisualNode};
 
 use crate::archive::Mount;
@@ -678,7 +678,11 @@ pub const INVENTORY: &[Call] = &[
 /// One observed image draw, with the decoded extent for evidence.
 #[derive(Clone, Debug)]
 pub struct DrawCall {
+    /// Bare entry name the script asked for; bookkeeping stays in that spelling.
     pub asset: String,
+    /// Host asset path `__aoi/<owning archive stem>/<entry>` the scene node
+    /// publishes, because the host mounts each `*.vfs` under that prefix.
+    pub asset_path: VfsPath,
     /// Raw native operands, meaning unestablished.
     pub args: [i32; 3],
     pub width: u32,
@@ -693,8 +697,7 @@ impl DrawCall {
         VisualNode {
             z,
             visual: Visual::Sprite(Sprite {
-                asset: VfsPath::new(Capability::Asset, &self.asset)
-                    .expect("decoded asset name is a valid capability path"),
+                asset: self.asset_path.clone(),
                 bounds: Rect {
                     x: 0,
                     y: 0,
@@ -713,10 +716,12 @@ impl DrawCall {
 /// an image this profile's shared decoders understand.
 pub fn draw_image(mount: &Mount, asset: &str, args: [i32; 3]) -> Result<DrawCall> {
     let bytes = mount.read(asset)?;
+    let asset_path = mount.asset_path(asset)?;
     let surface = crate::media::load_image(asset, &bytes)?;
     let colours = distinct_colours(&surface);
     Ok(DrawCall {
         asset: asset.to_string(),
+        asset_path,
         args,
         width: surface.width,
         height: surface.height,

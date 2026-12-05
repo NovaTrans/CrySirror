@@ -69,7 +69,7 @@ fn title_sprites(commands: &[Command]) -> Vec<&Sprite> {
         .filter_map(|command| match command {
             Command::PutVisual { node, .. } => match &node.visual {
                 Visual::Sprite(sprite)
-                    if crysirror_aoi::native::TITLE_ENTRIES.contains(&sprite.asset.relative()) =>
+                    if crysirror_aoi::native::TITLE_ENTRIES.contains(&published_entry(sprite)) =>
                 {
                     Some(sprite)
                 }
@@ -78,6 +78,14 @@ fn title_sprites(commands: &[Command]) -> Vec<&Sprite> {
             _ => None,
         })
         .collect()
+}
+
+/// Entry half of a published asset path (`__aoi/<stem>/<entry>`).
+fn published_entry(sprite: &Sprite) -> &str {
+    let relative = sprite.asset.relative();
+    relative
+        .rsplit_once('/')
+        .map_or(relative, |(_, entry)| entry)
 }
 
 fn fixture_dir(tag: &str) -> PathBuf {
@@ -111,6 +119,12 @@ fn game_dir_with(tag: &str, code: &[u8], strings: &[&str], extra: &[(&str, &[u8]
 
     let mut entries: Vec<(&str, &[u8])> = vec![("t.box", &container)];
     entries.extend_from_slice(extra);
+    fs::write(dir.join("test.vfs"), vfs_bytes(&entries)).expect("write the fixture archive");
+    dir
+}
+
+/// A VFS (`VF`, version `0x0101`, stride 32) holding the given entries.
+fn vfs_bytes(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let data = 16 + 32 * entries.len();
     let mut vfs = Vec::new();
     vfs.extend_from_slice(b"VF");
@@ -120,7 +134,7 @@ fn game_dir_with(tag: &str, code: &[u8], strings: &[&str], extra: &[(&str, &[u8]
     put_u32(&mut vfs, data as u32);
     put_u32(&mut vfs, 0);
     let mut offset = data;
-    for (name, body) in &entries {
+    for (name, body) in entries {
         assert!(name.len() < 19, "the 19-byte VFS row holds {name}");
         let mut row = [0u8; 19];
         row[..name.len()].copy_from_slice(name.as_bytes());
@@ -132,13 +146,12 @@ fn game_dir_with(tag: &str, code: &[u8], strings: &[&str], extra: &[(&str, &[u8]
         offset += body.len();
     }
     assert_eq!(vfs.len(), data, "the row table fills the header gap");
-    for (_, body) in &entries {
+    for (_, body) in entries {
         vfs.extend_from_slice(body);
     }
     let len = vfs.len() as u32;
     vfs[12..16].copy_from_slice(&len.to_le_bytes());
-    fs::write(dir.join("test.vfs"), vfs).expect("write the fixture archive");
-    dir
+    vfs
 }
 
 /// A mounted game directory holding `t.box/t0.txt` with the given code.
@@ -371,7 +384,11 @@ fn aoi_session_reaches_title_frame_after_script_halt() {
     );
     let drawn = title_sprites(host.commands());
     assert_eq!(drawn.len(), 1, "the title task draws once: {drawn:?}");
-    assert_eq!(drawn[0].asset.relative(), "tit_a00.iph");
+    assert_eq!(
+        drawn[0].asset.relative(),
+        "__aoi/test/tit_a00.iph",
+        "the node carries the host mount point of the fixture's test.vfs"
+    );
     assert_eq!(
         (drawn[0].bounds.width, drawn[0].bounds.height),
         (2, 3),
@@ -391,6 +408,68 @@ fn aoi_session_reaches_title_frame_after_script_halt() {
     );
     assert_eq!(vm.last_error(), None);
     fs::remove_dir_all(&dir).ok();
+}
+
+/// Each scene node publishes the host mount point of the archive that owns its
+/// entry: `__aoi/<stem>/<entry>`, the shape `crysirror-launch`'s `detect/aoi.rs`
+/// mounts. Two archives, one entry each, so a bare name cannot resolve to the
+/// right mount by accident. The `DrawCall` bookkeeping keeps the bare name.
+#[test]
+fn aoi_asset_paths_carry_the_host_mount_prefix() {
+    let dir = fixture_dir("mount-prefix");
+    let image_a = iph_body(2, 2, &[0x7c00u16; 4]);
+    let image_b = iph_body(3, 1, &[0x03e0u16; 3]);
+    fs::write(dir.join("a.vfs"), vfs_bytes(&[("ta.iph", &image_a)])).expect("write archive a");
+    fs::write(dir.join("b.vfs"), vfs_bytes(&[("tb.iph", &image_b)])).expect("write archive b");
+    let mount = crysirror_aoi::archive::mount_archives(&dir, CLIENT).expect("mount both archives");
+
+    // `0x05` (advance), two `0x52 <text n> <x> <y> <z>` draws, `0x07` wait.
+    let mut code = vec![0x05];
+    for (text, z) in [(0u16, 8u32), (1, 9)] {
+        code.push(0x52);
+        code.push(0x04);
+        code.extend_from_slice(&text.to_le_bytes());
+        for value in [4u32, 5, z] {
+            code.push(0x10);
+            code.extend_from_slice(&value.to_le_bytes());
+        }
+    }
+    code.extend_from_slice(&[0x07, 0x10, 0x64, 0x00, 0x00, 0x00]);
+    code.push(0x06);
+    let script = synthetic(&code, &["ta.iph", "tb.iph"]);
+    let mut machine = Machine::load(script).expect("load the draw script");
+    let mut host = RecordingHost::new();
+    machine
+        .step(&mut host, NO_INPUT, 8, &mount, CLIENT)
+        .expect("both drawn entries decode through the shared decoder");
+    fs::remove_dir_all(&dir).ok();
+
+    let paths: Vec<&str> = host
+        .commands()
+        .iter()
+        .filter_map(|command| match command {
+            Command::PutVisual { node, .. } => match &node.visual {
+                Visual::Sprite(sprite) => Some(sprite.asset.relative()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        ["__aoi/a/ta.iph", "__aoi/b/tb.iph"],
+        "each node names its own archive's mount point, not a bare entry"
+    );
+    let assets: Vec<&str> = machine
+        .draws()
+        .iter()
+        .map(|draw| draw.asset.as_str())
+        .collect();
+    assert_eq!(
+        assets,
+        ["ta.iph", "tb.iph"],
+        "the DrawCall bookkeeping stays the bare entry"
+    );
 }
 
 /// The same hand-over against the retail copy, gated on `AOI_CENSUS_GAME`.
@@ -442,15 +521,12 @@ fn aoi_native_title_after_real_entry_halt() {
         "the title task took over after {} steps",
         steps
     );
-    assert_eq!(
-        drawn.len(),
-        1,
-        "one title frame after the halt: {drawn:?}"
-    );
-    assert_eq!(
-        drawn[0].asset.relative(),
-        "tit_a00.iph",
-        "the first entry of the literal pool (0x469b4)"
+    assert_eq!(drawn.len(), 1, "one title frame after the halt: {drawn:?}");
+    let relative = drawn[0].asset.relative();
+    assert!(
+        relative.starts_with("__aoi/") && relative.ends_with("/tit_a00.iph"),
+        "the first entry of the literal pool (0x469b4) under the mount of the archive \
+         that owns it: {relative}"
     );
     assert_eq!(
         (drawn[0].bounds.width, drawn[0].bounds.height),

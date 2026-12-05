@@ -18,7 +18,6 @@
 //!    present title entry" is claimed.
 
 use anyhow::{Context, Result, bail};
-use crysirror_core::path::{Mount as Capability, VfsPath};
 use crysirror_core::service::HostServices;
 use crysirror_core::state::{ClientId, Color, Command, Rect, Sprite, Visual, VisualNode};
 
@@ -92,13 +91,15 @@ pub fn boot_title(
                 continue;
             }
         };
+        let asset = mount
+            .asset_path(entry)
+            .with_context(|| format!("title asset path {entry}"))?;
         let surface = crate::media::load_image(entry, &bytes)
             .with_context(|| format!("title entry {entry}"))?;
         let node = VisualNode {
             z: 0,
             visual: Visual::Sprite(Sprite {
-                asset: VfsPath::new(Capability::Asset, entry)
-                    .expect("title entry name is a valid capability path"),
+                asset,
                 bounds: Rect {
                     x: 0,
                     y: 0,

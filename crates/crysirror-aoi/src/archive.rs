@@ -28,6 +28,10 @@ use crate::census::{BOX8_MAGIC, BOX8_XOR_KEY, SCRIPT_MAGIC};
 /// Bounded byte limit for one archive entry body (scripts and images alike).
 pub const ENTRY_LIMIT: u64 = 64 * 1024 * 1024;
 
+/// Mount point the host gives each archive: `X.vfs` becomes `__aoi/X`
+/// (`crysirror-launch/src/detect/aoi.rs`).
+pub const HOST_MOUNT_PREFIX: &str = "__aoi";
+
 const VFS_HEADER_LEN: usize = 16;
 /// Declared archive length inside a `VF` header (u32 at offset 12).
 const VFS_DECLARED_LEN_AT: usize = 12;
@@ -164,10 +168,14 @@ impl Script {
 }
 
 /// Where an entry came from, so a lookup failure names both sides.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Source {
     archive: usize,
     id: u32,
+    /// Entry spelling the archive itself carries. The host's mounted VFS index
+    /// compares paths case-sensitively, so a published asset path uses this
+    /// spelling rather than whatever the script asked for.
+    path: String,
 }
 
 /// A mounted game directory: every `*.vfs` readable by name plus every BOX8
@@ -238,13 +246,43 @@ impl Mount {
     /// for this profile, so the caller names the archive through
     /// [`Self::read_in`] instead of receiving whichever file sorts first.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
-        let key = normalise(name);
+        self.open(self.source(name)?, name)
+    }
+
+    /// File-name stem of the mounted archive that owns `name`.
+    ///
+    /// The host mounts `X.vfs` at `__aoi/X`, so this is the directory a
+    /// published asset path must carry. Ownership follows the same rule as
+    /// [`Self::read`]: a name no archive carries, or one several archives
+    /// carry, has no owner published.
+    pub fn owner_stem(&self, name: &str) -> Result<&str> {
+        let source = self.source(name)?;
+        Ok(archive_stem(&self.labels[source.archive]))
+    }
+
+    /// Capability path the host resolves for `name`: `__aoi/<stem>/<entry>`.
+    ///
+    /// The entry half is the archive's own spelling, because the mounted index
+    /// is case-sensitive while the mount lookup itself is not; the host would
+    /// miss an entry whose name the script spelled differently.
+    pub fn asset_path(&self, name: &str) -> Result<VfsPath> {
+        let source = self.source(name)?;
+        let relative = format!(
+            "{HOST_MOUNT_PREFIX}/{}/{}",
+            archive_stem(&self.labels[source.archive]),
+            source.path.replace('\\', "/")
+        );
+        VfsPath::new(Capability::Asset, &relative).with_context(|| format!("asset path for {name}"))
+    }
+
+    /// The one source [`Self::read`] accepts for `name`.
+    fn source(&self, name: &str) -> Result<&Source> {
         let sources = self
             .index
-            .get(&key)
+            .get(&normalise(name))
             .with_context(|| format!("{name} is not in any mounted archive"))?;
-        let source = match sources.as_slice() {
-            [source] => source,
+        match sources.as_slice() {
+            [source] => Ok(source),
             several => bail!(
                 "{name} is in {} mounted archives ({}); native precedence is not established, use read_in",
                 several.len(),
@@ -254,8 +292,7 @@ impl Mount {
                     .collect::<Vec<_>>()
                     .join(", ")
             ),
-        };
-        self.open(source, name)
+        }
     }
 
     /// Read `name` from one named archive (file name, case-insensitive).
@@ -395,6 +432,7 @@ pub fn mount_archives(dir: &Path, client: ClientId) -> Result<Mount> {
                 .push(Source {
                     archive: id,
                     id: entry.id,
+                    path: entry.path.clone(),
                 });
             if has_extension(Path::new(&entry.path), b"box") {
                 let body = read_all(
@@ -508,6 +546,12 @@ fn file_label(path: &Path) -> String {
         .unwrap_or_else(|| path.display().to_string())
 }
 
+/// File-name stem of an archive label (`"ev.vfs"` -> `"ev"`), the same split
+/// `crysirror-launch/src/detect/aoi.rs` uses for its mount target.
+fn archive_stem(label: &str) -> &str {
+    label.rsplit_once('.').map_or(label, |(stem, _)| stem)
+}
+
 fn label(field: &[u8]) -> String {
     let end = field
         .iter()
@@ -523,9 +567,12 @@ fn le_u32(bytes: &[u8], at: usize) -> Result<u32> {
     Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
-/// Resolve a resource name to a capability path below the asset mount.
+/// Bare capability path for a name no archive lookup backs.
 ///
-/// Kept here so the VM and the syscall layer agree on one spelling.
+/// The BGM/SE opcodes synthesize track names (`se%03d.wav`) from a number and
+/// never consult the mount, so this is the only spelling they can publish.
+/// Archive entries use [`Mount::asset_path`], which carries the host's
+/// `__aoi/<stem>` mount point.
 pub fn asset_path(name: &str) -> Result<VfsPath> {
     let relative = name.replace('\\', "/");
     if relative.is_empty() {
