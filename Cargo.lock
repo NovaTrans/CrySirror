@@ -2643,6 +2643,7 @@ dependencies = [
  "crysirror-network",
  "crysirror-nscripter",
  "crysirror-nsystem",
+ "crysirror-prison",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
  "crysirror-qlie",
@@ -2879,8 +2880,13 @@ dependencies = [
  "crysirror-audio",
  "crysirror-core",
  "crysirror-image",
+ "crysirror-launch",
+ "crysirror-runtime",
  "log",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]
