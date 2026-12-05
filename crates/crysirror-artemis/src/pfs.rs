@@ -69,9 +69,28 @@ pub struct Pack {
     locations: Vec<(usize, u64)>,
     /// Published path to entry id.
     lookup: BTreeMap<String, u32>,
+    /// Directory records read from every volume, before an override collapses
+    /// two records into one entry. Reported by the census as the volume total.
+    records: u64,
 }
 
 impl Pack {
+    /// Volume file names in mount order, base volume first.
+    ///
+    /// The census reports the volume count and walks the payloads per volume;
+    /// nothing in the reader depends on the names once mounted.
+    pub fn volume_names(&self) -> impl Iterator<Item = &str> {
+        self.volumes.iter().map(|volume| volume.name.as_str())
+    }
+
+    /// Directory records across all volumes, before later-volume overrides.
+    ///
+    /// [`Pack::entries`] collapses a re-stored name; this is the raw count, so
+    /// `record_count() - entries().len()` is the override count.
+    pub fn record_count(&self) -> u64 {
+        self.records
+    }
+
     /// Reads one entry by archive path.
     ///
     /// The pad applies from the first payload byte, so decryption starts at
@@ -102,10 +121,15 @@ impl Pack {
             entries: Vec::new(),
             locations: Vec::new(),
             lookup: BTreeMap::new(),
+            records: 0,
         }
     }
     fn add(&mut self, volume: Volume, records: Vec<Record>) -> Result<()> {
         let volume_index = self.volumes.len();
+        self.records = self
+            .records
+            .checked_add(records.len() as u64)
+            .context("pf8 record count overflow")?;
         for record in records {
             let path = published(&record.name);
             let metadata = json!({ "volume": volume.name, "offset": record.offset });
