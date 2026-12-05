@@ -1011,11 +1011,6 @@ impl Economy {
         self.funds
     }
 
-    /// The catalogue, in the order the shop prints it.
-    pub fn items(&self) -> &[Item] {
-        &self.items
-    }
-
     /// Held quantity of one row.
     pub fn held(&self, item: usize) -> Result<u32> {
         let row = self
@@ -1105,11 +1100,6 @@ impl Actions {
         }
     }
 
-    /// The menu, in display order.
-    pub fn menu(&self) -> &[u32] {
-        &self.menu
-    }
-
     /// The chosen index, `None` while the day has no action yet.
     pub const fn chosen(&self) -> Option<usize> {
         self.chosen
@@ -1160,21 +1150,6 @@ impl Navigation {
         Ok(Self { rooms, at })
     }
 
-    /// The map's rooms, in map order.
-    pub fn rooms(&self) -> &[u32] {
-        &self.rooms
-    }
-
-    /// The room the player is in.
-    pub fn at(&self) -> u32 {
-        self.rooms[self.at]
-    }
-
-    /// The room index, for the save section.
-    pub const fn index(&self) -> usize {
-        self.at
-    }
-
     /// Move to `room`; a room the map does not offer is refused by name.
     pub fn travel(&mut self, room: u32) -> Result<u32> {
         let at = self
@@ -1214,46 +1189,6 @@ impl DayState {
             map,
             rolls,
         }
-    }
-
-    /// The research funds and the shop catalogue.
-    pub fn economy(&self) -> &Economy {
-        &self.economy
-    }
-
-    /// The economy, for a purchase.
-    pub fn economy_mut(&mut self) -> &mut Economy {
-        &mut self.economy
-    }
-
-    /// The day's action menu.
-    pub fn actions(&self) -> &Actions {
-        &self.actions
-    }
-
-    /// The menu, for a choice.
-    pub fn actions_mut(&mut self) -> &mut Actions {
-        &mut self.actions
-    }
-
-    /// The map and the current room.
-    pub fn map(&self) -> &Navigation {
-        &self.map
-    }
-
-    /// The map, for a move.
-    pub fn map_mut(&mut self) -> &mut Navigation {
-        &mut self.map
-    }
-
-    /// The roll stream.
-    pub fn rolls(&self) -> &Rolls {
-        &self.rolls
-    }
-
-    /// The roll stream, for a draw.
-    pub fn rolls_mut(&mut self) -> &mut Rolls {
-        &mut self.rolls
     }
 
     /// A new day admits a new action (the day counter itself lives in
