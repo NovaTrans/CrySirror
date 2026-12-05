@@ -2876,6 +2876,7 @@ name = "crysirror-prison"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "crysirror-image",
  "log",
 ]
 

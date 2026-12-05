@@ -346,3 +346,32 @@ Measured censuses used by the tables:
   `RedLevel`/`BlueLevel` heat tint whose results are immediately overwritten by
   `output.color = input.color`; `Shaders/PixelShader.hlsl` is
   `color * Texture.Sample(...)`.
+
+## 7. `.tad` container decode (port evidence, 2026-12-05)
+
+Static re-measurement of the installed containers and the port's decode
+contract. No game file is stored in the repository, and nothing here is
+behaviour observed from running the original program.
+
+- Header grammar, re-measured: a decimal segment count, then one decimal byte
+  size per segment, each decimal terminated by the two-byte marker ` q`, then
+  that many PNG streams back to back. A one-segment example, `pic/bg/1.tad`
+  (1,037,747 B), is `1 q1037735 q` followed by its PNG at offset 12; the
+  shortest header is 10 B (`1 q70161 q`, `pic/hframe/187.tad`) and the longest
+  1,532 B (`pic/icon/gal.tad`, 233 segments, which is also the largest segment
+  count).
+- Denominator over the 210 installed `.tad` files: 210/210 satisfy
+  `header_len + Σsize == file_len`; header length 10–1532 B; 7,727 segments in
+  total; every one of those 7,727 segments begins with the 8-byte PNG
+  signature; no declared size is zero; smallest size 99 B, largest 2,734,798 B.
+- Port contract: `image::decode_tad(bytes) -> Result<TadAtlas>` plus
+  `TadAtlas::segment(idx)`. A header token failure carries the native
+  `[LoadTex2S] Header parse failed (expect ' q' after Num).` text with the
+  failing token index and offset; a segment without the PNG signature fails
+  with `[SetTex2S] PNG sig mismatch.` and its index; a segment request past the
+  header count fails with `[SetTex2S] idx OOR`. Header-plus-payload length
+  mismatch is a port diagnostic: the native bounds check at `0x6370` has no
+  documented literal to quote. The whole-container validation order stated in
+  §3 is what keeps a rejected container from yielding a sound-looking prefix.
+- Pixels decode per segment through `crysirror_image::decode_standard`; this
+  crate carries no PNG or inflate code and depends on none.
