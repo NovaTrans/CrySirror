@@ -98,6 +98,7 @@ members = [
     "crates/crysirror-tyrano",
     "crates/crysirror-html",
     "crates/crysirror-reallive-dll",
+    "crates/crysirror-aoi",
 ]
 exclude = [
     "vendor/sofar",
@@ -188,6 +189,7 @@ crysirror-dotnet = { path = "crates/crysirror-dotnet" }
 crysirror-il2cpp = { path = "crates/crysirror-il2cpp", default-features = false }
 crysirror-rfvp-vm = { path = "crates/crysirror-rfvp-vm", default-features = false, features = ["no_std"] }
 crysirror-author = { path = "crates/crysirror-author" }
+crysirror-aoi = { path = "crates/crysirror-aoi" }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 anyhow = "1.0"
