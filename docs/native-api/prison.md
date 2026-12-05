@@ -229,7 +229,7 @@ functions: thousands of inlined call sites collapse into one row.
 | `.tad` texture segment selection by index and upload (`[SetTex2S] idx OOR` past the header count) | `0x6240`–`0x64c0` | S |
 | 209 hard-coded `pic\*.tad` load sites (per-screen loaders, no resource table) | literals `0x5096c`–`0x0523f0`, `0x076348`–`0x0766c0` | M (mechanical) |
 | RIFF WAV load and `XAudio2` source-voice playback | `0x6e60`, `0x6db0`, `0x6fd0` | S |
-| 186 inlined SE/BGM/voice audio trigger sites calling the WAV loader directly (`sound\se`, `sound\bgm`, `sound\voice`) | `0x1240`, `0x1d9e`, `0x26f17`, `0x28259`… | M (mechanical) |
+| 186 inlined SE/BGM/voice audio trigger sites calling the WAV loader directly (`sound\se`, `sound\bgm`, `sound\voice`); all 186 registered per call RVA, 176 resolve a file, 10 stay `Open` (section 10) | `0x1240`, `0x1d9e`, `0x26f17`, `0x28259`… `call` RVAs `0x1731`–`0x39e0d` | M (mechanical, done) |
 
 ### 4.3 Text and narrative
 
@@ -436,3 +436,72 @@ tool only reads.
 - Behaviour evidence: `tests/save.rs::test_system_table_real_file_parses_261_slots`
   over `PRISON_GAME_DIR` (2026-12-05), plus the synthetic round trips in the
   same file.
+
+## 10. Audio trigger inventory (08.11)
+
+One row per direct `call` into the WAV loader `0x6e60`: **186 calls**, the
+count §4.2 carries, each registered in `crates/crysirror-prison/src/audio_sites.rs`
+(`TRIGGERS`) and dispatched by `audio::trigger`. The program is never executed;
+every figure is a read of `game.exe` (`9c5f86d6…4bd5da67`) and of the installed
+`sound\` tree.
+
+Method, reproducible on the profile build:
+
+1. Decode `.text` (RVA `0x1000`, 303,763 B) as 32-bit x86 and keep every direct
+   `call` to `0x6e60`.
+2. A linear sweep finds 186; a recursive descent from the entry point, every
+   direct-call target and every `push ebp; mov ebp, esp` prologue reaches the
+   same 186 addresses, so the count is not a sweep artefact.
+3. Each site pushes its own path: `push <id>`, `push <form>`, `push <buffer>`,
+   `call <sprintf>`, then `push <out>`, `push <buffer>`, `call 0x6e60`, then the
+   player `0x6fd0`. The three UTF-16LE forms decide the group, at `0x50754`
+   `sound\bgm\%d.wav`, `0x50778` `sound\se\%d.wav` and `0x50798`
+   `sound\voice\%d.wav`.
+4. The instruction that pushes the `%d` decides the argument class.
+5. Every derived file number exists in the installation, which is the
+   cross-check that the immediates are ids rather than another argument.
+
+| Group | Sites | File number from the site's bytes | `Open` (computed at run time) |
+| --- | ---: | ---: | ---: |
+| `bgm` | 20 | 20 | 0 |
+| `se` | 158 | 152 | 6 |
+| `voice` | 8 | 4 | 4 |
+| **total** | **186** | **176** | **10** |
+
+Argument classes: 172 `push imm32`, 4 `push reg` pinned by a dominating
+`cmp reg, imm` plus a guard jump past the call, 9 `push reg` whose value the
+site computes, 1 call fed by two paths that push different arguments.
+
+The 10 `Open` sites keep their RVA and fail by name when fired:
+
+| RVA | Group | Why no file number |
+| --- | --- | --- |
+| `0x1731` | se | `(x % n) + 0x14`: a roll, modulus a register |
+| `0x1ac1` | voice | voice id pushed from a register |
+| `0x34b1` | se | two paths feed one call: `push edx` or `push 0x13` |
+| `0x1563e` | se | id pushed from `ecx`, no dominating constant |
+| `0x156d0` | se | same formatted buffer, id from `ecx` |
+| `0x1ec81` | voice | voice id pushed from a register |
+| `0x38eca` | voice | voice id pushed from a register |
+| `0x39600` | se | `(x % 5) + 0x14`: one of 20–24, chosen by the roll |
+| `0x399f3` | voice | voice id pushed from a register |
+| `0x39e0d` | se | `(x % 5) + 0x14`: one of 20–24, chosen by the roll |
+
+Sites collapse into **42 callers**. A caller is the greatest start at or below
+the call, where the start set is the entry point, every direct-call target and
+every `push ebp; mov ebp, esp` prologue (246 starts). A body reached only
+through `call reg`/`call [mem]` (§5) has no call target, so one caller can hold
+more than one logical function; the `call` RVA is the precise datum and the
+caller only groups sites.
+
+The four RVAs §4.2 quotes as anchors (`0x1240`, `0x1d9e`, `0x26f17`, `0x28259`)
+are code addresses the planning probe named, not `call` instructions: three of
+them sit inside a caller rather than at its start. They stay accepted by
+`audio::play` as bookkeeping keys; a scene dispatches through the `call` RVA.
+
+Port behaviour: `audio::trigger(site, looping, gain)` resolves the row, decodes
+the named file through the shared decoder and submits one
+`Command::PlayAudio` on the group's channel. A row without a file number, and
+an RVA the profile does not have, both fail with the RVA instead of playing
+nothing.
+

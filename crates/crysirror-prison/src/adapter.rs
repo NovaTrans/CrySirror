@@ -494,7 +494,8 @@ impl VmAdapter for PrisonVm {
                     "idle"
                 },
                 "audio_groups": groups,
-                "audio_trigger_sites": audio::SITES.len(),
+                "audio_trigger_sites": audio::TRIGGERS.len(),
+                "audio_open_sites": audio::open_sites().count(),
                 "audio_files": audio::INSTALLED_WAVS,
                 "error": self.error,
             }),

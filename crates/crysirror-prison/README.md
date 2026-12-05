@@ -83,8 +83,13 @@ exported byte-for-byte. The original `save.dat` import stays the named `Open` of
   flow, so the port does not invent a timer or an input binding for it.
 - The HUD box (origin, 24 px face, wrap width) is a declared port decision: the
   native window layout is the `fixed-width-wrapping` row and is not measured.
-- The `sound\{bgm,se,voice}` trigger sites are inline in the unrecovered logic;
-  the three channel groups are declared at boot and start silent.
+- The `sound\{bgm,se,voice}` trigger sites are inline in the unrecovered logic.
+  All 186 loader calls are registered ([`audio::TRIGGERS`](src/audio_sites.rs))
+  and 176 of them resolve a file number statically; the 10 whose id is computed
+  at run time stay `Open` with their RVA. The three channel groups are declared
+  at boot and start silent, and no gameplay scene calls
+  [`audio::trigger`](src/audio.rs) yet, so nothing here claims a sound of the
+  original program was heard.
 - Original-save compatibility is limited to `system.dat`; no retail (unpatched)
   layout was inspected.
 

@@ -22,6 +22,11 @@
 //! its audio worker. [`play`] still decodes first: an unreadable file then fails
 //! at the trigger site with its RVA and path, instead of leaving a reserved
 //! channel behind for a file the mixer cannot open.
+//!
+//! [`trigger`] is the dispatch a gameplay scene calls. It resolves the RVA in
+//! [`TRIGGERS`] and plays the file that site's own instructions name; the
+//! derivation of all 186 sites lives in [`crate::audio_sites`]. A site whose id
+//! is computed at run time stays Open there and fails here with its RVA.
 
 use anyhow::{Context, Result, bail};
 use crysirror_audio::decoder;
@@ -37,11 +42,24 @@ use std::sync::Arc;
 pub const INSTALLED_WAVS: usize = 674;
 /// Inline sites that call the WAV loader directly (probe §4.2).
 pub const TRIGGER_SITE_COUNT: usize = 186;
-/// Trigger sites whose RVA the probe names. The probe counts 186 but lists four
-/// (`0x1240`, `0x1d9e`, `0x26f17`, `0x28259`, "…"); the remaining 182 are not
-/// enumerated. A leaf that ports one of them appends its row here, and a site
-/// that is still absent fails visibly instead of silently playing nothing.
+/// The four RVAs the planning probe named (`0x1240`, `0x1d9e`, `0x26f17`,
+/// `0x28259`, "…"), kept as bookkeeping keys.
+///
+/// These are code addresses the probe quoted, not the `call` instructions:
+/// three of them sit inside a block rather than at its start. [`TRIGGERS`]
+/// holds the 186 real calls with their argument provenance and [`trigger`]
+/// resolves those; a label here only keeps the earlier keys answering [`play`].
+/// A site in neither set fails visibly instead of silently playing nothing.
 pub const SITES: [u32; 4] = [0x1240, 0x1d9e, 0x26f17, 0x28259];
+
+pub use crate::audio_sites::{
+    ArgSource, TRIGGERS, TriggerSite, open as open_sites, row as trigger_row,
+};
+
+/// Whether `site` names a registered loader call or one of the probe labels.
+fn known(site: u32) -> bool {
+    trigger_row(site).is_some() || SITES.contains(&site)
+}
 
 /// One native channel group: the three `sound\<group>\%d.wav` directory names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +182,8 @@ pub fn open_wav(bytes: &[u8]) -> Result<WavClip> {
 /// One trigger request: a registered RVA, its group and the `%d` it formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Play {
-    /// Trigger RVA in `.text`; must be a row of [`SITES`].
+    /// Trigger RVA in `.text`: a `call` row of [`TRIGGERS`] or one of the four
+    /// probe labels in [`SITES`]. [`trigger`] passes the row's own `call`.
     pub site: u32,
     pub group: Group,
     /// File number of the native `sound\<group>\%d.wav` form.
@@ -181,11 +200,11 @@ pub struct Play {
 /// Returns the decoded metadata, which is what the trigger site observed before
 /// submitting. Nothing is cached: a repeated request decodes and submits again.
 pub fn play(host: &mut dyn HostServices, client: ClientId, request: &Play) -> Result<WavClip> {
-    if !SITES.contains(&request.site) {
+    if !known(request.site) {
         bail!(
-            "Open: audio trigger site 0x{:06x} has no registered behaviour: the probe counts \
-             {TRIGGER_SITE_COUNT} inline WAV-loader sites but names four ({:06x?} in audio::SITES); \
-             add the site there when its trigger is ported",
+            "Open: audio trigger site 0x{:06x} has no registered behaviour: the profile has \
+             {TRIGGER_SITE_COUNT} inline WAV-loader calls (audio::TRIGGERS) plus the four RVAs the \
+             probe named ({:06x?} in audio::SITES); add the row when its trigger is ported",
             request.site,
             SITES
         );
@@ -212,6 +231,49 @@ pub fn play(host: &mut dyn HostServices, client: ClientId, request: &Play) -> Re
         }],
     )?;
     Ok(clip)
+}
+
+/// Fire the trigger registered at `site`.
+///
+/// The row decides the group and the file number; the caller decides the loop
+/// policy and the gain, which the probe does not establish per site. A site
+/// whose id is computed at run time has no file the port can name, so it fails
+/// here with its RVA rather than guessing one, and a site the profile does not
+/// have fails the same way.
+pub fn trigger(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    site: u32,
+    looping: bool,
+    gain_milli: u16,
+) -> Result<WavClip> {
+    let Some(row) = trigger_row(site) else {
+        bail!(
+            "Open: 0x{site:06x} is not one of the {TRIGGER_SITE_COUNT} audio trigger sites: \
+             audio::TRIGGERS registers the profile's loader calls by their `call` RVA"
+        );
+    };
+    let Some(index) = row.index else {
+        bail!(
+            "Open: audio trigger site 0x{:06x} (block 0x{:06x}, {:?}) takes its file number from \
+             {:?}, which the port cannot resolve statically",
+            row.call,
+            row.block,
+            row.group,
+            row.source
+        );
+    };
+    play(
+        host,
+        client,
+        &Play {
+            site: row.call,
+            group: row.group,
+            index,
+            looping,
+            gain_milli,
+        },
+    )
 }
 
 /// Stop whatever the group is playing.
