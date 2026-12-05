@@ -1,0 +1,254 @@
+# Artemis adapter self-admitted technical debt
+
+Every contract row that is not implemented lives here. The authoritative
+per-name route is `src/host_map.rs`; this file records what the `Open` and
+deliberately `Unsupported` rows still need, per ADR 0105. A row that is `Open`
+fails visibly at its call site (source file, label, item index, tag name and
+the reason below), so an unimplemented contract can never look like success.
+
+Entered 2026-12-05 with leaf 07.5.
+
+## SATD-artemis-native-denominator
+
+**Scope and current location.** `src/host_map.rs` `NATIVE_TAGS` (146 static
+names, `exe` 0x3d7058–0x3d76b3), `CLUA_METHODS` (44 names, 0x3e0308–0x3e05d1)
+and `OFF_TABLE_METHODS` (5 script-called names the static table omits).
+
+**Detail.** The accepted command set and the luabind registry are open-ended:
+`macroadd`/`macrodel` register tags at run time, the game's Lua framework adds
+112 `tags.*` handlers of its own, and luabind builds its class/method registry
+in `.data` so only one contiguous name table is separable. The 146 + 44 names
+are therefore a lower bound, not the denominator. Nothing below changes that
+fact: each entry tracks one unestablished contract inside the lower bound.
+
+**Remaining work.** Any static avenue that separates the rest of the luabind
+registry, or a run of the original program that observes registration, would
+extend the table. Neither exists in this sample.
+
+**Closure evidence.** An enumerated accepted set, or a documented proof that no
+further name can be reached. Do not close this by listing the sample's used
+names only: that is the denominator error this record exists to prevent.
+
+## SATD-artemis-control-labels
+
+**Scope and current location.** `src/vm.rs` `run_native`; rows `goto`, `tag`,
+`if`, `elseif`, `loop`, `file`, `callnative`, `macroadd`, `macrodel`, `debug`,
+`debugprint`, `debugreload`.
+
+**Detail.** `jump`/`call`/`return`/`stop`/`exit`/`EXIT`/`calllua` are
+implemented as label-addressed control flow. The rest are not: the `goto` vs
+`jump` distinction, the `estimate=` expression language of `[if]`/`[elseif]`,
+the `loop` grammar, the macro registration form, the native `tag` vs `e:tag`
+relationship and the native function registry `callnative` resolves against all
+lack static evidence. `file` (script switching by a native tag) and the debug
+channel are unestablished.
+
+**Remaining work.** Read the native dispatcher for each name. Until then, a
+script that reaches one fails visibly; the boot chain of the sample does not.
+
+**Closure evidence.** A per-tag attribute grammar with a source offset, plus a
+synthetic and a retail execution that reach the tag.
+
+## SATD-artemis-layer-and-tween
+
+**Scope and current location.** `src/vm.rs` `create_layer`/`remove_layer`;
+rows `lyrename`, `lyprop`, `lytween`, `lytweendel`, `tweenset`, `/tweenset`,
+`anime`, `animedel`, `lyevent`, `lydrag`, `lyedit`, `flip`, `trans`, plus
+`e:bindSurface`, `e:unbindSurface`, `e:bindSurfaceAsync`,
+`e:isLoadingSurface`, `e:clearSurfaceLoadQueue`, `e:loadPngComments`.
+
+**Detail.** `lyc` accepts `id`, `file`, `left`, `top`, `alpha`, `visible` and
+publishes the pack image through `upload_encoded_image` before submitting a
+`PutVisual`; `lydel` submits `RemoveVisual`. Everything else is open: the
+documented property vocabulary (30 names from `left` to `layermode`) has no
+shared mapping yet, tweens and the anime player have no shared model, the
+surface-binding lifecycle (async load, queue, completion) is unestablished and
+the native PNG comment container was not located. `lyc`'s `path=":bg/"`
+asset-prefix directive is refused with the `e:setMagicPath` reason rather than
+guessed.
+
+**Remaining work.** Map the property vocabulary onto shared Sprite/Layer
+attributes and animation; establish the surface-binding lifecycle; decide
+whether transitions belong to a shared transition API or stay adapter state.
+
+**Closure evidence.** A property-by-property mapping table with a rendered
+comparison, and a tween/anime example that matches the native timeline.
+
+## SATD-artemis-message-text
+
+**Scope and current location.** Rows `chgmsg`, `/chgmsg`, `ruby`, `/ruby`,
+`indent`, `wordparts`, `scetween`, `prohibit`, `link`, `/link`, `linkreset`,
+`linkenable`, `linkdisable`, `glyph`, `fontdefault`, `/font`, `hide`,
+`automode`, `alreadyread`, `backlog`, `backloglayer`, `writebacklog`,
+`dialog`, `caption`, `statusbar`, `ime`, `e:restoreFontCache`.
+
+**Detail.** `fontinit` loads a pack face into the shared `font_library`
+asynchronously and polls the receipt. The message container itself is open: the
+layout policy (ruby, indent, word parts, link hotspots), the default face and
+font stack, the backlog model, the window caption/status bar surfaces, the IME
+session binding and the native font-cache container are all unestablished.
+`text` (28,240 `.ast` occurrences) is dispatched to the game's own
+`tags.text`, which reaches these native tags; the dispatch point exists, the
+handlers below it do not.
+
+**Remaining work.** Establish the message-container layout policy and the
+property vocabulary, then route text through the shared `TextRun` and
+`text_measurement` services instead of the adapter.
+
+**Closure evidence.** A message rendered through the shared text service with
+ruby/indent comparing to the native frame, and the backlog read back.
+
+## SATD-artemis-audio-volume-units
+
+**Scope and current location.** `src/vm.rs` `play_audio`/`stop_audio`; rows
+`sfadein`, `sfadeout`, `sxfade`, `sfade`, `span`, `sefadein`, `sefadeout`,
+`sefade`, `sepan`, `setonsoundfinish`, `delonsoundfinish`.
+
+**Detail.** `splay`/`seplay`/`voice` prepare an encoded resource with
+`begin_encoded_audio_resource`, poll `audio_resource_preparation`, publish with
+`AudioRequest::PlayResource` and stop through `audio_playing` +
+`AudioRequest::Stop`. Volume is accepted only as a percentage (`vol` 0..=100)
+because the native unit is not established; a value above 100 fails visibly
+rather than being rescaled. Fades, cross-fades, pan and the sound-finish event
+need the native unit and curve.
+
+**Remaining work.** Establish the native volume/pan unit and the fade curve,
+then map them onto `set_audio_gain_envelope` and `AudioParameters::pan` (the
+percent range becomes a validated conversion).
+
+**Closure evidence.** A fade whose measured gain matches the native ramp, and a
+`vol` above 100 accepted through the established unit.
+
+## SATD-artemis-input-keys
+
+**Scope and current location.** `src/engine` `Host::call` in `src/vm.rs`; rows
+`e:isDown`, `e:isDownEdge`, `e:isUpEdge`, `e:overrideKey`, `@`, `rt`, `avoid`,
+`unison`, `keyconfig`, `mouse`, `rclick`, `uidel`, `slider`, `reset`.
+
+**Detail.** Code-free input is mapped from `InputFrame`: `e:isPush` (any
+press), `e:isDecide` (Enter/Space/mouse-left), `e:getMousePoint`,
+`e:getTouchPoint`, `e:getTouchCount` and the four `setUse*` switches. Anything
+taking an Artemis key code is open because the code table is not established,
+as are the input-wait grammar of `@`/`rt`/`avoid`/`unison`, the key
+configuration and pointer modes, and the reset semantics.
+
+**Remaining work.** Recover the key-code table from the key configuration
+reader, then map codes onto the shared `buttons` set; establish the wait
+grammars.
+
+**Closure evidence.** A key-by-key table with an input frame driving each
+mapped code, and the wait grammars exercised.
+
+## SATD-artemis-script-status
+
+**Scope and current location.** `Host::call` in `src/vm.rs`; rows
+`e:getScriptStatus`, `e:setScriptStatus`, `e:getScriptWaitReason`,
+`e:setScriptStack`, `e:getScriptStack`, `e:getScriptBlock`,
+`e:convertEncoding`, `e:setMagicPath`, `e:setEventFilter`, `e:setTagFilter`,
+`e:setLogFilter`, `e:debugSkip`.
+
+**Detail.** The script status/stack/block model, the wait-reason vocabulary,
+the native charset conversion matrix, the asset-prefix directive
+(`setMagicPath`) and the three filter hooks have no static evidence. The
+framework probes several of them, which is why an unlisted method returns nil
+and a listed `Open` method fails by name.
+
+**Remaining work.** Read each accessor in the executable; the wait-reason
+vocabulary is the one the `[wt]` model most needs.
+
+**Closure evidence.** Accessor semantics recorded per method, and the wait
+reason observed for each implemented wait path.
+
+## SATD-artemis-event-callbacks
+
+**Scope and current location.** Rows for the `seton*`/`delon*` pairs
+(`setonclick` … `delondirchg`, 40 names) plus `e:setEventHandler`.
+
+**Detail.** Event registration is a native callback table with no shared
+counterpart; the per-event attribute grammar and dispatch order are
+unestablished. The adapter therefore cannot accept a registration and has no
+placeholder to store it in.
+
+**Remaining work.** Establish the event vocabulary and the dispatch order, then
+map the events the UI framework actually registers onto `InputFrame` and the
+shared UI input surface.
+
+**Closure evidence.** Each registered event fired from a synthetic input frame
+and observed by the registering script.
+
+## SATD-artemis-explicit-unsupported
+
+**Scope and current location.** Rows marked `Unsupported` in `src/host_map.rs`.
+
+**Detail.** `video`, `setonvideofinish`, `delonvideofinish` need a shared
+decoder frame path; `lyshader` needs a shared D3DX9 shader profile; `httpget`,
+`httppost`, `e:setHttpResponse` are network requests; `openbrowser`, `exec`,
+`e:callShellExecute` would start an external process; `purchase`, `trophy` are
+storefront platform services; `scein`/`sceout` are PS Vita SCE APIs; `vibrate`
+is a device effect outside the host contract; `e:initNis` is middleware;
+`e:writeClipboard` writes host state the service contract does not own;
+`e:callOeAPI` is a platform API. Every one fails visibly and opens no socket
+and no process.
+
+**Remaining work.** Each needs a shared capability and an ADR before the route
+can change; the network/process refusals are policy, not a gap.
+
+**Closure evidence.** A shared capability with a scoped contract, exercised
+through the adapter, for every row except the policy refusals.
+
+## SATD-artemis-native-save
+
+**Scope and current location.** Rows `save`, `load`, `autosave`; adapter
+`export_original_save`/`import_original_save` (default `Unsupported`).
+
+**Detail.** The containers are `BOWG`/`BOWX` + zlib + a Pluto-persisted
+length-prefixed variable stream (`s.engineversion = "3083"`,
+`s.savedataversion = "1003"`); the field order is not established. The routes
+are deliberately `Unsupported` so a save request cannot silently write.
+
+**Remaining work.** Establish the field order and the Pluto payload schema,
+then implement a versioned native import/export that validates before commit.
+
+**Closure evidence.** A retail save imported and exported byte-comparably, and
+a corrupt payload rejected without touching live state.
+
+## SATD-artemis-duplicate-tag-priority
+
+**Scope and current location.** `src/vm.rs` `run_tag`: the native catalogue is
+consulted before macros and before `tags.<name>`.
+
+**Detail.** Six names exist both in the native catalogue and in the Lua
+`tags.*` set: `goto`, `stop`, `jump`, `call`, `wait`, `trans`. The static
+dispatcher evidence that decides their priority was not obtained in this leaf,
+so the adapter dispatches the native entry first and the Lua handler is
+unreachable for those six. This is a declared interim order, not an
+established one; `trans` stays `Open`, so only the other five can observably
+differ.
+
+**Remaining work.** Read the native dispatcher's name lookup to settle the
+order, or establish it from behaviour. Reported to Ω for arbitration.
+
+**Closure evidence.** A static or behavioural decision recorded per name, with
+the losing handler shown to be unreachable or reachable as decided.
+
+## SATD-artemis-shared-lua51-escape-gap
+
+**Scope and current location.** `Host::call` `include`/`require` in `src/vm.rs`;
+the shared lexer in `crysirror-lua` (`string()`), outside this domain's write
+scope.
+
+**Detail.** The shared lexer has no `Dialect::Lua51` branch for string escapes:
+it rejects Lua 5.1 dialect escapes that 5.1 accepts literally. One retail
+script hits it — `system/adv/system.lua:84` reports
+`invalid escape sequence '\!'` (the line builds a character-set pattern with
+`\!`, `\&` and `\|`). The adapter does not rewrite script bytes: every include
+that reaches the gap fails with the resolved pack entry name in the message
+(`e:include("system/adv/system.lua"): shared Lua rejected the source`), so a
+census or boot unit that trips it fails by name instead of passing silently.
+
+**Remaining work.** The fix belongs to the shared codec (a dialect-conditional
+escape path). Until then the retail framework boot is blocked at that file, and
+the adapter intentionally reports rather than works around it.
+
+**Closure evidence.** The shared crate accepts the retail file under
+`Dialect::Lua51`, and the census compiles 746/746 scripts.
