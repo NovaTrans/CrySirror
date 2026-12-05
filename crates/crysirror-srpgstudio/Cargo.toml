@@ -26,6 +26,12 @@ crysirror-audio.workspace = true
 # `root.*` members answer through the host service boundary instead of holding
 # drawing, audio or input code here.
 crysirror-core.workspace = true
+# The port implements `VmAdapter`/`VmFactory` and registers itself into the
+# player's adapter registry; the registry types live in the runtime.
+crysirror-runtime.workspace = true
+# `Config` is deserialized from the launch plan and `diagnostics` reports JSON.
+serde.workspace = true
+serde_json.workspace = true
 # The one JavaScript engine of the workspace (`Cargo.lock` carries a single
 # `boa_engine`). The adapter builds its own context on it, exactly as
 # `crysirror-tyrano` and `crysirror-cocos2d` do; the shared authoring host

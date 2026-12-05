@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 
 use crate::archive::sdts::{Store, read_group, read_header, read_record, read_store_run};
+use crate::archive::srts;
 use crate::crypto::{derive_record_schedule, record_material};
+use crate::media::MediaKind;
 use crate::script_js::{ScriptInventory, engine_hooks, inventory};
 
 /// Environment variable naming the game directory for [`census`].
@@ -34,6 +36,11 @@ pub struct Census {
     pub sdts_bulk_probe: &'static str,
     /// Absolute end of the store run, as declared by the header.
     pub sdts_store_end: u64,
+    /// PNG divisions of the `runtime.rts` media pool.
+    pub rts_png: usize,
+    /// Ogg audio streams of that pool. This is the division count, not the
+    /// number of `OggS` page signatures inside the pooled bytes.
+    pub rts_ogg: usize,
     /// Distinct `<root>.<name>` strings in the decoded units, comments included.
     pub js_root_members: usize,
     /// Distinct `<root>.<name>` accesses outside comments and string literals.
@@ -56,6 +63,8 @@ impl Census {
             format!("sdts_bulk={}", self.sdts_bulk),
             format!("sdts_bulk_probe={}", self.sdts_bulk_probe),
             format!("sdts_store_end={:#x}", self.sdts_store_end),
+            format!("rts_png={}", self.rts_png),
+            format!("rts_ogg={}", self.rts_ogg),
             format!("js_root_members={}", self.js_root_members),
             format!("js_root_members_code={}", self.js_root_members_code),
             format!("js_root_members_load={}", self.js_root_members_load),
@@ -157,6 +166,29 @@ pub fn census(dir: &Path) -> Result<Census> {
         Err(_) => None,
     };
 
+    // The media pool is counted by addressed division, so an Ogg record counts
+    // once however many `OggS` pages it carries.
+    let pool_path = dir.join("runtime.rts");
+    let pool = fs::read(&pool_path)
+        .with_context(|| format!("census: cannot read {} (read only)", pool_path.display()))?;
+    let pool = srts::parse(&pool).with_context(|| {
+        format!(
+            "census: {} is not an SRTS v10 media pool",
+            pool_path.display()
+        )
+    })?;
+    let mut rts_png = 0;
+    let mut rts_ogg = 0;
+    for record in pool.records() {
+        for division in &record.parts {
+            match division.kind {
+                MediaKind::Png => rts_png += 1,
+                MediaKind::Ogg => rts_ogg += 1,
+                MediaKind::Jpeg | MediaKind::Mp3 => {}
+            }
+        }
+    }
+
     Ok(Census {
         sdts_store_records,
         sdts_js_units,
@@ -164,6 +196,8 @@ pub fn census(dir: &Path) -> Result<Census> {
         sdts_bulk: "decryptable",
         sdts_bulk_probe: media_form(&plain),
         sdts_store_end: header.payload_end,
+        rts_png,
+        rts_ogg,
         js_root_members: root_members_literal,
         js_root_members_code: root_members_code,
         js_root_members_load: root_members_load,
