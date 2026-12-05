@@ -1989,7 +1989,12 @@ name = "crysirror-artemis"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "crysirror-core",
+ "crysirror-resource",
  "log",
+ "serde_json",
+ "sha1 0.11.0",
+ "tempfile",
 ]
 
 [[package]]
