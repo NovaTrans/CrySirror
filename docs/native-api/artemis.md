@@ -225,8 +225,8 @@ attribute name table at file 0x3D6C00–0x3D6DF0): `left`, `top`, `width`,
 
 ### Native API denominator
 
-**分母未知 (denominator unknown).** Three static avenues were tried and none
-yields the complete registered surface:
+**未知分母 / 分母未知 (denominator unknown).** Three static avenues were tried
+and none yields the complete registered surface:
 
 1. The native script tag parser has a fixed catalogue of 146 names at file
    0x3D7058–0x3D76B3 (below), but `macroadd`/`macrodel` register caller-defined
@@ -240,10 +240,35 @@ yields the complete registered surface:
 3. No original binary was executed (see Evidence), so registration loops cannot
    be observed.
 
-The rows below are the static lower bounds. `Handled` means an executable source
-branch exists; `OriginalNoop` means the native call was confirmed to be a no-op.
-Nothing is implemented yet, so every row starts as `Open`; the column never
-carries a value outside `Handled`, `Open` and `OriginalNoop`.
+The rows below are the static lower bounds, and their `Status` column records
+that W0 probe state, not an implementation claim. The per-name contract the
+adapter enforces lives in `crates/crysirror-artemis/src/host_map.rs`, where each
+row is exactly one of:
+
+| Adapter state | Meaning | Call behaviour |
+| --- | --- | --- |
+| `Handled` | The adapter implements the native semantics and forwards the capability to a shared service. | Dispatched; an attribute outside the established vocabulary fails visibly. |
+| `Unsupported` | A deliberate refusal with a recorded reason (video frame, `lyshader`, network, external process, platform service, native save). | Fails visibly; opens no socket and no process. |
+| `Open` | The contract is not established. | Fails visibly with file, label, item index, tag name and reason. |
+
+Every `Open` row is registered in `crates/crysirror-artemis/SATD.md`. Two
+consequences are recorded there and worth repeating here: the six names that
+exist in both the native catalogue and `tags.*` (`goto`, `stop`, `jump`, `call`,
+`wait`, `trans`) currently dispatch the native entry first as a declared interim
+order, and the shared `crysirror-lua` lexer rejects a Lua 5.1 dialect escape in
+`system/adv/system.lua`, so an include that reaches that file fails with the
+pack entry name in the message instead of rewriting the script.
+
+The capability mapping is per route:
+
+| Route | Shared capability |
+| --- | --- |
+| image/layer | `upload_encoded_image` + `HostServices::submit` scene commands; `begin_canvas_image` / `begin_layer_prefix_image` / `begin_frame_capture` for captures |
+| audio | `begin_encoded_audio_resource` + `audio_resource_preparation` + `AudioRequest::PlayResource`; `audio_playing` / `audio_info` for transport |
+| text | `font_library` (faces) and `text_measurement` (metrics); the adapter never shapes glyphs |
+| input | `InputFrame` only |
+| native save | `export_original_save` / `import_original_save`, both left at their default `Unsupported` |
+
 
 | Native API id | Purpose | Evidence (file offset) | Status |
 | --- | --- | --- | --- |
@@ -396,7 +421,9 @@ carries a value outside `Handled`, `Open` and `OriginalNoop`.
 
 The `.ast` command vocabulary the sample actually exercises (23 distinct names,
 counts over 277 scripts) is Lua-side, not native, and is listed here to size the
-porting work:
+porting work. Each one is a `tags.<name>` handler the adapter dispatches to the
+game's own Lua, so the `Status` column below is the handler's native backing,
+not an adapter route:
 
 | Command | Occurrences | Handler evidence | Status |
 | --- | ---: | --- | --- |
@@ -426,7 +453,8 @@ porting work:
 
 `CLua` bound methods seen in the executable's contiguous name table (44). The
 Lua framework calls 28 of these on the `e` object; the rest exist only in the
-table. All are `Open`:
+table. The `Status` column is the W0 probe state; the enforced contract per name
+is in `crates/crysirror-artemis/src/host_map.rs`.
 
 | Native API id | Purpose | Evidence (file offset) | Status |
 | --- | --- | --- | --- |

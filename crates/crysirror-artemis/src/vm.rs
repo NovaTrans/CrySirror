@@ -1,247 +1,354 @@
-//! The native script stream and the tag queue it feeds.
+//! The Artemis native VM: the `.iet`/`.asb` tag stream, the tag queue and the
+//! Lua 5.1 framework, executed through shared `crysirror-lua`.
 //!
-//! Two layers run on top of the shared Lua 5.1 VM:
+//! Two layers run under one dispatcher, as the native engine does:
 //!
-//! - the native tag stream of the boot script (`system.ini` `BOOT`,
-//!   `system/first.iet` for the sample): `*label` markers, `[tag …]` records
-//!   and `[lua]` blocks. `[calllua]` calls a Lua global and passes the `e`
-//!   event object; `[call]`/`[jump]`/`[return]` address labels in this stream;
-//!   `[stop]` ends it,
-//! - the tag queue `e:tag` / `e:enqueueTag` fill. `[wt]` is the native wait:
-//!   while the queue still holds work the machine yields ([`VmYield::WaitUntil`])
-//!   and the next [`Machine::step`] drains it before the stream continues.
+//! * the native tag stream: labels, `[calllua]`, `[jump]`/`[call]`/`[return]`,
+//!   `[stop]` and the capability tags; `[lua]` blocks and `[calllua]` run the
+//!   game's own Lua 5.1 source unchanged on the shared VM;
+//! * the tag queue: `e:tag`/`e:enqueueTag` push command tables from Lua through
+//!   [`crate::bindings::Bindings`], the crate's one `CLua` host, and every
+//!   queued tag is dispatched exactly like a stream tag.
 //!
-//! Everything this leaf does not implement fails visibly and names itself: a
-//! tag whose native contract belongs to a later leaf, a dual-namespace name
-//! whose precedence is not established, a name no namespace defines, and a
-//! `CLua` method inside the registered set without an implementation. Nothing
-//! is silently skipped, because a skipped tag changes the script's state.
+//! `[wt]` is the native wait: while the queue still holds work the step yields
+//! `WaitUntil(now)` and the next step drains it before the stream resumes; a
+//! `[wt]` with an empty queue is satisfied and the stream continues. The
+//! framework builds that wait from `tags.wt` → `syswait()` → `wait{time=0}`
+//! (`system/adv/func.lua`), whose observable effect at time 0 is one frame
+//! boundary; whether the original drains the `eq` deferral before or after that
+//! frame is still Open, so the queue-conditional yield is the frozen model here.
+//! A `[wait]` tag that needs the player yields `WaitForInput`.
 //!
-//! The wait record is `[wt]`, and it is not in the 146-name native catalogue.
-//! The framework supplies the handler (`system/adv/func.lua`:
-//! `function tags.wt() syswait() return 1 end`), `syswait` builds
-//! `{"wait", time=…}` and passes it to `tag()`, and `tag()` sends it to
-//! `e:tag` unless the record carries `eq`. The wait is therefore a native
-//! `wait` tag reached through the Lua handler, and its observable effect at
-//! time 0 is one frame boundary. This leaf implements that boundary — the
-//! frozen model of the domain — and drains the queue before the stream resumes,
-//! because a host call cannot suspend the shared interpreter mid-chunk. Two
-//! questions stay Open and are reported for arbitration: whether the original
-//! drains the `eq` deferral before or after that frame, and whether `e:tag`
-//! (immediate according to `system/adv/func.lua`:
-//! `if p.eq then e:enqueueTag(p) else e:tag(p) end`) takes effect before the
-//! next Lua statement. Both need the native handler set of the later leaf, so
-//! `e:tag` and `e:enqueueTag` both queue here.
+//! Dispatched names carry their contract in [`crate::host_map`]: an entry that
+//! is `Open` or deliberately `Unsupported` fails visibly with its source file,
+//! label and item index, a name that is neither native nor a `tags.<name>`
+//! function fails the same way, and a Handled row without an implementation is
+//! a contract/dispatcher disagreement, never a silent success.
 
-use crate::bindings::{Bindings, QueuedTag, Route, ScriptSource};
-use crate::script::{self, Item, ItemKind};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::bindings::{Bindings, ScriptSource};
+use crate::host_map::{self, Route, State};
+use crate::pfs::Pack;
+use crate::script::{self, Item, ItemKind, Script};
+use anyhow::{bail, ensure, Context, Result};
+use crysirror_core::service::{
+    AudioParameters, AudioPreparePhase, AudioRequest, EncodedAudio, FontJob, FontLoadSource,
+    FontLoadSpec, HostServices, InputFrame,
+};
+use crysirror_core::state::{ClientId, Color, Command, Rect, Sprite, Visual, VisualNode};
+use crysirror_core::vm::VmYield;
+use crysirror_lua::value::Key;
 use crysirror_lua::{Dialect, Lua, Value};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-/// The engine's start-up configuration, read from the pack's `system.ini`.
+/// Music channel.
+pub const BGM_CHANNEL: u32 = 0;
+/// Sound-effect channel.
+pub const SFX_CHANNEL: u32 = 1;
+/// Voice channel.
+pub const VOICE_CHANNEL: u32 = 2;
+
+/// Boot configuration read from the pack's `system.ini`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MachineConfig {
-    pub width: u32,
-    pub height: u32,
+pub struct Boot {
+    /// `BOOT` start-up script, pack-relative.
+    pub script: String,
+    /// `WIDTH`/`HEIGHT` stage extent.
+    pub canvas: [u32; 2],
+    /// `FPS` start-up frame rate; 60 when the ini omits the key.
     pub fps: u32,
-    /// `BOOT`: the native script the engine runs first.
-    pub boot: String,
-    /// `SAVEPATH`: the writable namespace; nothing is written by this leaf.
+    /// `SAVEPATH` write scope.
     pub save_path: String,
 }
 
-impl MachineConfig {
-    /// Reads `WIDTH`, `HEIGHT`, `FPS`, `BOOT` and `SAVEPATH`.
-    ///
-    /// The ini has a `[WINDOWS]` and an `[ANDROID]` section with the same keys;
-    /// this adapter targets the Windows profile, so a `[WINDOWS]` section wins.
-    /// A file without any section header is read flat (some titles ship one).
-    pub fn parse(text: &str) -> Result<Self> {
+impl Boot {
+    /// Reads `system.ini` from the mounted pack.
+    pub fn read(pack: &Pack) -> Result<Self> {
+        let bytes = pack
+            .open("system.ini")
+            .context("pack has no `system.ini` start-up contract")?;
+        let text = std::str::from_utf8(&bytes).context("system.ini is not UTF-8")?;
+        let mut width = None;
+        let mut height = None;
+        let mut fps = None;
+        let mut boot = None;
+        let mut save_path = None;
         let mut section = String::new();
-        let mut windows: BTreeMap<String, String> = BTreeMap::new();
-        let mut flat: BTreeMap<String, String> = BTreeMap::new();
-        for line in text.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with(';') {
+        for line in text.split('\n') {
+            let line = line.strip_suffix('\r').unwrap_or(line).trim();
+            if line.is_empty() || line.starts_with(';') || line.starts_with("//") {
                 continue;
             }
-            if let Some(name) = line.strip_prefix('[').and_then(|rest| rest.strip_suffix(']')) {
-                section = name.trim().to_ascii_lowercase();
+            if let Some(name) = line.strip_prefix('[').and_then(|l| l.strip_suffix(']')) {
+                section = name.trim().to_ascii_uppercase();
+                continue;
+            }
+            // The `[ANDROID]` override section keeps its own stage and boot key;
+            // this build is the desktop profile, so only the base section counts.
+            if section == "ANDROID" {
                 continue;
             }
             let Some((key, value)) = line.split_once('=') else {
-                continue;
+                bail!("system.ini: line `{line}` is not `KEY = VALUE`");
             };
-            let key = key.trim().to_ascii_uppercase();
-            let value = value.trim().to_string();
-            if section.is_empty() {
-                flat.insert(key, value);
-            } else if section == "windows" {
-                windows.insert(key, value);
+            let value = value.trim().trim_matches('"').to_string();
+            match key.trim().to_ascii_uppercase().as_str() {
+                "WIDTH" => width = Some(number(&value, "WIDTH")?),
+                "HEIGHT" => height = Some(number(&value, "HEIGHT")?),
+                "FPS" => fps = Some(number(&value, "FPS")?),
+                "BOOT" => boot = Some(value),
+                "SAVEPATH" => save_path = Some(value),
+                _ => {}
             }
         }
-        let keys = if windows.is_empty() { flat } else { windows };
-        let get = |name: &str| keys.get(name).cloned();
-        let number = |name: &str| -> Result<u32> {
-            match get(name) {
-                Some(value) => value
-                    .parse::<u32>()
-                    .with_context(|| format!("system.ini: {name} = {value} is not a number")),
-                None => bail!("system.ini: {name} is missing"),
-            }
-        };
+        // The start-up contract is required in full: a missing stage or write
+        // scope would otherwise be replaced by a value this adapter invented.
+        let script = boot.context("system.ini has no `BOOT` entry")?;
+        let width = width.context("system.ini has no `WIDTH` entry")?;
+        let height = height.context("system.ini has no `HEIGHT` entry")?;
+        let save_path = save_path.context("system.ini has no `SAVEPATH` entry")?;
         Ok(Self {
-            width: number("WIDTH")?,
-            height: number("HEIGHT")?,
-            fps: match get("FPS") {
-                Some(value) => value
-                    .parse::<u32>()
-                    .with_context(|| format!("system.ini: FPS = {value} is not a number"))?,
-                None => 60,
-            },
-            boot: get("BOOT").ok_or_else(|| anyhow!("system.ini: BOOT is missing"))?,
-            save_path: get("SAVEPATH").unwrap_or_default(),
+            script,
+            canvas: [width, height],
+            fps: fps.unwrap_or(60),
+            save_path,
         })
     }
-
-    /// Reads [`SYSTEM_INI`] out of the pack and parses it.
-    pub fn from_source(source: &dyn ScriptSource) -> Result<Self> {
-        let bytes = source
-            .read_script(SYSTEM_INI)
-            .with_context(|| format!("{SYSTEM_INI}"))?;
-        let text = String::from_utf8_lossy(&bytes);
-        Self::parse(&text)
-    }
 }
 
-/// Pack path of the start-up configuration.
-pub const SYSTEM_INI: &str = "system.ini";
-
-/// Why [`Machine::step`] returned control to the host.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VmYield {
-    /// `[wt]` with tags still queued: the next step drains them first.
-    WaitUntil { label: String, executed: usize },
-    /// A tag needs player input. No input tag is implemented in this leaf, so
-    /// 07.5 is what produces this value; it exists here so the mapping stays
-    /// explicit.
-    WaitForInput { label: String, executed: usize },
-    /// `[stop]`, or the stream ended without one.
-    Halted { label: String, executed: usize },
-    /// The per-step budget ran out before the stream could yield.
-    BudgetExhausted { label: String, executed: usize },
+fn number(value: &str, key: &str) -> Result<u32> {
+    value
+        .parse()
+        .with_context(|| format!("system.ini: `{key}` is not a number: `{value}`"))
 }
 
-/// Where a tag came from, for the failure message.
-struct Origin {
+/// One running tag-stream frame: the items, the label map and the cursor.
+#[derive(Clone, Debug)]
+struct Frame {
+    items: Arc<Vec<Item>>,
+    labels: BTreeMap<String, usize>,
+    at: usize,
+    source: String,
+}
+
+/// Source location of one script item, without its payload.
+#[derive(Clone, Debug)]
+struct Located {
+    source: String,
+    line: Option<u32>,
+}
+
+/// A tag on its way to the dispatcher, with its origin.
+#[derive(Clone, Debug)]
+struct Tag {
+    name: String,
+    attrs: Vec<(String, Option<String>)>,
     source: String,
     line: Option<u32>,
     index: usize,
     label: String,
 }
 
-impl Origin {
-    fn stream(item: &Item, index: usize, label: &str) -> Self {
-        Self {
-            source: item.source.clone(),
-            line: item.line,
-            index,
-            label: label.to_string(),
-        }
-    }
-
-    fn queued(index: usize, label: &str) -> Self {
-        Self {
-            source: "queued tag".to_string(),
-            line: None,
-            index,
-            label: label.to_string(),
-        }
-    }
-}
-
-impl std::fmt::Display for Origin {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Tag {
+    fn located(&self) -> String {
         match self.line {
-            Some(line) => write!(
-                formatter,
-                "{}:{} (label `{}`, item {})",
-                self.source, line, self.label, self.index
-            ),
-            None => write!(
-                formatter,
-                "{} {} (label `{}`)",
-                self.source, self.index, self.label
-            ),
+            Some(line) => format!("{}:{line}", self.source),
+            None => self.source.clone(),
         }
+    }
+
+    fn origin(&self) -> String {
+        format!(
+            "{} (label `{}`, item {})",
+            self.located(),
+            self.label,
+            self.index
+        )
+    }
+
+    fn attr(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(name, _)| name == key)
+            .and_then(|(_, value)| value.as_deref())
+    }
+
+    fn int(&self, key: &str) -> Result<Option<i64>> {
+        let Some(raw) = self.attr(key) else {
+            return Ok(None);
+        };
+        let value = raw.parse::<i64>().with_context(|| {
+            format!(
+                "{}: tag `{}`: `{key}` is not an integer: `{raw}`",
+                self.origin(),
+                self.name
+            )
+        })?;
+        Ok(Some(value))
+    }
+
+    fn required_int(&self, key: &str) -> Result<i64> {
+        self.int(key)?
+            .with_context(|| format!("{}: tag `{}` requires `{key}`", self.origin(), self.name))
+    }
+
+    fn required_attr(&self, key: &str) -> Result<&str> {
+        self.attr(key)
+            .with_context(|| format!("{}: tag `{}` requires `{key}`", self.origin(), self.name))
+    }
+
+    /// Rejects every attribute outside the accepted vocabulary.
+    ///
+    /// A handled tag may not silently ignore a native field: an attribute this
+    /// leaf has not established fails visibly instead of being dropped.
+    fn only(&self, allowed: &[&str]) -> Result<()> {
+        for (name, value) in &self.attrs {
+            if !allowed.contains(&name.as_str()) {
+                let written = match value {
+                    Some(value) => format!("{name}=\"{value}\""),
+                    None => format!("`{name}`"),
+                };
+                bail!(
+                    "{}: tag `{}`: attribute {written} is outside the accepted vocabulary {allowed:?}",
+                    self.origin(),
+                    self.name
+                );
+            }
+        }
+        Ok(())
     }
 }
 
-enum Outcome {
-    Continue,
-    Wait,
-    Halt,
+/// One retained layer.
+#[derive(Clone, Copy, Debug)]
+struct Layer {
+    z: i32,
 }
 
-/// The native script stream, its label map and the tag queue.
+/// Worker preparation stage of one audio request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Stage {
+    Resource,
+    Voice,
+}
+
+#[derive(Clone, Debug)]
+struct PendingAudio {
+    channel: u32,
+    ticket: u64,
+    stage: Stage,
+    parameters: AudioParameters,
+}
+
+/// The native Artemis machine.
+///
+/// The Lua side is [`Bindings`], the crate's one `CLua` host: Lua host calls
+/// never reach the device services directly; they read the step's input and
+/// clock, or enqueue tags, and every capability effect happens here in `step`,
+/// where the caller's `HostServices` is borrowed.
 pub struct Machine {
-    config: MachineConfig,
-    stream: Vec<Item>,
-    labels: BTreeMap<String, usize>,
-    returns: Vec<usize>,
-    ip: usize,
-    label: String,
-    waiting: bool,
-    queued_index: usize,
+    pack: Arc<Pack>,
+    client: ClientId,
+    boot: Boot,
     lua: Lua,
     bindings: Bindings,
+    frames: Vec<Frame>,
+    layers: BTreeMap<u32, Layer>,
+    pending_audio: Vec<PendingAudio>,
+    pending_fonts: Vec<(FontJob, String)>,
+    fonts: BTreeMap<String, String>,
+    /// Label of the executing item, used in failure locations.
+    label: String,
+    item_index: usize,
+    /// Monotonic index of dispatched queued tags, for their failure locations.
+    queued_index: usize,
+    /// Host clock of the running step.
+    now: u64,
+    /// Frames advanced by this machine.
+    frame: u64,
+    /// Input of the running step.
+    input: InputFrame,
+    /// A `[wt]` yielded for queued work; the next step drains it first.
+    waiting: bool,
+    halted: bool,
 }
 
 impl Machine {
-    /// Loads `config.boot`, maps its labels and registers the bindings.
+    /// Boots from the pack's own `system.ini`.
+    pub fn boot(client: ClientId, pack: Pack) -> Result<Self> {
+        let boot = Boot::read(&pack)?;
+        Self::boot_with(client, pack, boot)
+    }
+
+    /// Boots with an explicit configuration (the adapter's `Config`).
     ///
     /// Nothing runs here: the first [`Machine::step`] executes the stream, so
     /// two boots of the same pack yield the same first wait.
-    pub fn boot(source: Arc<dyn ScriptSource>, config: MachineConfig) -> Result<Self> {
-        let bytes = source
-            .read_script(&config.boot)
-            .with_context(|| format!("boot script `{}`", config.boot))?;
-        let stream = match script::parse(&config.boot, &bytes)? {
-            script::Script::Tags(items) | script::Script::Asb(items) => items,
-            script::Script::Lua { .. } => bail!(
-                "boot script `{}` is Lua source, not a native tag stream",
-                config.boot
-            ),
-        };
-        let mut labels = BTreeMap::new();
-        for (index, item) in stream.iter().enumerate() {
-            if let ItemKind::Label(name) = &item.kind {
-                labels.insert(name.clone(), index);
-            }
-        }
-        let bindings = Bindings::new(source)?;
+    pub fn boot_with(client: ClientId, pack: Pack, boot: Boot) -> Result<Self> {
+        let bytes = pack
+            .open(&boot.script)
+            .with_context(|| format!("BOOT script `{}` is missing from the pack", boot.script))?;
+        let frame = Self::frame(&boot.script, &bytes)?;
+        let mut lua = Lua::with_dialect(Dialect::Lua51);
+        let tags = lua.new_table();
+        lua.set_global("tags", Value::Table(tags))
+            .context("installing the `tags` table")?;
+        let pack = Arc::new(pack);
+        let source: Arc<dyn ScriptSource> = pack.clone();
+        let mut bindings = Bindings::new(source)?;
+        bindings.set_canvas(boot.canvas);
         Ok(Self {
-            config,
-            stream,
-            labels,
-            returns: Vec::new(),
-            ip: 0,
-            label: String::new(),
-            waiting: false,
-            queued_index: 0,
-            lua: Lua::with_dialect(Dialect::Lua51),
+            pack,
+            client,
+            boot,
+            lua,
             bindings,
+            frames: vec![frame],
+            layers: BTreeMap::new(),
+            pending_audio: Vec::new(),
+            pending_fonts: Vec::new(),
+            fonts: BTreeMap::new(),
+            label: "first".to_string(),
+            item_index: 0,
+            queued_index: 0,
+            now: 0,
+            frame: 0,
+            input: InputFrame::default(),
+            waiting: false,
+            halted: false,
         })
     }
 
-    pub fn config(&self) -> &MachineConfig {
-        &self.config
+    fn frame(name: &str, bytes: &[u8]) -> Result<Frame> {
+        let script = script::parse(name, bytes)?;
+        let items = match script {
+            Script::Tags(items) | Script::Asb(items) => items,
+            Script::Lua { .. } => bail!("{name}: a tag stream is required, this is Lua source"),
+        };
+        let labels = items
+            .iter()
+            .enumerate()
+            .filter_map(|(index, item)| match &item.kind {
+                ItemKind::Label(name) => Some((name.clone(), index)),
+                _ => None,
+            })
+            .collect();
+        Ok(Frame {
+            items: Arc::new(items),
+            labels,
+            at: 0,
+            source: name.to_string(),
+        })
     }
 
-    pub fn bindings(&self) -> &Bindings {
-        &self.bindings
+    /// Stage extent from `system.ini`.
+    pub fn canvas(&self) -> [u32; 2] {
+        self.boot.canvas
+    }
+
+    /// Boot configuration in force.
+    pub fn boot_config(&self) -> &Boot {
+        &self.boot
     }
 
     /// A Lua global of the running machine, for evidence and diagnostics.
@@ -249,227 +356,666 @@ impl Machine {
         self.lua.global(name)
     }
 
-    /// Runs until the stream yields, halts or `budget` items were processed.
-    pub fn step(&mut self, budget: u32) -> Result<VmYield> {
-        let mut executed = 0usize;
+    /// True once a `[stop]`/`[exit]` or script end was reached.
+    pub fn halted(&self) -> bool {
+        self.halted
+    }
+
+    /// Advances the tag stream and the tag queue.
+    pub fn step(
+        &mut self,
+        host: &mut dyn HostServices,
+        input: InputFrame,
+        budget: u32,
+    ) -> Result<VmYield> {
+        if self.halted {
+            return Ok(VmYield::Halted);
+        }
+        self.input = input;
+        self.now = host.now_ms();
+        self.frame = self.frame.wrapping_add(1);
+        self.bindings.advance(input, self.now, self.frame);
+        self.poll_audio(host)?;
+        self.poll_fonts(host)?;
+        let mut used = 0u32;
         loop {
             if self.waiting {
-                match self.bindings.take_tag() {
-                    Some(tag) => {
-                        let index = self.queued_index;
-                        self.queued_index += 1;
-                        match self.run_queued(&tag, index)? {
-                            Outcome::Halt => return Ok(self.halted(executed)),
-                            Outcome::Wait | Outcome::Continue => {}
-                        }
-                        executed += 1;
-                        continue;
+                // A `[wt]` yielded for queued work: drain the queue before the
+                // stream resumes.
+                if !self.bindings.queue_empty() {
+                    if used >= budget {
+                        return Ok(VmYield::BudgetExhausted);
                     }
-                    None => self.waiting = false,
+                    let queued = self
+                        .bindings
+                        .take_tag()
+                        .context("the tag queue reported work but yielded nothing")?;
+                    let tag = Tag {
+                        name: queued.name,
+                        attrs: queued.attrs,
+                        source: "queued tag".to_string(),
+                        line: None,
+                        index: self.queued_index,
+                        label: self.label.clone(),
+                    };
+                    self.queued_index += 1;
+                    used += 1;
+                    if let Some(yielded) = self.run_tag(host, tag)? {
+                        return Ok(yielded);
+                    }
+                    continue;
                 }
+                self.waiting = false;
             }
-            if executed >= budget as usize {
-                return Ok(VmYield::BudgetExhausted {
-                    label: self.label.clone(),
-                    executed,
-                });
+            if self.halted {
+                return Ok(VmYield::Halted);
             }
-            let Some(item) = self.stream.get(self.ip).cloned() else {
-                return Ok(self.halted(executed));
+            if used >= budget {
+                return Ok(VmYield::BudgetExhausted);
+            }
+            let Some(item) = self.next_item() else {
+                self.halted = true;
+                return Ok(VmYield::Halted);
             };
-            let origin = Origin::stream(&item, self.ip, &self.label);
+            used += 1;
             match item.kind {
                 ItemKind::Label(name) => {
-                    self.label = name;
-                    self.ip += 1;
-                    executed += 1;
+                    self.label = name.clone();
                 }
                 ItemKind::Lua(bytes) => {
-                    let chunkname = format!("{}:{}", item.source, item.line.unwrap_or(0));
-                    let chunk = match bytes.first() {
-                        Some(0x1b) => self.lua.load_any(&bytes, &chunkname)?,
-                        _ => self.lua.compile(&bytes, &chunkname)?,
+                    let located = Located {
+                        source: item.source.clone(),
+                        line: item.line,
                     };
-                    self.lua
-                        .call(&chunk, Vec::new(), &mut self.bindings)
-                        .with_context(|| format!("{origin}: [lua] block"))?;
-                    self.ip += 1;
-                    executed += 1;
+                    self.run_lua_block(&located, &bytes)?;
                 }
                 ItemKind::Tag { name, attrs } => {
-                    self.ip += 1;
-                    match self.run_tag(&name, &attrs, &origin)? {
-                        Outcome::Wait => {
+                    let tag = Tag {
+                        name,
+                        attrs,
+                        source: item.source.clone(),
+                        line: item.line,
+                        index: self.item_index,
+                        label: self.label.clone(),
+                    };
+                    if tag.name == "wt" {
+                        tag.only(&[])?;
+                        if !self.bindings.queue_empty() {
                             self.waiting = true;
-                            return Ok(VmYield::WaitUntil {
-                                label: self.label.clone(),
-                                executed,
-                            });
+                            return Ok(VmYield::WaitUntil(self.now));
                         }
-                        Outcome::Halt => return Ok(self.halted(executed)),
-                        Outcome::Continue => {}
+                        continue;
                     }
-                    executed += 1;
+                    if let Some(yielded) = self.run_tag(host, tag)? {
+                        return Ok(yielded);
+                    }
                 }
             }
         }
     }
 
-    fn halted(&self, executed: usize) -> VmYield {
-        VmYield::Halted {
-            label: self.label.clone(),
-            executed,
-        }
+    fn next_item(&mut self) -> Option<Item> {
+        let frame = self.frames.last_mut()?;
+        let item = frame.items.get(frame.at)?.clone();
+        frame.at += 1;
+        self.item_index += 1;
+        Some(item)
     }
 
-    fn run_queued(&mut self, tag: &QueuedTag, index: usize) -> Result<Outcome> {
-        let origin = Origin::queued(index, &self.label);
-        self.run_tag(&tag.name, &tag.attrs, &origin)
-    }
-
-    fn run_tag(
-        &mut self,
-        name: &str,
-        attrs: &[(String, Option<String>)],
-        origin: &Origin,
-    ) -> Result<Outcome> {
-        match name {
-            // `[wt]` is `tags.wt` → `syswait()` → `wait{time=0}` in the
-            // framework; the frame boundary is its observable effect, and the
-            // queued work runs before the stream resumes (see the module note).
-            "wt" => Ok(if self.bindings.queue_empty() {
-                Outcome::Continue
-            } else {
-                Outcome::Wait
-            }),
-            "stop" => Ok(Outcome::Halt),
-            "calllua" => {
-                self.call_lua(attrs, origin)?;
-                Ok(Outcome::Continue)
-            }
-            "jump" => {
-                self.jump(attrs, origin)?;
-                Ok(Outcome::Continue)
-            }
-            "call" => {
-                self.returns.push(self.ip);
-                self.jump(attrs, origin)?;
-                Ok(Outcome::Continue)
-            }
-            "return" => match self.returns.pop() {
-                Some(ip) => {
-                    self.ip = ip;
-                    Ok(Outcome::Continue)
-                }
-                None => bail!("{origin}: [return] without a matching [call]"),
-            },
-            other => {
-                self.foreign_tag(other, attrs, origin)?;
-                Ok(Outcome::Continue)
-            }
-        }
-    }
-
-    fn call_lua(&mut self, attrs: &[(String, Option<String>)], origin: &Origin) -> Result<()> {
-        let function = attr(attrs, "function").ok_or_else(|| {
-            anyhow!("{origin}: [calllua] needs function=\"name\"")
-        })?;
-        let value = self.lua.global(&function);
-        if value.is_nil() {
-            bail!("{origin}: [calllua function=\"{function}\"] found no Lua global of that name");
-        }
-        let event = self.bindings.object();
+    fn run_lua_block(&mut self, item: &Located, bytes: &[u8]) -> Result<()> {
+        let chunk = match item.line {
+            Some(line) => format!("{}:{line}", item.source),
+            None => item.source.clone(),
+        };
+        let function = self
+            .lua
+            .compile(bytes, &chunk)
+            .with_context(|| format!("{chunk}: shared Lua rejected the `[lua]` block"))?;
         self.lua
-            .call(&value, vec![event], &mut self.bindings)
-            .with_context(|| format!("{origin}: [calllua function=\"{function}\"]"))?;
+            .call(&function, Vec::new(), &mut self.bindings)
+            .with_context(|| format!("{chunk}: `[lua]` block failed"))?;
         Ok(())
     }
 
-    fn jump(&mut self, attrs: &[(String, Option<String>)], origin: &Origin) -> Result<()> {
-        if let Some(file) = attr(attrs, "file") {
+    fn run_tag(&mut self, host: &mut dyn HostServices, tag: Tag) -> Result<Option<VmYield>> {
+        if let Some(entry) = host_map::native_tag(&tag.name) {
+            return self.run_native(host, tag, entry.route);
+        }
+        self.run_lua_tag(tag)
+    }
+
+    fn run_native(
+        &mut self,
+        host: &mut dyn HostServices,
+        tag: Tag,
+        route: Route,
+    ) -> Result<Option<VmYield>> {
+        match route.state() {
+            State::Handled => {}
+            State::Unsupported => bail!(
+                "{}: native tag `{}` is unsupported: {}",
+                tag.origin(),
+                tag.name,
+                route.reason().unwrap_or("no reason recorded")
+            ),
+            State::Open => bail!(
+                "{}: native tag `{}` is Open: {}",
+                tag.origin(),
+                tag.name,
+                route.reason().unwrap_or("no reason recorded")
+            ),
+        }
+        match tag.name.as_str() {
+            "jump" => {
+                tag.only(&["label", "file"])?;
+                let label = tag.required_attr("label")?.to_string();
+                match tag.attr("file") {
+                    Some(file) => {
+                        let file = file.to_string();
+                        let bytes = self.pack.open(&file).with_context(|| {
+                            format!("{}: `jump` to missing script `{file}`", tag.origin())
+                        })?;
+                        let frame = Self::frame(&file, &bytes)
+                            .with_context(|| format!("{}: `jump` target", tag.origin()))?;
+                        self.frames.pop();
+                        self.frames.push(frame);
+                        self.seek(&label, &tag)?;
+                    }
+                    None => self.seek(&label, &tag)?,
+                }
+                Ok(None)
+            }
+            "call" => {
+                tag.only(&["label"])?;
+                let label = tag.required_attr("label")?.to_string();
+                // A subroutine call keeps the caller's position: the new frame
+                // shares the stream and label map, so `[return]` resumes after
+                // the `[call]` item.
+                let caller = self
+                    .frames
+                    .last()
+                    .with_context(|| format!("{}: no script frame to call from", tag.origin()))?;
+                let frame = Frame {
+                    items: Arc::clone(&caller.items),
+                    labels: caller.labels.clone(),
+                    at: 0,
+                    source: caller.source.clone(),
+                };
+                self.frames.push(frame);
+                self.seek(&label, &tag)?;
+                Ok(None)
+            }
+            "return" => {
+                tag.only(&[])?;
+                self.frames.pop();
+                if self.frames.is_empty() {
+                    self.halted = true;
+                    return Ok(Some(VmYield::Halted));
+                }
+                Ok(None)
+            }
+            "stop" | "exit" | "EXIT" => {
+                tag.only(&[])?;
+                self.halted = true;
+                Ok(Some(VmYield::Halted))
+            }
+            "calllua" => {
+                tag.only(&["function"])?;
+                let name = tag.required_attr("function")?.to_string();
+                let function = self.lua.global(&name);
+                ensure!(
+                    matches!(function, Value::Function(_)),
+                    "{}: `[calllua function=\"{name}\"]` is not a Lua function",
+                    tag.origin()
+                );
+                self.lua
+                    .call(
+                        &function,
+                        vec![self.bindings.object()],
+                        &mut self.bindings,
+                    )
+                    .with_context(|| {
+                        format!("{}: `[calllua function=\"{name}\"]` failed", tag.origin())
+                    })?;
+                Ok(None)
+            }
+            "wait" => {
+                tag.only(&[])?;
+                if self.input.buttons_pressed == 0 {
+                    return Ok(Some(VmYield::WaitForInput));
+                }
+                Ok(None)
+            }
+            "lyc" => {
+                self.create_layer(host, &tag)?;
+                Ok(None)
+            }
+            "lydel" => {
+                self.remove_layer(host, &tag)?;
+                Ok(None)
+            }
+            "lysave" => {
+                tag.only(&["id"])?;
+                let id = u32::try_from(tag.required_int("id")?)
+                    .with_context(|| format!("{}: tag `lysave`: `id` out of range", tag.origin()))?;
+                let layer = *self.layers.get(&id).with_context(|| {
+                    format!("{}: tag `lysave`: no layer {id} exists", tag.origin())
+                })?;
+                host.begin_layer_prefix_image(self.client, self.boot.canvas, [layer.z, layer.z + 1])
+                    .with_context(|| format!("{}: tag `lysave` layer {id}", tag.origin()))?;
+                Ok(None)
+            }
+            "takess" => {
+                tag.only(&[])?;
+                host.begin_canvas_image(self.client, 0)
+                    .with_context(|| format!("{}: tag `takess`", tag.origin()))?;
+                Ok(None)
+            }
+            "savess" => {
+                tag.only(&[])?;
+                host.begin_frame_capture(self.client)
+                    .with_context(|| format!("{}: tag `savess`", tag.origin()))?;
+                Ok(None)
+            }
+            "splay" | "seplay" | "voice" => {
+                self.play_audio(host, &tag)?;
+                Ok(None)
+            }
+            "sstop" | "sestop" | "/voice" => {
+                tag.only(&[])?;
+                self.stop_audio(host, &tag)?;
+                Ok(None)
+            }
+            "fontinit" => {
+                self.load_font(host, &tag)?;
+                Ok(None)
+            }
+            other => bail!(
+                "{}: native tag `{other}` is marked handled but has no dispatcher; \
+                 the contract table and the dispatcher disagree",
+                tag.origin()
+            ),
+        }
+    }
+
+    fn seek(&mut self, label: &str, tag: &Tag) -> Result<()> {
+        let frame = self
+            .frames
+            .last_mut()
+            .with_context(|| format!("{}: no script frame to seek in", tag.origin()))?;
+        let at = *frame.labels.get(label).with_context(|| {
+            format!(
+                "{}: `{}` names no label in `{}`",
+                tag.origin(),
+                label,
+                frame.source
+            )
+        })?;
+        frame.at = at;
+        self.label = label.to_string();
+        Ok(())
+    }
+
+    fn create_layer(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        tag.only(&["id", "file", "left", "top", "alpha", "visible", "path"])?;
+        if let Some(path) = tag.attr("path") {
             bail!(
-                "{origin}: a jump into another script (`file=\"{file}\"`) needs the `.asb` \
-                 container switch, which is still Open; it fails instead of resuming at a label \
-                 of the wrong stream"
+                "{}: tag `lyc`: `path=\"{path}\"` is an asset-prefix directive and its \
+                 resolution is Open (`e:setMagicPath`); name the entry explicitly instead",
+                tag.origin()
             );
         }
-        let label = attr(attrs, "label")
-            .ok_or_else(|| anyhow!("{origin}: [jump]/[call] needs label=\"name\""))?;
-        match self.labels.get(label) {
-            Some(index) => {
-                self.ip = *index;
-                Ok(())
-            }
-            None => bail!("{origin}: label `{label}` is not in this stream"),
+        let id = u32::try_from(tag.required_int("id")?)
+            .with_context(|| format!("{}: tag `lyc`: `id` out of range", tag.origin()))?;
+        let file = tag.required_attr("file")?;
+        let bytes = self
+            .pack
+            .open(file)
+            .with_context(|| format!("{}: tag `lyc`: the pack holds no `{file}`", tag.origin()))?;
+        let uploaded = host
+            .upload_encoded_image(self.client, id, file, &bytes)
+            .with_context(|| format!("{}: tag `lyc` image `{file}`", tag.origin()))?;
+        let left = tag.int("left")?.unwrap_or(0);
+        let top = tag.int("top")?.unwrap_or(0);
+        let alpha = tag.int("alpha")?.unwrap_or(255);
+        ensure!(
+            (0..=255).contains(&alpha),
+            "{}: tag `lyc`: `alpha` {alpha} is outside 0..=255",
+            tag.origin()
+        );
+        let visible = tag.int("visible")?.unwrap_or(1) != 0;
+        let z = i32::try_from(id)
+            .with_context(|| format!("{}: tag `lyc`: `id` too large", tag.origin()))?;
+        self.layers.insert(id, Layer { z });
+        if visible {
+            let bounds = Rect {
+                x: i32::try_from(left).unwrap_or(0),
+                y: i32::try_from(top).unwrap_or(0),
+                width: uploaded.size[0],
+                height: uploaded.size[1],
+            };
+            let node = VisualNode {
+                z,
+                visual: Visual::Sprite(Sprite {
+                    asset: uploaded.path,
+                    bounds,
+                    tint: Color([255, 255, 255, alpha as u8]),
+                }),
+            };
+            host.submit(self.client, &[Command::PutVisual { id, node }])
+                .with_context(|| format!("{}: tag `lyc` scene submission", tag.origin()))?;
         }
+        Ok(())
     }
 
-    /// Tags outside the control set: the native side, the game's `tags.*`
-    /// functions, or a visible failure.
-    fn foreign_tag(
-        &mut self,
-        name: &str,
-        attrs: &[(String, Option<String>)],
-        origin: &Origin,
-    ) -> Result<()> {
-        match self.bindings.route(&self.lua, name) {
-            Route::Native => bail!(
-                "{origin}: native tag `{name}` is in the 146-name catalogue but its host contract \
-                 is still Open (the image/layer/audio/text/input mapping is another leaf), so the \
-                 tag fails instead of being ignored"
-            ),
-            Route::Lua => {
-                let function = self
-                    .bindings
-                    .lua_tag(&self.lua, name)
-                    .ok_or_else(|| anyhow!("{origin}: tag `{name}` vanished from `tags`"))?;
-                let table = self.tag_table(attrs)?;
-                self.lua
-                    .call(&function, vec![table], &mut self.bindings)
-                    .with_context(|| format!("{origin}: tags.{name}"))?;
-                Ok(())
-            }
-            Route::Dual => bail!(
-                "{origin}: tag `{name}` is both a native tag and a `tags.{name}` function; the \
-                 original dispatch precedence between the two is not established (the executable \
-                 keeps the tables apart and was not run), so the tag fails instead of picking one"
-            ),
-            Route::Unknown => bail!(
-                "{origin}: unknown tag `{name}`: not in the 146-name native catalogue, not a \
-                 `tags.*` function of the loaded framework, and not a macro alias"
-            ),
-        }
+    fn remove_layer(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        tag.only(&["id"])?;
+        let id = u32::try_from(tag.required_int("id")?)
+            .with_context(|| format!("{}: tag `lydel`: `id` out of range", tag.origin()))?;
+        ensure!(
+            self.layers.remove(&id).is_some(),
+            "{}: tag `lydel`: no layer {id} exists",
+            tag.origin()
+        );
+        host.submit(self.client, &[Command::RemoveVisual { id }])
+            .with_context(|| format!("{}: tag `lydel` scene submission", tag.origin()))?;
+        Ok(())
     }
 
-    /// The table a tag handler receives: attributes by their native keys.
+    fn play_audio(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        tag.only(&["file", "loop", "vol"])?;
+        let channel = match tag.name.as_str() {
+            "splay" => BGM_CHANNEL,
+            "seplay" => SFX_CHANNEL,
+            _ => VOICE_CHANNEL,
+        };
+        let file = tag.required_attr("file")?;
+        let bytes = self.pack.open(file).with_context(|| {
+            format!(
+                "{}: tag `{}`: the pack holds no `{file}`",
+                tag.origin(),
+                tag.name
+            )
+        })?;
+        let looping = tag.int("loop")?.unwrap_or(0) != 0;
+        let volume = tag.int("vol")?.unwrap_or(100);
+        // The native volume unit is not established, so the adapter accepts a
+        // percentage and refuses anything else rather than rescaling silently.
+        ensure!(
+            (0..=100).contains(&volume),
+            "{}: tag `{}`: `vol` {volume} is outside the percent range 0..=100; the native \
+             volume unit is not established, so it is not rescaled",
+            tag.origin(),
+            tag.name
+        );
+        let mut parameters = AudioParameters {
+            gain: volume as f32 / 100.,
+            looping,
+            ..AudioParameters::default()
+        };
+        if channel == VOICE_CHANNEL {
+            parameters.bus = crysirror_core::service::PcmBus::Voice;
+        } else if channel == BGM_CHANNEL {
+            parameters.bus = crysirror_core::service::PcmBus::Music;
+        }
+        let playing = host
+            .audio_playing(self.client, channel)
+            .with_context(|| format!("{}: tag `{}` channel {channel}", tag.origin(), tag.name))?;
+        if playing {
+            let replaced = host
+                .audio_info(self.client, channel)
+                .with_context(|| format!("{}: tag `{}` channel {channel}", tag.origin(), tag.name))?;
+            log::debug!(
+                target: "crysirror_artemis",
+                "channel {channel} replaced; previous transport observed: {}",
+                replaced.is_some()
+            );
+        }
+        let ticket = host
+            .begin_encoded_audio_resource(
+                self.client,
+                file,
+                EncodedAudio {
+                    bytes: bytes.into(),
+                    frame_limit: None,
+                },
+                false,
+            )
+            .with_context(|| format!("{}: tag `{}` resource `{file}`", tag.origin(), tag.name))?;
+        self.pending_audio.push(PendingAudio {
+            channel,
+            ticket,
+            stage: Stage::Resource,
+            parameters,
+        });
+        Ok(())
+    }
+
+    fn stop_audio(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        let channel = match tag.name.as_str() {
+            "sstop" => BGM_CHANNEL,
+            "sestop" => SFX_CHANNEL,
+            _ => VOICE_CHANNEL,
+        };
+        let playing = host
+            .audio_playing(self.client, channel)
+            .with_context(|| format!("{}: tag `{}` channel {channel}", tag.origin(), tag.name))?;
+        if !playing {
+            return Ok(());
+        }
+        let ticket = host
+            .begin_audio(
+                self.client,
+                AudioRequest::Stop {
+                    channel,
+                    fade_ms: 0.,
+                },
+            )
+            .with_context(|| format!("{}: tag `{}` channel {channel}", tag.origin(), tag.name))?;
+        self.pending_audio.push(PendingAudio {
+            channel,
+            ticket,
+            stage: Stage::Voice,
+            parameters: AudioParameters::default(),
+        });
+        Ok(())
+    }
+
+    fn load_font(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        tag.only(&["file", "name"])?;
+        let file = tag.required_attr("file")?.to_string();
+        let alias = tag.attr("name").unwrap_or(&file).to_string();
+        let bytes = self.pack.open(&file).with_context(|| {
+            format!(
+                "{}: tag `fontinit`: the pack holds no `{file}`",
+                tag.origin()
+            )
+        })?;
+        let library = host
+            .font_library(self.client)
+            .with_context(|| format!("{}: tag `fontinit`", tag.origin()))?;
+        let job = library
+            .begin(FontLoadSpec {
+                name: alias.clone(),
+                source: FontLoadSource::Bytes(bytes.into()),
+                face_index: 0,
+            })
+            .with_context(|| format!("{}: tag `fontinit` face `{alias}`", tag.origin()))?;
+        self.pending_fonts.push((job, alias));
+        Ok(())
+    }
+
+    fn poll_audio(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        let mut index = 0;
+        while index < self.pending_audio.len() {
+            let pending = self.pending_audio[index].clone();
+            let client = self.client;
+            match pending.stage {
+                Stage::Resource => {
+                    let receipt = host.audio_resource_preparation(client, pending.ticket)?;
+                    match receipt.phase {
+                        AudioPreparePhase::Pending => {
+                            index += 1;
+                            continue;
+                        }
+                        AudioPreparePhase::Failed => {
+                            self.pending_audio.remove(index);
+                            bail!(
+                                "audio resource preparation failed on channel {}: {}",
+                                pending.channel,
+                                receipt.error.unwrap_or_else(|| "no error recorded".into())
+                            );
+                        }
+                        AudioPreparePhase::Ready => {
+                            let resource = receipt.resource.with_context(|| {
+                                format!(
+                                    "audio resource ready without a handle on channel {}",
+                                    pending.channel
+                                )
+                            })?;
+                            host.release_audio_resource_preparation(client, pending.ticket)?;
+                            let ticket = host.begin_audio(
+                                client,
+                                AudioRequest::PlayResource {
+                                    channel: pending.channel,
+                                    resource,
+                                    parameters: pending.parameters.clone(),
+                                },
+                            )?;
+                            self.pending_audio[index] = PendingAudio {
+                                channel: pending.channel,
+                                ticket,
+                                stage: Stage::Voice,
+                                parameters: pending.parameters,
+                            };
+                            index += 1;
+                            continue;
+                        }
+                    }
+                }
+                Stage::Voice => {
+                    let receipt = host.audio_preparation(client, pending.ticket)?;
+                    match receipt.phase {
+                        AudioPreparePhase::Pending => {
+                            index += 1;
+                            continue;
+                        }
+                        AudioPreparePhase::Failed => {
+                            self.pending_audio.remove(index);
+                            bail!(
+                                "audio publication failed on channel {}: {}",
+                                pending.channel,
+                                receipt.error.unwrap_or_else(|| "no error recorded".into())
+                            );
+                        }
+                        AudioPreparePhase::Ready => {
+                            self.pending_audio.remove(index);
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn poll_fonts(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.pending_fonts.is_empty() {
+            return Ok(());
+        }
+        let library = host.font_library(self.client)?;
+        let mut index = 0;
+        while index < self.pending_fonts.len() {
+            let (job, alias) = self.pending_fonts[index].clone();
+            match library.status(job)? {
+                crysirror_core::service::FontLoadState::Pending => index += 1,
+                crysirror_core::service::FontLoadState::Ready(info) => {
+                    self.fonts.insert(alias, info.alias);
+                    self.pending_fonts.remove(index);
+                }
+                crysirror_core::service::FontLoadState::Failed(error) => {
+                    self.pending_fonts.remove(index);
+                    bail!("font `{alias}` failed to load: {error}");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The command table a `tags.<name>` handler receives.
     ///
-    /// A bare word in `.iet` (`[loading off logo]`) is a positional argument,
-    /// and the native readers key those `"0"`, `"1"`, … — `.asb` stores the
-    /// same keys and `system/adv/func.lua` reads `p["0"]`/`p["1"]`. A named
-    /// attribute keeps its name. The tag name itself is not in the table: the
-    /// dispatcher already used it to find the handler.
-    fn tag_table(&mut self, attrs: &[(String, Option<String>)]) -> Result<Value> {
-        let table = self.lua.new_table();
+    /// Element 1 is the tag name. A named attribute keeps its name; a bare
+    /// word in `.iet` (`[loading off logo]`) is the positional argument at that
+    /// slot, and the native readers key those `"0"`, `"1"`, … — `.asb` stores
+    /// the same keys and `system/adv/func.lua` reads `p["0"]`/`p["1"]`.
+    fn command_table(&mut self, tag: &Tag) -> Result<Value> {
+        let command = self.lua.new_table();
+        self.lua
+            .table_mut(command)?
+            .set_key(Key::Int(1), Value::str(&tag.name));
         let mut positional = 0usize;
-        for (key, value) in attrs {
-            let (key, value) = match value {
-                Some(value) => (key.clone(), Value::str(value)),
+        for (name, value) in &tag.attrs {
+            match value {
+                Some(value) => self.lua.set_field(command, name, Value::str(value))?,
                 None => {
                     let key = positional.to_string();
                     positional += 1;
-                    let value = Value::str(&key);
-                    (key, value)
+                    self.lua.set_field(command, &key, Value::str(name))?;
                 }
-            };
-            self.lua.table_mut(table)?.set(&Value::str(&key), value)?;
+            }
         }
-        Ok(Value::Table(table))
+        Ok(Value::Table(command))
     }
-}
 
-fn attr<'a>(attrs: &'a [(String, Option<String>)], name: &str) -> Option<&'a str> {
-    attrs
-        .iter()
-        .find(|(key, _)| key == name)
-        .and_then(|(_, value)| value.as_deref())
+    fn run_lua_tag(&mut self, tag: Tag) -> Result<Option<VmYield>> {
+        let tags = self.lua.global("tags");
+        let Value::Table(table) = tags else {
+            bail!(
+                "{}: unknown tag `{}`: not in the native catalogue, not a macro, and the \
+                 `tags` table is not defined",
+                tag.origin(),
+                tag.name
+            );
+        };
+        let handler = self.lua.get_field(table, &tag.name)?;
+        let Value::Function(_) = handler else {
+            bail!(
+                "{}: unknown tag `{}`: the native catalogue has no entry and `tags.{}` is \
+                 not a function",
+                tag.origin(),
+                tag.name,
+                tag.name
+            );
+        };
+        let command = self.command_table(&tag)?;
+        self.lua
+            .call(&handler, vec![command], &mut self.bindings)
+            .with_context(|| {
+                format!("{}: Lua handler `tags.{}` failed", tag.origin(), tag.name)
+            })?;
+        Ok(None)
+    }
+
+    /// Bounded JSON diagnostics for the runtime's inspection surface.
+    pub fn diagnostics(&self) -> Vec<u8> {
+        let unlisted: serde_json::Map<String, serde_json::Value> = self
+            .bindings
+            .diagnostics()
+            .iter()
+            .map(|(name, count)| (name.clone(), serde_json::Value::from(*count)))
+            .collect();
+        let report = serde_json::json!({
+            "engine": "artemis",
+            "boot": self.boot.script,
+            "canvas": self.boot.canvas,
+            "fps": self.boot.fps,
+            "labels": self.frames.last().map(|frame| frame.labels.keys().cloned().collect::<Vec<_>>()).unwrap_or_default(),
+            "frame": self.frame,
+            "queued": self.bindings.queued().len(),
+            "layers": self.layers.keys().copied().collect::<Vec<_>>(),
+            "pending_audio": self.pending_audio.len(),
+            "fonts": self.fonts.keys().cloned().collect::<Vec<_>>(),
+            "unlisted_methods": unlisted,
+        });
+        serde_json::to_vec(&report).unwrap_or_default()
+    }
 }

@@ -6,8 +6,8 @@
 //! `artemis_census`, see `docs/validation/artemis.md`).
 
 use anyhow::{anyhow, Result};
-use crysirror_artemis::bindings::{Bindings, Census, Route, ScriptSource, CLUA_METHODS, NATIVE_TAGS};
-use crysirror_artemis::vm::{Machine, MachineConfig};
+use crysirror_artemis::bindings::{Bindings, Census, Route, ScriptSource};
+use crysirror_artemis::host_map;
 use crysirror_lua::{Dialect, Lua};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -184,7 +184,7 @@ fn test_bindings_census_reports_used_surface() {
         "`wt` is not in the 146-name catalogue: `tags.wt` is the framework's handler"
     );
     assert!(
-        NATIVE_TAGS.contains(&"lydel") && CLUA_METHODS.contains(&"now"),
+        host_map::native_tag("lydel").is_some() && host_map::static_method("now").is_some(),
         "the static tables are the frozen native name tables"
     );
 }
@@ -194,7 +194,7 @@ fn test_bindings_unimplemented_known_clua_method_fails_visibly() {
     let mut bindings = Bindings::new(corpus()).expect("census");
     let mut lua = lua51();
     // `writeClipboard` is in the 44-name table, so the index hands out a real
-    // function; the method itself is Open and must say so.
+    // function; its contract row is a deliberate refusal and must say so.
     let chunk = lua
         .compile(
             b"function probe(engine)\n  return engine:writeClipboard(\"x\")\nend\n",
@@ -209,7 +209,7 @@ fn test_bindings_unimplemented_known_clua_method_fails_visibly() {
         .expect_err("an Open method is not silently a nil or a made-up value");
     let error = format!("{error:#}");
     assert!(error.contains("writeClipboard"), "{error}");
-    assert!(error.contains("Open"), "{error}");
+    assert!(error.contains("unsupported"), "{error}");
 }
 
 #[test]
@@ -226,21 +226,8 @@ fn test_bindings_unlisted_tag_fails_visibly() {
     assert_eq!(bindings.route(&lua, "synthetic_bg"), Route::Lua);
     assert_eq!(bindings.route(&lua, "wait"), Route::Dual);
     assert_eq!(bindings.route(&lua, "noSuchTag"), Route::Unknown);
-
-    // The dispatch point that fails: a stream tag no namespace defines.
-    let source = Map::new(&[
-        (
-            "system.ini",
-            b"[WINDOWS]\nWIDTH = 1280\nHEIGHT = 720\nBOOT = system/first.iet\n",
-        ),
-        ("system/first.iet", b"*top\n[noSuchTag id=\"1\"]\n"),
-    ]);
-    let config = MachineConfig::from_source(source.as_ref()).expect("system.ini");
-    let mut machine = Machine::boot(source, config).expect("boot");
-    let error = machine.step(16).expect_err("an unlisted tag is not skipped");
-    let error = format!("{error:#}");
-    assert!(error.contains("unknown tag `noSuchTag`"), "{error}");
-    assert!(error.contains("system/first.iet"), "{error}");
+    // The stream-level dispatch point that fails on such a name is pinned by
+    // `tests/vm.rs` (`test_vm_unknown_tag_fails_with_source_location`).
 }
 
 #[test]
@@ -252,9 +239,13 @@ fn test_bindings_rebuild_registers_identical_surface() {
         second.registered(),
         "the registered surface is a pure function of the pack"
     );
-    assert!(first.registered().len() >= CLUA_METHODS.len());
-    for name in CLUA_METHODS {
-        assert!(first.is_known(name), "static method `{name}` is registered");
+    assert!(first.registered().len() >= host_map::CLUA_METHODS.len());
+    for entry in host_map::CLUA_METHODS {
+        assert!(
+            first.is_known(entry.name),
+            "static method `{}` is registered",
+            entry.name
+        );
     }
     assert_eq!(first.diagnostics(), second.diagnostics());
     assert_eq!(first.queued(), second.queued());

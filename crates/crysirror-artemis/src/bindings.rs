@@ -7,87 +7,54 @@
 //! open-ended surface — luabind fills its class registry at run time and
 //! `macroadd`/`macrodel` add tags — so the set this module registers is
 //!
-//!   registered = corpus usage surface ∪ 44 static method names
+//!   registered = corpus usage surface ∪ 44 static methods ∪ 5 off-table names
 //!
 //! and the two sides of that set answer differently, as luabind does:
 //!
-//! - inside the set, `e:<name>` is a real host function; a method without an
-//!   implementation fails visibly and names itself (the contract is Open),
+//! - inside the set, `e:<name>` is a real host function. Each name's contract
+//!   lives in [`crate::host_map`]: `Handled` rows dispatch to the
+//!   implementation below, `Unsupported` and `Open` rows fail visibly with the
+//!   method name and the recorded reason, and a registered name without a row
+//!   fails rather than returning an invented value.
 //! - outside the set, the index returns `nil` and counts the probe in
 //!   [`Bindings::diagnostics`], which is what an unregistered luabind method
 //!   answers. A framework guard such as `if e.foo then` therefore keeps
 //!   working without this crate claiming the method exists.
 //!
-//! `tags.*` handlers are not rewritten here. They are Lua functions of the
-//! game's own framework (`system/extend/*.lua`) and run on the shared VM
-//! unchanged; this module only routes a tag to `tags[name]`, to the native
-//! catalogue, or to a visible failure. The framework hands that table to the
-//! engine with `e:setTagFilter(tags)` (`system/adv/var.lua`); the call belongs
-//! to the later contract, so routing here reads the `tags` global the framework
-//! passes in, which is the same table. Six names exist on both sides
-//! ([`DUAL_TAGS`]) and their native precedence is not established, so they fail
-//! instead of being guessed.
+//! This is the crate's one `CLua` host: [`crate::vm::Machine`] drives the tag
+//! stream and the tag queue, and both reach the game's Lua through this
+//! binding layer. `tags.*` handlers are not rewritten here. They are Lua
+//! functions of the game's own framework (`system/extend/*.lua`) and run on
+//! the shared VM unchanged; this module only routes a tag to `tags[name]`, to
+//! the native catalogue, or to a visible failure. Six names exist on both
+//! sides ([`DUAL_TAGS`]) and their native precedence is the declared interim
+//! order recorded in `docs/native-api/artemis.md` (native first).
 //!
 //! Implemented methods carry the semantic their call sites establish:
 //! `include` compiles the named pack entry on the shared VM (the framework
-//! passes `system/….lua` paths), `now` is the framework's millisecond clock
-//! (`system/extra/bgm.lua` adds `time * 1000`, `system/adv/vsync.lua` compares
-//! a 200 ms window), `isFileExists` asks the mounted pack, and `tag` /
-//! `enqueueTag` queue a native tag for the machine's queue.
+//! passes `system/….lua` paths, and bare stems resolve under `system/`),
+//! `now` is the host millisecond clock the machine samples once per step
+//! (`system/extra/bgm.lua` adds `time * 1000`, `system/adv/vsync.lua`
+//! compares a 200 ms window), `isFileExists` asks the mounted pack, `tag` /
+//! `enqueueTag` queue a native tag for the machine's queue, and the input
+//! methods read the [`InputFrame`] of the running step.
 
+use crate::host_map;
 use crate::pfs::Pack;
-use crate::script::{self, ItemKind};
-use anyhow::{bail, Context, Result};
+use crate::script;
+use anyhow::{bail, ensure, Context, Result};
+use crysirror_core::service::{buttons, InputFrame};
 use crysirror_lua::{Host, Lua, Value};
 use crysirror_resource::Archive;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::time::Instant;
-
-/// `CLua` bound method names from the executable's contiguous name table.
-pub const CLUA_METHODS: [&str; 44] = [
-    "include", "setHttpResponse", "debugSkip", "now", "getFrameNumber", "isFileExists",
-    "convertEncoding", "enqueueTag", "setMagicPath", "setEventFilter", "setTagFilter",
-    "getScriptStatus", "setLogFilter", "getScriptWaitReason", "setScriptStatus",
-    "setScriptStack", "getScriptStack", "restoreFontCache", "getScriptBlock", "bindSurface",
-    "setEventHandler", "unbindSurface", "bindSurfaceAsync", "isLoadingSurface",
-    "clearSurfaceLoadQueue", "isPush", "loadPngComments", "isDownEdge", "isDown", "isDecide",
-    "isUpEdge", "getTouchCount", "getMousePoint", "setUseMultiTouch", "getTouchPoint",
-    "setFlickSensitivity", "setUseTouchHold", "setUseGlobalCapture", "overrideKey",
-    "callShellExecute", "initNis", "dumpMemoryStatus", "writeClipboard", "callOeAPI",
-];
-
-/// Native script tag catalogue from the executable's contiguous name table.
-pub const NATIVE_TAGS: [&str; 146] = [
-    "backlog", "goto", "tag", "stop", "jump", "call", "return", "exit", "calllua",
-    "callnative", "debug", "debugprint", "debugreload", "dialog", "caption", "statusbar",
-    "openbrowser", "keyconfig", "mouse", "rclick", "avoid", "autosave", "save", "load",
-    "unison", "reset", "slider", "uidel", "@", "wait", "rt", "scein", "sceout", "fontdefault",
-    "fontinit", "/font", "scetween", "prohibit", "indent", "wordparts", "ruby", "/ruby",
-    "link", "/link", "linkreset", "linkenable", "linkdisable", "chgmsg", "/chgmsg",
-    "backloglayer", "writebacklog", "glyph", "ime", "automode", "alreadyread", "hide", "exec",
-    "lyc", "lydel", "lyrename", "lyprop", "lyshader", "lyevent", "lydrag", "lyedit", "lysave",
-    "lytween", "lytweendel", "tweenset", "/tweenset", "anime", "animedel", "setonclick",
-    "delonclick", "setonrollover", "delonrollover", "setonrollout", "delonrollout",
-    "setondragin", "delondragin", "setondrag", "delondrag", "setondragout", "delondragout",
-    "setonpush", "delonpush", "setonautomodein", "delonautomodein", "setonautomodeout",
-    "delonautomodeout", "setoncommandskipin", "deloncommandskipin", "setoncommandskipout",
-    "deloncommandskipout", "setoncontrolskipin", "deloncontrolskipin", "setoncontrolskipout",
-    "deloncontrolskipout", "setonhidein", "delonhidein", "setonhideout", "delonhideout",
-    "setonbacklogin", "delonbacklogin", "setonbacklogout", "delonbacklogout",
-    "setonwindowbutton", "delonwindowbutton", "setondirchg", "delondirchg", "setonvideofinish",
-    "delonvideofinish", "setonsoundfinish", "delonsoundfinish", "flip", "trans", "takess",
-    "savess", "splay", "sfadein", "sfadeout", "sstop", "sxfade", "sfade", "span", "seplay",
-    "sefadein", "sefadeout", "sestop", "sefade", "sepan", "voice", "/voice", "video",
-    "vibrate", "if", "elseif", "loop", "file", "httpget", "httppost", "purchase", "trophy",
-    "macroadd", "macrodel", "EXIT",
-];
 
 /// Names present both in the native catalogue and as `tags.*` Lua functions.
 ///
 /// The original dispatcher's precedence between the two is not established
-/// (no execution, and the two tables are independent), so these tags stay at a
-/// visible failure instead of being routed by guesswork.
+/// (no execution, and the two tables are independent). The interim order —
+/// native entry first — is the declared contract in `host_map.rs` and
+/// `docs/native-api/artemis.md`; this list keeps the double ownership visible.
 pub const DUAL_TAGS: [&str; 6] = ["call", "goto", "jump", "stop", "trans", "wait"];
 
 /// Script access shared by the bindings and the machine: the mounted pack in
@@ -130,11 +97,12 @@ pub struct QueuedTag {
 /// Where the machine finds a handler for a tag name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Route {
-    /// Native catalogue only: a Rust handler, `Open` outside this leaf.
+    /// Native catalogue only: a Rust handler, contract decided in `host_map`.
     Native,
     /// A `tags.<name>` function of the game's Lua framework.
     Lua,
-    /// Both sides define it; precedence is not established.
+    /// Both sides define it; the native entry wins as the declared interim
+    /// order (see [`DUAL_TAGS`]).
     Dual,
     /// Neither side defines it.
     Unknown,
@@ -152,7 +120,18 @@ pub struct Bindings {
     /// Count of `e:<name>` probes outside the registered set, per name.
     diagnostics: BTreeMap<String, u64>,
     queue: VecDeque<QueuedTag>,
-    started: Instant,
+    /// Stage extent, for `e:var("game.width"/"game.height")`.
+    canvas: [u32; 2],
+    /// Input of the running step.
+    input: InputFrame,
+    /// Host clock sampled once per step, the framework's millisecond clock.
+    now: u64,
+    /// Frames advanced by the machine.
+    frame: u64,
+    multi_touch: bool,
+    flick_sensitivity: u32,
+    touch_hold: bool,
+    global_capture: bool,
 }
 
 impl Bindings {
@@ -160,7 +139,7 @@ impl Bindings {
     /// as this adapter's object in `Host::index`.
     pub const OBJECT: u32 = 0x4152_5445;
 
-    /// Registers the usage surface of `source` united with [`CLUA_METHODS`].
+    /// Registers the usage surface of `source` united with the static names.
     ///
     /// The surface comes from [`Census`], i.e. from the scripts this pack
     /// actually ships, because the full native registry is not statically
@@ -170,13 +149,15 @@ impl Bindings {
         Ok(Self::with_surface(source, census.clua_used))
     }
 
-    /// Registers `used` united with [`CLUA_METHODS`], without a census pass.
+    /// Registers `used` united with the static `CLua` names, without a census.
     pub fn with_surface(
         source: Arc<dyn ScriptSource>,
         used: impl IntoIterator<Item = String>,
     ) -> Self {
         let mut known: BTreeSet<String> = used.into_iter().collect();
-        known.extend(CLUA_METHODS.iter().map(|name| (*name).to_string()));
+        for entry in host_map::CLUA_METHODS.iter().chain(host_map::OFF_TABLE_METHODS) {
+            known.insert(entry.name.to_string());
+        }
         let mut names = Vec::new();
         let mut methods = BTreeMap::new();
         for name in known {
@@ -191,8 +172,27 @@ impl Bindings {
             object: Self::OBJECT,
             diagnostics: BTreeMap::new(),
             queue: VecDeque::new(),
-            started: Instant::now(),
+            canvas: [0, 0],
+            input: InputFrame::default(),
+            now: 0,
+            frame: 0,
+            multi_touch: false,
+            flick_sensitivity: 50,
+            touch_hold: false,
+            global_capture: false,
         }
+    }
+
+    /// Sets the stage extent read by `e:var("game.width"/"game.height")`.
+    pub fn set_canvas(&mut self, canvas: [u32; 2]) {
+        self.canvas = canvas;
+    }
+
+    /// Samples the running step: input, host clock and frame counter.
+    pub fn advance(&mut self, input: InputFrame, now: u64, frame: u64) {
+        self.input = input;
+        self.now = now;
+        self.frame = frame;
     }
 
     /// The `e` event object to pass to `[calllua]` functions.
@@ -228,19 +228,14 @@ impl Bindings {
         self.queue.pop_front()
     }
 
-    /// Milliseconds since this binding set was created: the framework's clock,
-    /// see the module note on `now`.
-    pub fn elapsed_ms(&self) -> i64 {
-        i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX)
-    }
-
     /// Resolves a tag name to its handler side.
     ///
     /// A [`DUAL_TAGS`] name is dual even when the Lua state of a synthetic
     /// fixture has not loaded the framework: in the shipped game both tables
-    /// own it, which is why the name stays Open.
+    /// own it, and the declared interim order dispatches the native entry
+    /// first (see the module note).
     pub fn route(&self, lua: &Lua, name: &str) -> Route {
-        let native = NATIVE_TAGS.contains(&name);
+        let native = host_map::native_tag(name).is_some();
         let lua_side = match lua.global("tags") {
             Value::Table(table) => !matches!(
                 lua.get_field(table, name).unwrap_or(Value::Nil),
@@ -268,19 +263,73 @@ impl Bindings {
         }
     }
 
+    /// Resolves an `include`/`require` name against the pack.
+    ///
+    /// The framework lists bare stems (`adv/var`), requires modules under their
+    /// dotted name (`adv.var`), and the boot script names files with their
+    /// extension, so the candidates are tried in that order: the name as
+    /// written, then with `.lua`, then the dotted form as a path, then under
+    /// the `system/` root the framework lives in.
+    fn resolve(&self, name: &str) -> Option<(String, Vec<u8>)> {
+        let mut candidates = vec![name.to_string()];
+        if !name.contains('.') {
+            candidates.push(format!("{name}.lua"));
+        } else if !name.contains('/') && !name.ends_with(".lua") {
+            candidates.push(format!("{}.lua", name.replace('.', "/")));
+        }
+        if !name.starts_with("system/") {
+            candidates.push(format!("system/{name}"));
+            if !name.contains('.') {
+                candidates.push(format!("system/{name}.lua"));
+            }
+        }
+        candidates.dedup();
+        for candidate in candidates {
+            if let Ok(bytes) = self.source.read_script(&candidate) {
+                return Some((candidate, bytes));
+            }
+        }
+        None
+    }
+
+    /// Drops the `e` receiver a colon call passes as the first argument.
+    fn args<'a>(args: &'a [Value]) -> &'a [Value] {
+        match args.first() {
+            Some(Value::UserData(id)) if *id == Self::OBJECT => &args[1..],
+            _ => args,
+        }
+    }
+
+    fn flag(args: &[Value], name: &str) -> Result<bool> {
+        match args.first() {
+            Some(Value::Bool(value)) => Ok(*value),
+            Some(Value::Int(value)) => Ok(*value != 0),
+            Some(Value::Nil) | None => Ok(false),
+            Some(other) => bail!("`e:{name}` expects a boolean, got a {}", other.type_name()),
+        }
+    }
+
+    fn number_arg(args: &[Value], name: &str) -> Result<i64> {
+        match args.first() {
+            Some(value) => value
+                .as_i64()
+                .with_context(|| format!("`e:{name}` expects a number")),
+            None => bail!("`e:{name}` expects a number"),
+        }
+    }
+
     fn include(&mut self, lua: &mut Lua, args: &[Value]) -> Result<()> {
         let path = match args.first() {
             Some(value) => path_arg(value, "include")?,
             None => bail!("CLua `include` needs the script path as its first argument"),
         };
-        let bytes = self
-            .source
-            .read_script(&path)
-            .with_context(|| format!("CLua include `{path}`"))?;
-        let script = script::parse(&path, &bytes)?;
+        let (resolved, bytes) = self
+            .resolve(&path)
+            .with_context(|| format!("CLua include `{path}`: the pack holds no such Lua source"))?;
+        let script = script::parse(&resolved, &bytes)?;
         let chunk = script.compile_on(lua)?;
         lua.call(&chunk, Vec::new(), self)
-            .with_context(|| format!("CLua include `{path}`: chunk"))?;
+            .with_context(|| format!("CLua include `{resolved}`: chunk"))?;
         Ok(())
     }
 
@@ -320,6 +369,7 @@ impl Bindings {
             };
             attrs.push((name, attr_value(&value)?));
         }
+        attrs.sort();
         self.queue.push_back(QueuedTag { name, attrs });
         Ok(())
     }
@@ -356,51 +406,129 @@ impl Host for Bindings {
         };
         // `e:include(x)` is `e.include(e, x)`: a bound method receives the
         // object as `self`, exactly as luabind passes it.
-        let args = match args.first() {
-            Some(Value::UserData(object)) if *object == self.object => &args[1..],
-            _ => &args[..],
-        };
+        let args = Self::args(&args);
+        // The contract table decides before the dispatcher: an entry that is
+        // not Handled fails by name with the reason host_map records, and a
+        // Handled name the dispatcher does not implement is a table/dispatcher
+        // disagreement, never a silent success.
+        let row = host_map::method(&name);
+        if let Some(entry) = row {
+            match entry.route.state() {
+                host_map::State::Handled => {}
+                host_map::State::Unsupported => bail!(
+                    "e:{name} is unsupported: {}",
+                    entry.route.reason().unwrap_or("no reason recorded")
+                ),
+                host_map::State::Open => bail!(
+                    "e:{name} is Open: {}",
+                    entry.route.reason().unwrap_or("no reason recorded")
+                ),
+            }
+        }
         match name.as_str() {
             "include" => {
                 self.include(lua, args)?;
                 Ok(Vec::new())
             }
-            "now" => Ok(vec![Value::Int(self.elapsed_ms())]),
+            "now" => Ok(vec![Value::Int(i64::try_from(self.now).unwrap_or(i64::MAX))]),
+            "getFrameNumber" => Ok(vec![Value::Int(
+                i64::try_from(self.frame).unwrap_or(i64::MAX),
+            )]),
             "isFileExists" => {
                 let path = match args.first() {
                     Some(value) => path_arg(value, "isFileExists")?,
                     None => bail!("CLua `isFileExists` needs a path"),
                 };
-                Ok(vec![Value::Bool(self.source.has_script(&path))])
+                Ok(vec![Value::Bool(self.resolve(&path).is_some())])
+            }
+            "var" => {
+                let Some(Value::Str(bytes)) = args.first() else {
+                    bail!("`e:var` expects a name");
+                };
+                let name =
+                    std::str::from_utf8(bytes).context("`e:var` name is not UTF-8")?;
+                // Only the keys the framework reads are established; anything
+                // else fails instead of inventing a native value.
+                match name {
+                    "game.os" => Ok(vec![Value::str("windows")]),
+                    "game.width" => Ok(vec![Value::Int(i64::from(self.canvas[0]))]),
+                    "game.height" => Ok(vec![Value::Int(i64::from(self.canvas[1]))]),
+                    other => bail!(
+                        "`e:var(\"{other}\")` is not an established native variable \
+                         (known: game.os, game.width, game.height)"
+                    ),
+                }
             }
             "tag" | "enqueueTag" => {
                 self.enqueue(lua, &name, args)?;
                 Ok(Vec::new())
             }
-            other => bail!(
-                "CLua method `{other}` is registered but has no implementation in this adapter: \
-                 its native contract is still Open (docs/native-api/artemis.md), so the call fails \
-                 instead of returning an invented value"
-            ),
+            "isPush" => Ok(vec![Value::Bool(self.input.buttons_pressed != 0)]),
+            "isDecide" => {
+                const DECIDE: u64 = buttons::ENTER | buttons::SPACE | buttons::MOUSE_LEFT;
+                Ok(vec![Value::Bool(self.input.buttons_pressed & DECIDE != 0)])
+            }
+            "getMousePoint" => Ok(vec![
+                Value::Int(i64::from(self.input.pointer_x)),
+                Value::Int(i64::from(self.input.pointer_y)),
+            ]),
+            "getTouchPoint" => Ok(vec![
+                Value::Int(i64::from(self.input.pointer_x)),
+                Value::Int(i64::from(self.input.pointer_y)),
+            ]),
+            "getTouchCount" => {
+                let down = self.input.buttons_down & buttons::MOUSE_LEFT != 0;
+                Ok(vec![Value::Int(i64::from(down))])
+            }
+            "setUseMultiTouch" => {
+                self.multi_touch = Self::flag(args, &name)?;
+                Ok(Vec::new())
+            }
+            "setUseTouchHold" => {
+                self.touch_hold = Self::flag(args, &name)?;
+                Ok(Vec::new())
+            }
+            "setUseGlobalCapture" => {
+                self.global_capture = Self::flag(args, &name)?;
+                Ok(Vec::new())
+            }
+            "setFlickSensitivity" => {
+                let value = Self::number_arg(args, &name)?;
+                ensure!(
+                    (0..=1000).contains(&value),
+                    "`e:setFlickSensitivity({value})` is outside 0..=1000"
+                );
+                self.flick_sensitivity = value as u32;
+                Ok(Vec::new())
+            }
+            other => match row {
+                Some(_) => bail!(
+                    "e:{other} is marked handled in the contract table but has no host \
+                     implementation; the contract and the dispatcher disagree"
+                ),
+                None => bail!(
+                    "CLua method `{other}` is registered but has no implementation in this \
+                     adapter and no contract row (docs/native-api/artemis.md), so the call fails \
+                     instead of returning an invented value"
+                ),
+            },
         }
     }
 
     fn require(&mut self, lua: &mut Lua, name: &str) -> Result<Option<Value>> {
-        let candidate = if name.ends_with(".lua") {
-            name.to_string()
-        } else {
-            format!("{}.lua", name.replace('.', "/"))
+        let Some((resolved, bytes)) = self.resolve(name) else {
+            return Ok(None);
         };
-        let bytes = match self.source.read_script(&candidate) {
-            Ok(bytes) => bytes,
-            Err(_) => return Ok(None),
-        };
-        let script = script::parse(&candidate, &bytes)?;
+        let script = script::parse(&resolved, &bytes)?;
         Ok(Some(script.compile_on(lua)?))
     }
 
     fn print(&mut self, text: &[u8]) {
-        log::info!("artemis lua: {}", String::from_utf8_lossy(text));
+        log::debug!(
+            target: "crysirror_artemis",
+            "script print: {}",
+            String::from_utf8_lossy(text)
+        );
     }
 }
 
@@ -490,7 +618,7 @@ impl Census {
                     match &script {
                         script::Script::Tags(items) | script::Script::Asb(items) => {
                             for item in items {
-                                if let ItemKind::Tag { name, .. } = &item.kind {
+                                if let script::ItemKind::Tag { name, .. } = &item.kind {
                                     census.container_tags.insert(name.clone());
                                 }
                             }
@@ -509,7 +637,7 @@ impl Census {
         self.clua_used
             .iter()
             .map(String::as_str)
-            .filter(|name| !CLUA_METHODS.contains(name))
+            .filter(|name| host_map::static_method(name).is_none())
             .collect()
     }
 
@@ -526,7 +654,7 @@ impl Census {
     pub fn native_tags_used(&self) -> Vec<&str> {
         self.tag_names()
             .into_iter()
-            .filter(|name| NATIVE_TAGS.contains(name))
+            .filter(|name| host_map::native_tag(name).is_some())
             .collect()
     }
 
@@ -534,7 +662,7 @@ impl Census {
     pub fn lua_tags_used(&self) -> Vec<&str> {
         self.tag_names()
             .into_iter()
-            .filter(|name| !NATIVE_TAGS.contains(name))
+            .filter(|name| host_map::native_tag(name).is_none())
             .collect()
     }
 }

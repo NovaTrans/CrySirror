@@ -8,13 +8,22 @@
 //! are decrypted in memory and nothing is written beside the game data. Every
 //! count comes from [`Census`], the same implementation `tests/bindings.rs`
 //! exercises on synthetic scripts.
+//!
+//! The boot probe drives the real start-up stream through the machine. It can
+//! still stop at an `Open` contract of the framework (for example
+//! `e:setTagFilter` in `system/adv/var.lua`); the `boot_error` line reports the
+//! stop point as-is instead of synthesising a wait.
 
-use crysirror_artemis::bindings::{Census, CLUA_METHODS, NATIVE_TAGS};
+use crysirror_artemis::bindings::Census;
+use crysirror_artemis::host_map;
 use crysirror_artemis::pfs;
-use crysirror_artemis::vm::{Machine, MachineConfig, VmYield};
+use crysirror_artemis::vm::{Boot, Machine};
+use crysirror_core::path::VfsPath;
+use crysirror_core::service::{FileSystem, HostServices, InputFrame};
+use crysirror_core::state::{ClientId, Command};
+use crysirror_core::vm::VmYield;
 use crysirror_resource::Archive;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 /// Entry kinds whose decrypted payload starts with a signature the format
 /// itself defines. The plaintext `.mp4` exception is deliberately absent: its
@@ -34,6 +43,31 @@ fn signature_matches(name: &str, bytes: &[u8]) -> bool {
     }
 }
 
+/// Device-free host for the probe: no window, no audio device, no storage.
+///
+/// The probe only needs the clock; any capability a tag actually asks for
+/// fails by name through the default `HostServices` refusals instead of being
+/// invented here.
+struct NoServices;
+
+impl FileSystem for NoServices {
+    fn read(&mut self, _: ClientId, _: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+        Err(crysirror_core::Error::Unsupported("census probe file read"))
+    }
+    fn write_atomic(&mut self, _: ClientId, _: &VfsPath, _: &[u8]) -> crysirror_core::Result<()> {
+        Err(crysirror_core::Error::ReadOnly)
+    }
+}
+
+impl HostServices for NoServices {
+    fn submit(&mut self, _: ClientId, _: &[Command]) -> crysirror_core::Result<()> {
+        Err(crysirror_core::Error::Unsupported("census probe scene"))
+    }
+    fn now_ms(&self) -> u64 {
+        0
+    }
+}
+
 fn main() -> anyhow::Result<()> {
     let Some(root) = std::env::var_os("ARTEMIS_CENSUS_GAME").map(PathBuf::from) else {
         eprintln!(
@@ -41,7 +75,7 @@ fn main() -> anyhow::Result<()> {
         );
         std::process::exit(2);
     };
-    let pack = Arc::new(pfs::mount(&root)?);
+    let pack = pfs::mount(&root)?;
     let names: Vec<&str> = pack.volume_names().collect();
     println!("volumes={}", names.len());
     println!("unique_names={}", pack.entries().len());
@@ -88,7 +122,7 @@ fn main() -> anyhow::Result<()> {
     }
     println!("pads_sha1_verified={verified}");
 
-    let census = Census::run(pack.as_ref())?;
+    let census = Census::run(&pack)?;
     println!("scripts={}", census.scripts);
     println!("asb_parsed={}", census.asb_parsed);
     println!("clua_used={}", census.clua_used.len());
@@ -125,19 +159,20 @@ fn main() -> anyhow::Result<()> {
     }
     println!(
         "static_tables=clua:{} tags:{}",
-        CLUA_METHODS.len(),
-        NATIVE_TAGS.len()
+        host_map::CLUA_METHODS.len(),
+        host_map::NATIVE_TAGS.len()
     );
 
-    let config = MachineConfig::from_source(pack.as_ref())?;
+    let boot = Boot::read(&pack)?;
     println!(
         "canvas={}x{} fps={} boot={} savepath={}",
-        config.width, config.height, config.fps, config.boot, config.save_path
+        boot.canvas[0], boot.canvas[1], boot.fps, boot.script, boot.save_path
     );
-    let mut machine = Machine::boot(pack, config)?;
-    match machine.step(4096) {
-        Ok(VmYield::WaitUntil { label, executed }) => {
-            println!("boot_first_wait={label}:{executed}")
+    let mut machine = Machine::boot(ClientId(1), pack)?;
+    match machine.step(&mut NoServices, InputFrame::default(), 4096) {
+        Ok(VmYield::WaitUntil(now)) => {
+            println!("boot_wait=WaitUntil({now}ms)");
+            Ok(())
         }
         Ok(other) => {
             println!("boot_stop={other:?}");
@@ -145,8 +180,7 @@ fn main() -> anyhow::Result<()> {
         }
         Err(error) => {
             println!("boot_error={error:#}");
-            return Err(error);
+            Err(error)
         }
     }
-    Ok(())
 }
