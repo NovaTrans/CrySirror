@@ -8,8 +8,10 @@ use std::fs;
 use std::path::PathBuf;
 
 use crysirror_aoi::archive::{BoxArchive, Script, mount_archives};
-use crysirror_aoi::census::{BOX8_XOR_KEY, SCRIPT_MAGIC};
+use crysirror_aoi::census::{BOX8_XOR_KEY, SCRIPT_MAGIC, require_game_dir};
 use crysirror_core::state::ClientId;
+
+const CLIENT: ClientId = ClientId(1);
 
 /// `0x05` (advance), `0x07` + immediate 250 (wait 250 ms), `0x06`.
 const CODE: [u8; 9] = [0x05, 0x07, 0x10, 0xfa, 0x00, 0x00, 0x00, 0x06, 0x06];
@@ -115,6 +117,72 @@ fn test_mount_archives_lists_all_vfs_entries() {
     // the same entry name; an unknown name fails visibly.
     let error = mount.read("missing.iph").expect_err("unknown name fails");
     assert!(format!("{error}").contains("missing.iph"), "{error}");
+
+    retail_copy();
+}
+
+/// The retail copy, when `AOI_CENSUS_GAME` points at it: measured denominators
+/// and the deliberate refusal to resolve a name two archives both carry.
+fn retail_copy() {
+    let dir = match require_game_dir(std::env::var_os("AOI_CENSUS_GAME")) {
+        Ok(dir) => dir,
+        Err(error) => {
+            eprintln!("{error}: skipping the retail-directory half");
+            return;
+        }
+    };
+    let mount = mount_archives(&dir, CLIENT).expect("mount the retail copy");
+    eprintln!(
+        "aoi archive: {} archives, {} rows, {} names, {} duplicated, {} boxes, {} scripts",
+        mount.archives(),
+        mount.rows(),
+        mount.entries(),
+        mount.duplicates(),
+        mount.boxes().len(),
+        mount.scripts()
+    );
+    assert_eq!(mount.archives(), 19);
+    assert_eq!(mount.rows(), 10599);
+    assert_eq!(mount.entries(), 10394);
+    assert_eq!(mount.duplicates(), 205);
+    assert_eq!(mount.boxes().len(), 40);
+    assert_eq!(mount.scripts(), 352);
+
+    // `etc.vfs` and `ev.vfs` both carry `ev001a0.iph` with different bodies;
+    // which mount the native loader prefers is not established, so the lookup
+    // refuses to pick one and the caller names the archive.
+    let error = mount
+        .read("ev001a0.iph")
+        .expect_err("a duplicated name has no established precedence");
+    let text = format!("{error}");
+    assert!(text.contains("etc.vfs"), "{text}");
+    assert!(text.contains("ev.vfs"), "{text}");
+    assert!(mount.read_in("etc.vfs", "ev001a0.iph").is_ok());
+    assert!(mount.read_in("ev.vfs", "ev001a0.iph").is_ok());
+    assert!(mount.read_in("box.vfs", "ev001a0.iph").is_err());
+}
+
+/// A truncated entry must be reported by archive *and* entry name, and no
+/// truncated body may be mounted.
+#[test]
+fn test_truncated_vfs_entry_reports_names() {
+    let dir = fixture_dir("truncated");
+    let mut body = vfs_body(&box_body(false));
+    // The header keeps declaring the original length: the file lost 8 bytes of
+    // its only entry, so `t.box` now ends past the end of the file.
+    body.truncate(body.len() - 8);
+    fs::write(dir.join("test.vfs"), &body).expect("write the truncated archive");
+
+    let error = match mount_archives(&dir, ClientId(1)) {
+        Ok(_) => panic!("a truncated entry must not mount"),
+        Err(error) => error,
+    };
+    fs::remove_dir_all(&dir).ok();
+
+    let text = format!("{error}");
+    assert!(text.contains("test.vfs"), "{text}");
+    assert!(text.contains("t.box"), "{text}");
+    assert!(text.contains("past the"), "{text}");
 }
 
 #[test]
@@ -135,6 +203,32 @@ fn test_script_with_wrong_string_count_fails_visibly() {
     assert!(mount.script("t.box", "t0.txt").is_ok());
 }
 
+/// `open` must undo the body XOR: the decrypted bytes are the stored payload
+/// and start with the `AOIEV8` magic.
+#[test]
+fn test_box8_script_decrypts_to_aoiev8_header() {
+    let plain = script_body();
+    let container = box_body(false);
+    const BODY_AT: usize = 40;
+    assert_ne!(
+        &container[BODY_AT..BODY_AT + SCRIPT_MAGIC.len()],
+        SCRIPT_MAGIC.as_slice(),
+        "the fixture body must be ciphertext"
+    );
+
+    let archive = BoxArchive::parse(std::sync::Arc::from(&container[..]))
+        .expect("parse the synthetic BOX8 header");
+    let opened = archive.open("t0.txt").expect("open the XORed entry");
+    assert!(opened.starts_with(SCRIPT_MAGIC.as_slice()), "{opened:x?}");
+    assert_eq!(opened, plain, "the decrypted body is the stored payload");
+    // The index names are plaintext in the retail containers, so lookup is
+    // case-insensitive rather than XOR-decoded.
+    assert_eq!(
+        archive.open("T0.TXT").expect("case-insensitive lookup"),
+        plain
+    );
+}
+
 #[test]
 fn test_corrupt_box_index_rejected() {
     let mut body = box_body(true);
@@ -153,4 +247,11 @@ fn test_corrupt_box_index_rejected() {
     let error = BoxArchive::parse(std::sync::Arc::from(&body[..]))
         .expect_err("an out-of-range entry is rejected");
     assert!(format!("{error}").contains("past the container"), "{error}");
+
+    // Version domain: anything other than `AOIBOX8\0` is not this profile.
+    let mut body = box_body(true);
+    body[..8].copy_from_slice(b"AOIBOX6\0");
+    let error = BoxArchive::parse(std::sync::Arc::from(&body[..]))
+        .expect_err("a foreign BOX version is rejected");
+    assert!(format!("{error}").contains("AOIBOX8"), "{error}");
 }

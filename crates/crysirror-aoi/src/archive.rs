@@ -21,13 +21,16 @@ use crysirror_core::path::{Mount as Capability, VfsPath};
 use crysirror_core::service::{AssetReader, MemoryAssetReader};
 use crysirror_core::state::ClientId;
 use crysirror_formats_arc::legacy_archive;
-use crysirror_resource::{Archive, DecodeContext, io::read_all};
+use crysirror_resource::{Archive, ArchiveFormat, DecodeContext, io::read_all};
 
 use crate::census::{BOX8_MAGIC, BOX8_XOR_KEY, SCRIPT_MAGIC};
 
 /// Bounded byte limit for one archive entry body (scripts and images alike).
 pub const ENTRY_LIMIT: u64 = 64 * 1024 * 1024;
 
+const VFS_HEADER_LEN: usize = 16;
+/// Declared archive length inside a `VF` header (u32 at offset 12).
+const VFS_DECLARED_LEN_AT: usize = 12;
 const BOX_HEADER_LEN: usize = 16;
 const BOX_ENTRY_LEN: usize = 24;
 const BOX_NAME_LEN: usize = 16;
@@ -161,7 +164,7 @@ impl Script {
 }
 
 /// Where an entry came from, so a lookup failure names both sides.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 struct Source {
     archive: usize,
     id: u32,
@@ -173,7 +176,8 @@ pub struct Mount {
     root: PathBuf,
     client: ClientId,
     archives: Vec<Box<dyn Archive>>,
-    index: BTreeMap<String, Source>,
+    labels: Vec<String>,
+    index: BTreeMap<String, Vec<Source>>,
     rows: usize,
     boxes: BTreeMap<String, BoxArchive>,
     scripts: usize,
@@ -192,10 +196,22 @@ impl Mount {
 
     /// Distinct entry names visible across all mounts.
     ///
-    /// Two archives can carry the same name; the first mount wins, so this is
+    /// Two archives can carry the same name; this counts names once, so it is
     /// the lookup surface rather than a raw row count (see [`Self::rows`]).
     pub fn entries(&self) -> usize {
         self.index.len()
+    }
+
+    /// Names carried by more than one mounted archive.
+    ///
+    /// The retail copy has 205 of them (`etc.vfs` and `ev.vfs` carry the same
+    /// `ev*.iph` names with different bodies). [`Self::read`] refuses them
+    /// because the native precedence is not established.
+    pub fn duplicates(&self) -> usize {
+        self.index
+            .values()
+            .filter(|sources| sources.len() > 1)
+            .count()
     }
 
     /// Raw entry rows across every mounted archive, duplicates included.
@@ -217,13 +233,46 @@ impl Mount {
     ///
     /// Names are matched case-insensitively after `\` -> `/` normalisation, so
     /// a name taken from a script string heap resolves without guessing the
-    /// archive it lives in.
+    /// archive it lives in. A name carried by more than one archive is not
+    /// resolved here: which mount the native loader prefers is not established
+    /// for this profile, so the caller names the archive through
+    /// [`Self::read_in`] instead of receiving whichever file sorts first.
     pub fn read(&self, name: &str) -> Result<Vec<u8>> {
         let key = normalise(name);
-        let source = self
+        let sources = self
             .index
             .get(&key)
             .with_context(|| format!("{name} is not in any mounted archive"))?;
+        let source = match sources.as_slice() {
+            [source] => source,
+            several => bail!(
+                "{name} is in {} mounted archives ({}); native precedence is not established, use read_in",
+                several.len(),
+                several
+                    .iter()
+                    .map(|source| self.labels[source.archive].as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        };
+        self.open(source, name)
+    }
+
+    /// Read `name` from one named archive (file name, case-insensitive).
+    pub fn read_in(&self, archive: &str, name: &str) -> Result<Vec<u8>> {
+        let wanted = archive.replace('\\', "/").to_ascii_lowercase();
+        let sources = self
+            .index
+            .get(&normalise(name))
+            .with_context(|| format!("{name} is not in any mounted archive"))?;
+        let source = sources
+            .iter()
+            .find(|source| self.labels[source.archive].to_ascii_lowercase() == wanted)
+            .with_context(|| format!("{name} is not in archive {archive}"))?;
+        self.open(source, name)
+    }
+
+    fn open(&self, source: &Source, name: &str) -> Result<Vec<u8>> {
         let context = DecodeContext::new(self.client);
         let reader = self.archives[source.archive]
             .open(source.id, &context)
@@ -285,39 +334,50 @@ pub fn mount_archives(dir: &Path, client: ClientId) -> Result<Mount> {
     );
 
     let mut archives: Vec<Box<dyn Archive>> = Vec::with_capacity(paths.len());
-    let mut index: BTreeMap<String, Source> = BTreeMap::new();
+    let mut labels: Vec<String> = Vec::with_capacity(paths.len());
+    let mut index: BTreeMap<String, Vec<Source>> = BTreeMap::new();
     let mut rows = 0usize;
     let mut boxes: BTreeMap<String, BoxArchive> = BTreeMap::new();
     let context = DecodeContext::new(client);
     for path in &paths {
+        let label = file_label(path);
         let bytes = fs::read(path).with_context(|| format!("read {}", path.display()))?;
         let reader: Arc<dyn AssetReader> = Arc::new(MemoryAssetReader(Arc::from(&bytes[..])));
-        let archive = format
-            .open(reader, &context)
-            .with_context(|| format!("open {}", path.display()))?;
+        let archive = match format.open(reader, &context) {
+            Ok(archive) => archive,
+            Err(error) => {
+                if let Some(detail) = truncated_entry(format.as_ref(), &bytes, &context) {
+                    bail!("{label}: {detail}");
+                }
+                return Err(error.context(format!("open {label}")));
+            }
+        };
         let id = archives.len();
         for entry in archive.entries() {
             rows += 1;
-            let key = normalise(&entry.path);
-            index.entry(key.clone()).or_insert(Source {
-                archive: id,
-                id: entry.id,
-            });
+            index
+                .entry(normalise(&entry.path))
+                .or_default()
+                .push(Source {
+                    archive: id,
+                    id: entry.id,
+                });
             if has_extension(Path::new(&entry.path), b"box") {
                 let body = read_all(
                     archive
                         .open(entry.id, &context)
-                        .with_context(|| format!("open {} in {}", entry.path, path.display()))?
+                        .with_context(|| format!("open {} in {label}", entry.path))?
                         .as_ref(),
                     ENTRY_LIMIT,
                 )?;
-                let label = format!("{}/{}", file_label(path), entry.path);
+                let box_label = format!("{label}/{}", entry.path);
                 let container = BoxArchive::parse(Arc::from(&body[..]))
-                    .with_context(|| format!("{label}: BOX8 parse"))?;
-                boxes.insert(label, container);
+                    .with_context(|| format!("{box_label}: BOX8 parse"))?;
+                boxes.insert(box_label, container);
             }
         }
         archives.push(archive);
+        labels.push(label);
     }
     let scripts = boxes
         .values()
@@ -327,11 +387,69 @@ pub fn mount_archives(dir: &Path, client: ClientId) -> Result<Mount> {
         root: dir.to_path_buf(),
         client,
         archives,
+        labels,
         index,
         rows,
         boxes,
         scripts,
     })
+}
+
+/// Declared total length of a `VF` archive, or `None` when the header is not
+/// one. The retail copy declares the exact file size in all 19 archives (the
+/// census reports `vfs_len_mismatch=0`), so the field separates a truncated
+/// file from a malformed index without re-reading the entry table.
+fn declared_len(bytes: &[u8]) -> Option<u64> {
+    if bytes.get(..2) != Some(b"VF") || bytes.len() < VFS_HEADER_LEN {
+        return None;
+    }
+    let field = bytes.get(VFS_DECLARED_LEN_AT..VFS_DECLARED_LEN_AT + 4)?;
+    Some(u32::from_le_bytes([field[0], field[1], field[2], field[3]]) as u64)
+}
+
+/// Name the entry a truncated archive cut off, through the shared reader.
+///
+/// The shared `aoi/vfs` reader rejects the whole table when one entry range
+/// ends past the file and its error cannot name that entry. Zero-extending the
+/// declared length lets the same reader build the named rows; the entry whose
+/// stored range leaves the real file is then reported by name. Nothing parsed
+/// here is mounted, so no truncated body can be read back.
+fn truncated_entry(
+    format: &dyn ArchiveFormat,
+    bytes: &[u8],
+    context: &DecodeContext,
+) -> Option<String> {
+    let declared = declared_len(bytes)?;
+    let actual = bytes.len() as u64;
+    if declared <= actual || declared - actual > ENTRY_LIMIT {
+        return None;
+    }
+    let mut padded = bytes.to_vec();
+    padded.resize(usize::try_from(declared).ok()?, 0);
+    let reader: Arc<dyn AssetReader> = Arc::new(MemoryAssetReader(Arc::from(&padded[..])));
+    let archive = format.open(reader, context).ok()?;
+    for entry in archive.entries() {
+        // The shared reader publishes the stored offset as the entry fact
+        // `offset`; an entry without one cannot be placed, so the caller falls
+        // back to the archive-level error.
+        let Some(offset) = entry
+            .metadata
+            .get("offset")
+            .and_then(|value| value.as_u64())
+        else {
+            continue;
+        };
+        let Some(end) = offset.checked_add(entry.stored_size) else {
+            continue;
+        };
+        if end > actual {
+            return Some(format!(
+                "entry {} ends at {end:#x} past the {actual:#x}-byte file",
+                entry.path
+            ));
+        }
+    }
+    None
 }
 
 /// `true` when `path` ends with `.` + `ext` (ASCII, case-insensitive).

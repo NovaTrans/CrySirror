@@ -212,4 +212,61 @@ prove the title, which the section above rules out for scripts.
 - 未知: text encoding of the string heap (raw bytes are preserved; Shift-JIS
   and GBK both decode the retail copy partially).
 
+## Archive and media layer (SP.2)
+
+Measured 2026-12-05 on the same retail copy, read-only. Classes: **behaviour**
+= produced by `cargo test -p crysirror-aoi --release` with `AOI_CENSUS_GAME`
+set (the tests only read the directory); **static** = read out of the container
+bytes without booting the game; **未知** = not established. No game file is
+copied into the repository, and no byte of the retail directory changes.
+
+### VFS index facts (behaviour)
+
+- Every `*.vfs` header declares its own file length and the two agree in 19/19
+  archives (`vfs_len_mismatch=0`). A truncated copy therefore shows up as
+  declared > on-disk, which `archive::mount_archives` uses to name the entry the
+  truncation cut (`entry NAME ends at .. past the 0x..-byte file`) instead of
+  mounting a short body.
+- The 219 `.ln` and 219 `.pt` entries all live in `link.vfs`, paired by stem
+  (`M_A000.ln`/`M_A000.pt` …), 29–330 bytes each. Their bodies are self-sized
+  little tables with no name inside them, and no script in the 352 `AOIEV8`
+  bodies names either extension (0 references across all string heaps). They
+  are ordinary members read by name, not alias/link entries; the mount
+  implements no alias resolution and invents none.
+- 205 names are carried by two archives each, always `etc.vfs` and `ev.vfs`,
+  always `ev*.iph`, and all 205 differ in content (`ev001a0.iph` is 12,896 B in
+  `etc.vfs`, 346,812 B in `ev.vfs`). Which mount the native loader prefers is
+  未知, so `Mount::read` refuses such a name and names both archives;
+  `Mount::read_in(archive, name)` reads the one the caller means. Assets the
+  currently proven paths use (`ta06a00.iph`, `ev901a0.iph`, `tit_a00.iph`,
+  `logoani.iph`, `NC0101.aog`, `se003.wav`) are unique.
+- BOX8 index names are plaintext in 40/40 containers (352/352 rows match
+  `[A-Za-z0-9_]+\.txt`); only the entry *bodies* are XOR `0x5F` ciphertext. The
+  earlier "16-byte name XOR `0x5F`" note for the loader at `0x4024b7` is
+  superseded by this measurement. What that routine XORs before using a name
+  (if anything) stays 未知; the stored row is read as it lies.
+
+### Media dispatch (behaviour unless stated)
+
+- Images: `media::load_image` chooses `aoi/iph` or `aoi/agf` by content. The
+  retail copy carries 2,071 `.iph` and no `.agf`, so the AGF branch is
+  **source implemented (shared), fixture verified, not reached by this game**
+  (fixture: `AGF\0`, version 1, command 1 literal + command 2 repeat).
+  `ta06a00.iph` decodes through the same entry point the draw syscall uses
+  (449×480 in the sparrow run above).
+- IPH frames are 16-bit Bgr555 with the `bmp ` subtype marker at `0x38`. A
+  container without that marker, and one whose depth is not 16, both fail by
+  name (`unknown IPH subtype`, `unsupported IPH bit depth`); neither returns a
+  blank surface.
+- Audio: `media::open_audio` removes the 44-byte `AoiOgg` header through the
+  shared `aoi/aog` transform, which is the retail shape (`AA0001.aog` reads
+  `AoiOgg\0\0` … with `OggS` at offset 44). `.ogg` and `.wav` entries pass
+  through unchanged. No PCM is produced in the adapter: the stripped bytes are
+  the input of the shared decoder (`crysirror-audio` `decoder::open_memory`,
+  which probes the container and decodes Vorbis), so no second decoder exists
+  here.
+- 未知: the `AoiOgg` header fields after the magic (only the magic and the
+  44-byte length are established), and whether any `.aog` payload is not
+  Vorbis. 未知: native behaviour for the 205 duplicated names.
+
 <!-- BEGIN GENERATED DISPATCH TABLES -->
