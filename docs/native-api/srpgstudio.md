@@ -26,7 +26,7 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 
 | Native area | CrySirror service / implementation | Return / completion |
 | --- | --- | --- |
-| `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; the bulk region's transform is open (denominator row `opaque:bulk`) |
+| `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; record payloads are RC4 under the `system.dat` key (`bulk:decryptable`, see 06.2) |
 | `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Decode is index/offset driven; 1,308 PNG + 122 JPEG + 1,424 Ogg + 3 MP3 in this copy |
 | 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | Shared `crysirror-script-js` (Boa, ADR 0005) as candidate host | Host calls go through an adapter-provided `root` object; JScript/ES3 compatibility unassessed |
 | `MyScriptLib` / `IRootItem` host API | Adapter dispatch over the shared script host | 101 distinct members exercised by this game's scripts; total declared members unknown |
@@ -41,9 +41,9 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | Profile ID | Recognition evidence | Reference identity | State |
 | --- | --- | --- | --- |
 | `srpg-exe-1.316` | PE32 i386, 5 sections (`.text/.rdata/.data/.rsrc/.reloc`), entry RVA `0x9B31E` inside `.text`, 252 imports from 14 DLLs, no exports, no CLR directory, whole-file entropy 6.4257, RT_VERSION strings above | `game.exe` 1,558,600 B, SHA-256 `af4038e9dcc53dd9fd0ef2055c4312337453060f7dfd1989327ffabb4f40d23e` | Recognised ✅ (not packed) |
-| `srpg-dts-v1` | `SDTS` @0, version u32 1 @4, field table below | `data.dts` 610,358,052 B, SHA-256 `07da783eb66fdc9fcd3d9da13e4dacb238566c665b41bbeee07c85ee0bf35d38` | Header/store walk verified ✅; bulk transform open ❓ |
+| `srpg-dts-v1` | `SDTS` @0, version u32 1 @4, field table below | `data.dts` 610,358,052 B, SHA-256 `07da783eb66fdc9fcd3d9da13e4dacb238566c665b41bbeee07c85ee0bf35d38` | Header/store walk verified ✅; bulk transform recovered ✅ (RC4, 06.2) |
 | `srpg-rts-v10` | `SRTS` @0, version u32 `0xA` @4, index @8 `0x378A01C`, table pointer `0x98` @0xC | `runtime.rts` 58,236,960 B, SHA-256 `ce72039deb7b152b65900b1f44d16abaadb36b71672377ee520956a08e8b1286` | Container recognised ✅; index semantics open ❓ |
-| `srpg-sdat-v0` | `SDAT` @0, u32 0 @4, 16-byte digest @8 | `system.dat` 24 B, SHA-256 `da3f8d257e84005707d9502f679e4b574ff6012af3d52a875d5d2b5680ef5052` | Bytes read ✅; role (key? hash?) unverified ❓ |
+| `srpg-sdat-v0` | `SDAT` @0, u32 0 @4, 16-byte digest @8 | `system.dat` 24 B, SHA-256 `da3f8d257e84005707d9502f679e4b574ff6012af3d52a875d5d2b5680ef5052` | Bytes read ✅; the 16-byte body is the `data.dts` record key material ✅ (06.2) |
 | `srpg-script-store-v1` | `u32 count` then records `{u32 name_len, UTF-16 name+NUL, u32 data_len, data}`; exact end alignment at 0x230DF2B6 | 255 JS + 19 PNG records, both stores in `data.dts` | Verified ✅ |
 | `srpg-js-host` | Type library `MyScriptLib` (MSFT, 162,616 B, LCID 1033, imports `stdole2.tlb`), interface `IRootItem`; `.rdata` literals `jScript`, `{F414C260-6AC0-11CF-B6D1-00AA00BBBB58}`, `{16D51579-A30B-4C8B-A276-0FF4DC41E755}`; embedded prelude functions `sys_getObjectFromString`, `sys_isCondition`, `sys_executeCode`, `sys_inputArray` | `game.exe` resources + `.rdata` | Recognised ✅; argument contracts open ❓ |
 
@@ -92,17 +92,15 @@ record := u32 name_len (bytes), UTF-16LE name + NUL, u32 data_len (bytes), data
 | Scripts | `0x22B9BDC8` | 255 | UTF-16LE JavaScript source | 5,503,002 |
 | Images | `0x230DF2B6` | 19 | PNG files (e.g. `CursorEx\カーソル.png`, `PyonPyon\number.png`) | 320,204 |
 
-The remaining ≈583 MB before the store run and ≈20 MB after it are opaque:
-global entropy 7.960, no PNG/Ogg/JPEG/zlib magic, and raw-inflate decoding fails
-within 17 input bytes at the four offsets tried. The region is encrypted per
-record rather than compressed: one 16-byte ciphertext block
-(`0e970ab8c4a3422fae8ea3d585a240de`) recurs at the same in-record offset in at
-least 71 records between `0x2014EBA` and `0x2FDD6BF`, which is what a block
-cipher with a fixed key/IV does to repeated plaintext. `game.exe` imports
-`CryptEncrypt`, `CryptDecrypt`, `CryptDeriveKey`, `CryptCreateHash`,
-`CryptHashData`, `CryptAcquireContextW` and `CryptGetHashParam`, and ships the
-24-byte `system.dat`. Which cipher, and where the key comes from, is not
-established.
+The remaining ≈583 MB before the store run and ≈20 MB after it is one RC4
+keystream per record (see 06.2 below): global entropy 7.960, no PNG/Ogg/JPEG/zlib
+magic, and raw-inflate decoding fails within 17 input bytes at the four offsets
+tried. The first sign was one 16-byte run (`0e970ab8c4a3422fae8ea3d585a240de`)
+recurring in at least 71 records between `0x2014EBA` and `0x2FDD6BF`; 06.2 shows
+that it is repeated *plaintext* under a restarted stream keystream, not a block
+cipher. `game.exe` imports `CryptEncrypt`, `CryptDecrypt`, `CryptDeriveKey`,
+`CryptCreateHash`, `CryptHashData`, `CryptAcquireContextW` and
+`CryptGetHashParam`, and ships the 24-byte `system.dat` whose body keys it.
 
 Script sources are plain JavaScript with CRLF line endings:
 `base\base-top.js` begins `\r\nif (!Array.indexOf) {`; event commands are
@@ -223,7 +221,7 @@ The rows below are a lower bound seeded from this copy. Status vocabulary:
 | Native API id | Purpose | Evidence (RVA / file offset) | Status |
 | --- | --- | --- | --- |
 | `container:SDTS` | Parse header, group table, stores | `data.dts` `0x00..0x11F`, stores `0x22B9BDC8`/`0x230DF2B6` | Open |
-| `opaque:bulk` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08` | Open |
+| `bulk:decryptable` | Recover the per-record transform of the ≈583 MB bulk | `data.dts` `0x120..0x22B9BDC8`, `0x2312DA2E..EOF`; CryptoAPI imports; `system.dat` @`0x08` | Recovered ✅ (06.2): RC4 keyed by `MD5(system.dat[8..24])` |
 | `container:SRTS` | Parse index and address the media pool | `runtime.rts` `0x00..0xD1`, first resource `0xD2` | Open |
 | `container:SDAT` | Read/ignore the 24-byte system record | `system.dat` `0x00..0x17` | Open |
 | `store:script` | Load a named UTF-16 JavaScript unit | `data.dts` `0x22B9BDC8`, 255 records | Open |
@@ -316,3 +314,110 @@ engine was not executed: dynamic analysis is outside the current task's
 authorisation and needs separate approval. Every `Open` row above is a contract
 to implement. Behaviour evidence, when it exists, belongs in
 `docs/validation/dts.md` with the command and date; this file stays a reference.
+
+## 06.2 key derivation and the record key
+
+Appended 2026-12-05, rewritten 2026-12-06 by task 06.2: the first pass stopped at
+"falsified" because it never tested the key that the record payloads actually
+use. Everything below is static evidence plus read-only plaintext checks.
+`game.exe` and the data files are only read, nothing is executed or emulated, and
+nothing under the game root is written. Addresses are virtual addresses (image
+base `0x400000`). The Rust mirror is `crates/crysirror-srpgstudio/src/crypto.rs`.
+
+Reproduce: `python3 ~/.pc2android/analysis/srpgstudio-crypto/bulk_stop.py`
+(analysis scripts stay outside the repository by design).
+
+### Import slots
+
+`CryptAcquireContextW` `0x4C5018`, `CryptCreateHash` `0x4C5004`,
+`CryptHashData` `0x4C500C`, `CryptDeriveKey` `0x4C5008`, `CryptDecrypt`
+`0x4C5028`, `CryptEncrypt` `0x4C5000`, `CryptDestroyKey` `0x4C501C`,
+`CryptDestroyHash` `0x4C5010`, `CryptReleaseContext` `0x4C5020`.
+
+### Chain, with call sites
+
+| Step | Address | Operands |
+| --- | --- | --- |
+| `CryptAcquireContextW` | `0x4912D0` (again at `0x45DC02`, `0x496B26`) | `prov = 1` (`PROV_RSA_FULL`), `flags = 0xF0000000` (`CRYPT_VERIFYCONTEXT`) |
+| key from a wide string | `0x4912F0` | `CryptCreateHash(CALG_MD5 = 0x8003)` `0x49133D`, `CryptHashData(s, lstrlenW(s))` `0x491352`, derive `0x491371` |
+| key from a 16-byte buffer | `0x491390` | same shape, `CryptHashData(buf, 0x10)` `0x4913E3`, derive `0x491402` |
+| `CryptDeriveKey` | `0x491371`, `0x491402` | `Algid = 0x6801` (`CALG_RC4`) when the selector is `-1`, else `0x6602` (`CALG_RC2`) (`0x491358`..`0x49136C`); `dwFlags = 0` |
+| `CryptDecrypt` | `0x4915F1`, `0x49164B`, `0x4916E9` | `hHash = 0`, `Final = TRUE`, `dwFlags = 0`: one call per buffer, in place, no per-record counter |
+
+`lstrlenW` returns UTF-16 characters while `CryptHashData` takes a byte count, so
+the string path hashes only the first half of a wide literal; with
+`dwFlags = 0` the MD5 digest is the 128-bit key.
+
+### Key 1: whole-file envelopes (`_dummy`, RC2)
+
+`_dummy` (`0x4E2650`) reaches the string path from `0x495A30` (provider default),
+`0x495B77` (selector `0`) and `0x495C4E` (selector `2`). The latter two also mask
+the first 16 stored bytes with the `xorps` constants at `0x495B3C`
+(`5494c158f44c921bade09e3a49d1c992`) and `0x495C10` (byte 12 = `48`).
+
+`environment.evs` (344 B) decrypts under `key = MD5(5f 00 64 00 75 00) =
+5d18c0f6b9d2b5f0decc1c54cac30428`, RC2-CBC, all-zero IV, PKCS#7, mask above:
+
+```text
+5355504f 24050000 00000000 07000000  SUPO, tag 0x524, 0, 7
+b70ad216c0ac8360c78bc3c3ca238425      == system.dat[8..24]
+...
+{"isInitialStartup":false}            UTF-16 JSON
+```
+
+`environment.evs`, `language.dat` and `localization.dat` load through that helper.
+
+### Key 2: `data.dts` record payloads (`system.dat` body, RC4)
+
+`0x495CB0` builds a key with selector `-1` (`CALG_RC4`) from the 16 bytes at
+`[0x503270]`, caches it at `0x510570`, and decrypts the buffer through the
+`CryptDecrypt` wrapper. It is called from the media loaders (`0x406DE0`,
+`0x41176D`, `0x495DB7`), i.e. the record path; the record parser itself never
+touches the provider.
+
+The material is the body of `system.dat` (`SDAT` + `u32` version + 16 B): the
+loader at `0x45D060` reads the file through `0x496D00`, checks the `SDAT` magic
+and compares the 16-byte body with an in-binary constant. ⚠️ The instruction that
+stores the body into `[0x503270][0..16]` was not located; the link rests on the
+plaintext below, not on that store.
+
+Decrypting with `MD5(system.dat[8..24])` turns every non-empty offset-indexed
+group into standard media — all 20 of them in this copy:
+
+| Group | Name sample | Form |
+| --- | --- | --- |
+| 0 | `黒千代子` | PNG; part 0 ends with `IEND` exactly at 2,597 B |
+| 1, 13 | `魔法顔グラ主役`, `鳥型` | PNG |
+| 8, 9 | `都会背景`, `コンビニ前` | JPEG; part 0 ends with `FFD9` at 139,962 B |
+| 30, 31 | `am_white`, `ショックビーム` | MPEG-1 Layer III frames (`FFFB`) |
+| 32 | `LGBaseFont`, `萝莉体 第二版` | font data (`00 01 00 00`, `OTTO`) |
+
+One keystream covers all parts of a record, so the part lengths slice the
+plaintext exactly and `read_record` returns the concatenated payload.
+
+### `bulk:decryptable`
+
+`bulk:decryptable` — the ≈583 MB addressed by the 35-entry group table is RC4
+under the `system.dat` body. The trailing store run stays plaintext: 274 records
+(255 `.js`, 19 `.png`) end exactly at `0x2312DA2E`, which is the `u32` at `0x14`
+plus `0xA8`. The ≈20 MB after that point has no header entry, so its form stays
+open.
+
+### Correction to the 06.1 reading
+
+The 06.1 paragraph took the recurring 16-byte run for a block-cipher artifact. It
+is not: the run sits at payload-relative offset 13 in 25 of the first 40 records
+of group 9, whose absolute offsets cover every residue mod 8 (`0`..`7`), so no
+8-byte boundary is shared. RC4 restarted per record explains the same bytes as
+identical plaintext under one keystream, and the recovered plaintext confirms it.
+
+### Compilation and behaviour
+
+- Compilation: `cargo test -p crysirror-srpgstudio --release --test sdts --test
+  crypto` builds and runs (2026-12-06, host macOS arm64).
+- Behaviour, synthetic: header rejection, store walk with exact alignment across
+  two stores, group parse, RC4 record round trip, named stops for a wrong or a
+  missing key.
+- Behaviour, real data (gate `SRPG_CENSUS_GAME`, read only): `census::census`
+  reports `sdts_store_records=274`, `sdts_js_units=255`, `sdts_png_records=19`,
+  `sdts_bulk=decryptable`, `sdts_bulk_probe=png`.

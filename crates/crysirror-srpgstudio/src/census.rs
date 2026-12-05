@@ -1,1 +1,134 @@
-//! census (skeleton; implemented by its leaf).
+//! Read-only census of one retail copy: container counts only.
+//!
+//! The census never writes under the game directory and never stores game data;
+//! it reports `key=value` lines so a validation note can quote them verbatim.
+//! The record key travels with the game (`system.dat`), so the census also
+//! decrypts one record to prove the recovered transform against real bytes.
+//! The runtime pool (`runtime.rts`) and the script inventory belong to the leaves
+//! that own them and are not reported here.
+
+use std::ffi::OsString;
+use std::fs::{self, File};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+
+use crate::archive::sdts::{read_group, read_header, read_record, read_store_run};
+use crate::crypto::{derive_record_schedule, record_material};
+
+/// Environment variable naming the game directory for [`census`].
+pub const GAME_DIR_ENV: &str = "SRPG_CENSUS_GAME";
+
+/// Container counts of one copy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Census {
+    /// Records in the trailing name-indexed store run (scripts plus images).
+    pub sdts_store_records: usize,
+    /// Records of that run whose name ends in `.js`.
+    pub sdts_js_units: usize,
+    /// Records of that run whose name ends in `.png`.
+    pub sdts_png_records: usize,
+    /// State of the offset-indexed bulk: `decryptable` once the key is recovered.
+    pub sdts_bulk: &'static str,
+    /// Media form of the first decrypted bulk record (`png`, `jpeg`, `mpeg`, ...).
+    pub sdts_bulk_probe: &'static str,
+    /// Absolute end of the store run, as declared by the header.
+    pub sdts_store_end: u64,
+}
+
+impl Census {
+    /// `key=value` lines, in report order.
+    pub fn lines(&self) -> Vec<String> {
+        vec![
+            format!("sdts_store_records={}", self.sdts_store_records),
+            format!("sdts_js_units={}", self.sdts_js_units),
+            format!("sdts_png_records={}", self.sdts_png_records),
+            format!("sdts_bulk={}", self.sdts_bulk),
+            format!("sdts_bulk_probe={}", self.sdts_bulk_probe),
+            format!("sdts_store_end={:#x}", self.sdts_store_end),
+        ]
+    }
+}
+
+/// Resolve the game directory from [`GAME_DIR_ENV`].
+///
+/// A missing or empty value is a named error: a census without a directory would
+/// silently report zeroes.
+pub fn require_game_dir(value: Option<OsString>) -> Result<PathBuf> {
+    match value {
+        Some(value) if !value.is_empty() => Ok(PathBuf::from(value)),
+        _ => bail!("census: {GAME_DIR_ENV} is not set and must name the game directory"),
+    }
+}
+
+/// Name the media form of a decrypted payload by its leading bytes.
+fn media_form(bytes: &[u8]) -> &'static str {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xFF, 0xD8, ..] => "jpeg",
+        [0xFF, 0xFB, ..] | [0xFF, 0xF3, ..] | [0xFF, 0xFA, ..] | [0xFF, 0xF2, ..] => "mpeg",
+        [0x00, 0x01, 0x00, 0x00, ..]
+        | [b'O', b'T', b'T', b'O', ..]
+        | [b't', b'r', b'u', b'e', ..] => "font",
+        _ => "unknown",
+    }
+}
+
+/// Walk the readable part of `data.dts` under `dir`.
+pub fn census(dir: &Path) -> Result<Census> {
+    let system_path = dir.join("system.dat");
+    let system_dat = fs::read(&system_path)
+        .with_context(|| format!("census: cannot read {} (read only)", system_path.display()))?;
+    let schedule = derive_record_schedule(&record_material(&system_dat)?);
+
+    let path = dir.join("data.dts");
+    let mut file = File::open(&path)
+        .with_context(|| format!("census: cannot open {} (read only)", path.display()))?;
+    let header = read_header(&mut file)
+        .with_context(|| format!("census: {} is not an SDTS container", path.display()))?;
+    let run_start = *header
+        .groups
+        .last()
+        .context("census: header declares no group table")?;
+    let stores = read_store_run(&mut file, run_start, header.payload_end).with_context(|| {
+        format!(
+            "census: store run {run_start:#x}..{:#x} does not align",
+            header.payload_end
+        )
+    })?;
+
+    let mut sdts_store_records = 0;
+    let mut sdts_js_units = 0;
+    let mut sdts_png_records = 0;
+    for store in &stores {
+        for record in &store.records {
+            sdts_store_records += 1;
+            if record.name.to_ascii_lowercase().ends_with(".js") {
+                sdts_js_units += 1;
+            } else if record.name.to_ascii_lowercase().ends_with(".png") {
+                sdts_png_records += 1;
+            }
+        }
+    }
+
+    // Probe one bulk record so the report states whether the key works, not only
+    // that it exists.
+    let first_group_end = header.groups.get(1).copied().unwrap_or(header.payload_end);
+    let group = read_group(&mut file, header.groups[0], first_group_end)
+        .context("census: first offset-indexed group does not parse")?;
+    let first = group
+        .records
+        .first()
+        .context("census: first group is empty")?;
+    let plain = read_record(&mut file, &first.as_record(), Some(&schedule))
+        .with_context(|| format!("census: first bulk record {} does not decrypt", first.name))?;
+
+    Ok(Census {
+        sdts_store_records,
+        sdts_js_units,
+        sdts_png_records,
+        sdts_bulk: "decryptable",
+        sdts_bulk_probe: media_form(&plain),
+        sdts_store_end: header.payload_end,
+    })
+}
