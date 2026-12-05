@@ -289,6 +289,17 @@ byte format would corrupt the native save payload.
 **Closure evidence.** `system_dataloading` runs past `config_default()` with a
 `pluto.persist`/`unpersist` round trip whose payload the native engine accepts.
 
+**Closed 2026-12-06 (leaf 07.10).** The premise of a pack-provided module was
+false: `pluto` is a static C module of `启动程序.exe` (module table VA
+0x89411c), and the shared VM is pure Rust. The adapter now installs the two
+entries as the `pluto` global, reimplemented from the binary's wire format
+(`src/pluto.rs`); the original text above is kept as the record. Evidence:
+`boot_passed_persist=top:7:…` — the sixth item `[calllua system_dataloading]`
+no longer stops at `persist`, and the next stop is a different named contract
+(`var system="fullscreen"`, see `docs/validation/artemis.md`). The remaining
+wire-format gaps (references, functions, threads, userdata) are
+`SATD-artemis-pluto`.
+
 ## SATD-artemis-var-unset-default
 
 **Scope and current location.** `Bindings::variable`/`set_variable` and the
@@ -379,3 +390,41 @@ without changing `Config`.
 **Closure evidence.** A host-side factory contract that delivers the capability
 handle, plus a test that asserts the boot error is reported at creation.
 
+
+## SATD-artemis-pluto
+
+**Scope and current location.** `src/pluto.rs` `decode`/`encode` and the Lua
+bridge `to_wire`/`from_wire`. The serializer is installed as the `pluto` global
+(`persist`/`unpersist`), reimplemented from the wire format in `启动程序.exe`
+(`persist` VA 0x641110, `unpersist` VA 0x642ac0, module table VA 0x89411c).
+
+**Detail.** The recovered grammar covers nil, the 32-bit integer head, and
+objects of kind 1 (boolean), 2 (integer), 3 (number), 4 (string) and 5 (table),
+including the table metatable and the pre-order object index. Five branches are
+observed in the code and are *not* recovered, so each fails by name instead of
+being guessed:
+
+- the duplicate/reference form — a non-zero table body marker (`0x63fc10`
+  writes zero for a definition) and a repeated or out-of-order object index
+  (the reader's object map at `0x641250`);
+- functions (`0x63fc10` `__persist`, `Attempt to persist a C function`);
+- userdata (`Type not literally persistable by default`);
+- threads (`Can't persist currently running thread`, string VA 0x80206c);
+- kinds 6–10 and 101 of the dispatch table at `0x642a28`/`0x642a58`.
+
+Two format facts are recorded but not established beyond the sample: the sign
+of the 32-bit integer head (the samples only carry positive values; this
+implementation sign-extends) and integer zero, which the native writer emits as
+`0, 0` and the native reader also takes as nil — the format cannot carry
+integer zero, and the bridge keeps that native conversion.
+
+**Remaining work.** A sample or a static proof for the reference/cycle
+encoding, and for function, userdata and thread payloads; negative integers if
+the game ever persists one. The shipped `savedata/` samples exercise none of
+them: all 1,903 objects of `saveg.dat`'s three values are strictly increasing
+in index, and their kinds are only 1, 3, 4 and 5.
+
+**Closure evidence.** A persisted table that is reached twice (or a cycle)
+read back by the original program, or a disassembly walk of the reference path
+that pins the wire form; then the corresponding failing branch becomes a
+handled one and this record shrinks.

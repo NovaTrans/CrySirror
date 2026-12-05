@@ -458,6 +458,16 @@ impl Host for Bindings {
     }
 
     fn call(&mut self, lua: &mut Lua, id: u32, args: Vec<Value>) -> Result<Vec<Value>> {
+        // `pluto` is not a `CLua` method: the engine registers it as its own
+        // module from the static table at VA 0x89411c. Its two entries keep
+        // their own ids above the method space (see `crate::pluto`), so the
+        // registered `CLua` surface is unchanged.
+        if id == crate::pluto::HOST_PERSIST {
+            return crate::pluto::persist(lua, &args);
+        }
+        if id == crate::pluto::HOST_UNPERSIST {
+            return crate::pluto::unpersist(lua, &args);
+        }
         let name = match self.names.get(id as usize) {
             Some(name) => name.clone(),
             None => bail!("CLua host function {id} is not registered"),

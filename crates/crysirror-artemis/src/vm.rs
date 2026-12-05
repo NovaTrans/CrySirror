@@ -316,11 +316,15 @@ impl Machine {
             .open(&boot.script)
             .with_context(|| format!("BOOT script `{}` is missing from the pack", boot.script))?;
         let frame = Self::frame(&boot.script, &bytes)?;
-        let lua = Lua::with_dialect(Dialect::Lua51);
+        let mut lua = Lua::with_dialect(Dialect::Lua51);
         let pack = Arc::new(pack);
         let source: Arc<dyn ScriptSource> = pack.clone();
         let mut bindings = Bindings::new(source)?;
         bindings.set_canvas(boot.canvas);
+        // The engine registers `pluto` as a static module next to the `CLua`
+        // class (module table VA 0x89411c); the framework calls it from
+        // `system/adv/fileio.lua` and boot stops at the first call without it.
+        crate::pluto::install(&mut lua)?;
         Ok(Self {
             pack,
             client,

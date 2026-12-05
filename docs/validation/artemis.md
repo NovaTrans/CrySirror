@@ -207,3 +207,44 @@ ARTEMIS_CENSUS_GAME=<游戏根> \
   契约」。`pluto` 缺口登记 `SATD-artemis-lua-pluto`，超出本叶（tag 面）写面。
 - 编译：`cargo test -p crysirror-artemis --release` 全量 **47 passed / 0 failed**
   （adapter 3 / bindings 5 / pfs 12 / readme 2 / script 13 / vm 12）。
+
+### 07.10 Pluto 值序列化（2026-12-06）
+
+worktree `/tmp/wt-art-0710`，分支 `art-0710`，基线 `fork-main-integration@87d6e268`；
+`ARTEMIS_CENSUS_GAME` 指向游戏根（只读双证，路径不入库）。命令与输出：
+
+```
+cargo test -p crysirror-artemis --release --test pluto
+  test artemis_pluto_roundtrip_covers_recovered_tags ... ok
+ARTEMIS_CENSUS_GAME=<游戏根> cargo test -p crysirror-artemis --release --test pluto \
+  -- --exact artemis_pluto_reads_real_savedata --nocapture
+  pluto_sample_detail=tag=BOWG version=1003 records=3 pluto_bytes=64744
+  pluto_sample_detail=tag=BOWX version=1003 records=0 pluto_bytes=0
+  pluto_sample_bytes=64744 files=saveg.dat:g.config,g.system,g.script:64744;system.dat::0
+ARTEMIS_CENSUS_GAME=<游戏根> cargo test -p crysirror-artemis --release --test vm \
+  -- --exact test_real_boot_passes_persist_gate --nocapture
+  boot_passed_persist=top:7:error:queued tag (label `top`, item 4): tag `var`: \
+  `system="fullscreen"` is Open: only `os`, `screen_width` and `screen_height` are \
+  established system queries (handler 0x178380)
+```
+
+- **格式（静态）**：`pluto` 为 `启动程序.exe` 静态 C 模块（模块表 VA `0x89411c`，
+  `persist` `0x641110` / `unpersist` `0x642ac0`）。线格式为 u32 头（`0,n` 空/整数或
+  `1,index,kind` 新对象）+ kind 1 布尔 / 2 整数 / 3 f64 / 4 长度+字节 / 5 表
+  （`marker=0`、元表值先于键值对、空值收尾）；索引按序列化顺序从 1 递增。语法与每条
+  规则的地址见 `src/pluto.rs` 头注释与 `docs/native-api/artemis.md` 的 Pluto 节。
+- **样本往返**：`saveg.dat` 解出 3 个 Pluto 值（`g.config` 2,266 B、`g.system`
+  2,113 B、`g.script` 60,365 B，计 64,744 B），unpersist→persist **逐字节相等**；
+  `system.dat` 由 `s.*` 字符串变量组成，不含 Pluto 值（0 字节，如实打印）。两原件的
+  副本在临时目录内往返，原件前后字节相同、目录快照（名/长/mtime）不变。
+- **boot 停点演进**：07.9 记 `top:6` 停于 `system/adv/fileio.lua:271`
+  `pluto.persist` nil；本叶越过第 6 项 `[calllua system_dataloading]`，下一停点
+  `top:7` 为 `var` 的 `system="fullscreen"` Open 契约（handler 0x178380），不再是
+  persist 失败。
+- **未恢复类型（具名失败，登记 `SATD-artemis-pluto`）**：重复/引用形式（非零表
+  marker、重复或逆序对象索引）、函数、userdata、线程、kind 6–10/101。样本未出现：
+  `saveg.dat` 三值共 1,903 个对象，索引严格递增，kind 仅 1/3/4/5。整数 0 按原生写法
+  编成 `0,0` 并读回 nil（格式无法承载整数零）。
+- **勘误**：07.8 节内「`pluto` 缺口登记 `SATD-artemis-lua-pluto`」——该条目已随
+  07.9 前提证伪与本叶实现关闭（见 `SATD.md` 的 Closed 段），遗留分支转入
+  `SATD-artemis-pluto`。

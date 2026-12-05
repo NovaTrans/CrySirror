@@ -192,7 +192,7 @@ Static boot chain (no execution observed):
 | Mount order | `.002` overrides 292/292 existing names; ascending order inferred | ⚠️ |
 | Waits | `[wt]` in `first.iet`; `wait`/`alreadyread`/`automode` native tags; `e:getScriptWaitReason` | ❓ |
 | Message text | Inline UTF-8 strings inside `.ast` (`{"……お兄、さま……"}`), not a separate text archive | ✅ |
-| Save schema | `BOWG`/`BOWX` header + zlib + length-prefixed variables; full field order open | ❓ |
+| Save schema | `BOWG`/`BOWX` header (version 1003) + zlib + `[name][length][value]` records; Pluto value grammar recovered and oracle-verified (64,744 B in `saveg.dat`, 0 in `system.dat`); stream header/footer open | ✅ serializer / ❓ record stream |
 | Custom shaders | `lyshader` tag; D3DX9 compiler strings `ps_`/`vs_`/`is not a valid instruction in this shader version` | ✅ string / ❓ semantics |
 
 ## Shared services
@@ -663,6 +663,52 @@ shared `crysirror-lua` `compile` front end accepts this text and
 `Dialect::Lua51` supplies the 5.1 number/`arg`/`__len` rules. `.ast` files are
 plain Lua source executed to build a table; they are not a separate script
 format and must not get a private interpreter.
+
+### Pluto value serialization (07.10)
+
+`pluto` is a static C module of the executable, not a pack member: the module
+table at VA `0x89411c` registers `persist` (name VA `0x802060`, entry VA
+`0x641110`) and `unpersist` (name VA `0x802054`, entry VA `0x642ac0`) under the
+string `"pluto"` (VA `0x802094`), and `system/adv/fileio.lua:250-272` calls
+them as a value serializer (`pluto.persist({}, tbl)` → the bytes of a string
+variable). The shared VM is pure Rust, so the adapter reimplements the wire
+format (`crates/crysirror-artemis/src/pluto.rs`) and installs the two globals;
+no C module and no vendored source is involved.
+
+Recovered grammar (little endian, byte packed; rules and their addresses are
+in `src/pluto.rs`):
+
+```
+value  := u32 0, u32 n                     -- n = 0: nil, else a 32-bit integer
+        | u32 1, u32 index, u32 kind, kind body
+kind 1 := u32 0 | 1                        -- boolean
+kind 2 := u32                              -- integer carried as an object
+kind 3 := f64                             -- number
+kind 4 := u32 len, len bytes              -- string
+kind 5 := u32 0, meta:value, (key:value, value:value)*, nil
+```
+
+`index` is a per-stream counter in serialization order starting at 1; every
+object (boolean, number, string, table) takes the next number when it is first
+written. A table's metatable is a value before its pairs (`0x63ffad` writes,
+`0x64145b` installs it); the pair list ends with a nil value. `kind` values are
+the reader's dispatch table (`0x642a28`/`0x642a58`).
+
+Not recovered, and therefore a named failure instead of a guessed encoding:
+the duplicate/reference form (a non-zero table marker, a repeated or
+out-of-order object index), functions (`__persist` and
+`Attempt to persist a C function`), userdata (`Type not literally persistable
+by default`) and threads (`Can't persist currently running thread`). Integer
+zero is written as the native writer writes it (`0, 0`) and reads back as nil:
+the format cannot carry integer zero.
+
+Oracle: the shipped `savedata/saveg.dat` carries three Pluto values
+(`g.config` 2,266 B, `g.system` 2,113 B, `g.script` 60,365 B — 64,744 B) and
+each unpersists and re-persists byte for byte; `savedata/system.dat` holds only
+the `s.*` string variables, so it carries no Pluto value. The containing
+`BOWG`/`BOWX` record stream beyond the `[name][length][value]` record is still
+open (stream header and footer), which is why native save/load as a whole
+stays a visible refusal.
 
 ## Dynamic dispatch
 

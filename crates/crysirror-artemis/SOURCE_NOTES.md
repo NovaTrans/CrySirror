@@ -51,6 +51,36 @@ self-identifying entry.
   instead). The private Lua parser in that repository is deliberately not
   reused: script execution belongs to the shared `crysirror-lua`.
 
+## Pluto — reimplemented from the stub binary
+
+- Source: `启动程序.exe` only (5,285,592 bytes, unmodified). `pluto` is not a
+  pack member (13,003 published names, none contains `pluto`) and is not a
+  loadable module: it is a C library baked into the executable and registered
+  from the static module table at VA `0x89411c` (module string `"pluto"` at VA
+  `0x802094`, reference VA `0x5bc3fc`):
+  - `persist` name VA `0x802060` → entry VA `0x641110`;
+  - `unpersist` name VA `0x802054` → entry VA `0x642ac0`.
+  The `.rdata` block around `0x801f84`–`0x802094` carries the diagnostics the
+  entry points raise (`__persist`, `Type not literally persistable by
+  default`, `Attempt to persist a C function`, `Metatable forbade
+  persistence`, `Can't persist currently running thread`), which is how the
+  entries above were tied to the value serializer.
+- Adopted: the wire format recovered from the disassembly (type tags, object
+  indices, table markers, metatable ordering, the nil/integer head) and the
+  sample evidence under `savedata/`. The grammar and the addresses of every
+  rule are in `src/pluto.rs`.
+- Not adopted: no C source, no vendored Pluto source, no third-party
+  implementation is translated or linked. Only observable format facts from
+  the binary are used, so the licence of the original Pluto library is not
+  engaged; the Rust in `src/pluto.rs` is original to this crate.
+- Oracle: the shipped `savedata/saveg.dat` (10,413 B) and `system.dat`
+  (5,684 B) are `BOWG`/`BOWX` containers (4-byte tag, `u32` 1003, inflated
+  length, zlib). `saveg.dat` carries three Pluto values — `g.config`
+  (2,266 B), `g.system` (2,113 B) and `g.script` (60,365 B), 64,744 B total —
+  and every one re-encodes to the identical bytes. `system.dat` carries no
+  Pluto value: its records are the `s.*` string variables (`s.engineversion =
+  "3083"` …), stored as length-prefixed bytes rather than as Pluto strings.
+
 ## Open items
 
 - **`.mp4` plaintext exception.** `pa/movie/ed.mp4` is stored as a plaintext
@@ -68,7 +98,15 @@ self-identifying entry.
   49 `CLua` methods are a lower bound.
   Contract state per name is `src/host_map.rs`; gaps are `SATD.md`.
 - **Native save schema.** `BOWG`/`BOWX` values (version 1003, zlib-inflated
-  Pluto payload) are only partly mapped; save/load stay visible refusals.
+  payload) are a `[u32 name length][name][u32 length][value]` record stream.
+  The Pluto value grammar inside the records is recovered (above), and
+  `saveg.dat`'s three values round-trip byte for byte. The stream header that
+  precedes the first record in `saveg.dat` (60 bytes: a script name,
+  `system/first.iet`, and nine words) and the footer (the last 32 bytes, ending
+  in an offset back into itself) are observed but not established, so the
+  adapter still refuses native save/load as a whole; the variable map and the
+  serializer are available to the `var`/save work when that record layout is
+  settled.
 - **`lyshader`.** D3DX9 pixel/vertex effects have no shared equivalent yet.
 - **Shared Lua 5.1 escape gap (resolved elsewhere, ships with this PR).** The
   shared `crysirror-lua` lexer rejected a Lua 5.1 dialect escape (`\!`) in
