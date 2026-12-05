@@ -9,10 +9,10 @@
 //! count comes from [`Census`], the same implementation `tests/bindings.rs`
 //! exercises on synthetic scripts.
 //!
-//! The boot probe drives the real start-up stream through the machine. It can
-//! still stop at an `Open` contract of the framework (for example
-//! `e:setTagFilter` in `system/adv/var.lua`); the `boot_error` line reports the
-//! stop point as-is instead of synthesising a wait.
+//! The boot probe drives the real start-up stream through the machine. It stops
+//! at the first `[wt]` and prints `boot_first_wait=<label>:<items>`; a stop at
+//! an `Open` contract would print `boot_error` with the stop point as-is
+//! instead of synthesising a wait.
 
 use crysirror_artemis::bindings::Census;
 use crysirror_artemis::host_map;
@@ -171,7 +171,8 @@ fn main() -> anyhow::Result<()> {
     let mut machine = Machine::boot(ClientId(1), pack)?;
     match machine.step(&mut NoServices, InputFrame::default(), 4096) {
         Ok(VmYield::WaitUntil(now)) => {
-            println!("boot_wait=WaitUntil({now}ms)");
+            let (label, items) = machine.position();
+            println!("boot_first_wait={label}:{items} wait={now}ms");
             Ok(())
         }
         Ok(other) => {

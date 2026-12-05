@@ -23,7 +23,11 @@
 //! is `Open` or deliberately `Unsupported` fails visibly with its source file,
 //! label and item index, a name that is neither native nor a `tags.<name>`
 //! function fails the same way, and a Handled row without an implementation is
-//! a contract/dispatcher disagreement, never a silent success.
+//! a contract/dispatcher disagreement, never a silent success. The `tags.<name>`
+//! side is read from the handler table the framework installs with
+//! `e:setTagFilter` (`system/adv/var.lua:31-32` installs the table it then
+//! fills); before that install the Lua side has no handlers, as it has none in
+//! the original.
 
 use crate::bindings::{Bindings, ScriptSource};
 use crate::host_map::{self, Route, State};
@@ -289,10 +293,7 @@ impl Machine {
             .open(&boot.script)
             .with_context(|| format!("BOOT script `{}` is missing from the pack", boot.script))?;
         let frame = Self::frame(&boot.script, &bytes)?;
-        let mut lua = Lua::with_dialect(Dialect::Lua51);
-        let tags = lua.new_table();
-        lua.set_global("tags", Value::Table(tags))
-            .context("installing the `tags` table")?;
+        let lua = Lua::with_dialect(Dialect::Lua51);
         let pack = Arc::new(pack);
         let source: Arc<dyn ScriptSource> = pack.clone();
         let mut bindings = Bindings::new(source)?;
@@ -359,6 +360,12 @@ impl Machine {
     /// True once a `[stop]`/`[exit]` or script end was reached.
     pub fn halted(&self) -> bool {
         self.halted
+    }
+
+    /// Where the stream stands: the current label and the items consumed so
+    /// far. A `[wt]` yield is reported at the position of that item.
+    pub fn position(&self) -> (&str, usize) {
+        (&self.label, self.item_index)
     }
 
     /// Advances the tag stream and the tag queue.
@@ -967,16 +974,15 @@ impl Machine {
     }
 
     fn run_lua_tag(&mut self, tag: Tag) -> Result<Option<VmYield>> {
-        let tags = self.lua.global("tags");
-        let Value::Table(table) = tags else {
+        let Some(handler) = self.bindings.lua_tag(&self.lua, &tag.name) else {
             bail!(
-                "{}: unknown tag `{}`: not in the native catalogue, not a macro, and the \
-                 `tags` table is not defined",
+                "{}: unknown tag `{}`: the native catalogue has no entry and the handler table \
+                 installed by `e:setTagFilter` has no `{}` function",
                 tag.origin(),
+                tag.name,
                 tag.name
             );
         };
-        let handler = self.lua.get_field(table, &tag.name)?;
         let Value::Function(_) = handler else {
             bail!(
                 "{}: unknown tag `{}`: the native catalogue has no entry and `tags.{}` is \

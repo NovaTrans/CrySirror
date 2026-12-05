@@ -347,7 +347,7 @@ pub const CLUA_METHODS: &[Entry] = &[
     Entry { name: "enqueueTag", route: Route::Control },
     Entry { name: "setMagicPath", route: Route::Open("asset-prefix directive semantics not established") },
     Entry { name: "setEventFilter", route: Route::Open("filter semantics not established") },
-    Entry { name: "setTagFilter", route: Route::Open("filter semantics not established") },
+    Entry { name: "setTagFilter", route: Route::Control },
     Entry { name: "getScriptStatus", route: Route::Open("script status model not established") },
     Entry { name: "setLogFilter", route: Route::Open("filter semantics not established") },
     Entry { name: "getScriptWaitReason", route: Route::Open("wait-reason vocabulary not established") },

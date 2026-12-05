@@ -62,6 +62,7 @@ fn corpus() -> Arc<Map> {
         (
             "system/init.lua",
             b"tags = {}\n\
+              e:setTagFilter(tags)\n\
               function synthetic_loading(e)\n\
               \te:include(\"system/extra.lua\")\n\
               \te:now()\n\
@@ -147,7 +148,7 @@ fn test_bindings_census_reports_used_surface() {
     assert_eq!(census.by_extension.get("iet"), Some(&1));
     assert_eq!(
         census.clua_used.iter().map(String::as_str).collect::<Vec<_>>(),
-        ["include", "now", "tag"],
+        ["include", "now", "setTagFilter", "tag"],
         "`e:<name>` with the receiver identifier `e`"
     );
     assert_eq!(
@@ -216,9 +217,12 @@ fn test_bindings_unimplemented_known_clua_method_fails_visibly() {
 fn test_bindings_unlisted_tag_fails_visibly() {
     let source = corpus();
     let mut bindings = Bindings::new(source.clone()).expect("census");
-    // The dispatch point reads the framework's own `tags` table, so the fixture
-    // is loaded the way the boot script loads it: as a Lua chunk.
+    // The dispatch point reads the table the framework installs with
+    // `e:setTagFilter`, so the fixture is loaded the way the boot script loads
+    // it: as a Lua chunk with `e` bound to this crate's host object.
     let mut lua = lua51();
+    lua.set_global("e", bindings.object())
+        .expect("the `e` object is a Lua value");
     let init = source.read_script("system/init.lua").expect("fixture");
     let chunk = lua.compile(&init, "system/init.lua").expect("compiles");
     lua.call(&chunk, Vec::new(), &mut bindings).expect("defines tags.*");

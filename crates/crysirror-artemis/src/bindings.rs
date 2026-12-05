@@ -31,19 +31,22 @@
 //! order recorded in `docs/native-api/artemis.md` (native first).
 //!
 //! Implemented methods carry the semantic their call sites establish:
-//! `include` compiles the named pack entry on the shared VM (the framework
-//! passes `system/….lua` paths, and bare stems resolve under `system/`),
+//! `include` loads the named pack entry as a Lua 5.1 chunk (the framework
+//! passes `system/….lua` paths, bare stems resolve under `system/`, and the
+//! native body has no extension test — `system/csv_windows.tbl` is source),
 //! `now` is the host millisecond clock the machine samples once per step
 //! (`system/extra/bgm.lua` adds `time * 1000`, `system/adv/vsync.lua`
 //! compares a 200 ms window), `isFileExists` asks the mounted pack, `tag` /
-//! `enqueueTag` queue a native tag for the machine's queue, and the input
-//! methods read the [`InputFrame`] of the running step.
+//! `enqueueTag` queue a native tag for the machine's queue, `setTagFilter`
+//! keeps the handler table the framework then fills (`system/adv/var.lua:31`),
+//! and the input methods read the [`InputFrame`] of the running step.
 
 use crate::host_map;
 use crate::pfs::Pack;
 use crate::script;
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_core::service::{buttons, InputFrame};
+use crysirror_lua::value::TableRef;
 use crysirror_lua::{Host, Lua, Value};
 use crysirror_resource::Archive;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -120,6 +123,14 @@ pub struct Bindings {
     /// Count of `e:<name>` probes outside the registered set, per name.
     diagnostics: BTreeMap<String, u64>,
     queue: VecDeque<QueuedTag>,
+    /// The tag handler table installed by `e:setTagFilter`.
+    ///
+    /// The native method requires a table (`LUA_TTABLE`) and keeps it on the
+    /// `CLua` object (member `+0x24`); the dispatcher asks that object for
+    /// `tags.<name>` rather than reaching for a global. `system/adv/var.lua`
+    /// installs an empty table before any handler is defined and the framework
+    /// fills it afterwards, so the reference — not a snapshot — is the state.
+    tag_filter: Option<TableRef>,
     /// Stage extent, for `e:var("game.width"/"game.height")`.
     canvas: [u32; 2],
     /// Input of the running step.
@@ -172,6 +183,7 @@ impl Bindings {
             object: Self::OBJECT,
             diagnostics: BTreeMap::new(),
             queue: VecDeque::new(),
+            tag_filter: None,
             canvas: [0, 0],
             input: InputFrame::default(),
             now: 0,
@@ -228,6 +240,16 @@ impl Bindings {
         self.queue.pop_front()
     }
 
+    /// Installs the tag handler table, the state `e:setTagFilter` keeps.
+    pub fn install_tag_filter(&mut self, table: TableRef) {
+        self.tag_filter = Some(table);
+    }
+
+    /// The installed tag handler table, if the pack installed one.
+    pub fn tag_filter(&self) -> Option<TableRef> {
+        self.tag_filter
+    }
+
     /// Resolves a tag name to its handler side.
     ///
     /// A [`DUAL_TAGS`] name is dual even when the Lua state of a synthetic
@@ -236,12 +258,12 @@ impl Bindings {
     /// first (see the module note).
     pub fn route(&self, lua: &Lua, name: &str) -> Route {
         let native = host_map::native_tag(name).is_some();
-        let lua_side = match lua.global("tags") {
-            Value::Table(table) => !matches!(
+        let lua_side = match self.tag_filter {
+            Some(table) => !matches!(
                 lua.get_field(table, name).unwrap_or(Value::Nil),
                 Value::Nil
             ),
-            _ => false,
+            None => false,
         };
         match (native, lua_side) {
             _ if DUAL_TAGS.contains(&name) => Route::Dual,
@@ -252,14 +274,13 @@ impl Bindings {
         }
     }
 
-    /// The `tags.<name>` function, if the framework defined one.
+    /// The `tags.<name>` function, if the framework defined one in the
+    /// installed handler table.
     pub fn lua_tag(&self, lua: &Lua, name: &str) -> Option<Value> {
-        match lua.global("tags") {
-            Value::Table(table) => match lua.get_field(table, name).unwrap_or(Value::Nil) {
-                Value::Nil => None,
-                other => Some(other),
-            },
-            _ => None,
+        let table = self.tag_filter?;
+        match lua.get_field(table, name).unwrap_or(Value::Nil) {
+            Value::Nil => None,
+            other => Some(other),
         }
     }
 
@@ -326,7 +347,14 @@ impl Bindings {
         let (resolved, bytes) = self
             .resolve(&path)
             .with_context(|| format!("CLua include `{path}`: the pack holds no such Lua source"))?;
-        let script = script::parse(&resolved, &bytes)?;
+        // `CLua::include` (RVA 0x1be150) checks that its argument is a string,
+        // reads the pack entry and hands the bytes to the Lua loader; it never
+        // dispatches on the extension, which is why the framework includes
+        // `system/csv_windows.tbl` as Lua source.
+        let script = script::Script::Lua {
+            name: resolved.clone(),
+            source: bytes,
+        };
         let chunk = script.compile_on(lua)?;
         lua.call(&chunk, Vec::new(), self)
             .with_context(|| format!("CLua include `{resolved}`: chunk"))?;
@@ -461,6 +489,21 @@ impl Host for Bindings {
             }
             "tag" | "enqueueTag" => {
                 self.enqueue(lua, &name, args)?;
+                Ok(Vec::new())
+            }
+            "setTagFilter" => {
+                ensure!(
+                    args.len() == 1,
+                    "CLua `setTagFilter` takes one argument, got {}",
+                    args.len()
+                );
+                let Some(Value::Table(table)) = args.first() else {
+                    bail!(
+                        "CLua `setTagFilter` needs a table: the native method rejects any other \
+                         argument type"
+                    );
+                };
+                self.install_tag_filter(*table);
                 Ok(Vec::new())
             }
             "isPush" => Ok(vec![Value::Bool(self.input.buttons_pressed != 0)]),
