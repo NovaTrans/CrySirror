@@ -1,11 +1,10 @@
-//! Read-only census of one retail copy: container counts only.
+//! Read-only census of one retail copy: container and script counts.
 //!
 //! The census never writes under the game directory and never stores game data;
 //! it reports `key=value` lines so a validation note can quote them verbatim.
 //! The record key travels with the game (`system.dat`), so the census also
 //! decrypts one record to prove the recovered transform against real bytes.
-//! The runtime pool (`runtime.rts`) and the script inventory belong to the leaves
-//! that own them and are not reported here.
+//! The runtime pool (`runtime.rts`) belongs to the leaf that owns it.
 
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -13,8 +12,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use crate::archive::sdts::{read_group, read_header, read_record, read_store_run};
+use crate::archive::sdts::{Store, read_group, read_header, read_record, read_store_run};
 use crate::crypto::{derive_record_schedule, record_material};
+use crate::script_js::{ScriptInventory, engine_hooks, inventory};
 
 /// Environment variable naming the game directory for [`census`].
 pub const GAME_DIR_ENV: &str = "SRPG_CENSUS_GAME";
@@ -34,6 +34,16 @@ pub struct Census {
     pub sdts_bulk_probe: &'static str,
     /// Absolute end of the store run, as declared by the header.
     pub sdts_store_end: u64,
+    /// Distinct `<root>.<name>` strings in the decoded units, comments included.
+    pub js_root_members: usize,
+    /// Distinct `<root>.<name>` accesses outside comments and string literals.
+    pub js_root_members_code: usize,
+    /// Members reached outside function bodies: the load-time minimal set.
+    pub js_root_members_load: usize,
+    /// Distinct `ScriptCall_*` names the units mention.
+    pub js_hooks_in_store: usize,
+    /// Distinct `ScriptCall_*` names in `game.exe`; `None` when it is absent.
+    pub js_hooks: Option<usize>,
 }
 
 impl Census {
@@ -46,6 +56,14 @@ impl Census {
             format!("sdts_bulk={}", self.sdts_bulk),
             format!("sdts_bulk_probe={}", self.sdts_bulk_probe),
             format!("sdts_store_end={:#x}", self.sdts_store_end),
+            format!("js_root_members={}", self.js_root_members),
+            format!("js_root_members_code={}", self.js_root_members_code),
+            format!("js_root_members_load={}", self.js_root_members_load),
+            format!("js_hooks_in_store={}", self.js_hooks_in_store),
+            match self.js_hooks {
+                Some(hooks) => format!("js_hooks={hooks}"),
+                None => "js_hooks=unknown".to_string(),
+            },
         ]
     }
 }
@@ -123,6 +141,22 @@ pub fn census(dir: &Path) -> Result<Census> {
     let plain = read_record(&mut file, &first.as_record(), Some(&schedule))
         .with_context(|| format!("census: first bulk record {} does not decrypt", first.name))?;
 
+    let scripts = script_store(&stores);
+    let ScriptInventory {
+        units: _,
+        root_members_literal,
+        root_members_code,
+        root_members_load,
+        hooks_in_store,
+    } = match scripts {
+        Some(store) => inventory(store, &mut file).context("census: script inventory")?,
+        None => ScriptInventory::default(),
+    };
+    let js_hooks = match fs::read(dir.join("game.exe")) {
+        Ok(image) => Some(engine_hooks(&image).len()),
+        Err(_) => None,
+    };
+
     Ok(Census {
         sdts_store_records,
         sdts_js_units,
@@ -130,5 +164,20 @@ pub fn census(dir: &Path) -> Result<Census> {
         sdts_bulk: "decryptable",
         sdts_bulk_probe: media_form(&plain),
         sdts_store_end: header.payload_end,
+        js_root_members: root_members_literal,
+        js_root_members_code: root_members_code,
+        js_root_members_load: root_members_load,
+        js_hooks_in_store: hooks_in_store,
+        js_hooks,
+    })
+}
+
+/// The store that carries the JavaScript units, if the run has one.
+fn script_store(stores: &[Store]) -> Option<&Store> {
+    stores.iter().find(|store| {
+        store
+            .records
+            .iter()
+            .any(|record| record.name.to_ascii_lowercase().ends_with(".js"))
     })
 }
