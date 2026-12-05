@@ -155,7 +155,7 @@ State is (a) two BSS blobs loaded at start, (b) a set of ~160-byte records, and
 | --- | --- |
 | `system.dat` blob, base VA `0xc4ceaa0`, 1,044 B = 261 × `u32` | `fread(&blob, 1, 0x414, fp)` at `0x40f1b`; `fwrite(&blob, 1, 0x414, fp)` at 25 sites (`0x27d3f`, `0x28a22`, `0x2ed7c`, `0x2f531`, `0x30b21`, `0x3fb17`, `0x44170`, `0x45433`, …) |
 | `save.dat` blob, base VA `0xc4beca8`, 65,016 B | `fread(&blob, 1, 0xFDF8, fp)` at `0x40f56`; `fwrite` at `0x30ae6`, `0x310b1`; `fopen_s("system\\save.dat","rb")` at `0x40eeb` |
-| Day counter and autosave deadline | `DAY   %d` literal in `0x24e33`; `cmp dword ptr [0xc4bc320], 0x3C` in `0x27cfb` (60-second autosave) |
+| Day counter and autosave deadline | `DAY   %d` literal in `0x24e33`; `cmp dword ptr [0xc4bc320], 0x3C` in `0x27cfb` (60-day autosave cap: `0x3C` is the day limit and the same word drives the weekly marks and the day-36 gate; no seconds timer exists — Ω 2026-12-05 byte-level review) |
 | Character/patient records, 160-byte stride | loop `add esi, 0xA0; cmp esi, 0xC4BCE7C` in `0x27ce8`; per-record cooldown at `[esi-0x2C]` |
 | Percentage/threshold gates | `cmp [eax+0xc4bc684], 0x64` (100) in `0x28984`; `lea eax,[eax+eax*4]` index scaling (`×5` dwords = 20-byte sub-records) |
 
