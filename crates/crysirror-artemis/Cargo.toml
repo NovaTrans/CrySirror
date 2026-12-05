@@ -11,6 +11,7 @@ description = "Artemis Engine archive, script and binding adapter (adopt)"
 anyhow.workspace = true
 crysirror-core.workspace = true
 crysirror-resource.workspace = true
+crysirror-lua.workspace = true
 log = "0.4"
 serde_json.workspace = true
 sha1 = "0.11"
