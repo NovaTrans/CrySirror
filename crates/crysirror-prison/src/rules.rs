@@ -158,14 +158,15 @@ pub const BEHAVIOURS: [Behaviour; 27] = [
     // §4.4 Game rules.
     Behaviour { name: "day-progression-autosave-hud", rva: 0x24e33, size: M, status: Implemented },
     Behaviour { name: "patient-records", rva: 0x27ce8, size: L, status: Open },
-    Behaviour { name: "trust-screen", rva: 0x42c9f, size: M, status: Open },
+    Behaviour { name: "trust-screen", rva: 0x42c9f, size: M, status: Implemented },
+    // SATD-prison-examination-flow (ADR 0105): the five-screen flow stays Open.
     Behaviour { name: "examination-flow", rva: 0x10000a, size: L, status: Open },
     Behaviour { name: "shop-economy", rva: 0x19520, size: M, status: Implemented },
-    Behaviour { name: "dark-web-items", rva: 0x4ccc8, size: M, status: Open },
-    Behaviour { name: "outbreak-counters", rva: 0x47b82, size: M, status: Open },
+    Behaviour { name: "dark-web-items", rva: 0x4ccc8, size: M, status: Implemented },
+    Behaviour { name: "outbreak-counters", rva: 0x47b82, size: M, status: Implemented },
     Behaviour { name: "probability-rolls", rva: 0x1240, size: M, status: Implemented },
     Behaviour { name: "action-selection-navigation", rva: 0x43575, size: M, status: Implemented },
-    Behaviour { name: "gallery-unlock", rva: 0x76504, size: S, status: Open },
+    Behaviour { name: "gallery-unlock", rva: 0x76504, size: S, status: Implemented },
     Behaviour { name: "save-slot-blobs", rva: 0x24270, size: M, status: Implemented },
 ];
 
@@ -1403,3 +1404,561 @@ pub fn replay_day<H: RecordHook>(
 }
 
 // --- batch C (08.8.3) appends its implementation below this line ---
+
+// ---------------------------------------------------------------------------
+// C0. Batch C evidence
+// ---------------------------------------------------------------------------
+//
+// Every constant below was read from the profile build's bytes. Code sites are
+// given as RVAs like the rest of this module (the listing prints VA, so RVA
+// `0x28984` is `0x428984` there; the image base is `0x400000`); data words keep
+// their absolute address, as batch A does.
+//
+// - Trust gate: `cmp $0x64, 0xC4BC684(%eax)` / `jl` at `0x28984`–`0x2898b`
+//   skips the block when the word is signed-less than `0x64`; the same word
+//   and immediate drive `cmovge` at `0x2891a`–`0x28924` for the selected
+//   record index at `0xC4BC520`. `eax` is `index * 160` (`lea`/`shl` at
+//   `0x28964`), so the word is record base `0xC4BC65C` + `0x28`.
+// - Trust screen: the two builders that fill the screen's UI blocks start at
+//   `0x42c9f` (block `0x4A64C0`) and `0x23000` (block `0x4A5B90`).
+// - Dark web: the item labels are pool segments in `.rdata`; the recorded span
+//   is `0x4ccc8`–`0x4cdc4` (`design.md`), and a raw UTF-16 scan of the same
+//   `.rdata` places the first exact-text segment of each label at the ids
+//   below. The pointer slot that addresses each label copy is not established,
+//   so the ids are the census address of the segment, not a claim about a slot.
+// - Onset counter: `mov 0xC4BC60C(%esi),%ecx` / `cmp $0xa,%ecx` / `jge`
+//   (`0x47a8e`, `0x47ade`–`0x47ae1`) picks between the format table at
+//   `0x47c208` (`lea (%ecx,%ecx,2)` then `push [0x47C208+eax*4]`, i.e. a
+//   12-byte stride) and the `%d`-style format at `0x52410`; both paths reach
+//   the draw at `0x47b82`.
+// - Outing panel: the stored stage word `0xC4BD2CC` takes `1` at `0x140d2`,
+//   `2` at `0x14208` and `0` at `0x143a2` (also `0x14470`, `0x190c6`); the
+//   highlighted slot word `0xC4BD2D0` takes `esi+1` at `0x141b5` over the
+//   three-slot loop `cmp $0x3,%esi` / `jl` at `0x14218`, the chosen word
+//   `0xC4BD2D4` is `highlight + 0xC4BD2E0` at `0x141ee`–`0x14212`, and the
+//   panel body starts at `0x144a0`.
+// - Gallery: the two container literals are pushed at `0x52224`
+//   (`0x476504`) and `0x52d8` (`0x4766c0`) and handed to the `.tad` loader
+//   `0x64c0` like every other `pic\*.tad` site.
+
+// ---------------------------------------------------------------------------
+// C1. Trust/relationship screen and its 0x64 threshold
+// ---------------------------------------------------------------------------
+
+/// The trust/relationship screen: the record word at `+0x28`, the signed
+/// `0x64` threshold that gates it, and the screen's label segments.
+pub mod trust {
+    use super::RecordBlock;
+    use anyhow::Result;
+
+    /// `[esi+0x28]`: the trust word (`cmp $0x64, 0xC4BC684(%eax)` at `0x28984`).
+    pub const OFFSET: i32 = 0x28;
+    /// Absolute address of record 0's trust word: `0xC4BC65C + 0x28`.
+    pub const NATIVE_ADDR: u32 = 0xC4_BC684;
+    /// The `0x64` (100) the word is compared against, signed.
+    ///
+    /// `jl` at `0x2898b` skips the block below the threshold, so the gate opens
+    /// at or above it; `cmovge` at `0x28921` uses the same comparison for the
+    /// selected record.
+    pub const THRESHOLD: i32 = 0x64;
+    /// Screen builder that fills UI block `0x4A64C0`.
+    pub const SCREEN_RVA: u32 = 0x42C9F;
+    /// Screen builder that fills UI block `0x4A5B90`.
+    pub const PANEL_RVA: u32 = 0x23000;
+    /// The three label segments the screen addresses, by pool id (segment RVA).
+    ///
+    /// A raw UTF-16 scan of `.rdata` gives these as the first exact-text
+    /// segments; the slot that addresses each label is not established, so the
+    /// port carries the ids and leaves the label-to-widget mapping to the screen
+    /// builder it does not reproduce (the drawing belongs to the render row).
+    pub const LABELS: [u32; 3] = [0x4_D060, 0x5_463E, 0x5_2536];
+
+    /// The screen's view of one record.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct View {
+        /// Record index the screen is showing.
+        pub record: usize,
+        /// The trust word as it sits in the record.
+        pub trust: i32,
+        /// `trust >= THRESHOLD`, signed, i.e. the gate at `0x28984` opens.
+        pub qualifies: bool,
+    }
+
+    /// The gate itself: `cmp $0x64` / `jl`, signed.
+    pub const fn qualifies(trust: i32) -> bool {
+        trust >= THRESHOLD
+    }
+
+    /// Read the trust screen's view of `index`; the record is not modified.
+    pub fn of(records: &RecordBlock, index: usize) -> Result<View> {
+        let trust = records.get(index)?.word(OFFSET)?;
+        Ok(View {
+            record: index,
+            trust,
+            qualifies: qualifies(trust),
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C2. Dark-web and research items
+// ---------------------------------------------------------------------------
+
+/// The dark-web/research item catalogue: three label segments of `.rdata`
+/// (`0x4ccc8`–`0x4cdc4` per `design.md`) and the item each one names.
+pub mod dark_web {
+    /// The `.rdata` span `design.md` records for this row.
+    pub const LABEL_SPAN: (u32, u32) = (0x4_CCC8, 0x4_CDC4);
+
+    /// Which research/contraband family an item belongs to; the labels are
+    /// `contraband trade`, `forged data` and `virus research`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Kind {
+        Contraband,
+        ForgedData,
+        VirusResearch,
+    }
+
+    /// One catalogue row: the label's pool id and its family.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Item {
+        pub label: u32,
+        pub kind: Kind,
+    }
+
+    /// The catalogue, in the label order the `.rdata` scan gives.
+    pub const ITEMS: [Item; 3] = [
+        Item {
+            label: 0x4_CCBC,
+            kind: Kind::Contraband,
+        },
+        Item {
+            label: 0x4_CBD0,
+            kind: Kind::ForgedData,
+        },
+        Item {
+            label: 0x4_CAEC,
+            kind: Kind::VirusResearch,
+        },
+    ];
+
+    /// The catalogue as the screen lists it: label ids in row order.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Menu {
+        pub labels: [u32; 3],
+    }
+
+    impl Menu {
+        /// The measured catalogue.
+        pub const fn new() -> Self {
+            Self {
+                labels: [ITEMS[0].label, ITEMS[1].label, ITEMS[2].label],
+            }
+        }
+    }
+
+    impl Default for Menu {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
+    /// One catalogue row by family; an unknown family cannot exist, so the
+    /// lookup is total.
+    pub const fn item(kind: Kind) -> Item {
+        match kind {
+            Kind::Contraband => ITEMS[0],
+            Kind::ForgedData => ITEMS[1],
+            Kind::VirusResearch => ITEMS[2],
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C3. Onset days and the outing panel
+// ---------------------------------------------------------------------------
+
+/// The onset-day counter (`onset days`, drawn at `0x47b82`) and the outing
+/// panel (`away...`, body at `0x144a0`, stage word `0xC4BD2CC`).
+pub mod outbreak {
+    use super::RecordBlock;
+    use anyhow::{Result, bail};
+
+    /// The counter's record word: `mov 0xC4BC60C(%esi),%ecx` at `0x47a8e`,
+    /// i.e. the record's first word (structure base, `esi-0x50`).
+    pub const ONSET_WORD: i32 = -0x50;
+    /// `cmp $0xa,%ecx` at `0x447ade`: below ten the draw uses the format table,
+    /// at or above it the formatted branch.
+    pub const ONSET_LIMIT: i32 = 0xA;
+    /// The counter's label segment (`onset days`), pool id.
+    pub const LABEL_ID: u32 = 0x7_5554;
+    /// The draw site both branches reach.
+    pub const DRAW_RVA: u32 = 0x47B82;
+    /// Format table for counts below the limit, indexed by `12 * count`
+    /// (`lea (%ecx,%ecx,2)` then `push 0x47C208(,%eax,4)`).
+    pub const SHORT_TABLE: u32 = 0x7_C208;
+    /// Format used at or above the limit (`0x452410`, two numeric arguments).
+    pub const LONG_FORMAT: u32 = 0x5_2410;
+
+    /// Outing panel: panel body RVA and the words its state machine stores.
+    pub const PANEL_RVA: u32 = 0x1_44A0;
+    /// The `away...` label segment, pool id.
+    pub const LABEL_ID_OUTING: u32 = 0x7_559C;
+    /// Stored stage word, values `0`, `1`, `2`.
+    pub const STAGE_ADDR: u32 = 0xC4_BD2CC;
+    /// Highlighted slot word; `0` means none, `slot + 1` a selection.
+    pub const HIGHLIGHT_ADDR: u32 = 0xC4_BD2D0;
+    /// Chosen word; the native store is `highlight + 0xC4BD2E0`.
+    pub const CHOSEN_ADDR: u32 = 0xC4_BD2D4;
+    /// Window slot base added to the highlight when the pick is stored.
+    pub const SLOT_BASE_ADDR: u32 = 0xC4_BD2E0;
+    /// Stage transitions: to `1` at `0x140d2`, to `2` at `0x14208`, to `0`
+    /// at `0x143a2`.
+    pub const OPEN_RVA: u32 = 0x1_40D2;
+    pub const PICK_RVA: u32 = 0x1_4208;
+    pub const CLOSE_RVA: u32 = 0x1_43A2;
+    /// The three-slot loop `cmp $0x3,%esi` / `jl` at `0x14218`.
+    pub const SLOT_COUNT: u32 = 3;
+
+    /// Where the draw takes its format from.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum LabelSource {
+        /// A literal format string from the table at [`SHORT_TABLE`].
+        Table { format: u32 },
+        /// The formatted branch at [`LONG_FORMAT`].
+        Formatted { format: u32 },
+    }
+
+    /// Pick the format source for `count`, reproducing `cmp $0xa` / `jge`.
+    ///
+    /// The native branch indexed the table with the raw count, so a negative
+    /// count reads before the table; the port refuses it instead.
+    pub fn label_source(count: i32) -> Result<LabelSource> {
+        if count < 0 {
+            bail!(
+                "onset count {count} is negative; the table at {SHORT_TABLE:#x} is \
+                 indexed by 12 * count (0x47b0b / 0x47b20)"
+            );
+        }
+        if count < ONSET_LIMIT {
+            Ok(LabelSource::Table {
+                format: SHORT_TABLE + 12 * count as u32,
+            })
+        } else {
+            Ok(LabelSource::Formatted {
+                format: LONG_FORMAT,
+            })
+        }
+    }
+
+    /// The onset-day HUD's view of one record.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct View {
+        pub record: usize,
+        pub days: i32,
+        pub source: LabelSource,
+    }
+
+    /// Read the onset counter of `index`; the record is not modified.
+    pub fn of(records: &RecordBlock, index: usize) -> Result<View> {
+        let days = records.get(index)?.word(ONSET_WORD)?;
+        Ok(View {
+            record: index,
+            days,
+            source: label_source(days)?,
+        })
+    }
+
+    /// The stored stage word's values.
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    pub enum Stage {
+        /// `0`: the panel is not open.
+        #[default]
+        Closed,
+        /// `1`: the slot list is up, nothing picked yet.
+        Choosing,
+        /// `2`: a slot was picked.
+        Picked,
+    }
+
+    impl Stage {
+        /// The value the native word holds.
+        pub const fn code(self) -> i32 {
+            match self {
+                Stage::Closed => 0,
+                Stage::Choosing => 1,
+                Stage::Picked => 2,
+            }
+        }
+
+        /// Decode a stored word; an unknown value fails by name.
+        pub fn from_code(code: i32) -> Result<Self> {
+            match code {
+                0 => Ok(Stage::Closed),
+                1 => Ok(Stage::Choosing),
+                2 => Ok(Stage::Picked),
+                other => bail!(
+                    "outing stage {other} is not one of the three values stored at \
+                     {STAGE_ADDR:#x} (0x140d2, 0x14208, 0x143a2)"
+                ),
+            }
+        }
+    }
+
+    /// The outing panel's stored words, in port state.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Panel {
+        stage: Stage,
+        highlight: u32,
+        chosen: u32,
+    }
+
+    impl Panel {
+        /// The words at boot: everything zero.
+        pub const fn new() -> Self {
+            Self {
+                stage: Stage::Closed,
+                highlight: 0,
+                chosen: 0,
+            }
+        }
+
+        pub const fn stage(self) -> Stage {
+            self.stage
+        }
+
+        /// The stored highlight word (`0` = none).
+        pub const fn highlight(self) -> u32 {
+            self.highlight
+        }
+
+        /// The stored chosen word.
+        pub const fn chosen(self) -> u32 {
+            self.chosen
+        }
+
+        /// `0x140d2`: the click that opens the slot list stores stage `1`.
+        pub fn open(&mut self) {
+            self.stage = Stage::Choosing;
+            self.highlight = 0;
+        }
+
+        /// `0x141b5`: the hovered slot stores `slot + 1`.
+        pub fn select(&mut self, slot: u32) -> Result<()> {
+            if slot >= SLOT_COUNT {
+                bail!("outing slot {slot} outside the {SLOT_COUNT}-slot loop at 0x14218");
+            }
+            self.highlight = slot + 1;
+            Ok(())
+        }
+
+        /// `0x141ee`–`0x14212`: the pick stores stage `2` and the chosen word.
+        ///
+        /// The native value is `highlight + [0xC4BD2E0]`; the port has no window
+        /// slot base, so the stored word is the highlight itself.
+        pub fn pick(&mut self) -> Result<u32> {
+            if self.stage != Stage::Choosing {
+                bail!(
+                    "outing pick while the stage word is {} not 1 (0x14208)",
+                    self.stage.code()
+                );
+            }
+            let highlight = self.highlight;
+            if highlight == 0 {
+                bail!("outing pick with no highlighted slot (0x141b5 stores slot + 1)");
+            }
+            self.stage = Stage::Picked;
+            self.chosen = highlight;
+            Ok(self.chosen)
+        }
+
+        /// `0x143a2`: the panel closes and the stage word returns to `0`.
+        pub fn close(&mut self) {
+            self.stage = Stage::Closed;
+        }
+    }
+
+    impl Default for Panel {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C4. Gallery/CG unlock view
+// ---------------------------------------------------------------------------
+
+/// The gallery view's two `.tad` containers.
+pub mod gallery {
+    /// `pic\menu\gal.tad`, pool id and the literal's RVA.
+    pub const MENU_TAD_ID: u32 = 0x7_6504;
+    /// `pic\icon\gal.tad`, pool id and the literal's RVA.
+    pub const ICON_TAD_ID: u32 = 0x7_66C0;
+    /// The two literals as the loader at `0x64c0` receives them.
+    pub const MENU_TAD_PATH: &str = "pic\\menu\\gal.tad";
+    pub const ICON_TAD_PATH: &str = "pic\\icon\\gal.tad";
+    /// Load sites: the literal push before the `0x64c0` call.
+    pub const MENU_LOAD_RVA: u32 = 0x5_2224;
+    pub const ICON_LOAD_RVA: u32 = 0x5_2D8;
+
+    /// One of the gallery's containers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Container {
+        Menu,
+        Icon,
+    }
+
+    /// The containers the view loads, in load order.
+    pub const CONTAINERS: [Container; 2] = [Container::Menu, Container::Icon];
+
+    /// The container's pool id.
+    pub const fn id(container: Container) -> u32 {
+        match container {
+            Container::Menu => MENU_TAD_ID,
+            Container::Icon => ICON_TAD_ID,
+        }
+    }
+
+    /// The container's path literal.
+    pub const fn path(container: Container) -> &'static str {
+        match container {
+            Container::Menu => MENU_TAD_PATH,
+            Container::Icon => ICON_TAD_PATH,
+        }
+    }
+
+    /// The gallery view: the containers it loads, decoded through
+    /// [`crate::image::decode_tad`] by the caller that holds the bytes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct View {
+        pub containers: [u32; 2],
+    }
+
+    impl View {
+        pub const fn new() -> Self {
+            Self {
+                containers: [MENU_TAD_ID, ICON_TAD_ID],
+            }
+        }
+    }
+
+    impl Default for View {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// C5. The batch-C harness: screen steps over the same state
+// ---------------------------------------------------------------------------
+
+impl<H: RecordHook> GameState<H> {
+    /// The trust screen's view of `index` (`0x28984`).
+    pub fn trust_view(&self, index: usize) -> Result<trust::View> {
+        trust::of(self.records(), index)
+    }
+
+    /// The onset-day HUD's view of `index` (`0x47b82`).
+    pub fn onset_view(&self, index: usize) -> Result<outbreak::View> {
+        outbreak::of(self.records(), index)
+    }
+
+    /// The dark-web catalogue (`0x4ccc8`–`0x4cdc4`).
+    pub const fn dark_web(&self) -> dark_web::Menu {
+        dark_web::Menu::new()
+    }
+
+    /// The gallery's containers (`pic\menu\gal.tad`, `pic\icon\gal.tad`).
+    pub const fn gallery(&self) -> gallery::View {
+        gallery::View::new()
+    }
+}
+
+/// One step of a batch-C screen script.
+///
+/// The batch-A script ([`RuleOp`]) drives the record pass and the day advance;
+/// the screen steps are read-only over the same [`GameState`], so they append a
+/// line and never change the block, the counter or the saves.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenOp {
+    /// The trust screen for one record.
+    Trust(usize),
+    /// The onset-day HUD for one record.
+    Onset(usize),
+    /// The dark-web catalogue.
+    DarkWeb,
+    /// The gallery's containers.
+    Gallery,
+    /// The outing panel driven through its four measured stores.
+    Outing,
+}
+
+/// Replays `ops` over `state`, returning the screen trace.
+///
+/// No step writes state, so the same state and the same script always produce
+/// the same transcript; the transcript is built only from the words the steps
+/// read.
+pub fn replay_screens<H: RecordHook>(state: &GameState<H>, ops: &[ScreenOp]) -> Result<Transcript> {
+    let mut transcript = Transcript::default();
+    for op in ops {
+        match op {
+            ScreenOp::Trust(index) => {
+                let view = state.trust_view(*index)?;
+                transcript.lines.push(format!(
+                    "trust record {} value={} qualifies={} threshold={}",
+                    view.record,
+                    view.trust,
+                    view.qualifies,
+                    trust::THRESHOLD
+                ));
+            }
+            ScreenOp::Onset(index) => {
+                let view = state.onset_view(*index)?;
+                let (branch, format) = match view.source {
+                    outbreak::LabelSource::Table { format } => ("table", format),
+                    outbreak::LabelSource::Formatted { format } => ("formatted", format),
+                };
+                transcript.lines.push(format!(
+                    "onset record {} days={} branch={} format={format:#x}",
+                    view.record, view.days, branch
+                ));
+            }
+            ScreenOp::DarkWeb => {
+                let menu = state.dark_web();
+                transcript.lines.push(format!(
+                    "dark-web labels={:#x},{:#x},{:#x}",
+                    menu.labels[0], menu.labels[1], menu.labels[2]
+                ));
+            }
+            ScreenOp::Gallery => {
+                let view = state.gallery();
+                transcript.lines.push(format!(
+                    "gallery containers={:#x},{:#x}",
+                    view.containers[0], view.containers[1]
+                ));
+            }
+            ScreenOp::Outing => {
+                let mut panel = outbreak::Panel::new();
+                let mut stages = vec![panel.stage().code()];
+                panel.open();
+                stages.push(panel.stage().code());
+                panel.select(1)?;
+                stages.push(panel.stage().code());
+                let chosen = panel.pick()?;
+                panel.close();
+                stages.push(panel.stage().code());
+                transcript.lines.push(format!(
+                    "outing stages={} chosen={chosen}",
+                    stages
+                        .iter()
+                        .map(|code| code.to_string())
+                        .collect::<Vec<_>>()
+                        .join(">")
+                ));
+            }
+        }
+    }
+    Ok(transcript)
+}
