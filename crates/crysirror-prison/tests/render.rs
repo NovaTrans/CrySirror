@@ -17,7 +17,9 @@ use crysirror_core::service::{
     FileSystem, FontHandle, FontInfo, FontJob, FontLibrary, FontLoadSpec, FontLoadState,
     HostServices, LogReceipt, SIMPLE_TEXT_LAYOUT, SimpleTextPlacement, TextExtent, TextMeasurement,
 };
-use crysirror_core::state::{ClientId, Color, Command, Rect, Sprite, TextRun, Visual, VisualNode};
+use crysirror_core::state::{
+    ClientId, Color, Command, Limits, Rect, Sprite, TextRun, Visual, VisualNode,
+};
 use crysirror_core::{Error, Result};
 use crysirror_image::{ImageSurface, encode_png};
 use crysirror_prison::render::{self, FormatArg, NativeDraw, PicTable, Scene, TextStyle};
@@ -312,6 +314,24 @@ fn test_scene_submits_sprites_through_shared_commands() {
         "the frame is a tinted sprite: the pixel shader's `color * Texture.Sample` \
          is the shared sprite tint, with no private shader and no canvas upload"
     );
+    // The batch is what the shared scene model consumes, not only a literal this
+    // test wrote down: applying it produces the same tinted sprite, and applying
+    // the later removal empties the scene.
+    let mut state = crysirror_core::state::SceneState::default();
+    state
+        .apply_batch(CLIENT, &host.batches[0], Limits::default())
+        .expect("the shared scene model accepts the batch");
+    let order = state.draw_order();
+    assert_eq!(order.len(), 1);
+    assert_eq!(order[0].1.z, 0);
+    assert_eq!(
+        order[0].1.visual,
+        Visual::Sprite(Sprite {
+            asset: VfsPath::new(Mount::Cache, "prison/0.rgba").unwrap(),
+            bounds: dest,
+            tint,
+        })
+    );
     assert_eq!(host.uploads.len(), 1, "the segment is published once");
     let (upload, width, height, rgba) = &host.uploads[0];
     assert_eq!(*upload, 0);
@@ -350,6 +370,10 @@ fn test_scene_submits_sprites_through_shared_commands() {
     // A frame that draws nothing retires the slot it used to own.
     scene.finish(&mut host).unwrap();
     assert_eq!(host.batches[2], vec![Command::RemoveVisual { id: 0 }]);
+    state
+        .apply_batch(CLIENT, &host.batches[2], Limits::default())
+        .expect("the shared scene model accepts the removal");
+    assert!(state.visuals().is_empty(), "the retired slot is gone");
     assert_eq!(host.logs.len(), 0, "no font substitution was needed");
 }
 
