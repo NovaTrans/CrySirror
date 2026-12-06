@@ -44,7 +44,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [N-System](#n-system) | MSD scenarios, FJSYS banks, MGD graphics, text, choices, transitions, title/option/extras screens, original saves. |
 | [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
-| [Prison / cabi](#prison) | Native-logic port of one 2010s business-simulation SLG: `.tad` picture containers, the exe-embedded text pool, the 261-slot `system.dat`, and the recovered day, economy, trust and outcome rules. |
+| [Pasture (Prison / cabi)](#pasture) | The private engine's format layer (`.tad` picture containers, the exe-embedded text pool, the 261-slot `system.dat`, the `save.dat` record layout) and a native-logic port of its first title archive: the day, economy, trust and outcome rules. |
 
 ## KiriKiri
 
@@ -203,15 +203,19 @@ GAMEnn.SAV, CONFIG.SAV and Novel.ini keep their original formats in
 CrySirror's save directory; copy existing files there to use them. Other
 N-System builds need their own profile. See [native-api/nsystem.md](native-api/nsystem.md).
 
-## Prison
-
-A native-logic port rather than a VM adoption: the sample `cabi` build carries
-no script carrier, so the game's behaviour is reimplemented against the shared
-services from static analysis of `game.exe`. The layout gate is `system/system.dat`
-plus `pic/**/*.tad` plus `Shaders/*.hlsl` and no archive container; the identity
-gate is the executable's SHA-256, and a matching layout with another build fails
-as `unsupported Prison build <digest>` instead of running against foreign
-offsets.
+## Pasture
+`Pasture` is the private engine; `Prison` / `cabi` is its first implemented
+title archive. A native-logic port rather than a VM adoption: the archive carries
+no script carrier, so its behaviour is reimplemented against the shared services
+from static analysis of `game.exe`. Detection is two-layered. The engine is
+recognised from the folder structure (`system/system.dat` plus `pic/**/*.tad`
+plus `Shaders/*.hlsl` plus `game.exe`, no archive container), and the
+executable's SHA-256 then selects the title archive whose RVA tables the port
+implements. A structurally matching folder with an unknown digest fails as
+`unsupported Pasture title archive <digest>` with the implemented archives
+listed, instead of running under foreign offsets. Second-hand evidence (⚠️
+forum posts, not re-measured) reports other パスチャーソフト titles sharing the
+`system.dat`/`.tad` format layer; no second archive is implemented.
 
 Supported: `.tad` containers decoded through the shared PNG decoder, the
 UTF-16LE text pool rebuilt from the user's own executable at boot, `system.dat`
@@ -225,9 +229,9 @@ Not yet: the per-scene dialogue flow that supplies pool segment ids, the
 examination flow, and the per-record update at `0x29480`. The original
 `save.dat` is imported byte-for-byte as 21 × `0xC18` records through
 `save::import_original`; mapping those records into the port state remains
-`SATD-prison-save-import`. The original program is never executed; see
-[native-api/prison.md](native-api/prison.md) and the
-[validation note](validation/prison.md).
+`SATD-pasture-save-import`. The original program is never executed; see
+[native-api/pasture.md](native-api/pasture.md) and the
+[validation note](validation/pasture.md).
 
 ## Network storage
 

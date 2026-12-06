@@ -2643,7 +2643,7 @@ dependencies = [
  "crysirror-network",
  "crysirror-nscripter",
  "crysirror-nsystem",
- "crysirror-prison",
+ "crysirror-pasture",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
  "crysirror-qlie",
@@ -2862,18 +2862,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "crysirror-physics"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "glam 0.27.0",
- "rapier3d",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "crysirror-prison"
+name = "crysirror-pasture"
 version = "0.2.0"
 dependencies = [
  "anyhow",
@@ -2887,6 +2876,17 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+]
+
+[[package]]
+name = "crysirror-physics"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "glam 0.27.0",
+ "rapier3d",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

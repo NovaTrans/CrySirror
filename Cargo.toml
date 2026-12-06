@@ -91,7 +91,7 @@ members = [
     "crates/crysirror-squirrel",
     "crates/crysirror-rscript",
     "crates/crysirror-willplus",
-    "crates/crysirror-prison",
+    "crates/crysirror-pasture",
     "crates/crysirror-lua",
     "crates/crysirror-python",
     "crates/crysirror-renpy",
@@ -115,7 +115,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 crysirror-willplus = { path = "crates/crysirror-willplus" }
-crysirror-prison = { path = "crates/crysirror-prison" }
+crysirror-pasture = { path = "crates/crysirror-pasture" }
 crysirror-lua = { path = "crates/crysirror-lua" }
 crysirror-python = { path = "crates/crysirror-python" }
 crysirror-renpy = { path = "crates/crysirror-renpy" }
