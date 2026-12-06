@@ -99,6 +99,13 @@ impl VmAdapter for BishopVm {
         SNAPSHOT_SCHEMA
     }
 
+    /// The boot script seeds helpers and requests six `LoadExScript` units
+    /// before its first stop; the 1024-instruction default would stretch that
+    /// over minutes at one step per frame. The host clamps this to 100_000.
+    fn instruction_budget(&self) -> u32 {
+        100_000
+    }
+
     /// One owner tick on the machine.
     ///
     /// The budget is passed through unchanged: zero is an admitted tick with no
