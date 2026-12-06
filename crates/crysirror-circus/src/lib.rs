@@ -40,6 +40,9 @@ pub enum Profile {
     Dc3,
     Dc4,
     Dc4PlusHarmony,
+    /// Circus ADV32 MES 0xa6b9. Its instruction numbering is the DC4 numbering
+    /// shifted by three from raw 0x3e, and its operand boundaries move with it.
+    Adv32A6b9,
 }
 impl Profile {
     fn version(self) -> u16 {
@@ -49,6 +52,7 @@ impl Profile {
             Self::Dc3 => 0x8a71,
             Self::Dc4 => 0xaab6,
             Self::Dc4PlusHarmony => 0xabb6,
+            Self::Adv32A6b9 => 0xa6b9,
         }
     }
     fn encoding(self) -> Encoding {
@@ -95,6 +99,26 @@ impl Profile {
                 encrypted_end: 0x6d,
                 continuation: Some(0x77),
             },
+            // ADV32 0xa6b9 shifts the DC4 operand boundaries and opcodes by
+            // three: raw <0x3e pairs, <0x4b slot strings, <0x71 strings.
+            Self::Adv32A6b9 => Encoding {
+                index_stride: 6,
+                prefix: 3,
+                bytes_end: 0x3d,
+                slot_end: 0x4a,
+                plain_end: 0x6b,
+                encrypted_end: 0x70,
+                continuation: Some(0x7a),
+            },
+        }
+    }
+    /// Native ADV32 0xa6b9 numbers instructions three higher than the DC4
+    /// numbering from raw 0x3e onward. Normalize once at parse time so the
+    /// DC4 executor and its opcode inventory stay the single dispatch source.
+    fn normalize_opcode(self, opcode: u8) -> u8 {
+        match self {
+            Self::Adv32A6b9 if opcode >= 0x3e => opcode - 3,
+            _ => opcode,
         }
     }
 }
@@ -252,6 +276,7 @@ impl Program {
             Profile::Dc3,
             Profile::Dc4,
             Profile::Dc4PlusHarmony,
+            Profile::Adv32A6b9,
         ] {
             let encoding = profile.encoding();
             let offset = count
@@ -300,12 +325,14 @@ impl Program {
                 "Circus instruction count limit"
             );
             let start = pos;
-            let opcode = code[pos];
+            let raw_opcode = code[pos];
+            let opcode = profile.normalize_opcode(raw_opcode);
             ensure!(
-                matches!(profile, Profile::Dc3WithYou | Profile::Dc3) || Some(opcode) != encoding.continuation,
+                matches!(profile, Profile::Dc3WithYou | Profile::Dc3)
+                    || Some(raw_opcode) != encoding.continuation,
                 "orphan Circus argument continuation at {pos:#x}"
             );
-            let arguments = match opcode {
+            let arguments = match raw_opcode {
                 op if op <= encoding.bytes_end => {
                     let a = code
                         .get(pos + 1..pos + 3)
@@ -324,8 +351,11 @@ impl Program {
                     let (text, next, raw) = string_bytes(
                         code,
                         pos + 1,
-                        opcode > encoding.plain_end,
-                        matches!(profile, Profile::Dc4 | Profile::Dc4PlusHarmony),
+                        raw_opcode > encoding.plain_end,
+                        matches!(
+                            profile,
+                            Profile::Dc4 | Profile::Dc4PlusHarmony | Profile::Adv32A6b9
+                        ),
                     )?;
                     raw_strings.insert(start as u32, raw);
                     pos = next;
@@ -386,16 +416,19 @@ mod tests {
         );
         assert_eq!(string(b"A$B\0", 0, false).unwrap(), ("A$B".into(), 4));
     }
-    fn fixture(code: &[u8]) -> Vec<u8> {
+    fn fixture_for(version: u16, code: &[u8]) -> Vec<u8> {
         let mut b = vec![];
         b.extend(2u32.to_le_bytes());
         b.extend(3u32.to_le_bytes());
         b.extend(0x80000003u32.to_le_bytes());
         b.extend([0; 4]);
-        b.extend(0xabb6u16.to_le_bytes());
+        b.extend(version.to_le_bytes());
         b.push(0);
         b.extend(code);
         b
+    }
+    fn fixture(code: &[u8]) -> Vec<u8> {
+        fixture_for(0xabb6, code)
     }
     #[test]
     fn original_operands_signedness_encrypted_strings_and_continuation_boundaries() {
@@ -419,6 +452,35 @@ mod tests {
         );
         assert_eq!(p.instruction(3).unwrap().continuation, Some([2, 3, 4, 5]));
         assert!(p.instruction(12).is_err());
+        assert_eq!(
+            p.instruction(21).unwrap().arguments,
+            Arguments::String("A".into())
+        );
+    }
+    #[test]
+    fn adv32_a6b9_normalizes_native_opcodes_and_operand_boundaries() {
+        let mut code = vec![0x75];
+        for n in [-1i16, 4, 8, 12] {
+            code.extend(n.to_le_bytes());
+        }
+        code.push(0x7a);
+        for n in [2i16, 3, 4, 5] {
+            code.extend(n.to_le_bytes());
+        }
+        code.extend([0x69, b'A', 0]);
+        let p = Program::parse(&fixture_for(0xa6b9, &code)).unwrap();
+        assert_eq!(p.profile, Profile::Adv32A6b9);
+        assert_eq!(p.instructions.len(), 2);
+        // Raw 0x75/0x7a are the DC4 0x72/0x77 instruction and continuation.
+        assert_eq!(p.instruction(3).unwrap().opcode, 0x72);
+        assert_eq!(
+            p.instruction(3).unwrap().arguments,
+            Arguments::Words([-1, 4, 8, 12])
+        );
+        assert_eq!(p.instruction(3).unwrap().continuation, Some([2, 3, 4, 5]));
+        assert!(p.instruction(12).is_err());
+        // Raw 0x69 is the plain string opcode and normalizes to 0x66.
+        assert_eq!(p.instruction(21).unwrap().opcode, 0x66);
         assert_eq!(
             p.instruction(21).unwrap().arguments,
             Arguments::String("A".into())

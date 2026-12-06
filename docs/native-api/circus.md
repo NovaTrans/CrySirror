@@ -14,6 +14,7 @@ Mode: `adopt`.
 | DC3WY `0xA09F` | Dedicated offset2 MES dispatcher and shared DC3 handlers. |
 | DC4 `0xAAB6` | Parser recognition only; no execution dispatcher. |
 | DC4PH `0xABB6` | MES dispatcher, 139 native operations, 42 proven original empty slots and continuation `0x77`. |
+| ADV32 `0xA6B9` | DC4PH executor; the native +3 opcode and operand shift is normalized at parse time. |
 
 PCs are byte offsets. MES operands retain signed words, shifted CP932 strings,
 version-specific prefixes and continuation records. A subselector belongs to its
@@ -29,8 +30,10 @@ native pending state. Branch/scene changes commit through their native paths.
 | Slots and autosave | Scoped Storage plus native save projection | Capture and live-state projection are distinct; missing layouts fail. |
 
 Limits include parse-only DC4, profile-specific unsupported selectors, and save,
-movie or effect domains rejected in the tables. `Original no-op` is sourced from
-`src/opcodes.rs`; an empty Rust branch alone is insufficient evidence.
+movie or effect domains rejected in the tables. ADV32 `0xA6B9` shares the
+DC4PH dispatcher but has no separate game acceptance yet. `Original no-op` is
+sourced from `src/opcodes.rs`; an empty Rust branch alone is insufficient
+evidence.
 
 Source: [crate and provenance](../../crates/crysirror-circus/),
 [step/Outcome](../../crates/crysirror-circus/src/machine.rs).

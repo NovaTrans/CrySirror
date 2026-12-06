@@ -327,10 +327,11 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
                                 [0xb6, 0xab, 0] => Some("dc4ph / 0xabb6"),
                                 [0x9f, 0xa0, 0] => Some("dc3wy / 0xa09f"),
                                 [0x71, 0x8a, 0] => Some("dc3 / 0x8a71"),
+                                [0xb9, 0xa6, 0] => Some("adv32 / 0xa6b9"),
                                 _ => None,
                             };
                             if let Some(abi) = abi {
-                                if matches!(version,[0xb6,0xab,0]|[0x9f,0xa0,0]|[0x71,0x8a,0]) {
+                                if matches!(version,[0xb6,0xab,0]|[0x9f,0xa0,0]|[0x71,0x8a,0]|[0xb9,0xa6,0]) {
                                     {
                                         let program=crysirror_circus::Program::parse(&bytes)?;
                                         let (canvas,config)=match program.profile {
@@ -339,6 +340,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
                                             //D.C.III runs on the DC3WY interpreter through
                                             //crysirror_circus::dc3_original's opcode translation.
                                             crysirror_circus::Profile::Dc3=>([1024,576],json!({"script":"start","font":"default","abi":"dc3-8a71","installation_policy":"mounted-resources"})),
+                                            crysirror_circus::Profile::Adv32A6b9=>([1280,720],json!({"script":"start","font":"default","abi":"adv32-a6b9"})),
                                             _=>bail!("Circus execution/header profile mismatch"),
                                         };
                                         return Ok(Plan {
@@ -1596,6 +1598,25 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("no supported game engine"));
+    }
+    #[test]
+    fn circus_recognition_accepts_adv32_a6b9_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let scripts = dir.path().join("Advdata/MES");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let mut bytes = Vec::new();
+        bytes.extend(2u32.to_le_bytes());
+        bytes.extend(3u32.to_le_bytes());
+        bytes.extend([0; 8]);
+        bytes.extend([0xb9, 0xa6, 0, 0, 0, 0]);
+        std::fs::write(scripts.join("start.mes"), &bytes).unwrap();
+        let plan = detect(dir.path()).unwrap();
+        assert_eq!(plan.engine, "circus");
+        assert_eq!(plan.project["canvas"], json!([1280, 720]));
+        assert_eq!(
+            plan.project["clients"][0]["config"],
+            json!({"script":"start","font":"default","abi":"adv32-a6b9"})
+        );
     }
 
     #[test]

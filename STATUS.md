@@ -1,5 +1,11 @@
 # Implementation and validation status
 
+## 2026-12-06 — Circus ADV32 MES 0xA6B9 recognition
+
+- Implementation: new `Profile::Adv32A6b9`; the native +3 opcode and operand shift is normalized at parse time so the DC4 executor and 139-opcode inventory remain the single dispatch source. Detection maps `Advdata/MES/start.mes` version `0xA6B9` to `circus` with `abi=adv32-a6b9`. Save and full-game acceptance are not claimed.
+- Tests: `cargo test -p crysirror-circus adv32_a6b9 --lib` passed (2); `cargo test -p crysirror-launch circus_recognition_accepts_adv32_a6b9 --lib` passed; `cargo check -p crysirror-circus --features runtime` passed. The existing `crysirror-circus` machine suite has 23 failures on this Windows host at baseline (first failure: an unexpected test system `Gesture` request), and `circus_recognition_selects_only_the_available_native_profile` fails at baseline; both reproduce with this change stashed.
+- Behavior: synthetic MES `0xA6B9` parse/normalization and one executor step; no commercial title was run.
+
 ## 2026-11-20 — Custom Maid 3D 2 boot to title (adopt, Rust port of the C# logic)
 
 - Implementation: new `crysirror-cm3d2` adapter and `crysirror-unity` (Unity 4 format-9 readers, managed-field schema decoding, prefab → GLB). Shared additions: `kiss/cm3d2-tex` image format, CM3D2 `.model`/`.anm` interchange, clip retargeting by node name (`AnimationLayer.source`), followed skeletons and node poses (`AnimationState.follow/nodes`), `HostServices::upload_model`, KAG jump/call attribute names. Contract, provenance and gaps: `crates/crysirror-cm3d2/README.md`, `SATD.md`.

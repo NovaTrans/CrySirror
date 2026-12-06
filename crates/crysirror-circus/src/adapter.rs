@@ -91,6 +91,7 @@ impl Config {
         let profile=match abi.as_ref().and_then(Value::as_str) {
             None if abi.is_none()=>crate::Profile::Dc4PlusHarmony,
             Some("dc4ph-abb6")=>crate::Profile::Dc4PlusHarmony,
+            Some("adv32-a6b9")=>crate::Profile::Adv32A6b9,
             Some("dc3wy-a09f")=>crate::Profile::Dc3WithYou,
             Some("dc3-8a71")=>crate::Profile::Dc3,
             Some("dc2pc-5769")=>crate::Profile::Dc2PlusCommunication,
@@ -131,7 +132,7 @@ impl VmFactory for Factory {
         }
         let (profile,config)=Config::from_execution_value(spec.config.clone())?;
         match profile {
-            crate::Profile::Dc4PlusHarmony=>Ok(Box::new(CircusVm::new(client,config)?)),
+            crate::Profile::Dc4PlusHarmony|crate::Profile::Adv32A6b9=>Ok(Box::new(CircusVm::new(client,config)?)),
             crate::Profile::Dc3WithYou=>Ok(Box::new(dc3::Dc3Vm::new(client,config)?)),
             crate::Profile::Dc3=>Ok(Box::new(dc3::Dc3Vm::new_original(client,config)?)),
             crate::Profile::Dc2PlusCommunication=>Ok(Box::new(dc2::Dc2Vm::new(client,config)?)),

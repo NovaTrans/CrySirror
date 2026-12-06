@@ -122,6 +122,10 @@ PCM/Ogg audio, transitions, falling sprite effects, native save slots and thumbn
 The older DC4 MES format can be recognized but cannot be played. XPCM spectral
 audio formats are unavailable.
 
+ADV32 MES `0xA6B9` is recognized and runs through the DC4 Plus Harmony executor
+after its native +3 opcode and operand shift is normalized. Save and full-game
+acceptance for that profile are separate and not claimed here.
+
 ## CatSystem2
 
 Reads INT archives, automatically decodes supported FWP-wrapped resources, and
