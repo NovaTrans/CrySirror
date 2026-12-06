@@ -410,6 +410,51 @@ fn aoi_session_reaches_title_frame_after_script_halt() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// `0x409d74`: the `Title` task's images live in its literal pool
+/// (`0x469b4`–`0x46b44`), not in a script string heap. A copy carrying none of
+/// the 29 listed entries must fail by name instead of presenting no title.
+#[test]
+fn aoi_title_task_reports_missing_literal_entries() {
+    // The same halting entry script the positive anchor uses; the fixture's VFS
+    // simply carries no `tit_*` or `logoani.iph` entry.
+    let code = [0x01u8];
+    let dir = game_dir("title-missing", &code, &[]);
+    let config = Config {
+        root: dir.display().to_string(),
+        container: "t.box".to_string(),
+        entry: "t0.txt".to_string(),
+    };
+    let mut vm = crysirror_aoi::AoiVm::new(CLIENT, &config).expect("boot the fixture");
+    let mut host = RecordingHost::new();
+    let error = vm
+        .step(&mut host, NO_INPUT, 8)
+        .expect_err("a copy with no literal-pool entry cannot draw a title");
+    let text = format!("{error}");
+    assert!(
+        text.contains("tit_a00.iph"),
+        "the failure names the first missing literal-pool entry: {text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "none of its {} literal-pool entries",
+            crysirror_aoi::native::TITLE_ENTRIES.len()
+        )),
+        "the failure reports the whole pool was searched: {text}"
+    );
+    assert!(
+        host.commands().is_empty(),
+        "a missing title is never presented as a drawn frame: {:?}",
+        host.commands()
+    );
+    assert!(
+        vm.last_error()
+            .is_some_and(|recorded| recorded.contains("tit_a00.iph")),
+        "the session keeps the named failure: {:?}",
+        vm.last_error()
+    );
+    fs::remove_dir_all(&dir).ok();
+}
+
 /// Each scene node publishes the host mount point of the archive that owns its
 /// entry: `__aoi/<stem>/<entry>`, the shape `crysirror-launch`'s `detect/aoi.rs`
 /// mounts. Two archives, one entry each, so a bare name cannot resolve to the
