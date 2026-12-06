@@ -1109,7 +1109,7 @@ impl Machine {
         ensure!(
             matches!(
                 program.profile,
-                Profile::Dc4PlusHarmony | Profile::Adv32A6b9 | Profile::Adv32A9f9a
+                Profile::Dc4 | Profile::Dc4PlusHarmony | Profile::Adv32A6b9 | Profile::Adv32A9f9a | Profile::Adv32A9e97
             ),
             "Circus executor requires a modern or ADV32 profile"
         );

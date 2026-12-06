@@ -32,22 +32,27 @@ pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 pub const MAX_STRING_BYTES: usize = 8191;
 const CLASSIC_SCENE_TRANSLATION: u8 = 0x98;
 
-/// ADV32 0x9f9a legacy instruction remap from the first-party ADV32 core.
-/// It maps the classic numbering onto the modern inventory before dispatch.
-fn classic_opcode(raw: u8) -> Option<u8> {
-    let legacy = match raw {
-        0x4a => return Some(0x52),
-        0x50 => return Some(0x58),
-        0x59 => return Some(0x61),
-        0x68 => return Some(0x75),
-        0x69 => return Some(0x76),
-        0x6b => return Some(0x78),
-        0x73 => return Some(0x80),
-        0x8d => return Some(CLASSIC_SCENE_TRANSLATION),
-        0x95..=0x97 => return Some(raw),
-        0x39..=0x67 => raw + 3,
-        0x6a.. => raw.checked_add(2)?,
-        _ => raw,
+/// ADV32 classic instruction remap from the first-party ADV32 core. 0x9f9a
+/// applies its native retiming before the shared classic table; 0x9e97 uses
+/// the same table without that retiming.
+fn classic_opcode(raw: u8, retimed: bool) -> Option<u8> {
+    let legacy = if retimed {
+        match raw {
+            0x4a => return Some(0x52),
+            0x50 => return Some(0x58),
+            0x59 => return Some(0x61),
+            0x68 => return Some(0x75),
+            0x69 => return Some(0x76),
+            0x6b => return Some(0x78),
+            0x73 => return Some(0x80),
+            0x8d => return Some(CLASSIC_SCENE_TRANSLATION),
+            0x95..=0x97 => return Some(raw),
+            0x39..=0x67 => raw + 3,
+            0x6a.. => raw.checked_add(2)?,
+            _ => raw,
+        }
+    } else {
+        raw
     };
     Some(match legacy {
         0x00..=0x07 => legacy,
@@ -119,6 +124,9 @@ pub enum Profile {
     /// Circus ADV32 MES 0x9f9a, the classic instruction set used by titles
     /// such as Dal Segno. It is mapped onto the DC4 inventory at parse time.
     Adv32A9f9a,
+    /// Circus ADV32 MES 0x9e97, the earlier classic instruction set. It uses
+    /// the shared classic remap without 0x9f9a's native retiming.
+    Adv32A9e97,
 }
 impl Profile {
     fn version(self) -> u16 {
@@ -130,6 +138,7 @@ impl Profile {
             Self::Dc4PlusHarmony => 0xabb6,
             Self::Adv32A6b9 => 0xa6b9,
             Self::Adv32A9f9a => 0x9f9a,
+            Self::Adv32A9e97 => 0x9e97,
         }
     }
     fn encoding(self) -> Encoding {
@@ -199,21 +208,34 @@ impl Profile {
                 encrypted_end: 0x62,
                 continuation: Some(0x6a),
             },
+            // ADV32 0x9e97 classic boundaries: raw <0x3c pairs, <0x44 slot
+            // strings, <0x66 strings, then four WORDs. Raw 0x6c maps to the
+            // native 0x77 continuation.
+            Self::Adv32A9e97 => Encoding {
+                index_stride: 6,
+                prefix: 3,
+                bytes_end: 0x3b,
+                slot_end: 0x43,
+                plain_end: 0x3b,
+                encrypted_end: 0x65,
+                continuation: Some(0x6c),
+            },
         }
     }
     /// Normalize native instruction numbers onto the DC4 inventory. Classic
-    /// 0x9f9a uses the first-party ADV32 legacy remap; 0xa6b9 is the DC4
+    /// 0x9f9a/0x9e97 use the first-party ADV32 legacy remap; 0xa6b9 is the DC4
     /// numbering shifted by three. Unknown classic opcodes remain unsupported.
     fn normalize_opcode(self, opcode: u8) -> Option<u8> {
         match self {
             Self::Adv32A6b9 if opcode >= 0x3e => Some(opcode - 3),
             Self::Adv32A6b9 => Some(opcode),
-            Self::Adv32A9f9a => classic_opcode(opcode),
+            Self::Adv32A9f9a => classic_opcode(opcode, true),
+            Self::Adv32A9e97 => classic_opcode(opcode, false),
             _ => Some(opcode),
         }
     }
     fn classic(self) -> bool {
-        matches!(self, Self::Adv32A9f9a)
+        matches!(self, Self::Adv32A9f9a | Self::Adv32A9e97)
     }
     fn classic_dialogue(self, opcode: u8) -> bool {
         self.classic() && matches!(opcode, 0x6a | 0x6b)
@@ -380,6 +402,7 @@ impl Program {
             Profile::Dc4PlusHarmony,
             Profile::Adv32A6b9,
             Profile::Adv32A9f9a,
+            Profile::Adv32A9e97,
         ] {
             let encoding = profile.encoding();
             let offset = count
@@ -629,6 +652,38 @@ mod tests {
         // Unknown classic opcodes parse as a sentinel and fail in the VM.
         let p = Program::parse(&fixture_for(0x9f9a, &[0x54, 0])).unwrap();
         assert_eq!(p.instruction(3).unwrap().opcode, 0xff);
+    }
+    #[test]
+    fn adv32_a9e97_uses_classic_remap_and_continuation() {
+        let mut code = vec![0x63, b'A'.wrapping_sub(0x20), 0];
+        code.push(0x6d);
+        for n in [-1i16, 4, 8, 12] {
+            code.extend(n.to_le_bytes());
+        }
+        code.push(0x6c);
+        for n in [2i16, 3, 4, 5] {
+            code.extend(n.to_le_bytes());
+        }
+        let p = Program::parse(&fixture_for(0x9e97, &code)).unwrap();
+        assert_eq!(p.profile, Profile::Adv32A9e97);
+        assert_eq!(p.instructions.len(), 2);
+        assert_eq!(p.instruction(3).unwrap().opcode, 0x6a);
+        assert_eq!(
+            p.instruction(3).unwrap().arguments,
+            Arguments::String("A".into())
+        );
+        assert_eq!(p.instruction(6).unwrap().opcode, 0x78);
+        assert_eq!(p.instruction(6).unwrap().continuation, Some([2, 3, 4, 5]));
+    }
+    #[test]
+    fn dc4_aab6_parses_into_the_shared_executor() {
+        let p = Program::parse(&fixture_for(0xaab6, &[0x60, b'A', 0])).unwrap();
+        assert_eq!(p.profile, Profile::Dc4);
+        assert_eq!(p.instruction(3).unwrap().opcode, 0x60);
+        assert_eq!(
+            p.instruction(3).unwrap().arguments,
+            Arguments::String("A".into())
+        );
     }
     #[test]
     #[ignore = "requires CRYSIRROR_ADV32_MES pointing to an installed 0x9f9a script"]

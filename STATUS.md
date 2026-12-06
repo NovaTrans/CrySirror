@@ -1,5 +1,11 @@
 # Implementation and validation status
 
+## 2026-12-06 — Circus/ADV32 MES profile coverage
+
+- Implementation: `0xAAB6` now enters the shared native executor with its own `0x3B/0x48/0x6E` operand boundaries; `0x9E97` uses the classic remap without `0x9F9A` retiming and its own `0x3B/0x43/0x65` boundaries. Detection and ABI selectors were added for `dc4-aab6` and `adv32-9e97`; `0x9F9A` keeps the Dal Segno runtime path.
+- Tests: `cargo test -p crysirror-circus adv32_a9 --lib` passed (2); `cargo test -p crysirror-circus dc4_aab6 --lib` passed; `cargo test -p crysirror-launch circus_recognition_accepts_dc4_and_adv32_a9e97 --lib` passed; runtime and feature checks passed.
+- Behavior: DC4 and `0x9E97` have parser/dispatch acceptance only; no commercial-title acceptance is claimed. Dal Segno title/opening validation remains under the `0x9F9A` entry.
+
 ## 2026-12-06 — Circus ADV32 MES 0x9F9A classic profile
 
 - Implementation: new `Profile::Adv32A9f9a` with the classic `0x39/0x41/0x63` operand boundaries, `0x6a` continuation token, native opcode remap and dialogue-only `+0x20` byte shift. Unknown classic opcodes parse as a rejected sentinel so unreachable data does not reject the script; execution still fails visibly if reached. The VM now records its native profile; classic text palette indices mask the outline bit and fall back instead of failing, and ADV32 profiles do not require the DC4PH executable-pinned music-loop/BG metadata tables. Detection maps `Advdata/MES/start.mes` version `0x9F9A` to `circus` with `abi=adv32-a9f9a`. The off-by-default `validation-bypass-license` feature skips the native installation-key dialog for local engine validation only.

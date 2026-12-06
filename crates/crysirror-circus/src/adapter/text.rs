@@ -797,7 +797,10 @@ impl Bridge<'_> {
         let metrics = self.host.text_measurement(self.client)?;
         for (n, part) in parts.iter().enumerate() {
             ensure!(n < 4096, "Circus retained text part budget");
-            let classic = self.services.native_profile == Some(crate::Profile::Adv32A9f9a);
+            let classic = matches!(
+                self.services.native_profile,
+                Some(crate::Profile::Adv32A9f9a | crate::Profile::Adv32A9e97)
+            );
             let color_index = if classic {
                 part.color & 0x7f
             } else if part.color > 128 {

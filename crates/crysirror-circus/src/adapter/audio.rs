@@ -90,7 +90,12 @@ pub(super) fn load_music_loops(storage: &dyn ClientStorage, native_profile: Opti
     }
     if matches!(
         native_profile,
-        Some(crate::Profile::Adv32A9f9a | crate::Profile::Adv32A6b9)
+        Some(
+            crate::Profile::Dc4
+                | crate::Profile::Adv32A9f9a
+                | crate::Profile::Adv32A6b9
+                | crate::Profile::Adv32A9e97
+        )
     ) {
         return Ok(AudioMetadata {
             loops: BTreeMap::new(),
