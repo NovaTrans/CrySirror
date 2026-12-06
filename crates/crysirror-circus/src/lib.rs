@@ -30,6 +30,79 @@ pub use adapter::{CircusVm, Config, InstallationPolicy};
 pub const MAX_SCRIPT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_INSTRUCTIONS: usize = 1_000_000;
 pub const MAX_STRING_BYTES: usize = 8191;
+const CLASSIC_SCENE_TRANSLATION: u8 = 0x98;
+
+/// ADV32 0x9f9a legacy instruction remap from the first-party ADV32 core.
+/// It maps the classic numbering onto the modern inventory before dispatch.
+fn classic_opcode(raw: u8) -> Option<u8> {
+    let legacy = match raw {
+        0x4a => return Some(0x52),
+        0x50 => return Some(0x58),
+        0x59 => return Some(0x61),
+        0x68 => return Some(0x75),
+        0x69 => return Some(0x76),
+        0x6b => return Some(0x78),
+        0x73 => return Some(0x80),
+        0x8d => return Some(CLASSIC_SCENE_TRANSLATION),
+        0x95..=0x97 => return Some(raw),
+        0x39..=0x67 => raw + 3,
+        0x6a.. => raw.checked_add(2)?,
+        _ => raw,
+    };
+    Some(match legacy {
+        0x00..=0x07 => legacy,
+        0x08 => 0x09,
+        0x09 => 0x0a,
+        0x0a | 0x0b => legacy + 1,
+        0x0e => 0x0f,
+        0x0f => 0x10,
+        0x10 => 0x11,
+        0x12 => 0x13,
+        0x13..=0x16 => legacy + 2,
+        0x18 | 0x1a | 0x1b | 0x1c | 0x1e | 0x20 | 0x22 => legacy + 2,
+        0x23 => 0x25,
+        0x26 => 0x27,
+        0x27 => 0x28,
+        0x31..=0x34 => legacy + 1,
+        0x35 => 0x36,
+        0x36 => 0x37,
+        0x37 => 0x38,
+        0x3d..=0x3f => legacy - 1,
+        0x40 => 0x3f,
+        0x41 => 0x41,
+        0x43 => 0x43,
+        0x45..=0x48 => legacy + 4 + u8::from(legacy >= 0x46),
+        0x49 => 0x4e,
+        0x4a..=0x4d | 0x4f..=0x51 | 0x54..=0x55 => legacy + 5,
+        0x56 => 0x5c,
+        0x5e..=0x60 => legacy + 5,
+        0x63 => 0x6a,
+        0x64 => 0x6b,
+        0x65 => 0x6c,
+        0x67..=0x6a => legacy + 9,
+        0x6b => 0x76,
+        0x6c => 0x77,
+        0x6d => 0x78,
+        0x6e..=0x6f => legacy + 11,
+        0x70 => 0x7b,
+        0x72..=0x74 => legacy + 11,
+        0x76 => 0x81,
+        0x77..=0x7e | 0x80 => legacy + 11,
+        0x81 => 0x8d,
+        0x82 => 0x8e,
+        0x83 => 0x90,
+        0x84 => 0x91,
+        0x87 => 0x94,
+        0x8c => 0x99,
+        0x8f => CLASSIC_SCENE_TRANSLATION,
+        0x90 => 0x9d,
+        0x91 => 0x9e,
+        0x92 => 0x9f,
+        0x93 => 0xa0,
+        0x95 => 0xa2,
+        _ => return None,
+    })
+}
 
 /// Explicit bytecode ABI profiles; file extensions and game names are not ABIs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -43,6 +116,9 @@ pub enum Profile {
     /// Circus ADV32 MES 0xa6b9. Its instruction numbering is the DC4 numbering
     /// shifted by three from raw 0x3e, and its operand boundaries move with it.
     Adv32A6b9,
+    /// Circus ADV32 MES 0x9f9a, the classic instruction set used by titles
+    /// such as Dal Segno. It is mapped onto the DC4 inventory at parse time.
+    Adv32A9f9a,
 }
 impl Profile {
     fn version(self) -> u16 {
@@ -53,6 +129,7 @@ impl Profile {
             Self::Dc4 => 0xaab6,
             Self::Dc4PlusHarmony => 0xabb6,
             Self::Adv32A6b9 => 0xa6b9,
+            Self::Adv32A9f9a => 0x9f9a,
         }
     }
     fn encoding(self) -> Encoding {
@@ -110,16 +187,36 @@ impl Profile {
                 encrypted_end: 0x70,
                 continuation: Some(0x7a),
             },
+            // ADV32 0x9f9a classic boundaries: raw <0x39 pairs, <0x41 slot
+            // strings, <0x63 strings, then four WORDs. Raw 0x6a is the
+            // continuation token (native opcode 0x77).
+            Self::Adv32A9f9a => Encoding {
+                index_stride: 6,
+                prefix: 3,
+                bytes_end: 0x38,
+                slot_end: 0x40,
+                plain_end: 0x38,
+                encrypted_end: 0x62,
+                continuation: Some(0x6a),
+            },
         }
     }
-    /// Native ADV32 0xa6b9 numbers instructions three higher than the DC4
-    /// numbering from raw 0x3e onward. Normalize once at parse time so the
-    /// DC4 executor and its opcode inventory stay the single dispatch source.
-    fn normalize_opcode(self, opcode: u8) -> u8 {
+    /// Normalize native instruction numbers onto the DC4 inventory. Classic
+    /// 0x9f9a uses the first-party ADV32 legacy remap; 0xa6b9 is the DC4
+    /// numbering shifted by three. Unknown classic opcodes remain unsupported.
+    fn normalize_opcode(self, opcode: u8) -> Option<u8> {
         match self {
-            Self::Adv32A6b9 if opcode >= 0x3e => opcode - 3,
-            _ => opcode,
+            Self::Adv32A6b9 if opcode >= 0x3e => Some(opcode - 3),
+            Self::Adv32A6b9 => Some(opcode),
+            Self::Adv32A9f9a => classic_opcode(opcode),
+            _ => Some(opcode),
         }
+    }
+    fn classic(self) -> bool {
+        matches!(self, Self::Adv32A9f9a)
+    }
+    fn classic_dialogue(self, opcode: u8) -> bool {
+        self.classic() && matches!(opcode, 0x6a | 0x6b)
     }
 }
 struct Encoding {
@@ -197,6 +294,7 @@ fn string_bytes(
     at: usize,
     encrypted: bool,
     escape_space: bool,
+    classic_dialogue: bool,
 ) -> Result<(String, usize, Vec<u8>)> {
     let rest = bytes.get(at..).context("truncated Circus string")?;
     let end = rest
@@ -206,10 +304,14 @@ fn string_bytes(
         .context("unterminated/oversized Circus string")?;
     let raw = rest[..end]
         .iter()
-        .map(|b| {
+        .enumerate()
+        .map(|(index, b)| {
             if encrypted {
                 let value = b.wrapping_add(0x20);
-                if escape_space && value == b'$' {
+                if escape_space
+                    && value == b'$'
+                    && !(classic_dialogue && matches!(rest.get(index + 1), Some(b'F' | b'N')))
+                {
                     b' '
                 } else {
                     value
@@ -225,7 +327,7 @@ fn string_bytes(
 }
 #[cfg(test)]
 fn string(bytes: &[u8], at: usize, encrypted: bool) -> Result<(String, usize)> {
-    let (text, next, _) = string_bytes(bytes, at, encrypted, true)?;
+    let (text, next, _) = string_bytes(bytes, at, encrypted, true, false)?;
     Ok((text, next))
 }
 impl Program {
@@ -277,6 +379,7 @@ impl Program {
             Profile::Dc4,
             Profile::Dc4PlusHarmony,
             Profile::Adv32A6b9,
+            Profile::Adv32A9f9a,
         ] {
             let encoding = profile.encoding();
             let offset = count
@@ -326,7 +429,10 @@ impl Program {
             );
             let start = pos;
             let raw_opcode = code[pos];
-            let opcode = profile.normalize_opcode(raw_opcode);
+            // Classic scripts contain opcode bytes in unreachable data. Keep a
+            // rejected sentinel instead of rejecting the whole script; the VM
+            // still fails visibly if execution reaches one.
+            let opcode = profile.normalize_opcode(raw_opcode).unwrap_or(0xff);
             ensure!(
                 matches!(profile, Profile::Dc3WithYou | Profile::Dc3)
                     || Some(raw_opcode) != encoding.continuation,
@@ -342,20 +448,28 @@ impl Program {
                 }
                 op if op <= encoding.slot_end => {
                     let slot = *code.get(pos + 1).context("truncated Circus string slot")?;
-                    let (text, next, raw) = string_bytes(code, pos + 2, false, false)?;
+                    let (text, next, raw) = string_bytes(code, pos + 2, false, false, false)?;
                     raw_strings.insert(start as u32, raw);
                     pos = next;
                     Arguments::SlotString { slot, text }
                 }
                 op if op <= encoding.encrypted_end => {
+                    let classic_dialogue = profile.classic_dialogue(opcode);
+                    let encrypted = if profile.classic() {
+                        classic_dialogue
+                    } else {
+                        raw_opcode > encoding.plain_end
+                    };
                     let (text, next, raw) = string_bytes(
                         code,
                         pos + 1,
-                        raw_opcode > encoding.plain_end,
-                        matches!(
-                            profile,
-                            Profile::Dc4 | Profile::Dc4PlusHarmony | Profile::Adv32A6b9
-                        ),
+                        encrypted,
+                        classic_dialogue
+                            || matches!(
+                                profile,
+                                Profile::Dc4 | Profile::Dc4PlusHarmony | Profile::Adv32A6b9
+                            ),
+                        classic_dialogue,
                     )?;
                     raw_strings.insert(start as u32, raw);
                     pos = next;
@@ -485,6 +599,46 @@ mod tests {
             p.instruction(21).unwrap().arguments,
             Arguments::String("A".into())
         );
+    }
+    #[test]
+    fn adv32_a9f9a_maps_classic_opcodes_and_shifts_dialogue_only() {
+        let mut code = vec![0x60, b'A'.wrapping_sub(0x20), 0];
+        code.push(0x73);
+        for n in [-1i16, 4, 8, 12] {
+            code.extend(n.to_le_bytes());
+        }
+        code.push(0x6a);
+        for n in [2i16, 3, 4, 5] {
+            code.extend(n.to_le_bytes());
+        }
+        let p = Program::parse(&fixture_for(0x9f9a, &code)).unwrap();
+        assert_eq!(p.profile, Profile::Adv32A9f9a);
+        assert_eq!(p.instructions.len(), 2);
+        // Classic 0x60 is dialogue 0x6a and its bytes are shifted by 0x20.
+        assert_eq!(p.instruction(3).unwrap().opcode, 0x6a);
+        assert_eq!(
+            p.instruction(3).unwrap().arguments,
+            Arguments::String("A".into())
+        );
+        assert_eq!(p.instruction(6).unwrap().opcode, 0x80);
+        assert_eq!(
+            p.instruction(6).unwrap().arguments,
+            Arguments::Words([-1, 4, 8, 12])
+        );
+        assert_eq!(p.instruction(6).unwrap().continuation, Some([2, 3, 4, 5]));
+        // Unknown classic opcodes parse as a sentinel and fail in the VM.
+        let p = Program::parse(&fixture_for(0x9f9a, &[0x54, 0])).unwrap();
+        assert_eq!(p.instruction(3).unwrap().opcode, 0xff);
+    }
+    #[test]
+    #[ignore = "requires CRYSIRROR_ADV32_MES pointing to an installed 0x9f9a script"]
+    fn installed_adv32_a9f9a_corpus() {
+        let path = std::env::var_os("CRYSIRROR_ADV32_MES").expect("CRYSIRROR_ADV32_MES");
+        let bytes = std::fs::read(path).unwrap();
+        let p = Program::parse(&bytes).unwrap();
+        assert_eq!(p.profile, Profile::Adv32A9f9a);
+        assert!(!p.instructions.is_empty());
+        eprintln!("parsed {} instructions", p.instructions.len());
     }
     #[test]
     fn bad_headers_truncation_strings_and_profiles_fail_visibly() {

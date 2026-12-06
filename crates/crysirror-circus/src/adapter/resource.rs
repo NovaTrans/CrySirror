@@ -2,7 +2,7 @@
 use super::*;
 use crate::machine::resource_ops::{ResourceReply, ResourceRequest};
 use crate::machine::text_ops::TextRequest;
-pub(super) fn load_resource_metadata(storage: &dyn ClientStorage) -> Result<Vec<(String, String)>> {
+pub(super) fn load_resource_metadata(storage: &dyn ClientStorage, native_profile: Option<crate::Profile>) -> Result<Vec<(String, String)>> {
     let mut budget = crysirror_resource::pe::MAX_PE_BYTES as u64;
     let names = storage
         .list(Mount::Asset, "")?
@@ -61,6 +61,12 @@ pub(super) fn load_resource_metadata(storage: &dyn ClientStorage) -> Result<Vec<
             mappings.push((string(u64::from(prefix))?, string(u64::from(overlay))?));
         }
         bail!("Circus BG overlay mapping terminator")
+    }
+    if matches!(
+        native_profile,
+        Some(crate::Profile::Adv32A9f9a | crate::Profile::Adv32A6b9)
+    ) {
+        return Ok(Vec::new());
     }
     bail!("Circus resource publication requires pinned native BG metadata")
 }

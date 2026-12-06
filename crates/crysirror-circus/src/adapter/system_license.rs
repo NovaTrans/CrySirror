@@ -62,6 +62,14 @@ impl LicenseDialog {
 }
 impl Bridge<'_> {
     pub(super) fn native_license(&mut self) -> Result<Option<SystemReply>> {
+        // Local engine validation only: the installation-key dialog is native
+        // DRM, not part of the MES compatibility surface. Release builds do not
+        // enable this feature.
+        #[cfg(feature = "validation-bypass-license")]
+        {
+            self.services.system.license = None;
+            return Ok(Some(SystemReply::Done));
+        }
         let mut state = self.services.system.license.take().unwrap_or_default();
         let result = self.tick_native_license(&mut state);
         if self.services.installation_policy == InstallationPolicy::MountedResources

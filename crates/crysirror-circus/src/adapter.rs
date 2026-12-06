@@ -92,6 +92,7 @@ impl Config {
             None if abi.is_none()=>crate::Profile::Dc4PlusHarmony,
             Some("dc4ph-abb6")=>crate::Profile::Dc4PlusHarmony,
             Some("adv32-a6b9")=>crate::Profile::Adv32A6b9,
+            Some("adv32-a9f9a")=>crate::Profile::Adv32A9f9a,
             Some("dc3wy-a09f")=>crate::Profile::Dc3WithYou,
             Some("dc3-8a71")=>crate::Profile::Dc3,
             Some("dc2pc-5769")=>crate::Profile::Dc2PlusCommunication,
@@ -132,7 +133,7 @@ impl VmFactory for Factory {
         }
         let (profile,config)=Config::from_execution_value(spec.config.clone())?;
         match profile {
-            crate::Profile::Dc4PlusHarmony|crate::Profile::Adv32A6b9=>Ok(Box::new(CircusVm::new(client,config)?)),
+            crate::Profile::Dc4PlusHarmony|crate::Profile::Adv32A6b9|crate::Profile::Adv32A9f9a=>Ok(Box::new(CircusVm::new(client,config,profile)?)),
             crate::Profile::Dc3WithYou=>Ok(Box::new(dc3::Dc3Vm::new(client,config)?)),
             crate::Profile::Dc3=>Ok(Box::new(dc3::Dc3Vm::new_original(client,config)?)),
             crate::Profile::Dc2PlusCommunication=>Ok(Box::new(dc2::Dc2Vm::new(client,config)?)),
@@ -325,14 +326,16 @@ pub struct CircusVm {
     services: Services,
 }
 impl CircusVm {
-    pub fn new(client: ClientId, config: Config) -> Result<Self> {
+    pub fn new(client: ClientId, config: Config, profile: crate::Profile) -> Result<Self> {
         config.validate()?;
         let machine = Machine::new(config.script.clone());
+        let mut services = Services::default();
+        services.native_profile = Some(profile);
         Ok(Self {
             client,
             config,
             machine,
-            services: Services::default(),
+            services,
         })
     }
 }
@@ -609,10 +612,11 @@ impl Services {
                             storage.write_atomic(&VfsPath::new(Mount::Save,"system.dat")?,&bytes)?;
                             Ok(Prepared::SystemSaved)
                         }
-                        Work::ResourceMetadata=>Ok(Prepared::ResourceMetadata(resource::load_resource_metadata(storage.as_ref())?)),
+                        Work::ResourceMetadata=>Ok(Prepared::ResourceMetadata(resource::load_resource_metadata(storage.as_ref(), native_profile)?)),
                         Work::CommentMetadata=>Ok(Prepared::CommentMetadata(comments::load_comment_metadata(storage.as_ref())?)),
                         Work::MusicLoops => Ok(Prepared::MusicLoops(audio::load_music_loops(
                             storage.as_ref(),
+                            native_profile,
                         )?)),
                         Work::Audio(name, _) if native_profile == Some(crate::Profile::Dc2PlusCommunication) => {
                             dc2_audio_files::prepare(storage.clone(), client, archive, &name)

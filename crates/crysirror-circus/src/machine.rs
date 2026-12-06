@@ -1107,8 +1107,11 @@ impl Machine {
         }
         let program = self.program.as_ref().unwrap().clone();
         ensure!(
-            matches!(program.profile, Profile::Dc4PlusHarmony | Profile::Adv32A6b9),
-            "Circus executor currently requires native ABI 0xabb6 or 0xa6b9"
+            matches!(
+                program.profile,
+                Profile::Dc4PlusHarmony | Profile::Adv32A6b9 | Profile::Adv32A9f9a
+            ),
+            "Circus executor requires a modern or ADV32 profile"
         );
         let i = program.instruction(self.state.pc)?.clone();
         self.execute(&program, &i, host, now).with_context(|| {

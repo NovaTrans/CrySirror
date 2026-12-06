@@ -15,6 +15,7 @@ Mode: `adopt`.
 | DC4 `0xAAB6` | Parser recognition only; no execution dispatcher. |
 | DC4PH `0xABB6` | MES dispatcher, 139 native operations, 42 proven original empty slots and continuation `0x77`. |
 | ADV32 `0xA6B9` | DC4PH executor; the native +3 opcode and operand shift is normalized at parse time. |
+| ADV32 `0x9F9A` | Classic ADV32 opcode remap onto the DC4 inventory; Dal Segno boot/title/opening validation. |
 
 PCs are byte offsets. MES operands retain signed words, shifted CP932 strings,
 version-specific prefixes and continuation records. A subselector belongs to its

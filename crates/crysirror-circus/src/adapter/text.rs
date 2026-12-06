@@ -247,8 +247,8 @@ fn default_palette(index: i16) -> Result<[u8; 3]> {
         [204, 204, 204],
         [255, 170, 170],
     ];
-    ensure!((0..64).contains(&index), "Circus text palette index");
-    Ok(COLORS.get(index as usize).copied().unwrap_or([0; 3]))
+    ensure!(index >= 0, "Circus text palette index");
+    Ok(COLORS.get(index as usize).copied().unwrap_or([255, 255, 255]))
 }
 
 /// Allocation metrics differ from actual glyph advances: the native prepass
@@ -797,7 +797,10 @@ impl Bridge<'_> {
         let metrics = self.host.text_measurement(self.client)?;
         for (n, part) in parts.iter().enumerate() {
             ensure!(n < 4096, "Circus retained text part budget");
-            let color_index = if part.color > 128 {
+            let classic = self.services.native_profile == Some(crate::Profile::Adv32A9f9a);
+            let color_index = if classic {
+                part.color & 0x7f
+            } else if part.color > 128 {
                 part.color - 128
             } else {
                 part.color

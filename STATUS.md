@@ -1,5 +1,11 @@
 # Implementation and validation status
 
+## 2026-12-06 — Circus ADV32 MES 0x9F9A classic profile
+
+- Implementation: new `Profile::Adv32A9f9a` with the classic `0x39/0x41/0x63` operand boundaries, `0x6a` continuation token, native opcode remap and dialogue-only `+0x20` byte shift. Unknown classic opcodes parse as a rejected sentinel so unreachable data does not reject the script; execution still fails visibly if reached. The VM now records its native profile; classic text palette indices mask the outline bit and fall back instead of failing, and ADV32 profiles do not require the DC4PH executable-pinned music-loop/BG metadata tables. Detection maps `Advdata/MES/start.mes` version `0x9F9A` to `circus` with `abi=adv32-a9f9a`. The off-by-default `validation-bypass-license` feature skips the native installation-key dialog for local engine validation only.
+- Tests: `cargo test -p crysirror-circus adv32_a9f9a --lib` passed; the optional Dal Segno `start.mes` corpus parsed 556 instructions; `cargo test -p crysirror-launch circus_recognition_accepts_adv32_a9f9a --lib` passed; `cargo check -p crysirror-circus --features runtime` and `--features runtime,validation-bypass-license` passed.
+- Behavior: with `validation-bypass-license`, Dal Segno boots through `start.mes` to `MAIN`, renders the title screen and plays the opening movie with subtitles. The installation-key UI is native DRM and is not part of the compatibility claim. Save/full-game acceptance is not claimed.
+
 ## 2026-12-06 — Circus ADV32 MES 0xA6B9 recognition
 
 - Implementation: new `Profile::Adv32A6b9`; the native +3 opcode and operand shift is normalized at parse time so the DC4 executor and 139-opcode inventory remain the single dispatch source. Detection maps `Advdata/MES/start.mes` version `0xA6B9` to `circus` with `abi=adv32-a6b9`. Save and full-game acceptance are not claimed.

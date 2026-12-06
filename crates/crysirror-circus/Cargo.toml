@@ -21,6 +21,7 @@ serde_json.workspace = true
 
 [features]
 runtime = ["dep:crysirror-runtime"]
+validation-bypass-license = []
 
 [[example]]
 name = "headless_boot"
