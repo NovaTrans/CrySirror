@@ -760,6 +760,14 @@ impl ClientStorage for CapStorage {
         if source==target{self.dir(source.mount()).symlink_metadata(source.relative()).map_err(io)?;return Ok(());}
         no_replace::rename(self.dir(source.mount()),source.relative(),self.dir(target.mount()),target.relative())
     }
+    fn rename_replace(&self, source: &VfsPath, target: &VfsPath) -> Result<()> {
+        if source.mount() == Mount::Asset || target.mount() == Mount::Asset {
+            return Err(Error::ReadOnly);
+        }
+        self.dir(source.mount())
+            .rename(source.relative(), self.dir(target.mount()), target.relative())
+            .map_err(io)
+    }
     fn write_atomic_existing_parent(&self,path:&VfsPath,data:&[u8])->Result<()>{
         if path.mount()==Mount::Asset{return Err(Error::ReadOnly);}
         write_atomic_with_parent_policy(self.dir(path.mount()),path.relative(),data,false)

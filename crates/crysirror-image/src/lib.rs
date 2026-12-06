@@ -9,6 +9,8 @@ pub mod label_image;
 pub mod matte_span;
 pub mod lens;
 pub mod radial_phase;
+pub mod rotational_blur;
+pub mod scanline_wave;
 pub mod row_shift;
 pub mod streak_field;
 pub mod tile_compose;

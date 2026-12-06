@@ -1651,6 +1651,10 @@ impl HostServices for SharedHost {
         Ok(self.media.frame(client, id))
     }
 
+    fn midi_bank_preparation(&mut self, client: ClientId) -> crysirror_core::Result<Arc<dyn crysirror_core::service::MidiBankPreparation>> {
+        let storage = self.storage(client)?;
+        Ok(self.channel_audio.midi_bank(client.0, storage))
+    }
     fn begin_audio(
         &mut self,
         client: ClientId,

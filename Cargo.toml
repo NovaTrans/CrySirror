@@ -62,6 +62,7 @@ members = [
     "crates/crysirror-cm3d2",
     "crates/crysirror-naughty-dog",
     "crates/crysirror-exhibit",
+    "crates/crysirror-rgss",
     "crates/crysirror-amanatsu",
     "crates/crysirror-unity",
     "crates/crysirror-dotnet",
@@ -187,6 +188,7 @@ crysirror-tjs2 = { path = "crates/crysirror-tjs2" }
 crysirror-kag = { path = "crates/crysirror-kag" }
 crysirror-cm3d2 = { path = "crates/crysirror-cm3d2" }
 crysirror-exhibit = { path = "crates/crysirror-exhibit" }
+crysirror-rgss = { path = "crates/crysirror-rgss" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
 crysirror-unity = { path = "crates/crysirror-unity" }

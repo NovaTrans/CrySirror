@@ -18,6 +18,7 @@ pub(super) fn asset(
     input: AudioAsset,
     gain: f32,
     storage: &dyn ClientStorage,
+    prepared_bank: Option<&crate::synth::midi::Bank>,
 ) -> Result<Box<dyn AudioSource>> {
     ensure!(
         input.path.mount() == Mount::Asset,
@@ -31,8 +32,15 @@ pub(super) fn asset(
         reader.len().map_err(|e| anyhow::anyhow!("{e}"))? <= 512 * 1024 * 1024,
         "encoded stream size limit"
     );
+    let source=if extension.is_some_and(|v|v.eq_ignore_ascii_case("mid") || v.eq_ignore_ascii_case("midi")){
+        let font = match prepared_bank {
+            Some(bank) => bank.font()?,
+            None => crate::synth::midi::read_bank(storage)?,
+        };
+        crate::synth::midi::open(reader.as_ref(), font)?
+    }else{crate::decoder::open_asset(reader,extension)?};
     wrap_source(
-        crate::decoder::open_asset(reader, extension)?,
+        source,
         input.frame_limit,
         gain,
     )
@@ -313,6 +321,7 @@ pub(super) fn prepare(
     })
 }
 pub struct ChannelAudio {
+    pub(super) midi_banks: BTreeMap<u32, std::sync::Weak<crate::synth::midi::Bank>>,
     pub sequences: crate::sequence::Sequences,
     pub(super) releases: crate::release::Releases,
     pub mixer: Mixer,
@@ -329,6 +338,7 @@ pub struct ChannelAudio {
 impl Default for ChannelAudio {
     fn default() -> Self {
         Self {
+            midi_banks: Default::default(),
             sequences: Default::default(),
             releases: Default::default(),
             mixer: Mixer::new(MixerConfig {
@@ -349,6 +359,17 @@ impl Default for ChannelAudio {
     }
 }
 impl ChannelAudio {
+    pub fn midi_bank(&mut self, client: u32, storage: std::sync::Arc<dyn ClientStorage>)
+        -> std::sync::Arc<dyn crysirror_core::service::MidiBankPreparation> {
+        self.midi_banks.retain(|_, bank| bank.strong_count() > 0);
+        if let Some(bank) = self.midi_banks.get(&client).and_then(std::sync::Weak::upgrade) {
+            return bank;
+        }
+        let bank = std::sync::Arc::new(crate::synth::midi::Bank::new(storage));
+        self.midi_banks.insert(client, std::sync::Arc::downgrade(&bank));
+        bank
+    }
+
     pub fn set_channel_retirement(&mut self, client: u32, channel: u32, retire: bool) -> Result<bool> {
         self.mixer.idle()?;
         if let Some(&handle) = self.voices.get(&(client, channel)) {

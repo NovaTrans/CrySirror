@@ -54,6 +54,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_willplus::adapter::register(&mut registry)?;
     crysirror_cm3d2::register(&mut registry)?;
     crysirror_exhibit::register(&mut registry)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    crysirror_rgss::register(&mut registry)?;
     crysirror_renpy::adapter::register(&mut registry)?;
     crysirror_cocos2d::adapter::register(&mut registry)?;
     crysirror_tyrano::adapter::register(&mut registry)?;
@@ -133,6 +135,8 @@ pub fn bootstrap_interruptible(mut rt: Runtime, plan: &Plan, cancelled: impl Fn(
             }
         }
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    crate::rgss_rtp::mount(&mut rt)?;
     if plan.mounts.is_empty() {
         return Ok(Core::Plain(rt));
     }
@@ -245,6 +249,9 @@ pub fn load_fonts(rt: &mut Runtime, override_font: Option<&Path>) -> Result<()> 
         let bytes = rt.assets.read(path)?;
         rt.assets.text.add_font(alias, bytes.to_vec())?;
         rt.host.text.add_font(alias, bytes.to_vec())?;
+    }
+    if rt.project.clients.iter().any(|client| client.adapter == "rgss") {
+        crate::rgss_fonts::load(rt)?;
     }
     if let Some(path) = override_font {
         let mut bytes = Vec::new();
