@@ -242,7 +242,9 @@ fn bishop_boot_lua_runs_on_shared_lua_vm() {
     // One record in the engine's dispatch census (0x5B is in no table) is
     // enough to prove the machine reads the pack: it must name the opcode and
     // the program counter, never decode it as something else.
-    let (mut machine, mut host) = machine_with(BOOT, &record(0x5B, 0, 0));
+    // The fixture hands the test the concrete machine the adapter boots, not a
+    // test double: the annotation is the check.
+    let (mut machine, mut host): (Machine, FixtureHost) = machine_with(BOOT, &record(0x5B, 0, 0));
     let yielded = machine
         .step(&mut host, InputFrame::default(), 4_096)
         .expect("the synthetic boot script runs on the shared VM");
