@@ -143,6 +143,13 @@ impl ArtemisVm {
 }
 
 impl VmAdapter for ArtemisVm {
+
+    /// The framework boot runs several Lua files and the tag stream to its
+    /// first named gate; the 1024-instruction default would stretch that over
+    /// minutes at one step per frame. The host clamps this to 100_000.
+    fn instruction_budget(&self) -> u32 {
+        100_000
+    }
     fn engine_id(&self) -> &'static str {
         "artemis"
     }
