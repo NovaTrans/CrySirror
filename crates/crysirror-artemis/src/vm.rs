@@ -267,6 +267,165 @@ struct PendingAudio {
     parameters: AudioParameters,
 }
 
+/// One `scetween` transition track (`mode="add"`).
+///
+/// The native handler parses the spec and stores it in the list selected by
+/// `type`; the draw path that plays it is not established, so these parsed
+/// fields are the whole contract ([`host_map::SCETWEEN_HANDLER`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SceneTween {
+    /// `param` slot (handler comparisons at RVA 0x15e9b2..0x15ef87).
+    pub param: SceneTweenParam,
+    /// `entire` prefix of `param`: the whole message window instead of one
+    /// layer (`entireleft` 0x7de574 .. `entirerotate` 0x7d8050).
+    pub entire: bool,
+    /// `ease` name in [`host_map::SCETWEEN_EASES`] order.
+    pub ease: &'static str,
+    /// `diff` (`atof` 0x6c879f) normalized as the handler does: `alpha`
+    /// divides by 255.0, `xscale`/`yscale` by 100.0 (0x85be00/0x85bde4).
+    pub diff: f32,
+    /// `time` milliseconds, falling back to `msec` (`atoi` 0x6cbcef);
+    /// absent parses 0.
+    pub time: i32,
+    /// `delay` milliseconds; absent parses 0.
+    pub delay: i32,
+    /// `randomdelay`: false when absent or `"0"`, true otherwise.
+    pub random_delay: bool,
+}
+
+/// `param` slot of one [`SceneTween`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SceneTweenParam {
+    /// `param="left"` (0x7d8008).
+    Left,
+    /// `param="top"` (0x7d8010).
+    Top,
+    /// `param="alpha"` (0x7d8060).
+    Alpha,
+    /// `param="xscale"` (0x7d8110).
+    XScale,
+    /// `param="yscale"` (0x7d8118).
+    YScale,
+    /// `param="rotate"` (0x7d8068).
+    Rotate,
+    /// An unlisted `param` (or none): the handler keeps its default slot 6.
+    Unknown,
+}
+
+/// Transition tracks of one message container: the native maps at
+/// `[engine+0x3550]`..`[engine+0x3568]`, keyed by the container id.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MessageTransitions {
+    /// `type="in"` (`[engine+0x3550]`).
+    pub enter: Vec<SceneTween>,
+    /// `type="out"` (`[engine+0x3558]`).
+    pub exit: Vec<SceneTween>,
+    /// `type="show"` (`[engine+0x3560]`).
+    pub show: Vec<SceneTween>,
+    /// `type="hide"` (`[engine+0x3568]`).
+    pub hide: Vec<SceneTween>,
+}
+
+/// Backlog transition tracks the handler keeps on the renderer
+/// (`[[engine+0x6c]+0x2bc]`..`+0x2e0`), outside the per-container maps.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BacklogTransitions {
+    /// `type="backlog_down_in"`.
+    pub down_in: Vec<SceneTween>,
+    /// `type="backlog_down_out"`.
+    pub down_out: Vec<SceneTween>,
+    /// `type="backlog_up_in"`.
+    pub up_in: Vec<SceneTween>,
+    /// `type="backlog_up_out"`.
+    pub up_out: Vec<SceneTween>,
+}
+
+/// The list one `scetween` tag selects by its `type` (`mode="init"` clears it,
+/// `mode="add"` appends to it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TransitionList {
+    Enter,
+    Exit,
+    Show,
+    Hide,
+    DownIn,
+    DownOut,
+    UpIn,
+    UpOut,
+}
+
+impl TransitionList {
+    /// The eight `type` names the handler compares (0x15e3dc..0x15e878 for the
+    /// container lists, 0x1600ce..0x1604f9 for the renderer lists).
+    fn from_type(name: &str) -> Option<Self> {
+        Some(match name {
+            "in" => Self::Enter,
+            "out" => Self::Exit,
+            "show" => Self::Show,
+            "hide" => Self::Hide,
+            "backlog_down_in" => Self::DownIn,
+            "backlog_down_out" => Self::DownOut,
+            "backlog_up_in" => Self::UpIn,
+            "backlog_up_out" => Self::UpOut,
+            _ => return None,
+        })
+    }
+}
+
+/// Splits the `entire` prefix off one `param` and maps the base name
+/// (`left` 0x7d8008 .. `rotate` 0x7d8068; `entireleft` 0x7de574 ..
+/// `entirerotate` 0x7d8050).
+fn scene_tween_param(raw: &str) -> (SceneTweenParam, bool) {
+    const BASE: [&str; 6] = ["left", "top", "alpha", "xscale", "yscale", "rotate"];
+    let (name, entire) = match raw.strip_prefix("entire") {
+        Some(rest) if BASE.contains(&rest) => (rest, true),
+        _ => (raw, false),
+    };
+    let param = match name {
+        "left" => SceneTweenParam::Left,
+        "top" => SceneTweenParam::Top,
+        "alpha" => SceneTweenParam::Alpha,
+        "xscale" => SceneTweenParam::XScale,
+        "yscale" => SceneTweenParam::YScale,
+        "rotate" => SceneTweenParam::Rotate,
+        _ => SceneTweenParam::Unknown,
+    };
+    (param, entire)
+}
+
+/// `atoi` (0x6cbcef): leading whitespace and sign, then decimal digits; no
+/// digits yields 0 and trailing bytes are ignored.
+fn atoi(raw: &str) -> i32 {
+    let raw = raw.trim_start();
+    let (negative, digits) = match raw.as_bytes().first() {
+        Some(b'-') => (true, &raw[1..]),
+        Some(b'+') => (false, &raw[1..]),
+        _ => (false, raw),
+    };
+    let end = digits
+        .bytes()
+        .position(|byte| !byte.is_ascii_digit())
+        .unwrap_or(digits.len());
+    let value = digits[..end].parse::<i64>().unwrap_or(0);
+    let value = if negative { -value } else { value };
+    value.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
+
+/// `atof` (0x6c879f): the longest leading decimal prefix, else 0.
+fn atof(raw: &str) -> f32 {
+    let raw = raw.trim_start();
+    let mut end = raw.len();
+    while end > 0 {
+        if raw.is_char_boundary(end)
+            && let Ok(value) = raw[..end].parse::<f64>()
+        {
+            return value as f32;
+        }
+        end -= 1;
+    }
+    0.0
+}
+
 /// The native Artemis machine.
 ///
 /// The Lua side is [`Bindings`], the crate's one `CLua` host: Lua host calls
@@ -291,6 +450,10 @@ pub struct Machine {
     /// Per-container draw mode the native `layered` attribute adjusts
     /// (`0x5dca30`: `layered="0"` -> -1, any other value -> +1, absent -> 0).
     message_layer_modes: BTreeMap<String, i32>,
+    /// `scetween` tracks per message-container id (`[engine+0x3550]`..`+0x3568`).
+    message_transitions: BTreeMap<String, MessageTransitions>,
+    /// Renderer backlog `scetween` tracks (`[[engine+0x6c]+0x2bc]`..`+0x2e0`).
+    backlog_transitions: BacklogTransitions,
     pending_audio: Vec<PendingAudio>,
     pending_fonts: Vec<(FontJob, String)>,
     fonts: BTreeMap<String, String>,
@@ -346,6 +509,8 @@ impl Machine {
             message_layer: None,
             message_layers: Vec::new(),
             message_layer_modes: BTreeMap::new(),
+            message_transitions: BTreeMap::new(),
+            backlog_transitions: BacklogTransitions::default(),
             pending_audio: Vec::new(),
             pending_fonts: Vec::new(),
             fonts: BTreeMap::new(),
@@ -395,6 +560,19 @@ impl Machine {
     /// A Lua global of the running machine, for evidence and diagnostics.
     pub fn global(&self, name: &str) -> Value {
         self.lua.global(name)
+    }
+
+    /// `scetween` tracks per message-container id, as the native maps at
+    /// `[engine+0x3550]`..`[engine+0x3568]` hold them. The key is the
+    /// container id current when the tag ran (`[engine+0x3450]`, empty before
+    /// any `chgmsg`).
+    pub fn message_transitions(&self) -> &BTreeMap<String, MessageTransitions> {
+        &self.message_transitions
+    }
+
+    /// Renderer backlog `scetween` tracks (`[[engine+0x6c]+0x2bc]`..`+0x2e0`).
+    pub fn backlog_transitions(&self) -> &BacklogTransitions {
+        &self.backlog_transitions
     }
 
     /// True once a `[stop]`/`[exit]` or script end was reached.
@@ -704,6 +882,10 @@ impl Machine {
             }
             "chgmsg" | "/chgmsg" => {
                 self.select_message_layer(&tag)?;
+                Ok(None)
+            }
+            "scetween" => {
+                self.update_scene_tween(&tag)?;
                 Ok(None)
             }
             // The native `flip` (RVA 0x172810) tests the engine's stop flag and
@@ -1031,6 +1213,103 @@ impl Machine {
         }
         self.bindings
             .set_variable(host_map::MESSAGE_LAYER_VARIABLE, id);
+        Ok(())
+    }
+
+    /// The native `scetween` handler (RVA 0x15e2c0).
+    ///
+    /// `mode="init"` clears the transition list selected by `type`; `mode="add"`
+    /// parses one track and appends it to the same list. The lists are the
+    /// per-container maps at `[engine+0x3550]`..`[engine+0x3568]`, keyed by the
+    /// current container id `[engine+0x3450]`, and the renderer backlog vectors
+    /// at `[[engine+0x6c]+0x2bc]`..`+0x2e0`. Any other `mode` or `type` is the
+    /// native epilogue at 0x16053d, i.e. a no-op. The draw path that plays the
+    /// stored tracks is not established; only the parsed spec is state here.
+    fn update_scene_tween(&mut self, tag: &Tag) -> Result<()> {
+        tag.only(host_map::SCETWEEN_ATTRIBUTES)?;
+        match tag.attr("mode").unwrap_or_default() {
+            "init" => self.init_scene_tween(tag),
+            "add" => self.add_scene_tween(tag),
+            _ => Ok(()),
+        }
+    }
+
+    /// The transition record of the container selected by `[engine+0x3450]`,
+    /// created on first use exactly like the native map `operator[]`.
+    fn current_transitions(&mut self) -> &mut MessageTransitions {
+        let container = self.message_layer.clone().unwrap_or_default();
+        self.message_transitions.entry(container).or_default()
+    }
+
+    fn init_scene_tween(&mut self, tag: &Tag) -> Result<()> {
+        let Some(kind) = tag.attr("type") else {
+            return Ok(());
+        };
+        match TransitionList::from_type(kind) {
+            Some(TransitionList::Enter) => self.current_transitions().enter.clear(),
+            Some(TransitionList::Exit) => self.current_transitions().exit.clear(),
+            Some(TransitionList::Show) => self.current_transitions().show.clear(),
+            Some(TransitionList::Hide) => self.current_transitions().hide.clear(),
+            Some(TransitionList::DownIn) => self.backlog_transitions.down_in.clear(),
+            Some(TransitionList::DownOut) => self.backlog_transitions.down_out.clear(),
+            Some(TransitionList::UpIn) => self.backlog_transitions.up_in.clear(),
+            Some(TransitionList::UpOut) => self.backlog_transitions.up_out.clear(),
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn add_scene_tween(&mut self, tag: &Tag) -> Result<()> {
+        let Some(kind) = tag.attr("type") else {
+            return Ok(());
+        };
+        let Some(list) = TransitionList::from_type(kind) else {
+            // The handler matches `type` again before appending; a value
+            // outside the eight names falls to the epilogue at 0x16053d.
+            return Ok(());
+        };
+        let (param, entire) = scene_tween_param(tag.attr("param").unwrap_or_default());
+        // Every native `ease` compare falls through to the same default when
+        // none matches, and that slot is only ever written on a match: the
+        // track would carry an uninitialized ordinal. Refuse the branch.
+        let Some(ease) = host_map::SCETWEEN_EASES
+            .iter()
+            .copied()
+            .find(|name| tag.attr("ease") == Some(*name))
+        else {
+            bail!(
+                "{}: tag `scetween`: `ease` is absent or not one of the 31 native names; an \
+                 unmatched value leaves the handler's stored ordinal uninitialized \
+                 (comparisons 0x15f030..0x15fd74, handler {:#x})",
+                tag.origin(),
+                host_map::SCETWEEN_HANDLER
+            )
+        };
+        let mut diff = atof(tag.attr("diff").unwrap_or_default());
+        diff = match param {
+            SceneTweenParam::Alpha => diff / 255.0,
+            SceneTweenParam::XScale | SceneTweenParam::YScale => diff / 100.0,
+            SceneTweenParam::Left | SceneTweenParam::Top | SceneTweenParam::Rotate | SceneTweenParam::Unknown => diff,
+        };
+        let tween = SceneTween {
+            param,
+            entire,
+            ease,
+            diff,
+            time: atoi(tag.attr("time").or_else(|| tag.attr("msec")).unwrap_or_default()),
+            delay: atoi(tag.attr("delay").unwrap_or_default()),
+            random_delay: tag.attr("randomdelay").is_some_and(|value| value != "0"),
+        };
+        match list {
+            TransitionList::Enter => self.current_transitions().enter.push(tween),
+            TransitionList::Exit => self.current_transitions().exit.push(tween),
+            TransitionList::Show => self.current_transitions().show.push(tween),
+            TransitionList::Hide => self.current_transitions().hide.push(tween),
+            TransitionList::DownIn => self.backlog_transitions.down_in.push(tween),
+            TransitionList::DownOut => self.backlog_transitions.down_out.push(tween),
+            TransitionList::UpIn => self.backlog_transitions.up_in.push(tween),
+            TransitionList::UpOut => self.backlog_transitions.up_out.push(tween),
+        }
         Ok(())
     }
 

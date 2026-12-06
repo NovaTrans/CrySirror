@@ -9,7 +9,7 @@ use anyhow::{anyhow, Result};
 use crysirror_artemis::bindings::{Bindings, Census, Route, ScriptSource};
 use crysirror_artemis::host_map;
 use crysirror_artemis::pfs::{derive_pad, mount, Pack};
-use crysirror_artemis::vm::Machine;
+use crysirror_artemis::vm::{Machine, SceneTween, SceneTweenParam};
 use crysirror_core::path::VfsPath;
 use crysirror_core::service::{FileSystem, HostServices};
 use crysirror_core::state::ClientId;
@@ -491,4 +491,138 @@ fn artemis_chgmsg_layout_policy_follows_the_native_handler() {
     let error = format!("{error:#}");
     assert!(error.contains("id"), "{error}");
     assert!(error.contains("0x57ed00"), "{error}");
+}
+
+/// `scetween` stores transition specs; it does not play them. `mode="init"`
+/// clears the list selected by `type`, and `mode="add"` parses one track
+/// (`param`/`ease`/`diff`/`time` or `msec`/`delay`/`randomdelay`) into the
+/// current container's list or the renderer's backlog list (handler RVA
+/// 0x15e2c0). Other `mode`/`type` values are the native no-op epilogue, an
+/// unlisted `param` keeps the handler's default slot, and an absent or unknown
+/// `ease` (an uninitialized native slot) fails by name. The tween draw path
+/// stays Open and is not exercised here.
+#[test]
+fn artemis_scetween_follows_the_native_handler() {
+    // init creates the container entry; add appends with the native
+    // normalization (`alpha`/255, `xscale`/`yscale`/100) and the `msec`
+    // fallback; `time="0.9"` truncates like `atoi`.
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n\
+[chgmsg id=\"m1\"]\r\n\
+[scetween mode=\"init\" type=\"show\"]\r\n\
+[scetween mode=\"add\" type=\"show\" param=\"alpha\" ease=\"none\" diff=\"-255\" time=\"120\" delay=\"30\"]\r\n\
+[scetween mode=\"add\" type=\"show\" param=\"entireleft\" ease=\"easeout_quad\" diff=\"40\" msec=\"250\" randomdelay=\"1\"]\r\n\
+[scetween mode=\"add\" type=\"out\" param=\"xscale\" ease=\"easein_quad\" diff=\"600\"]\r\n\
+[scetween mode=\"add\" type=\"out\" param=\"yscale\" ease=\"easeout_quad\" diff=\"-100\"]\r\n\
+[scetween mode=\"add\" type=\"in\" param=\"rotate\" ease=\"easeinout_bounce\" diff=\"180\" time=\"0.9\"]\r\n\
+[stop]\r\n",
+    );
+    let mut host = QueryHost {
+        fullscreen: Some(false),
+    };
+    let halt = machine
+        .step(&mut host, Default::default(), 64)
+        .expect("the stream halts");
+    assert_eq!(halt, VmYield::Halted);
+    let transitions = &machine.message_transitions()["m1"];
+    assert_eq!(transitions.show.len(), 2);
+    assert_eq!(
+        transitions.show[0],
+        SceneTween {
+            param: SceneTweenParam::Alpha,
+            entire: false,
+            ease: "none",
+            diff: -1.0,
+            time: 120,
+            delay: 30,
+            random_delay: false,
+        }
+    );
+    assert_eq!(
+        transitions.show[1],
+        SceneTween {
+            param: SceneTweenParam::Left,
+            entire: true,
+            ease: "easeout_quad",
+            diff: 40.0,
+            time: 250,
+            delay: 0,
+            random_delay: true,
+        }
+    );
+    let exit = &transitions.exit;
+    assert_eq!(exit.len(), 2);
+    assert_eq!((exit[0].param, exit[0].diff), (SceneTweenParam::XScale, 6.0));
+    assert_eq!((exit[1].param, exit[1].diff), (SceneTweenParam::YScale, -1.0));
+    assert_eq!(transitions.enter.len(), 1);
+    assert_eq!(transitions.enter[0].param, SceneTweenParam::Rotate);
+    assert_eq!(transitions.enter[0].time, 0, "`atoi` truncates `0.9`");
+
+    // A second init clears the list; an unknown `mode` is a no-op, an unknown
+    // `type` selects nothing, and an unlisted `param` keeps the default slot.
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n\
+[chgmsg id=\"m1\"]\r\n\
+[scetween mode=\"init\" type=\"show\"]\r\n\
+[scetween mode=\"add\" type=\"show\" param=\"opacity\" ease=\"none\" diff=\"1\"]\r\n\
+[scetween mode=\"init\" type=\"show\"]\r\n\
+[scetween mode=\"bogus\" type=\"show\" param=\"alpha\" ease=\"none\" diff=\"0\"]\r\n\
+[scetween mode=\"init\" type=\"bogus\"]\r\n\
+[scetween mode=\"add\" type=\"bogus\" param=\"alpha\" ease=\"none\" diff=\"0\"]\r\n\
+[stop]\r\n",
+    );
+    let mut host = QueryHost {
+        fullscreen: Some(false),
+    };
+    let halt = machine
+        .step(&mut host, Default::default(), 64)
+        .expect("unknown mode and type are no-ops");
+    assert_eq!(halt, VmYield::Halted);
+    assert_eq!(machine.message_transitions().len(), 1, "only the init entry");
+    let transitions = &machine.message_transitions()["m1"];
+    assert!(transitions.show.is_empty(), "the second init cleared the list");
+    assert!(transitions.enter.is_empty() && transitions.exit.is_empty() && transitions.hide.is_empty());
+
+    // The backlog types live on the renderer, not in the per-container maps.
+    let (_dir, mut machine) = query_machine(
+        "*top\r\n\
+[scetween mode=\"init\" type=\"backlog_down_in\"]\r\n\
+[scetween mode=\"add\" type=\"backlog_down_in\" param=\"left\" ease=\"none\" diff=\"40\"]\r\n\
+[scetween mode=\"add\" type=\"backlog_up_out\" param=\"entirerotate\" ease=\"none\" diff=\"1\" delay=\"7\"]\r\n\
+[stop]\r\n",
+    );
+    let mut host = QueryHost {
+        fullscreen: Some(false),
+    };
+    machine
+        .step(&mut host, Default::default(), 64)
+        .expect("the backlog tags are accepted");
+    let backlog = machine.backlog_transitions();
+    assert_eq!(backlog.down_in.len(), 1);
+    assert_eq!(backlog.down_in[0].param, SceneTweenParam::Left);
+    assert_eq!(backlog.up_out.len(), 1);
+    assert_eq!(backlog.up_out[0].param, SceneTweenParam::Rotate);
+    assert!(backlog.up_out[0].entire);
+    assert_eq!(backlog.up_out[0].delay, 7);
+    assert!(backlog.down_out.is_empty() && backlog.up_in.is_empty());
+    assert!(machine.message_transitions().is_empty());
+
+    // An absent or unknown `ease` is the handler's uninitialized slot: the
+    // contract refuses it by name instead of inventing an ordinal.
+    for tag in [
+        "[scetween mode=\"add\" type=\"show\" param=\"alpha\" ease=\"swing\"]",
+        "[scetween mode=\"add\" type=\"show\" param=\"alpha\"]",
+    ] {
+        let (_dir, mut machine) =
+            query_machine(&format!("*top\r\n[chgmsg id=\"m1\"]\r\n{tag}\r\n[stop]\r\n"));
+        let mut host = QueryHost {
+            fullscreen: Some(false),
+        };
+        let error = machine
+            .step(&mut host, Default::default(), 64)
+            .expect_err("the ease branch is not established");
+        let error = format!("{error:#}");
+        assert!(error.contains("ease"), "{error}");
+        assert!(error.contains("0x15e2c0"), "{error}");
+    }
 }

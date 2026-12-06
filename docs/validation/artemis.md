@@ -262,3 +262,48 @@ ARTEMIS_CENSUS_GAME=<游戏根> cargo test -p crysirror-artemis --release --test
   合成锚 `artemis_var_system_queries_follow_the_native_handler` 覆盖四键回答、
   true/false 两态、无观察具名失败与未证键具名失败。下一停点为原生 tag `chgmsg`
   （消息容器布局策略未立，`Open`）。
+
+### 07.13 `scetween` 场景过渡门（2026-12-06）
+
+- **静态（`启动程序.exe` 只读，capstone 5.0.7）**：名字字面量在文件 `0x3d7190`
+  （VA `0x7d8590`，位于连续名字表 `/font` 与 `prohibit` 之间）；构造函数在 RVA
+  `0x14a1f8` `push 0x7d8590`、`0x14a219` `mov edx, 0x55e2c0`，随后 `0x5882f0`
+  组对、`0x588300` 插入 → handler RVA **0x15e2c0**（与 07.12 的 `chgmsg`
+  同址注册模式，`0x14a67b`/`0x562590` 可对照）。
+- **语义（反汇编）**：`mode`（0x7de2b0）只认 `init`（0x7de518，比较于 0x15e348）
+  与 `add`（0x7d8198，0x15e902），其余落 `0x16053d` 收尾（无操作）。`init` 按
+  `type`（0x7de37c）清空列表：`in`/`out`/`show`/`hide`（比较 0x15e3dc/0x15e488/
+  0x15e534/0x15e5e0）选 `[this+0x3550]`/`+0x3558`/`+0x3560`/`+0x3568` 的 map
+  （键为当前容器 id `[this+0x3450]`，`0x57e8c0` 取 `operator[]`，begin=end 清空）；
+  `backlog_down_in`/`backlog_down_out`/`backlog_up_in`/`backlog_up_out`
+  （0x7de530/0x7de540/0x7de554/0x7de564）清空渲染器 `[[this+0x6c]+0x2bc]`/`+0x2c8`/
+  `+0x2d4`/`+0x2e0` 三条指针向量。`add` 解析一条轨道并追加到同一列表：`param`
+  （0x7de290）`left`/`top`/`alpha`/`xscale`/`yscale`/`rotate`（0x7d8008/0x7d8010/
+  0x7d8060/0x7d8110/0x7d8118/0x7d8068）及 `entire*` 前缀（0x7de574/0x7de580/
+  0x7d8024/0x7d80f0/0x7d8100/0x7d8050）；`ease`（0x7de594）按 0x15f030..0x15fd74
+  顺序比较 31 个名字（`none`、`ease{in,out,inout}_{quad,cubic,quart,quint,expo,circ,
+  sine,back,elastic,bounce}`，`none` 在 0x7de58c）；`diff`（0x7de770）以 `atof`
+  0x6c879f 解析，`alpha` 除 255.0（0x85be00）、`xscale`/`yscale` 除 100.0
+  （0x85bde4）；`time`（0x7de434）缺省回退 `msec`（0x7de780），与 `delay`
+  （0x7de778）一起走 `atoi` 0x6cbcef；`randomdelay`（0x7de788）缺省或 `"0"`
+  （0x7d7f1c）为假、其余为真。未列出的 `param` 保留默认槽 6 并被追加；未列出的
+  `type` 在追加前再次比较（0x1600ce..0x1604f9），落收尾无操作。
+- **契约实现**：`host_map` 行由 Open 改为 `Route::Control`，新增
+  `SCETWEEN_HANDLER`/`SCETWEEN_ATTRIBUTES`/`SCETWEEN_EASES`；`vm.rs` 以
+  `MessageTransitions`（容器四表）与 `BacklogTransitions`（渲染器四表）承接状态，
+  `Machine::message_transitions`/`backlog_transitions` 暴露给证据测试。
+- **合成锚**：`cargo test -p crysirror-artemis --release --test bindings -- --exact
+  artemis_scetween_follows_the_native_handler` → `1 passed`。覆盖：`init` 建档并清空、
+  `add` 追加两条（`alpha` -255→-1.0、`entireleft` 40、`msec` 回退 250、
+  `randomdelay="1"`）、`xscale`/`yscale` 归一化（600→6.0、-100→-1.0）、
+  `time="0.9"` 按 `atoi` 截为 0、第二次 `init` 清空、未知 `mode`/`type` 无操作、
+  `backlog_*` 不入容器表、缺失/未知 `ease` 具名失败含 handler `0x15e2c0`。
+- **gated boot（只读双证）**：`ARTEMIS_CENSUS_GAME=… cargo test --release --test vm --
+  --exact test_real_boot_passes_scetween_gate --nocapture` →
+  `boot_passed_scetween=top:7:error:queued tag (label `top`, item 50): native tag
+  `save` is unsupported: no reason recorded`。第 42 项 `scetween` 不再阻断；下一停点
+  如实为第 50 项 `save`（保存容器未接）。探针前后目录快照一致、文件 mtime 不晚于
+  开始时刻。
+- **未证分支**：`ease` 缺失或不在 31 个名字内时，处理器只在命中时写
+  `[ebp-0xb0]`，未命中轨道携带未初始化序号——该分支按名失败（不自造 0）；播放这些
+  轨道的绘制/补间路径未立，轨道仅作为解析后的状态保留。

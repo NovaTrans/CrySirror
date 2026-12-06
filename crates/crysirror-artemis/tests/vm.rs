@@ -1503,3 +1503,60 @@ fn test_real_boot_passes_chgmsg_gate() {
     }
     assert!(!stop.contains("chgmsg"), "the boot still stops at chgmsg: {stop}");
 }
+
+/// Gated real boot that continues past the `scetween` gate.
+///
+/// Leaf 07.12 recorded the stop: item 42, native tag `scetween` Open with the
+/// message-container layout policy unestablished. With the transition-spec
+/// parser wired the boot has to advance past that tag; the next stop is
+/// printed verbatim as `boot_passed_scetween=<label>:<executed items>:<next stop>`
+/// and the test asserts only that `scetween` no longer stops the boot.
+#[test]
+fn test_real_boot_passes_scetween_gate() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("test_real_boot_passes_scetween_gate: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let stamp = std::time::SystemTime::now();
+    let before = snapshot(&root);
+
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = host();
+    let mut stop = String::new();
+    for _ in 0..96 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(VmYield::WaitForInput) => {
+                stop = "input".to_string();
+                break;
+            }
+            Ok(VmYield::Halted) => {
+                stop = "halted".to_string();
+                break;
+            }
+            Ok(VmYield::BudgetExhausted) => {
+                stop = "budget".to_string();
+                break;
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                stop = format!("error:{}", text.lines().next().unwrap_or(""));
+                break;
+            }
+        }
+    }
+    let (label, items) = machine.position();
+    println!("boot_passed_scetween={label}:{items}:{stop}");
+
+    let after = snapshot(&root);
+    assert_eq!(before, after, "the probe changed the game directory");
+    for (path, _, modified) in &after {
+        assert!(
+            *modified <= stamp,
+            "{path} was written during the probe ({modified:?} > {stamp:?})"
+        );
+    }
+    assert!(!stop.contains("scetween"), "the boot still stops at scetween: {stop}");
+}

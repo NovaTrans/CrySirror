@@ -236,7 +236,7 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "fontdefault", route: Route::Open("default-face binding not established") },
     Entry { name: "fontinit", route: Route::Text },
     Entry { name: "/font", route: Route::Open("font stack model not established") },
-    Entry { name: "scetween", route: Route::Open("message-container layout policy not established") },
+    Entry { name: "scetween", route: Route::Control },
     Entry { name: "prohibit", route: Route::Open("message-container layout policy not established") },
     Entry { name: "indent", route: Route::Open("message-container layout policy not established") },
     Entry { name: "wordparts", route: Route::Open("message-container layout policy not established") },
@@ -398,6 +398,85 @@ pub const MESSAGE_LAYER_VARIABLE: &str = "s.current_message_layer";
 
 /// Attributes the native `chgmsg` handler reads.
 pub const CHGMSG_ATTRIBUTES: &[&str] = &["id", "layered", "stack"];
+
+/// The native `scetween` handler (RVA 0x15e2c0, absolute 0x55e2c0).
+///
+/// The tag constructor registers it beside the name literal at file 0x3d7190
+/// (`push 0x7d8590` at RVA 0x14a1f8, `mov edx, 0x55e2c0` at 0x14a219, pair
+/// built at 0x5882f0, inserted at 0x588300). The handler is a transition-spec
+/// parser: it reads no position, size, face or text-area constant.
+///
+/// `mode="init"` selects one list by `type` and clears it. `in`, `out`, `show`
+/// and `hide` select the per-container maps at `[this+0x3550]`, `+0x3558`,
+/// `+0x3560`, `+0x3568`, keyed by the current container id `[this+0x3450]`
+/// (0x57e8c0 is the map `operator[]`, then begin=end); `backlog_down_in`,
+/// `backlog_down_out`, `backlog_up_in` and `backlog_up_out` select the renderer
+/// vectors at `[[this+0x6c]+0x2bc]`, `+0x2c8`, `+0x2d4`, `+0x2e0`.
+///
+/// `mode="add"` parses one track and appends it to the same list:
+/// `param` (left/top/alpha/xscale/yscale/rotate, each also with an `entire`
+/// prefix), `ease` (the names in [`SCETWEEN_EASES`]), `diff` (parsed as
+/// `atof` 0x6c879f; `alpha` divides by 255.0, `xscale`/`yscale` by 100.0 —
+/// constants 0x85be00/0x85bde4), `time` falling back to `msec` and `delay`
+/// (parsed as `atoi` 0x6cbcef), and `randomdelay` (`"0"` is false, any other
+/// present value true; absent is false).
+///
+/// Any other `mode` and any other `type` are no-ops (the comparisons fall to
+/// the epilogue at 0x16053d). An unlisted `param` keeps the handler's default
+/// slot 6 and is still appended. An absent or unknown `ease` is not
+/// established: the native slot `[ebp-0xb0]` is only written on a match, so
+/// the appended track carries an uninitialized ordinal. The adapter refuses
+/// that branch by name instead of inventing one.
+pub const SCETWEEN_HANDLER: u32 = 0x15e2c0;
+
+/// Attributes the native `scetween` handler reads.
+pub const SCETWEEN_ATTRIBUTES: &[&str] = &[
+    "mode",
+    "type",
+    "param",
+    "ease",
+    "diff",
+    "time",
+    "msec",
+    "delay",
+    "randomdelay",
+];
+
+/// Easing names in the native compare order; the index is the ordinal the
+/// handler stores in the track (first compare 0x15f01f, last 0x15fd74).
+pub const SCETWEEN_EASES: &[&str] = &[
+    "none",
+    "easein_quad",
+    "easeout_quad",
+    "easeinout_quad",
+    "easein_cubic",
+    "easeout_cubic",
+    "easeinout_cubic",
+    "easein_quart",
+    "easeout_quart",
+    "easeinout_quart",
+    "easein_quint",
+    "easeout_quint",
+    "easeinout_quint",
+    "easein_expo",
+    "easeout_expo",
+    "easeinout_expo",
+    "easein_circ",
+    "easeout_circ",
+    "easeinout_circ",
+    "easein_sine",
+    "easeout_sine",
+    "easeinout_sine",
+    "easein_back",
+    "easeout_back",
+    "easeinout_back",
+    "easein_elastic",
+    "easeout_elastic",
+    "easeinout_elastic",
+    "easein_bounce",
+    "easeout_bounce",
+    "easeinout_bounce",
+];
 
 /// Native answer shape of one `system=` query of the `var` tag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -83,7 +83,7 @@ comparison, and a tween/anime example that matches the native timeline.
 ## SATD-artemis-message-text
 
 **Scope and current location.** Rows `ruby`, `/ruby`, `indent`, `wordparts`,
-`scetween`, `prohibit`, `link`, `/link`, `linkreset`, `linkenable`,
+`prohibit`, `link`, `/link`, `linkreset`, `linkenable`,
 `linkdisable`, `glyph`, `fontdefault`, `/font`, `hide`, `automode`,
 `alreadyread`, `backlog`, `backloglayer`, `writebacklog`, `dialog`, `caption`,
 `statusbar`, `ime`, `e:restoreFontCache`.
@@ -106,6 +106,16 @@ the record's draw mode (-1 for `"0"`, +1 otherwise, as `0x5dca30` adjusts it)
 but no draw path consumes it yet; and `chgmsg` without `id` (the minting path
 0x57ed00) fails by name. Those branches stay inside this record: they are why
 the layout rows above remain Open even though the selection gate is closed.
+
+Leaf 07.13 implements the `scetween` transition *spec* only (handler RVA
+0x15e2c0): `mode="init"` clears the list selected by `type` and `mode="add"`
+parses one track (`param` with the `entire` prefix, the 31 `ease` names, the
+`diff` normalization, `time`/`msec`, `delay`, `randomdelay`) into the
+per-container maps `[engine+0x3550]`..`+0x3568` or the renderer backlog
+vectors `[[engine+0x6c]+0x2bc]`..`+0x2e0`. The draw path that plays those
+tracks is not established, and an absent or unknown `ease` (the native ordinal
+slot is only written on a match) fails by name. `scetween` therefore leaves
+this record: the animation itself belongs to the layout work below.
 
 **Remaining work.** Establish the message-container layout policy and the
 property vocabulary, then route text through the shared `TextRun` and
