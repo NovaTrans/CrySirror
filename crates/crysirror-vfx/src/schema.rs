@@ -443,8 +443,25 @@ pub enum Module {
     Rotate {
         radians_per_second: ScalarValue,
     },
+    /// Angular velocity in radians per second over normalized particle age.
+    RotateOverLife {
+        speed: std::sync::Arc<crate::MotionRange>,
+    },
+    /// Multiply the original RGBA by an age gradient, optionally selected
+    /// between two gradients or sampled at a fixed random time per particle.
+    TintOverLife {
+        first: std::sync::Arc<ColorCurve>,
+        second: Option<std::sync::Arc<ColorCurve>>,
+        random_time: bool,
+    },
     ColorOverLife {
         curve: ColorCurve,
+    },
+    /// Scale billboards relative to each individual particle's original size.
+    /// Without a second axis the same sampled scale applies to width and height.
+    ScaleBirthSizeOverLife {
+        x: std::sync::Arc<crate::MotionRange>,
+        y: Option<std::sync::Arc<crate::MotionRange>>,
     },
     SizeOverLife {
         curve: Vec2Curve,
@@ -467,6 +484,10 @@ pub enum Module {
     Velocity {
         value: VectorValue,
     },
+    /// A lifetime velocity field displaces particles independently of their accumulated velocity.
+    VelocityOverLife { field: std::sync::Arc<crate::MotionField> },
+    /// A lifetime acceleration field changes the accumulated velocity.
+    AccelerationOverLife { field: std::sync::Arc<crate::MotionField> },
     /// Speed above `max` is reduced; `dampen` is the excess fraction removed
     /// per tick (1 clamps exactly).
     LimitSpeed {
@@ -1010,6 +1031,7 @@ impl EmitterSpec {
                 Module::Rotate { radians_per_second } => {
                     radians_per_second.resolve(parameters)?;
                 }
+                Module::VelocityOverLife { field } | Module::AccelerationOverLife { field } => field.validate()?,
                 Module::Velocity { value } => {
                     value.resolve(parameters)?;
                 }
@@ -1017,8 +1039,17 @@ impl EmitterSpec {
                     ensure!(max.resolve(parameters)? >= 0., "VFX negative speed limit");
                     ensure!(dampen.is_finite() && (0.0..=1.).contains(dampen), "VFX speed limit dampen");
                 }
+                Module::TintOverLife { first, second, .. } => {
+                    first.validate()?;
+                    if let Some(curve) = second { curve.validate()?; }
+                }
+                Module::RotateOverLife { speed } => speed.validate()?,
                 Module::ColorOverLife { curve } => curve.validate()?,
                 Module::SizeOverLife { curve } => curve.validate()?,
+                Module::ScaleBirthSizeOverLife { x, y } => {
+                    x.validate()?;
+                    if let Some(axis) = y { axis.validate()?; }
+                }
                 Module::CollisionPlane {
                     normal,
                     offset,
@@ -1155,7 +1186,7 @@ pub fn validate_gpu_profile(spec: &EmitterSpec) -> Result<()> {
             && spec.initialize.size_max.is_none()
             && !spec.initialize.radial
             && spec.spawn.delay == 0.
-            && !spec.update.iter().any(|m| matches!(m, Module::Velocity { .. } | Module::LimitSpeed { .. })),
+            && !spec.update.iter().any(|m| matches!(m, Module::Velocity { .. } | Module::LimitSpeed { .. } | Module::VelocityOverLife { .. } | Module::AccelerationOverLife { .. } | Module::TintOverLife { .. } | Module::RotateOverLife { .. } | Module::ScaleBirthSizeOverLife { .. })),
         "GPU VFX lacks birth ranges, radial emission, start delay, velocity and speed-limit modules; choose CPU explicitly"
     );
     Ok(())
@@ -1358,7 +1389,7 @@ impl CompiledEmitter {
                     vector(center, p)?;
                     scalar(radius, p)?;
                 }
-                Module::ColorOverLife { .. } | Module::SizeOverLife { .. } => {}
+                Module::ColorOverLife { .. } | Module::SizeOverLife { .. } | Module::VelocityOverLife { .. } | Module::AccelerationOverLife { .. } | Module::TintOverLife { .. } | Module::RotateOverLife { .. } | Module::ScaleBirthSizeOverLife { .. } => {}
             }
         }
         Ok(out)

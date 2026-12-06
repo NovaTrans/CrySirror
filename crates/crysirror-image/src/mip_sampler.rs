@@ -127,6 +127,37 @@ pub fn bilinear_at(u: f32, v: f32, texel: impl Fn(i32, i32) -> [f32; 4]) -> [f32
     })
 }
 
+/// Area-average stored RGBA8 channels into the next mip, including odd edges.
+pub fn reduce_rgba8(w: u32, h: u32, rgba: &[u8]) -> anyhow::Result<Vec<u8>> {
+    anyhow::ensure!(
+        rgba.len() == crate::rgba_len(w, h)? && w > 0 && h > 0,
+        "invalid mip source"
+    );
+    let (dw, dh) = ((w / 2).max(1), (h / 2).max(1));
+    let mut out = Vec::with_capacity(crate::rgba_len(dw, dh)?);
+    for y in 0..dh {
+        for x in 0..dw {
+            let (x0, x1) = (u64::from(x) * u64::from(w), u64::from(x + 1) * u64::from(w));
+            let (y0, y1) = (u64::from(y) * u64::from(h), u64::from(y + 1) * u64::from(h));
+            let mut sum = [0u64; 4];
+            let (dw, dh) = (u64::from(dw), u64::from(dh));
+            for sy in y0 / dh..y1.div_ceil(dh) {
+                let wy = y1.min((sy + 1) * dh) - y0.max(sy * dh);
+                for sx in x0 / dw..x1.div_ceil(dw) {
+                    let wx = x1.min((sx + 1) * dw) - x0.max(sx * dw);
+                    let at = ((sy * u64::from(w) + sx) * 4) as usize;
+                    for c in 0..4 {
+                        sum[c] += u64::from(rgba[at + c]) * wx * wy;
+                    }
+                }
+            }
+            let weight = u64::from(w) * u64::from(h);
+            out.extend(sum.map(|n| ((n + weight / 2) / weight) as u8));
+        }
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

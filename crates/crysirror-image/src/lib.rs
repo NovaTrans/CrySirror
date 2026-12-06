@@ -367,14 +367,31 @@ pub fn encode_jpeg(surface: &ImageSurface, quality: u8) -> Result<Vec<u8>> {
 
 /// Encode a checked CPU surface for the shared immutable resource store.
 pub fn encode_png(surface: &ImageSurface) -> Result<Vec<u8>> {
-    use image::ImageEncoder;
+    encode_png_channels(surface, PngChannels::Rgba)
+}
+
+/// Channels to retain from a top-down RGBA surface in the PNG file.
+#[derive(Clone, Copy)]
+pub enum PngChannels {
+    RedAsGray,
+    Rgb,
+    Rgba,
+}
+
+pub fn encode_png_channels(surface: &ImageSurface, channels: PngChannels) -> Result<Vec<u8>> {
+    use image::{ColorType, ImageEncoder};
+    use std::borrow::Cow;
     surface.validate()?;
+    let (pixels, color): (Cow<'_, [u8]>, _) = match channels {
+        PngChannels::Rgba => (Cow::Borrowed(&surface.rgba), ColorType::Rgba8),
+        PngChannels::Rgb => (Cow::Owned(surface.rgba.chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]]).collect()), ColorType::Rgb8),
+        PngChannels::RedAsGray => (Cow::Owned(surface.rgba.chunks_exact(4)
+            .map(|p| p[0]).collect()), ColorType::L8),
+    };
     let mut out = Vec::new();
     image::codecs::png::PngEncoder::new(&mut out).write_image(
-        &surface.rgba,
-        surface.width,
-        surface.height,
-        image::ColorType::Rgba8,
+        &pixels, surface.width, surface.height, color,
     )?;
     Ok(out)
 }

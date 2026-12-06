@@ -27,55 +27,165 @@ pub(crate) fn expire_temp(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 fn count(v: &Value) -> R<usize> {
-    usize::try_from(v.as_i64()?).map_err(|_| host("invalid Unity native byte count"))
+    let n = match v {
+        Value::I32(n) => i64::from(*n),
+        _ => v.as_i64()?,
+    };
+    usize::try_from(n).map_err(|_| host("invalid Unity native byte count"))
 }
 
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     const TY: &str = "Unity.Collections.LowLevel.Unsafe.UnsafeUtility";
-    on(vm, engine, TY, &["Malloc"], 3, true, |e, vm, a| {
-        let allocator = a[2].as_i32()?;
-        // The player returns null for invalid/inactive allocator labels.
-        if !matches!(allocator, TEMP | TEMP_JOB | PERSISTENT) {
-            return Ok(Some(Value::NativeInt(0)));
-        }
-        let size = count(&a[0])?.max(1);
-        let alignment = usize::try_from(a[1].as_i32()?)
-            .map_err(|_| host("negative allocation alignment"))?
-            .max(16);
-        let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
-        allocations
-            .labels
-            .try_reserve(1)
-            .map_err(|_| host("Unity allocation table exhausted"))?;
-        if allocator == TEMP {
+    for owner in [TY, "UnityEngine.UnsafeUtility"] {
+        on(vm, engine, owner, &["Malloc"], 3, true, |e, vm, a| {
+            let allocator = a[2].as_i32()?;
+            // The player returns null for invalid/inactive allocator labels.
+            if !matches!(allocator, TEMP | TEMP_JOB | PERSISTENT) {
+                return Ok(Some(Value::NativeInt(0)));
+            }
+            let size = count(&a[0])?.max(1);
+            let alignment = usize::try_from(a[1].as_i32()?)
+                .map_err(|_| host("negative allocation alignment"))?
+                .max(16);
+            let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
             allocations
-                .temporary
+                .labels
                 .try_reserve(1)
-                .map_err(|_| host("Unity frame allocator exhausted"))?;
+                .map_err(|_| host("Unity allocation table exhausted"))?;
+            if allocator == TEMP {
+                allocations
+                    .temporary
+                    .try_reserve(1)
+                    .map_err(|_| host("Unity frame allocator exhausted"))?;
+            }
+            let address = vm.allocate_domain_storage(size, alignment)?;
+            allocations.labels.insert(address, allocator);
+            if allocator == TEMP {
+                allocations.temporary.insert(address);
+            }
+            Ok(Some(Value::NativeInt(address as isize)))
+        });
+        on(vm, engine, owner, &["Free"], 2, true, |e, vm, a| {
+            let address = a[0].as_native_int()? as usize;
+            if address == 0 {
+                return Ok(None);
+            }
+            let allocator = a[1].as_i32()?;
+            let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
+            if allocations.labels.get(&address) != Some(&allocator) {
+                return Err(host(
+                    "Unity native pointer does not belong to this allocator",
+                ));
+            }
+            vm.release_domain_storage(address)?;
+            allocations.labels.remove(&address);
+            if allocator == TEMP {
+                allocations.temporary.remove(&address);
+            }
+            Ok(None)
+        });
+        on(
+            vm,
+            engine,
+            owner,
+            &["MemCpy", "MemMove"],
+            3,
+            true,
+            |_, vm, a| {
+                vm.move_guest_memory(
+                    a[0].as_native_int()? as usize,
+                    a[1].as_native_int()? as usize,
+                    count(&a[2])?,
+                )?;
+                Ok(None)
+            },
+        );
+    }
+    on(
+        vm,
+        engine,
+        "UnityEngine.UnsafeUtility",
+        &["MemClear"],
+        2,
+        true,
+        |_, vm, a| {
+            vm.fill_guest_memory(a[0].as_native_int()? as usize, 0, count(&a[1])?)?;
+            Ok(None)
+        },
+    );
+    on(vm, engine, TY, &["MemCmp"], 3, true, |_, vm, a| {
+        let (left, right, length) = (
+            a[0].as_native_int()? as usize,
+            a[1].as_native_int()? as usize,
+            count(&a[2])?,
+        );
+        vm.check_guest_range(left, length)?;
+        vm.check_guest_range(right, length)?;
+        for i in (0..length).step_by(16 * 1024) {
+            let n = (length - i).min(16 * 1024);
+            let a = vm.read_native(left + i, n)?;
+            let b = vm.read_native(right + i, n)?;
+            if let Some((a, b)) = a.iter().zip(&b).find(|(a, b)| a != b) {
+                return Ok(Some(Value::I32(i32::from(*a) - i32::from(*b))));
+            }
         }
-        let address = vm.allocate_domain_storage(size, alignment)?;
-        allocations.labels.insert(address, allocator);
-        if allocator == TEMP {
-            allocations.temporary.insert(address);
-        }
-        Ok(Some(Value::NativeInt(address as isize)))
+        Ok(Some(Value::I32(0)))
     });
-    on(vm, engine, TY, &["Free"], 2, true, |e, vm, a| {
-        let address = a[0].as_native_int()? as usize;
-        if address == 0 {
+    on(vm, engine, TY, &["MemCpyReplicate"], 4, true, |_, vm, a| {
+        let dest = a[0].as_native_int()? as usize;
+        let src = a[1].as_native_int()? as usize;
+        let (width, n) = (count(&a[2])?, count(&a[3])?);
+        let len = width
+            .checked_mul(n)
+            .ok_or_else(|| host("replicated byte count overflow"))?;
+        if len == 0 {
             return Ok(None);
         }
-        let allocator = a[1].as_i32()?;
-        let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
-        if allocations.labels.get(&address) != Some(&allocator) {
-            return Err(host(
-                "Unity native pointer does not belong to this allocator",
-            ));
+        vm.check_guest_range(dest, len)?;
+        vm.move_guest_memory(dest, src, width)?;
+        let mut initialized = width;
+        while initialized < len {
+            let span = initialized.min(len - initialized);
+            vm.move_guest_memory(dest + initialized, dest, span)?;
+            initialized += span;
         }
-        vm.release_domain_storage(address)?;
-        allocations.labels.remove(&address);
-        if allocator == TEMP {
-            allocations.temporary.remove(&address);
+        Ok(None)
+    });
+    on(vm, engine, TY, &["MemCpyStride"], 6, true, |_, vm, a| {
+        let dest = a[0].as_native_int()? as usize;
+        let src = a[2].as_native_int()? as usize;
+        let (ds, ss) = (a[1].as_i32()?, a[3].as_i32()?);
+        let (width, n) = (count(&a[4])?, count(&a[5])?);
+        if n == 0 || width == 0 {
+            return Ok(None);
+        }
+        let address = |base: usize, stride: i32, i: usize| -> R<usize> {
+            let delta = i64::from(stride) * i as i64;
+            usize::try_from(base as i128 + i128::from(delta))
+                .map_err(|_| host("strided address overflow"))
+        };
+        for (base, stride) in [(src, ss), (dest, ds)] {
+            let end = address(base, stride, n - 1)?;
+            let extent = base
+                .abs_diff(end)
+                .checked_add(width)
+                .ok_or_else(|| host("strided extent overflow"))?;
+            vm.check_guest_range(base.min(end), extent)?;
+        }
+        if ds == 0 {
+            vm.move_guest_memory(dest, address(src, ss, n - 1)?, width)?;
+        } else if ds as usize == width && ss == ds {
+            vm.move_guest_memory(
+                dest,
+                src,
+                width
+                    .checked_mul(n)
+                    .ok_or_else(|| host("strided copy overflow"))?,
+            )?;
+        } else {
+            for i in 0..n {
+                vm.move_guest_memory(address(dest, ds, i)?, address(src, ss, i)?, width)?;
+            }
         }
         Ok(None)
     });

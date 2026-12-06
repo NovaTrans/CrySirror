@@ -76,7 +76,7 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     bind("FindWindow", |e, vm, a| {
         let class = optional_text(vm, &a[0])?;
         let title = optional_text(vm, &a[1])?;
-        let product = e.identity.first().cloned().unwrap_or_default();
+        let product = e.identity.product.clone();
         let found = class.as_deref().is_none_or(|c| c == CLASS) && title.as_deref().is_none_or(|t| t == product);
         Ok(Some(Value::NativeInt(if found { WINDOW } else { 0 })))
     });

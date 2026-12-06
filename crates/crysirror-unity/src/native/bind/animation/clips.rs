@@ -204,13 +204,8 @@ fn install_clip_data(vm: &mut Runtime, e: &Shared) {
         let clip = e.world()?.id(&a[0])?;
         let go = e.world()?.id(&a[1])?;
         let time = crate::native::math::f32_arg(&a[2])?;
-        let (f, _) = props::component_fields(e, clip)?;
-        let values = if f.bool("m_Legacy").unwrap_or(false) {
-            super::legacy::data(e, clip)?.values(time)?
-        } else {
-            crate::animator::Clip::decode(&f).map_err(crate::native::anyhow_err)?.bound_pose(time)
-        };
-        super::pose::apply(e, vm, go, &[], &values)?;
+        let mode = props::get_num(e,clip,"m_WrapMode",0.)? as i32;
+        super::legacy::sample_clip(e,vm,go,clip,time,mode)?;
         Ok(None)
     });
     for (name, which) in [("get_hasRootCurves", 0usize), ("get_hasMotionCurves", 1), ("get_humanMotion", 2), ("get_hasRootMotion", 3)] {

@@ -28,6 +28,10 @@ pub(super) fn scalar_bits(vm: &mut Runtime, name: &str, bits: u128) -> Result<Va
     if let Some(kind) = Kind::from_name(name) { Ok(value(vm, Number { kind, bits })) }
     else { operations::primitive_value(name, bits) }
 }
+pub(super) fn half_bits(vm: &Runtime, input: &Value) -> Result<u16> {
+    Ok(operand(vm, input, Kind::Half)?.bits as u16)
+}
+
 pub(super) fn half_from_double(vm: &mut Runtime, input: f64) -> Value {
     value(vm, Number { kind: Kind::Half, bits: u128::from(half::from_double(input)) })
 }

@@ -13,21 +13,26 @@ use super::volume::decode_texels;
 use std::collections::HashMap;
 
 #[derive(Default)]
-struct State {
+pub(crate) struct State {
     requested: HashMap<i32, i32>,
     minimum: HashMap<i32, i32>,
     load_all: HashMap<i32, bool>,
     solids: HashMap<&'static str, i32>,
 }
 
-fn state() -> R<std::sync::MutexGuard<'static, State>> {
-    static STATE: std::sync::OnceLock<std::sync::Mutex<State>> = std::sync::OnceLock::new();
-    STATE.get_or_init(Default::default).lock().map_err(|_| host("texture state lock"))
+impl State {
+    pub(crate) fn remove(&mut self, id: i32) {
+        self.requested.remove(&id);
+        self.minimum.remove(&id);
+        self.load_all.remove(&id);
+        self.solids.retain(|_, handle| *handle != id);
+    }
 }
 
 /// A built-in 4x4 solid texture with Unity's default-texture colour.
 fn named_solid(e: &Engine, vm: &mut Runtime, name: &'static str, unity_name: &str, linear: bool) -> R<Value> {
-    if let Some(&id) = state()?.solids.get(name) {
+    let cached = e.gfx()?.texture_settings.solids.get(name).copied();
+    if let Some(id) = cached {
         return e.world()?.wrapper(id);
     }
     let c = crate::shader::default_texture_value(name);
@@ -45,7 +50,7 @@ fn named_solid(e: &Engine, vm: &mut Runtime, name: &'static str, unity_name: &st
     }
     e.world()?.obj_mut(id)?.name = unity_name.to_owned();
     let _ = linear;
-    state()?.solids.insert(name, id);
+    e.gfx()?.texture_settings.solids.insert(name, id);
     e.world()?.wrapper(id)
 }
 
@@ -75,17 +80,67 @@ pub(crate) fn encode_texels(rgba: &[u8], format: i32) -> R<Vec<u8>> {
 
 fn raw_data(e: &Engine, id: i32) -> R<Vec<u8>> {
     require_readable(e, id)?;
-    let edited = e.gfx()?.texture_edits.contains_key(&id);
-    let (fields, _) = asset_fields(e, id)?;
-    if !edited
-        && let Some(managed::Value::Bytes(b)) = fields.get("image data")
-        && !b.is_empty()
-    {
-        return Ok(b.clone());
+    let (format, authored, file) = props::with_fields(e, id, |f, file| {
+        (
+            f.int("m_TextureFormat").unwrap_or(4) as i32,
+            f.get("image data").is_some() || f.fields("m_StreamData").is_some(),
+            file,
+        )
+    })?;
+    let mut out = Vec::new();
+    for mip in 0..mips::count(e, id)? {
+        let (raw, pristine) = {
+            let gfx = e.gfx()?;
+            let chain = gfx.mip_chains.get(&id);
+            if let Some(bytes) = chain.and_then(|c| c.encoded_levels.get(&(mip as u32))) {
+                out.try_reserve(bytes.len())
+                    .map_err(|_| host("raw texture allocation failed"))?;
+                out.extend_from_slice(bytes);
+                continue;
+            }
+            let changed = if mip == 0 {
+                gfx.texture_edits.contains_key(&id)
+            } else {
+                chain.is_some_and(|c| c.pending.contains_key(&(mip as u32)))
+            };
+            let staged = chain.and_then(|c| c.staged_raw.clone());
+            let replaced = if mip == 0 {
+                chain.is_some_and(|c| c.edited_base)
+            } else {
+                chain.is_some_and(|c| c.base.is_some() || c.published.contains_key(&(mip as u32)))
+            };
+            let raw = if changed {
+                None
+            } else {
+                staged.or_else(|| {
+                    chain
+                        .filter(|_| !replaced)
+                        .and_then(|c| c.uploaded_raw.clone())
+                })
+            };
+            (raw, !changed && !replaced)
+        };
+        let bytes = if let Some(raw) = raw {
+            out.extend_from_slice(raw.bytes(mip as u32));
+            continue;
+        } else if authored && pristine {
+            let level = props::with_fields(e, id, |f, _| {
+                crate::unity6::TextureLevel::select(f, mip as u32)
+            })?
+            .map_err(anyhow_err)?;
+            let files = e.files()?;
+            level
+                .bytes(&|p| texture_stream(&files, file, p))
+                .map_err(anyhow_err)?
+        } else {
+            let p = mips::cpu(e, id, mip)?;
+            encode_texels(&flip_rows(&p.rgba, p.width, p.height), format)?
+        };
+        out.try_reserve(bytes.len())
+            .map_err(|_| host("raw texture allocation failed"))?;
+        out.extend(bytes);
     }
-    let p = cpu_pixels(e, id)?;
-    let format = fields.int("m_TextureFormat").unwrap_or(4) as i32;
-    encode_texels(&flip_rows(&p.rgba, p.width, p.height), format)
+    Ok(out)
 }
 
 fn surface(e: &Engine, id: i32) -> R<crysirror_image::ImageSurface> {
@@ -102,6 +157,48 @@ fn exr(s: &crysirror_image::ImageSurface, flags: i32) -> R<Vec<u8>> {
     // Texture2D.EXRFlags.OutputAsFloat = 1; compression flags select an
     // encoding only, and the file is written uncompressed.
     crysirror_image::encode_exr(s.width, s.height, &px, flags & 1 != 0).map_err(anyhow_err)
+}
+
+pub(super) fn encode_png_surface(surface: &crysirror_image::ImageSurface, format: i32) -> R<Vec<u8>> {
+    use crysirror_image::PngChannels;
+    let channels = match format {
+        3 => PngChannels::Rgb,
+        63 => PngChannels::RedAsGray,
+        _ => PngChannels::Rgba,
+    };
+    crysirror_image::encode_png_channels(surface, channels).map_err(anyhow_err)
+}
+
+fn array_surface(vm: &Runtime, args: &[Value]) -> R<(crysirror_image::ImageSurface, i32)> {
+    let format = super::super::graphics_format::texture_id(args[1].as_i32()?)?;
+    let width = args[2].as_i32()? as u32;
+    let height = args[3].as_i32()? as u32;
+    let stride = args[4].as_i32()? as u32 as usize;
+    let crysirror_dotnet::clr::value::ObjectData::Array { elements, .. } = vm.heap.get(args[0].as_object()?)? else {
+        return Err(host("image conversion requires an array"));
+    };
+    let raw = elements.packed().ok_or_else(|| host("image conversion requires a blittable array"))?;
+    let rgba = unpack_rows(raw.bytes(), format, width, height, stride)?;
+    Ok((crysirror_image::ImageSurface { width, height, rgba }, format))
+}
+
+fn unpack_rows(bytes: &[u8], format: i32, width: u32, height: u32, stride: usize) -> R<Vec<u8>> {
+    let output_len = crysirror_image::rgba_len(width, height).map_err(anyhow_err)?;
+    let row_len = crate::unity6::encoded_size(format, width, 1).map_err(anyhow_err)?;
+    let stride = if stride == 0 { row_len } else { stride };
+    let last = (height as usize - 1).checked_mul(stride).and_then(|n| n.checked_add(row_len));
+    if stride < row_len || last.is_none_or(|end| end > bytes.len()) {
+        return Err(host("incomplete or overlapping image rows"));
+    }
+    let mut rgba = Vec::new();
+    rgba.try_reserve_exact(output_len).map_err(|_| host("image array allocation failed"))?;
+    for y in (0..height as usize).rev() {
+        let start = y * stride;
+        for pixel in decode_texels(&bytes[start..start + row_len], format, width as usize)? {
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    Ok(rgba)
 }
 
 /// Shelf packing of `sizes` (width, height) with `padding` into a square of
@@ -136,20 +233,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
     }
     for owner in [T2, "UnityEngine.Cubemap"] {
-        on(vm, e, owner, &["get_requestedMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(*state()?.requested.get(&id).unwrap_or(&0)))) });
-        on(vm, e, owner, &["set_requestedMipmapLevel"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; state()?.requested.insert(id, a[1].as_i32()?); Ok(None) });
-        on(vm, e, owner, &["ClearRequestedMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; state()?.requested.remove(&id); Ok(None) });
+        on(vm, e, owner, &["get_requestedMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(*e.gfx()?.texture_settings.requested.get(&id).unwrap_or(&0)))) });
+        on(vm, e, owner, &["set_requestedMipmapLevel"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; e.gfx()?.texture_settings.requested.insert(id, a[1].as_i32()?); Ok(None) });
+        on(vm, e, owner, &["ClearRequestedMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; e.gfx()?.texture_settings.requested.remove(&id); Ok(None) });
         on(vm, e, owner, &["IsRequestedMipmapLevelLoaded"], 0, false, |_, _, _| Ok(boolean(true)));
-        on(vm, e, owner, &["get_loadAllMips"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(boolean(*state()?.load_all.get(&id).unwrap_or(&false))) });
-        on(vm, e, owner, &["set_loadAllMips"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; state()?.load_all.insert(id, bool_arg(&a[1])?); Ok(None) });
+        on(vm, e, owner, &["get_loadAllMips"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(boolean(*e.gfx()?.texture_settings.load_all.get(&id).unwrap_or(&false))) });
+        on(vm, e, owner, &["set_loadAllMips"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; e.gfx()?.texture_settings.load_all.insert(id, bool_arg(&a[1])?); Ok(None) });
         table(vm, e, owner, &[
             ("streamingMipmaps", "m_StreamingMipmaps", P::Bool(false)),
             ("streamingMipmapsPriority", "m_StreamingMipmapsPriority", P::Int(0)),
         ]);
     }
-    on(vm, e, T2, &["get_minimumMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(*state()?.minimum.get(&id).unwrap_or(&0)))) });
-    on(vm, e, T2, &["set_minimumMipmapLevel"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; state()?.minimum.insert(id, a[1].as_i32()?); Ok(None) });
-    on(vm, e, T2, &["ClearMinimumMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; state()?.minimum.remove(&id); Ok(None) });
+    on(vm, e, T2, &["get_minimumMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(*e.gfx()?.texture_settings.minimum.get(&id).unwrap_or(&0)))) });
+    on(vm, e, T2, &["set_minimumMipmapLevel"], 1, false, |e, _, a| { let id = e.world()?.id(&a[0])?; e.gfx()?.texture_settings.minimum.insert(id, a[1].as_i32()?); Ok(None) });
+    on(vm, e, T2, &["ClearMinimumMipmapLevel"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; e.gfx()?.texture_settings.minimum.remove(&id); Ok(None) });
     on(vm, e, T2, &["get_isPreProcessed"], 0, false, |_, _, _| Ok(boolean(false)));
 
     // ---- Built-in solid textures ----
@@ -166,24 +263,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, T2, &["GetRawImageDataSize"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
-        Ok(Some(Value::I32(raw_data(e, id)?.len() as i32)))
-    });
-    on(vm, e, T2, &["SetPixelDataImplArray"], 5, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
-        if a[2].as_i32()? != 0 {
-            return Err(host("Texture2D.SetPixelData: only mip 0 is stored (textures keep no CPU mip chain)"));
+        let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+        let mut bytes = 0i64;
+        for mip in 0..mips::count(e, id)? {
+            let (w, h) = mips::size(e, id, mip)?;
+            let size = crate::unity6::encoded_size(format, w as u32, h as u32).map_err(anyhow_err)?;
+            let size = i64::try_from(size).map_err(|_| host("raw texture size overflow"))?;
+            bytes = bytes.checked_add(size).ok_or_else(|| host("raw texture size overflow"))?;
         }
-        let element = a[3].as_i32()?.max(1) as usize;
-        let start = usize::try_from(a[5].as_i32()?).map_err(|_| host("SetPixelData start index"))? * element;
-        let bytes = super::volume::array_bytes(vm, &a[1])?;
-        let bytes = bytes.get(start..).ok_or_else(|| host("SetPixelData start index out of range"))?;
-        let (w, h) = texture_size(e, id)?;
-        let format = asset_fields(e, id)?.0.int("m_TextureFormat").unwrap_or(4) as i32;
-        let texels = decode_texels(bytes, format, (w * h).max(0) as usize)?;
-        write_block(e, id, 0, 0, w, h, &texels)?;
-        Ok(boolean(true))
+        Ok(Some(Value::I64(bytes)))
     });
+    for (name, pointer) in [("SetPixelDataImpl", true), ("SetPixelDataImplArray", false)] {
+        on(vm, e, T2, &[name], 5, false, move |e, vm, a| super::pixel_data::set(e, vm, a, pointer));
+    }
     // A compressed copy decodes to the same pixels here.
     on(vm, e, T2, &["INTERNAL_CALL_Compress"], 2, true, |_, _, _| Ok(None));
 
@@ -291,35 +384,20 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     // EncodeArrayTo*(data, GraphicsFormat, width, height, rowBytes, …):
     // uncompressed 8-bit texel rows, bottom row first.
-    let array_surface = |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<crysirror_image::ImageSurface> {
-        let _ = e;
-        let format = super::super::graphics_format::texture_id(a[1].as_i32()?)?;
-        let (w, h) = (a[2].as_i32()? as u32, a[3].as_i32()? as u32);
-        let row_bytes = a[4].as_i32()? as usize;
-        let bytes = super::volume::array_bytes(vm, &a[0])?;
-        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
-        for y in 0..h as usize {
-            let row = bytes.get(y * row_bytes..).ok_or_else(|| host("image array is shorter than its rows"))?;
-            for p in decode_texels(row, format, w as usize)? {
-                rgba.extend_from_slice(&p);
-            }
-        }
-        Ok(crysirror_image::ImageSurface { width: w, height: h, rgba: flip_rows(&rgba, w, h) })
-    };
-    on(vm, e, IC, &["EncodeArrayToPNG"], 5, true, move |e, vm, a| {
-        let s = array_surface(e, vm, a)?;
-        bytes_out(vm, crysirror_image::encode_png(&s).map_err(anyhow_err)?)
+    on(vm, e, IC, &["EncodeArrayToPNG"], 5, true, |_, vm, a| {
+        let (s, format) = array_surface(vm, a)?;
+        bytes_out(vm, encode_png_surface(&s, format)?)
     });
-    on(vm, e, IC, &["EncodeArrayToTGA"], 5, true, move |e, vm, a| {
-        let s = array_surface(e, vm, a)?;
+    on(vm, e, IC, &["EncodeArrayToTGA"], 5, true, |_, vm, a| {
+        let (s, _) = array_surface(vm, a)?;
         bytes_out(vm, crysirror_image::encode_tga(&s).map_err(anyhow_err)?)
     });
-    on(vm, e, IC, &["EncodeArrayToJPG"], 6, true, move |e, vm, a| {
-        let s = array_surface(e, vm, a)?;
+    on(vm, e, IC, &["EncodeArrayToJPG"], 6, true, |_, vm, a| {
+        let (s, _) = array_surface(vm, a)?;
         bytes_out(vm, crysirror_image::encode_jpeg(&s, a[5].as_i32()?.clamp(1, 100) as u8).map_err(anyhow_err)?)
     });
-    on(vm, e, IC, &["EncodeArrayToEXR"], 6, true, move |e, vm, a| {
-        let s = array_surface(e, vm, a)?;
+    on(vm, e, IC, &["EncodeArrayToEXR"], 6, true, |_, vm, a| {
+        let (s, _) = array_surface(vm, a)?;
         bytes_out(vm, exr(&s, a[5].as_i32()?)?)
     });
 }
@@ -327,6 +405,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_array_rejects_invalid_layout_before_reserving_output() {
+        let bytes = [0; 8];
+        for (width, height, stride) in [(0, 2, 0), (1, 2, 3), (1, 2, 5), (u32::MAX, 2, 0), (1, 3, usize::MAX)] {
+            assert!(unpack_rows(&bytes, 4, width, height, stride).is_err());
+        }
+    }
 
     #[test]
     fn shelf_packing_places_tallest_first_without_overlap() {

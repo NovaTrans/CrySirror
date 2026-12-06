@@ -8,19 +8,12 @@ use std::io;
 
 pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String, pub EntryCache);
 
-/// Metadata and listings of the read-only install assets and of the isolated
-/// UserData copy. The guest cannot write install assets, and every write to
-/// the UserData copy goes through this file system and clears its entries,
-/// so a lookup (each a component-wise capability walk) runs once per path.
+/// Only the install mount is immutable. The managed file bindings and other
+/// client services also write to the save mount, independently of this object.
 #[derive(Default)]
 pub(super) struct EntryCache {
-    meta: std::sync::Mutex<std::collections::HashMap<(bool, String), Option<crysirror_core::service::StorageMetadata>>>,
-    lists: std::sync::Mutex<std::collections::HashMap<(bool, String), Vec<String>>>,
-}
-
-/// Whether lookups of `mount`/`relative` are cached (see `EntryCache`).
-fn cached(mount: Mount, relative: &str) -> bool {
-    mount == Mount::Asset || installed_user_data(relative).is_some()
+    meta: std::sync::Mutex<std::collections::HashMap<String, Option<crysirror_core::service::StorageMetadata>>>,
+    lists: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
 }
 
 fn err(e: impl std::fmt::Display) -> io::Error {
@@ -37,28 +30,27 @@ fn denied(path: &str) -> io::Error {
 
 impl Lookup for StorageFs {
     fn metadata(&self, mount: Mount, relative: &str) -> crysirror_core::Result<Option<crysirror_core::service::StorageMetadata>> {
-        if !cached(mount, relative) {
+        if mount != Mount::Asset {
             return self.0.metadata(mount, relative);
         }
-        // Keyed by (install asset, path); the other cached mount is the save.
-        let key = (mount == Mount::Asset, relative.to_owned());
-        if let Some(m) = self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(&key) {
+        let key = relative;
+        if let Some(m) = self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(key) {
             return Ok(m.clone());
         }
         let m = self.0.metadata(mount, relative)?;
-        self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key, m.clone());
+        self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key.to_owned(), m.clone());
         Ok(m)
     }
     fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>> {
-        if !cached(mount, dir) {
+        if mount != Mount::Asset {
             return self.0.list(mount, dir);
         }
-        let key = (mount == Mount::Asset, dir.to_owned());
-        if let Some(names) = self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(&key) {
+        let key = dir;
+        if let Some(names) = self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(key) {
             return Ok(names.clone());
         }
         let names = self.0.list(mount, dir)?;
-        self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key, names.clone());
+        self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key.to_owned(), names.clone());
         Ok(names)
     }
 }
@@ -70,13 +62,28 @@ impl StorageFs {
     fn entry(&self, mount: Mount, relative: &str) -> Option<crysirror_core::service::StorageMetadata> {
         Lookup::metadata(self, mount, relative).ok().flatten()
     }
-    /// A write to the UserData copy invalidates its cached entries.
-    fn changed(&self) {
-        if let Ok(mut m) = self.2.meta.lock() {
-            m.retain(|(asset, _), _| *asset);
+    fn move_entry(&self, from: &str, to: &str, replace: bool) -> io::Result<()> {
+        let (mount, relative) = self.located(from)?;
+        let target = self.writable(to)?;
+        if self.entry(mount, &relative).is_none() {
+            return Err(not_found(from));
         }
-        if let Ok(mut m) = self.2.lists.lock() {
-            m.retain(|(asset, _), _| *asset);
+        if mount == Mount::Asset || (mount == Mount::Save && installed_user_data(&relative)
+            .is_some_and(|seed| self.entry(Mount::Asset, &seed).is_some())) {
+            // A move must remove the source from the guest view. Removing only
+            // its override would reveal the read-only installation entry again.
+            return Err(denied(from));
+        }
+        let source = VfsPath::new(mount, &relative).map_err(err)?;
+        if !replace {
+            // A pristine install seed can be visible at the destination even
+            // when no entry exists on the writable mount.
+            if HostFileSystem::metadata(self, to).is_some() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.to_owned()));
+            }
+            self.0.rename_no_replace(&source, &target).map_err(err)
+        } else {
+            self.0.rename_replace(&source, &target).map_err(err)
         }
     }
     fn writable(&self, path: &str) -> io::Result<VfsPath> {
@@ -122,12 +129,10 @@ impl HostFileSystem for StorageFs {
         }
     }
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()> {
-        self.changed();
         let p = files::path(&*self.0, path, true).map_err(err)?;
         self.0.write_atomic_existing_parent(&p, data).map_err(err)
     }
     fn remove_file(&self, path: &str) -> io::Result<()> {
-        self.changed();
         let p = self.writable(path)?;
         match self.entry(p.mount(), p.relative()) {
             Some(m) if m.is_directory => Err(io::Error::new(io::ErrorKind::PermissionDenied, "path is a directory")),
@@ -138,36 +143,16 @@ impl HostFileSystem for StorageFs {
             None => Err(not_found(path)),
         }
     }
+    fn rename_no_replace(&self, from: &str, to: &str) -> io::Result<()> {
+        self.move_entry(from, to, false)
+    }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        self.changed();
-        let target = self.writable(to)?;
-        let (mount, relative) = self.located(from)?;
-        let source_entry = self.entry(mount, &relative).ok_or_else(|| not_found(from))?;
-        if self.entry(target.mount(), target.relative()).is_some_and(|m| !m.is_directory) {
-            self.0.remove(&target).map_err(err)?;
-        }
-        if mount == Mount::Asset || mount != target.mount() || source_entry.is_directory {
-            // Across namespaces (including the installed seed) the move is a
-            // copy; the read-only source stays.
-            if source_entry.is_directory {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "directory move across storage namespaces"));
-            }
-            let bytes = self.read(from)?;
-            self.write(to, &bytes)?;
-            if mount != Mount::Asset {
-                self.0.remove(&VfsPath::new(mount, &relative).map_err(err)?).map_err(err)?;
-            }
-            return Ok(());
-        }
-        let source = VfsPath::new(mount, &relative).map_err(err)?;
-        self.0.rename_no_replace(&source, &target).map_err(err)
+        self.move_entry(from, to, true)
     }
     fn create_dir_all(&self, path: &str) -> io::Result<()> {
-        self.changed();
         files::create(&*self.0, path).map(|_| ()).map_err(err)
     }
     fn remove_dir(&self, path: &str, recursive: bool) -> io::Result<()> {
-        self.changed();
         let p = self.writable(path)?;
         if !self.entry(p.mount(), p.relative()).is_some_and(|m| m.is_directory) {
             return Err(not_found(path));

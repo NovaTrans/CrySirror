@@ -59,6 +59,10 @@ const VFX_ALIASES: &[(&str, &str)] = &[
     ("ScalarCurve", "VfxScalarCurve"),
     ("Vec2Curve", "VfxVec2Curve"),
     ("ColorCurve", "VfxColorCurve"),
+    ("MotionKey", "VfxMotionKey"),
+    ("MotionTrack", "VfxMotionTrack"),
+    ("MotionRange", "VfxMotionRange"),
+    ("MotionField", "VfxMotionField"),
     ("SimulationTarget", "VfxSimulationTarget"),
     ("SimulationSpace", "VfxSimulationSpace"),
     ("OverflowPolicy", "VfxOverflowPolicy"),
@@ -126,7 +130,7 @@ fn vfx_type_aliases(ty: &str) -> String {
 
 fn vfx_doc_items() -> Vec<api_doc::RustItem> {
     let mut result = Vec::new();
-    for file in ["schema", "simulation", "screen", "falling_atlas", "drifting_atlas"] {
+    for file in ["schema", "simulation", "screen", "falling_atlas", "drifting_atlas", "motion_curve"] {
         let source = read(&format!("crates/crysirror-vfx/src/{file}.rs"));
         // Preserve serde's multiline tag/rename metadata for the deliberately
         // small generic parser, which normally sees single-line attributes.
@@ -151,7 +155,7 @@ fn vfx_doc_items() -> Vec<api_doc::RustItem> {
             // the three tuple-value enums from their source declarations too.
             if matches!(
                 item.name.as_str(),
-                "ParameterValue" | "ScalarValue" | "VectorValue"
+                "ParameterValue" | "ScalarValue" | "VectorValue" | "MotionTrack"
             ) {
                 let declaration = source
                     .split_once(&format!("pub enum {} {{", item.name))
@@ -173,6 +177,8 @@ fn vfx_doc_items() -> Vec<api_doc::RustItem> {
                     };
                     member.doc = if item.name == "ParameterValue" {
                         "Payload is serialized under `value`; `kind` selects this variant.".into()
+                    } else if item.name == "MotionTrack" && variant == "Keys" {
+                        "Serialized as an array of spline keys, without a variant tag.".into()
                     } else if variant == "Constant" {
                         "Serialized as a bare number or vector, without a variant tag.".into()
                     } else {
@@ -185,6 +191,9 @@ fn vfx_doc_items() -> Vec<api_doc::RustItem> {
                 member.ty = vfx_type_aliases(
                     &member
                         .ty
+                        .replace("crate::Motion", "Motion")
+                        .replace("crate::SimulationSpace", "SimulationSpace")
+                        .replace("std::sync::Arc<", "Arc<")
                         .replace("crate::screen::", "")
                         .replace("crate::falling_atlas::", "")
                         .replace("crate::drifting_atlas::", ""),
@@ -1284,6 +1293,10 @@ pub(crate) fn generate() -> api_doc::ApiDocs {
             "`VfxEmitterSpec.update` ordered typed module stack",
             None,
         ),
+        d("VfxMotionKey", "Spline value, slope and weights for a lifetime axis", None),
+        d("VfxMotionTrack", "Constant or keyed axis", sample::<vfx::MotionTrack>(json!(1.5))),
+        d("VfxMotionRange", "Per-particle sample between two optional endpoints", sample::<vfx::MotionRange>(json!({"first":-1,"second":1}))),
+        d("VfxMotionField", "Velocity or acceleration axes in their simulation space", None),
         d("VfxInterpolation", "Lifetime-curve interpolation", None),
         d(
             "VfxScalarKey",

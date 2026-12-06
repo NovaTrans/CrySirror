@@ -13,6 +13,8 @@ mod legacy;
 mod overrides;
 mod parameters;
 mod pose;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use pose::verify_raycast_target;
 mod runtime_state;
 
 use super::{on, props};
@@ -385,13 +387,10 @@ fn tick(e: &Engine, vm: &mut Runtime, fixed: bool) -> R<()> {
             .retain(|id, _| w.objects.contains_key(id));
         let mut active = Vec::new();
         let mut alive = std::collections::HashSet::new();
-        for id in &w.order {
+        for id in w.component_ids(95) {
             let Some(obj) = w.objects.get(id) else {
                 continue;
             };
-            if obj.class != 95 {
-                continue;
-            }
             let Kind::Component(c) = &obj.kind else {
                 continue;
             };

@@ -865,12 +865,16 @@ impl Runtime {
                     self.site_method(serial, &method, token)?;
                 let (param_count, has_this, returns) = self.target_shape(&target)?;
                 let n = param_count + usize::from(has_this);
-                let mut args = self.pooled_values();
-                args.reserve(n);
-                for _ in 0..n {
-                    args.push(self.pop(id)?);
-                }
-                args.reverse();
+                let mut args = if n == 0 {
+                    Vec::new()
+                } else {
+                    let mut args = self.pooled_values();
+                    let stack = &mut self.frame_mut(id)?.stack;
+                    let first = stack.len().checked_sub(n)
+                        .ok_or_else(|| invalid("evaluation stack underflow"))?;
+                    args.extend(stack.drain(first..));
+                    args
+                };
                 let constraint = prefix
                     .constrained
                     .map(|token| {
@@ -1125,7 +1129,24 @@ impl Runtime {
             0x58..=0x64 | 0xd6..=0xdb => {
                 let b = self.pop(id)?;
                 let x = self.pop(id)?;
-                self.push(id, numeric::binary(op, x, b)?)?;
+                let result = match (op, x, b) {
+                    (0x58 | 0x59, Value::ByRef(address), Value::I32(n))
+                    | (0x58, Value::I32(n), Value::ByRef(address)) => {
+                        self.offset_managed_pointer(address, n as isize, op == 0x59)?
+                    }
+                    (0x58 | 0x59, Value::ByRef(address), Value::NativeInt(n))
+                    | (0x58, Value::NativeInt(n), Value::ByRef(address)) => {
+                        self.offset_managed_pointer(address, n, op == 0x59)?
+                    }
+                    (0x59, Value::ByRef(a), Value::ByRef(b)) => {
+                        let (a_base, a_offset) = self.address_identity(&a)?;
+                        let (b_base, b_offset) = self.address_identity(&b)?;
+                        if a_base != b_base { return Err(invalid("managed pointer subtraction across owners").into()); }
+                        Value::NativeInt(a_offset.wrapping_sub(b_offset))
+                    }
+                    (op, a, b) => numeric::binary(op, a, b)?,
+                };
+                self.push(id, result)?;
             }
             0x65 | 0x66 => {
                 let v = self.pop(id)?;

@@ -124,6 +124,29 @@ impl Runtime {
         self.native_memory_write(address, bytes)
     }
 
+    /// Validate an adapter operation's entire guest range before its first write.
+    pub fn check_guest_range(&self, address: usize, length: usize) -> Result<()> {
+        self.native_memory_validate(address, length)
+    }
+
+    /// Move between validated guest ranges. Walk backward for rightward
+    /// overlap, with at most one block of staging for ordinary allocations.
+    pub fn move_guest_memory(&mut self, dest: usize, src: usize, length: usize) -> Result<()> {
+        self.native_memory_validate(src, length)?;
+        self.native_memory_validate(dest, length)?;
+        if dest == src || length == 0 { return Ok(()); }
+        let backwards = dest > src && dest - src < length;
+        let mut copied = 0;
+        while copied < length {
+            let n = (length-copied).min(64*1024);
+            let at = if backwards {length-copied-n} else {copied};
+            let bytes = self.native_memory_read(src+at,n)?;
+            self.native_memory_write(dest+at,&bytes)?;
+            copied += n;
+        }
+        Ok(())
+    }
+
     /// The bytes of a `byte[]` (or any packed one-byte-element array).
     pub fn byte_array(&self, array: ObjectRef) -> Result<Vec<u8>> {
         match self.heap.get(array)? {
@@ -311,7 +334,23 @@ impl Runtime {
         self.enum_storage_type(ty)
     }
 
-    /// Invoke `method`, delivering a guest exception as [`Error::Managed`].
+    /// Raise an exception defined by a guest assembly from a host callback.
+    /// Construct the actual type so guest catches, fields and virtual accessors
+    /// retain their assembly identity across the host boundary.
+    pub fn guest_exception(&mut self, ty: &TypeHandle, message: &str) -> Result<Error> {
+        let exception = self.builtin_type("System.Exception");
+        if !self.type_assignable(ty, &exception)? {
+            return Err(invalid("host exception type must derive from System.Exception"));
+        }
+        let ctor = self.find_method_by_signature(ty, ".ctor", &[TypeHandle::builtin(14)])?;
+        let instance = self.new_object(ty)?;
+        let root = self.root(instance)?;
+        let text = self.string(message)?;
+        self.invoke_preserving_exception(ctor, &[Value::Object(instance), Value::Object(text)])?;
+        let (name, message, trace) = self.exception_summary(instance)?;
+        Ok(Error::rooted_managed(root, name, message, trace))
+    }
+
     /// Type, message and managed stack of an exception object.
     pub fn exception_summary(&self, object: ObjectRef) -> Result<(String, String, Vec<String>)> {
         let (ty, message, _, stack) = self.exception_details(object)?;

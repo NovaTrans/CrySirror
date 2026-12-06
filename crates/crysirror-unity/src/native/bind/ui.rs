@@ -12,7 +12,7 @@ use crate::native::{
     bind::{core::screen_size, mesh},
     host,
     math::{bool_arg, boolean, f32_arg},
-    world::{Kind, World},
+    world::{Kind, RectData, World},
 };
 use crysirror_dotnet::clr::{Runtime, Value, value::StructValue};
 use glam::{Vec2, Vec3};
@@ -67,9 +67,8 @@ pub(crate) fn refresh_canvas_depths(e: &Engine) -> R<()> {
     gfx.canvas_depths.clear();
     let mut roots = Vec::new();
     let mut stack = Vec::new();
-    for &id in &w.order {
+    for &id in w.component_ids(CLASS_CANVAS) {
         let Some(object) = w.objects.get(&id) else { continue };
-        if object.class != CLASS_CANVAS { continue; }
         let crate::native::world::Kind::Component(c) = &object.kind else { continue };
         if !c.enabled || w.go(c.go)?.scene == crate::native::loader::ASSET_SCENE
             || !w.active_in_hierarchy(c.go) || canvases_above(&w, c.go).last() != Some(&id) {
@@ -166,12 +165,11 @@ pub(crate) fn drive_root_canvases(e: &Engine, vm: &mut Runtime) -> R<()> {
     let screen = screen_size(e);
     let roots: Vec<i32> = {
         let w = e.world()?;
-        w.order
+        w.component_ids(CLASS_CANVAS)
             .iter()
             .copied()
             .filter(|&id| {
-                w.objects.get(&id).is_some_and(|o| o.class == CLASS_CANVAS)
-                    && w.owner(id).is_ok_and(|g| canvases_above(&w, g).len() == 1)
+                w.owner(id).is_ok_and(|g| canvases_above(&w, g).len() == 1)
             })
             .collect()
     };
@@ -185,17 +183,28 @@ pub(crate) fn drive_root_canvases(e: &Engine, vm: &mut Runtime) -> R<()> {
         w.screen = screen;
         let go = w.owner(c)?;
         let tr = w.transform_of(go)?;
+        let rect = RectData {
+            anchor_min: Vec2::ZERO,
+            anchor_max: Vec2::ZERO,
+            pivot: Vec2::splat(0.5),
+            size_delta: screen / s,
+            anchored_position: screen * 0.5,
+        };
+        let position = rect.anchored_position.extend(0.0);
+        let scale = Vec3::splat(s);
+        let t = w.tr(tr)?;
+        if t.position == position && t.rotation == glam::Quat::IDENTITY && t.scale == scale
+            && t.rect.as_ref().is_none_or(|r| r == &rect)
+        {
+            continue;
+        }
         let old = w.rect(tr);
         let t = w.tr_mut(tr)?;
-        if let Some(r) = &mut t.rect {
-            r.anchor_min = Vec2::ZERO;
-            r.anchor_max = Vec2::ZERO;
-            r.pivot = Vec2::splat(0.5);
-            r.size_delta = screen / s;
-            r.anchored_position = screen * 0.5;
+        if t.rect.is_some() {
+            t.rect = Some(rect);
         }
-        t.position = Vec3::new(screen.x * 0.5, screen.y * 0.5, 0.0);
-        t.scale = Vec3::splat(s);
+        t.position = position;
+        t.scale = scale;
         t.rotation = glam::Quat::IDENTITY;
         drop(w);
         rect_changed(e, vm, tr, old)?;

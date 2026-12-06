@@ -103,7 +103,21 @@ fn texture(e: &Engine, id: Option<i32>) -> R<Texture> {
         _ => None,
     };
     let bottom_up = bc.is_some() && count > 1 && file.is_some();
-    let levels = if let (Some(block), Some(file), true) = (bc, file, bottom_up) {
+    let changed = e.gfx()?.mip_chains.contains_key(&id);
+    let bottom_up = bottom_up && !changed;
+    let levels = if count > 1 && !bottom_up {
+        let mut levels = Vec::new();
+        let mut used = 0usize;
+        for level in 0..i32::try_from(count).map_err(|_|host("offscreen mip count"))? {
+            let (w,h) = material::mips::size(e,id,level)?;
+            used = used.checked_add(crysirror_image::rgba_len(w as u32,h as u32).map_err(anyhow_err)?)
+                .ok_or_else(||host("offscreen mip chain size"))?;
+            if used > crysirror_image::MAX_DECODED_BYTES {return Err(host("offscreen mip chain exceeds image budget"));}
+            let p = material::mips::published(e,id,level)?;
+            levels.push(ImageSurface { width:p.width, height:p.height, rgba:Arc::unwrap_or_clone(p.rgba) });
+        }
+        Arc::new(levels)
+    } else if let (Some(block), Some(file), true) = (bc, file, bottom_up) {
         let cached = e
             .gfx()?
             .offscreen_mips
@@ -176,11 +190,6 @@ fn texture(e: &Engine, id: Option<i32>) -> R<Texture> {
             levels
         }
     } else {
-        if count > 1 {
-            return Err(host(
-                "offscreen mip chain for this texture format is unavailable",
-            ));
-        }
         let p =
             material::pixels(e, id)?.ok_or_else(|| host("offscreen mesh has no texture pixels"))?;
         Arc::new(vec![ImageSurface {

@@ -1107,6 +1107,14 @@ impl Runtime {
             return Ok(Some(self.ca_module_object(target.assembly)?));
         }
         if declared == "System.Reflection.Module" {
+            if e.name == "get_ModuleVersionId" {
+                let ty = self.builtin_type("System.Guid");
+                if !self.ca_match(e, args, true, &[], &ty, 0) {
+                    return Err(unsupported(e));
+                }
+                let bytes = self.assembly(target.assembly)?.module_version_id;
+                return Ok(Some(crate::runtime::guid::value(ty, &bytes)));
+            }
             if e.name == "get_Assembly" {
                 let assembly = self.builtin_type("System.Reflection.Assembly");
                 if !self.ca_match(e, args, true, &[], &assembly, 0) {

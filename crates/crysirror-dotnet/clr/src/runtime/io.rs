@@ -38,6 +38,7 @@ const LEAVE_OPEN: u32 = 0xfe10_0013;
 const AUTO_FLUSH: u32 = 0xfe10_0014;
 const PREFIX_WRITTEN: u32 = 0xfe10_0015;
 const NEW_LINE: u32 = 0xfe10_0016;
+const ASYNC_HANDLE: u32 = 0xfe10_0017;
 static TEMP_COUNTER: Counter64 = Counter64::new(0);
 
 #[derive(Default)]
@@ -111,18 +112,30 @@ impl Runtime {
     }
     fn io_rename(&self, from: &Path, to: &Path, overwrite: bool) -> std::io::Result<()> {
         match &self.host_fs {
-            Some(h) => {
-                if !overwrite && h.metadata(&to.to_string_lossy()).is_some() {
-                    return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "destination exists"));
-                }
-                h.rename(&from.to_string_lossy(), &to.to_string_lossy())
-            }
+            Some(h) if !overwrite => h.rename_no_replace(&from.to_string_lossy(), &to.to_string_lossy()),
+            Some(h) => h.rename(&from.to_string_lossy(), &to.to_string_lossy()),
             None if overwrite => fs::rename(from, to),
             // std::fs::rename may overwrite a destination created between an
             // existence check and the rename. The portable no-overwrite move
             // uses atomic link creation, then unlinks the source.
             None => fs::hard_link(from, to).and_then(|()| fs::remove_file(from)),
         }
+    }
+    fn io_move_file(&self, from: &Path, to: &Path, overwrite: bool) -> Result<()> {
+        self.io_check_delete_sharing(from)?;
+        self.io_check_delete_sharing(to)?;
+        if self.io_meta(from).is_none_or(|m| m.is_dir) {
+            return Err(managed("System.IO.FileNotFoundException", &from.to_string_lossy()));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty())
+            && self.io_meta(parent).is_none_or(|m| !m.is_dir)
+        {
+            return Err(managed("System.IO.DirectoryNotFoundException", &parent.to_string_lossy()));
+        }
+        self.io_rename(from, to, overwrite).map_err(|err| io_error(err, Some(to)))
     }
     fn io_create_dir_all(&self, path: &Path) -> std::io::Result<()> {
         match &self.host_fs {
@@ -167,7 +180,7 @@ impl Runtime {
         {
             return Ok(FileResource {
                 async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
-                file: FileData::Reader { reader, position: 0 },
+                file: FileData::reader(reader),
                 path: path.to_path_buf(),
                 access,
                 share,
@@ -1021,14 +1034,16 @@ impl Runtime {
         self.io_set_field(object, PREAMBLE, Value::I32(i32::from(encoding.preamble)))?;
         self.io_set_field(object, STRICT, Value::I32(i32::from(encoding.strict)))
     }
+    fn io_same_file(&self, a: &Path, b: &Path) -> bool {
+        // Virtual paths are already normalized by the game storage provider.
+        // Only native paths can use the OS inode or symlink identity.
+        a == b || self.host_fs.is_none() && same_file(a, b)
+    }
+
     fn io_check_sharing(&self, path: &Path, access: i32, share: i32) -> Result<()> {
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         for resource in self.io_state.files.values() {
-            let existing =
-                fs::canonicalize(&resource.path).unwrap_or_else(|_| resource.path.clone());
-            if (existing == path || same_file(&resource.path, &path))
-                && ((resource.share & access) != access
-                    || (share & resource.access) != resource.access)
+            if self.io_same_file(&resource.path, path)
+                && ((resource.share & access) != access || (share & resource.access) != resource.access)
             {
                 return Err(managed("System.IO.IOException", "file sharing violation"));
             }
@@ -1130,7 +1145,7 @@ impl Runtime {
         };
         Ok(FileResource {
             async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
-            file: FileData::Os(file),
+            file: FileData::os(file),
             path,
             access,
             share,
@@ -1328,14 +1343,7 @@ impl Runtime {
             ("Move", 2 | 3) => {
                 let destination = self.io_full(&self.io_path(&args[1])?)?;
                 let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                self.io_check_delete_sharing(&path)?;
-                self.io_check_delete_sharing(&destination)?;
-                if self.io_meta(&path).is_none_or(|m| m.is_dir) {
-                    return Err(managed("System.IO.FileNotFoundException", &format!("Could not find file '{}'.", path.display())).into());
-                }
-                // Without overwrite an existing destination fails; it is
-                // never silently replaced.
-                self.io_rename(&path, &destination, overwrite).map_err(|err| io_error(err, Some(&destination)))?;
+                self.io_move_file(&path, &destination, overwrite)?;
                 Ok(None)
             }
             ("OpenRead" | "OpenWrite", 1) | ("Create", 1) | ("Open", 2..=4) => {
@@ -1456,7 +1464,11 @@ impl Runtime {
             ("MoveTo", 1 | 2) if this => {
                 let destination = self.io_full(&self.io_path(&args[1])?)?;
                 let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                self.io_rename(path, &destination, overwrite).map_err(|err| io_error(err, Some(&destination)))?;
+                if file_info {
+                    self.io_move_file(path, &destination, overwrite)?;
+                } else {
+                    self.io_rename(path, &destination, overwrite).map_err(|err| directory_error(err, path))?;
+                }
                 let value = Value::Object(self.string(&destination.to_string_lossy())?);
                 self.io_set_field(args[0].as_object()?, PATH, value)?;
                 None
@@ -1533,11 +1545,9 @@ impl Runtime {
         Ok(Some(result))
     }
     fn io_check_delete_sharing(&self, path: &Path) -> Result<()> {
-        let path = fs::canonicalize(path).unwrap_or(lexical_full_path(path, None)?);
+        let path = self.io_full(path)?;
         if self.io_state.files.values().any(|f| {
-            f.share & 4 == 0
-                && (fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone()) == path
-                    || same_file(&f.path, &path))
+            f.share & 4 == 0 && self.io_same_file(&f.path, &path)
         }) {
             return Err(managed(
                 "System.IO.IOException",
@@ -1973,6 +1983,7 @@ impl Runtime {
     fn io_attach_file(&mut self, object: ObjectRef, resource: FileResource) -> Result<()> {
         let path = Value::Object(self.string(&resource.path.to_string_lossy())?);
         self.io_set_field(object, PATH, path)?;
+        self.io_set_field(object, ASYNC_HANDLE, Value::I32(0))?;
         self.io_state.files.insert(object, resource);
         Ok(())
     }
@@ -1983,7 +1994,8 @@ impl Runtime {
         object: ObjectRef,
     ) -> VmResult<Option<Value>> {
         if e.name == ".ctor" {
-            if !(3..=6).contains(&args.len())
+            let async_ctor = args.len() == 7 && e.signature.params.last() == Some(&TypeSig::Bool);
+            if (!(3..=6).contains(&args.len()) && !async_ctor)
                 || e.signature.params.first() != Some(&TypeSig::String)
             {
                 return Err(unsupported(e));
@@ -1997,16 +2009,22 @@ impl Runtime {
                 .unwrap_or(if mode == 6 { 2 } else { 3 });
             let share = args.get(4).map(Value::as_i32).transpose()?.unwrap_or(1);
             if let Some(buffer) = args.get(5) {
-                if buffer.as_i32()? <= 0 {
-                    return Err(range("bufferSize must be positive").into());
+                let n = buffer.as_i32()?;
+                if n < 0 || n == 0 && self.corlib_il.is_some() {
+                    return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "bufferSize"));
                 }
             }
+            let asynchronous = async_ctor && args[6].as_i32()? != 0;
             let resource = self.io_open_file(&path, mode, access, share)?;
             self.io_attach_file(object, resource)?;
+            self.io_set_field(object, ASYNC_HANDLE, Value::I32(i32::from(asynchronous)))?;
             return Ok(None);
         }
         match (e.name.as_str(), args.len()) {
             ("Dispose" | "Close", 1) | ("Dispose", 2) => {
+                if let Some(resource) = self.io_state.files.get_mut(&object) {
+                    resource.file.flush().map_err(|err| io_error(err, Some(&resource.path)))?;
+                }
                 self.io_state.files.remove(&object);
                 return Ok(None);
             }
@@ -2027,7 +2045,8 @@ impl Runtime {
                 ))
             }
             ("get_CanSeek", 1) => return Ok(boolean(self.io_state.files.contains_key(&object))),
-            ("get_CanTimeout" | "get_IsAsync", 1) => return Ok(boolean(false)),
+            ("get_CanTimeout", 1) => return Ok(boolean(false)),
+            ("get_IsAsync", 1) => return Ok(Some(self.io_field(object, ASYNC_HANDLE)?)),
             ("get_Name", 1) => return Ok(Some(self.io_field(object, PATH)?)),
             _ => {}
         }

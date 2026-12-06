@@ -74,6 +74,7 @@ pub(crate) fn traits(format: i32) -> Option<Traits> {
     t.packed = n.contains("Pack");
     t.xr = n.contains("_XR");
     if format == 0 {
+        t.block = (1, 1, 0);
         return Some(t);
     }
     let compressed = [("DXT", "DXT"), ("BC", "BC"), ("PVRTC", "PVRTC"), ("ETC", "ETC"), ("EAC", "EAC"), ("ASTC", "ASTC")]
@@ -144,7 +145,11 @@ pub(crate) fn mip_size(format: i32, width: u32, height: u32, depth: u32) -> R<u6
     let t = need(format)?;
     let (bw, bh, bytes) = t.block;
     let (w, h) = if t.compressed == Some("PVRTC") { (width.max(bw * 2), height.max(8)) } else { (width.max(1), height.max(1)) };
-    Ok(u64::from(w.div_ceil(bw)) * u64::from(h.div_ceil(bh)) * u64::from(bytes) * u64::from(depth.max(1)))
+    u64::from(bytes)
+        .checked_mul(u64::from(w.div_ceil(bw)))
+        .and_then(|size| size.checked_mul(u64::from(h.div_ceil(bh))))
+        .and_then(|size| size.checked_mul(u64::from(depth.max(1))))
+        .ok_or_else(|| host("GraphicsFormat mip size exceeds UInt64"))
 }
 
 fn texture_format_of(e: &Engine, id: i32) -> R<i32> {
@@ -273,5 +278,18 @@ mod tests {
         assert_eq!(mip_size(97, 5, 5, 1).unwrap(), 32);
         assert_eq!(mip_size(117, 4, 4, 1).unwrap(), 32);
         assert!(traits(53).is_none());
+    }
+}
+
+
+#[cfg(test)]
+mod mip_boundaries {
+    use super::*;
+
+    #[test]
+    fn no_format_has_no_storage_and_extreme_dimensions_do_not_wrap() {
+        assert_eq!(mip_size(0, u32::MAX, u32::MAX, u32::MAX).unwrap(), 0);
+        assert!(mip_size(52, u32::MAX, u32::MAX, u32::MAX).is_err());
+        assert_eq!(mip_size(97, 5, 9, 2).unwrap(), 96);
     }
 }

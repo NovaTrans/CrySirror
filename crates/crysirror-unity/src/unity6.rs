@@ -44,23 +44,30 @@ pub fn stream_or_inline(f: &Fields, inline: &str, resolve: StreamResolver) -> Re
     bytes_of(f, inline).with_context(|| format!("no {inline} data"))
 }
 
-/// `Texture2D` level 0 as top-down RGBA8.
+mod texture_level;
+pub(crate) use texture_level::{TextureLevel, encoded_size, mip_count};
+
+/// Decode only the base mip, even when the stream contains a full chain.
 pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
-    let (w, h) = (f.int("m_Width").unwrap_or(0), f.int("m_Height").unwrap_or(0));
-    ensure!(w > 0 && h > 0 && w <= 16384 && h <= 16384, "Texture2D size {w}x{h}");
-    let (w, h) = (w as u32, h as u32);
-    let format = f.int("m_TextureFormat").unwrap_or(-1);
-    let data = stream_or_inline(f, "image data", resolve)?;
+    TextureLevel::select(f, 0)?.decode(resolve)
+}
+
+pub(crate) fn decode_texture_level(w: u32, h: u32, format: i32, data: Vec<u8>) -> Result<ImageSurface> {
     let block = |b: Block| -> Result<ImageSurface> { crysirror_image::block_compressed::decode(b, w, h, &data) };
     let mut surface = match format {
         // Alpha8, ARGB4444, RGB24, RGBA32, ARGB32, DXT1, DXT5: the Unity 4
         // decoders.
-        1..=5 | 10 | 12 => {
+        4 => ImageSurface { width: w, height: h, rgba: data },
+        // The DDS frontend requires block-aligned dimensions. The standalone
+        // decoder crops edge blocks correctly, including 2x2 and 1x1 mips.
+        10 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc1)?,
+        12 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc3)?,
+        1..=3 | 5 | 10 | 12 => {
             let t = crate::classes::Texture2D {
-                name: f.string("m_Name").unwrap_or("").to_owned(),
+                name: String::new(),
                 width: w,
                 height: h,
-                format: format as i32,
+                format,
                 mipmap: false,
                 image_count: 1,
                 filter_mode: 0,
@@ -70,6 +77,8 @@ pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
             // The Unity 4 decoder flips rows itself.
             return crate::texture::decode(&t);
         }
+        14 => ImageSurface { width: w, height: h, rgba: data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect() },
+        63 => ImageSurface { width: w, height: h, rgba: data.iter().flat_map(|&r| [r, 0, 0, 255]).collect() },
         24 => block(Block::Bc6hUnsigned)?,
         25 => block(Block::Bc7)?,
         26 => block(Block::Bc4)?,
@@ -78,11 +87,10 @@ pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
     };
     // Unity rows are bottom-up.
     let row = w as usize * 4;
-    let mut flipped = Vec::with_capacity(surface.rgba.len());
-    for y in (0..h as usize).rev() {
-        flipped.extend_from_slice(&surface.rgba[y * row..(y + 1) * row]);
+    for y in 0..h as usize / 2 {
+        let (before, after) = surface.rgba.split_at_mut((h as usize - 1 - y) * row);
+        before[y * row..(y + 1) * row].swap_with_slice(&mut after[..row]);
     }
-    surface.rgba = flipped;
     Ok(surface)
 }
 
@@ -414,6 +422,13 @@ fn decode_mesh(f: &Fields, resolve: StreamResolver, major: u32) -> Result<Mesh6>
     Ok(m)
 }
 
+pub(crate) fn atlas_entry<'a>(atlas: &'a Fields, key: &Value) -> Option<&'a Fields> {
+    atlas.array("m_RenderDataMap")?.iter().find_map(|row| {
+        let Value::Struct(pair) = row else { return None };
+        if pair.get("first") == Some(key) { pair.fields("second") } else { None }
+    })
+}
+
 /// A sprite's texture and texture rectangle (x, y, w, h in texture pixels,
 /// bottom-up): `m_RD`, or for sprites packed in a `SpriteAtlas` the
 /// atlas's `m_RenderDataMap` entry for the sprite's `m_RenderDataKey`.
@@ -439,22 +454,8 @@ pub fn sprite_render(sprite: &Fields, atlas: &dyn Fn(crate::PPtr) -> Option<Fiel
         return None;
     }
     let atlas = atlas(*a)?;
-    let key = match sprite.get("m_RenderDataKey") {
-        Some(Value::Struct(k)) => k.clone(),
-        _ => return None,
-    };
-    let Some(Value::Array(map)) = atlas.get("m_RenderDataMap") else { return None };
-    for e in map {
-        let Value::Struct(pair) = e else { continue };
-        if pair.get("first") == Some(&Value::Struct(key.clone())) {
-            if let Some(Value::Struct(d)) = pair.get("second") {
-                if let Some(Value::PPtr(t)) = d.get("texture") {
-                    return Some((*t, rect(d)?, true));
-                }
-            }
-        }
-    }
-    None
+    let data = atlas_entry(&atlas, sprite.get("m_RenderDataKey")?)?;
+    Some((data.pptr("texture")?, rect(data)?, true))
 }
 
 #[cfg(test)]

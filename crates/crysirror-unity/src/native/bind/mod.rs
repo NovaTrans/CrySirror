@@ -81,6 +81,13 @@ pub(crate) fn on(
                 crysirror_dotnet::clr::Error::Host(m) if !m.contains(" (in native ") => {
                     crysirror_dotnet::clr::Error::Host(format!("{m} (in native {label})"))
                 }
+                crysirror_dotnet::clr::Error::Managed { type_name, message, stack_trace }
+                    if stack_trace.is_empty() && type_name.starts_with("UnityEngine.") => {
+                    match e.managed_type(vm, &type_name).and_then(|ty| vm.guest_exception(&ty, &message)) {
+                        Ok(exception) => exception,
+                        Err(error) => error,
+                    }
+                }
                 other => other,
             })
         });

@@ -27,10 +27,10 @@ use world::World;
 
 pub(crate) type R<T> = Result<T, Error>;
 
-/// mscorlib types executed from the player's IL (the runtime's core library
-/// has no implementation of them).
+/// mscorlib types executed from the player's IL to retain its BCL profile.
 pub(crate) const CORLIB_IL_TYPES: &[&str] = &[
     "System.Collections.ObjectModel.ReadOnlyDictionary`2",
+    "System.Buffer",
     "System.ThrowHelper",
     "System.ExceptionArgument",
     "System.ExceptionResource",
@@ -93,7 +93,7 @@ pub(crate) struct Engine {
     pub settings: Mutex<bind::runtime::Settings>,
     pub input: Mutex<bind::runtime::InputState>,
     /// Product name, company name, version and identifier.
-    pub identity: Vec<String>,
+    pub identity: crate::player_settings::ApplicationInfo,
     pub ops: Mutex<(HashMap<isize, bind::scenes::Operation>, isize)>,
     pub collection_memory: Mutex<bind::collections::Allocations>,
     pub transform_arrays: Mutex<bind::jobs::Arrays>,

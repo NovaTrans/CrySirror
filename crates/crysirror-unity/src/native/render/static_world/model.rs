@@ -82,12 +82,13 @@ pub(super) type EncodedImages = std::collections::HashMap<String, std::sync::Arc
 /// once with the host (`publish` returns the image URI) and referenced.
 pub(super) struct ModelImages<'a> {
     pub encoded: &'a mut EncodedImages,
+    pub revision: Option<&'a dyn Fn(i32) -> Result<u64>>,
     pub publish: Option<&'a mut dyn FnMut(&[u8]) -> Result<String>>,
 }
 
 impl<'a> ModelImages<'a> {
     pub fn embedded(encoded: &'a mut EncodedImages) -> Self {
-        Self { encoded, publish: None }
+        Self { encoded, revision: None, publish: None }
     }
 }
 
@@ -114,6 +115,11 @@ pub(super) fn build(
             let id = i32::try_from(t.texture.path_id)?;
             let key = format!("{id}:{usage:?}");
             let mut encode = || -> Result<std::sync::Arc<Vec<u8>>> {
+                if let Some(revision) = images.revision
+                    && let Some(png) = images.encoded.get(&format!("{key}:{}", revision(id)?))
+                {
+                    return Ok(png.clone());
+                }
                 let p = pixels(id)?.with_context(|| {
                     format!(
                         "MeshRenderer material {} requires unavailable texture {id}",

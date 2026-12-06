@@ -253,7 +253,7 @@ impl Runtime {
             }
             self.io_set_field(object, ENCODING_OBJECT, encoding_value)?;
             self.io_set_encoding(object, encoding)?;
-            let newline = Value::Object(self.string(if cfg!(windows) { "\r\n" } else { "\n" })?);
+            let newline = Value::Object(self.string(crate::runtime::environment::newline(self))?);
             self.io_set_field(object, NEW_LINE, newline)?;
             for (token, value) in [
                 (POSITION, 0), (LENGTH, 0), (CAPACITY, capacity as i64),
@@ -606,7 +606,7 @@ impl Runtime {
             "get_AutoFlush" => return Ok(Some(self.io_field(object, AUTO_FLUSH)?)),
             "get_NewLine" => return Ok(Some(self.io_field(object, NEW_LINE)?)),
             "set_NewLine" => {
-                let value = if matches!(args[1], Value::Null) { Value::Object(self.string(if cfg!(windows) { "\r\n" } else { "\n" })?) }
+                let value = if matches!(args[1], Value::Null) { Value::Object(self.string(crate::runtime::environment::newline(self))?) }
                     else { self.string_value(&args[1])?; args[1].clone() };
                 self.io_set_field(object, NEW_LINE, value)?;
                 return Ok(None);

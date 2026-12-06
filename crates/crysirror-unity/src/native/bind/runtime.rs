@@ -3,7 +3,7 @@
 //! Random, Input and the math internal calls (Mathf, Quaternion, Matrix4x4).
 use super::on;
 use crate::native::{
-    Engine, R, Shared,
+    Engine, R, Shared, host,
     bind::core::{euler, look_rotation},
     math::{bool_arg, boolean, f32_arg, put},
     text,
@@ -23,6 +23,7 @@ pub(crate) struct InputState {
     pub keys_down: std::collections::HashSet<i32>,
     pub keys_up: std::collections::HashSet<i32>,
     pub text: String,
+    ime: ime::Ime,
     axes: Vec<input_frame::Axis>,
     last_mouse: Option<Vec2>,
     mouse_delta: Vec2,
@@ -30,6 +31,8 @@ pub(crate) struct InputState {
 
 #[path = "runtime/input_frame.rs"]
 mod input_frame;
+#[path = "runtime/ime.rs"]
+pub(crate) mod ime;
 #[path = "runtime/device.rs"]
 mod device;
 
@@ -164,12 +167,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let v = e.unity_version.clone();
         e.string(vm, &v)
     });
-    for (getter, field) in [("get_productName", 0usize), ("get_companyName", 1), ("get_version", 2), ("get_identifier", 3)] {
+    for getter in ["get_productName", "get_companyName", "get_version", "get_cloudProjectId", "get_buildGUID", "get_identifier"] {
         on(vm, e, A, &[getter], 0, true, move |e, vm, _| {
-            let v = e.identity.get(field).cloned().unwrap_or_default();
-            e.string(vm, &v)
+            let app = &e.identity;
+            let text = match getter {
+                "get_productName" => Some(app.product.as_str()),
+                "get_companyName" => Some(app.company.as_str()),
+                "get_version" => app.version.as_deref(),
+                "get_cloudProjectId" => app.cloud_project.as_deref(),
+                "get_buildGUID" => app.build_guid.as_deref(),
+                // The standalone Windows player uses its empty identifier.
+                "get_identifier" => Some(""),
+                _ => unreachable!(),
+            };
+            e.string(vm, text.ok_or_else(|| host(format!("Unity Application.{getter}: missing serialized setting")))?)
         });
     }
+    on(vm, e, A, &["HasProLicense"], 0, true, |e, _, _| {
+        Ok(boolean(e.identity.pro_build.ok_or_else(|| host("Unity BuildSettings.hasPROVersion is unavailable"))?))
+    });
     on(vm, e, A, &["get_runInBackground"], 0, true, |e, _, _| Ok(boolean(e.settings()?.run_in_background)));
     on(vm, e, A, &["set_runInBackground"], 1, true, |e, _, a| {
         e.settings()?.run_in_background = bool_arg(&a[0])?;
@@ -624,11 +640,7 @@ fn input(vm: &mut Runtime, e: &Shared) {
         let i = e.input()?;
         Ok(boolean(!i.keys_down.is_empty() || i.pressed.iter().any(|b| *b)))
     });
-    on(vm, e, I, &["get_inputString"], 0, true, |e, vm, _| {
-        let t = e.input()?.text.clone();
-        e.string(vm, &t)
-    });
-    on(vm, e, I, &["get_compositionString"], 0, true, |e, vm, _| e.string(vm, ""));
+    ime::install(vm, e);
     for (name, raw) in [("GetAxis", false), ("GetAxisRaw", true)] {
         on(vm, e, I, &[name], 1, true, move |e, vm, a| {
             let axis = text(vm, &a[0])?;
@@ -644,8 +656,7 @@ fn input(vm: &mut Runtime, e: &Shared) {
     on(vm, e, I, &["get_touchCount"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, I, &["get_mousePresent"], 0, true, |_, _, _| Ok(boolean(true)));
     on(vm, e, I, &["get_touchSupported", "get_touchPressureSupported", "get_multiTouchEnabled", "get_simulateMouseWithTouches", "get_imeIsSelected"], 0, true, |_, _, _| Ok(boolean(false)));
-    on(vm, e, I, &["set_imeCompositionMode", "set_multiTouchEnabled", "set_simulateMouseWithTouches", "INTERNAL_set_compositionCursorPos", "set_compositionCursorPos_Injected"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, I, &["get_imeCompositionMode"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    on(vm, e, I, &["set_multiTouchEnabled", "set_simulateMouseWithTouches"], 1, true, |_, _, _| Ok(None));
     on(vm, e, I, &["ResetInputAxes"], 0, true, |_, _, _| Ok(None));
     on(vm, e, I, &["GetJoystickNames"], 0, true, |_, vm, _| {
         Ok(Some(crate::player_bindings::string_array(vm, std::iter::empty())?))

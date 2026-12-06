@@ -344,13 +344,39 @@ fn decode_image(bytes: &[u8], srgb: bool) -> Result<MipImage> {
     })
 }
 
+/// Rebuild smooth normals by accumulating triangle area vectors per shared
+/// vertex index. Vertices duplicated at a seam remain independent. Incomplete
+/// or out-of-range triangles contribute no normal.
+pub fn generate_normals(vertices: &mut [PbrVertex], indices: &[u32]) {
+    for v in vertices.iter_mut() {
+        v.normal = [0.0; 3];
+    }
+    for triangle in indices.chunks_exact(3) {
+        let [a, b, c] = [triangle[0], triangle[1], triangle[2]].map(|i| i as usize);
+        if a.max(b).max(c) >= vertices.len() {
+            continue;
+        }
+        let [p, q, r] = [a, b, c].map(|i| glam::Vec3::from_array(vertices[i].position));
+        let normal = (q - p).cross(r - p);
+        for i in [a, b, c] {
+            vertices[i].normal = (glam::Vec3::from_array(vertices[i].normal) + normal).to_array();
+        }
+    }
+    for v in vertices {
+        v.normal = glam::Vec3::from_array(v.normal).normalize_or_zero().to_array();
+    }
+}
+
 /// Per-vertex tangents from UV derivatives (Lengyel), used when the asset
 /// has normal maps but no TANGENT attribute.
-fn generate_tangents(v: &mut [PbrVertex], indices: &[u32]) {
+pub fn generate_tangents(v: &mut [PbrVertex], indices: &[u32]) {
     let mut tan = vec![[0f32; 3]; v.len()];
     let mut bit = vec![[0f32; 3]; v.len()];
     for f in indices.chunks_exact(3) {
         let (a, b, c) = (f[0] as usize, f[1] as usize, f[2] as usize);
+        if a.max(b).max(c) >= v.len() {
+            continue;
+        }
         let (p0, p1, p2) = (v[a].position, v[b].position, v[c].position);
         let (t0, t1, t2) = (v[a].uv, v[b].uv, v[c].uv);
         let e1 = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
@@ -382,8 +408,10 @@ fn generate_tangents(v: &mut [PbrVertex], indices: &[u32]) {
         let n = glam::Vec3::from_array(vx.normal);
         let t = glam::Vec3::from_array(tan[i]);
         let t = (t - n * n.dot(t)).normalize_or_zero();
-        let t = if t == glam::Vec3::ZERO {
-            n.any_orthonormal_vector()
+        let t = if n == glam::Vec3::ZERO {
+            glam::Vec3::X
+        } else if t == glam::Vec3::ZERO {
+            n.normalize().any_orthonormal_vector()
         } else {
             t
         };

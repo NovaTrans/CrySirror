@@ -1920,6 +1920,7 @@ impl Runtime {
                 || tasks::is_task_value_type(&self.base_type_name(ty)?)
                 || time::is_time_value(&self.base_type_name(ty)?)
                 || gc_control::is_value_type(&self.base_type_name(ty)?)
+                || self.base_type_name(ty)? == standard_format::NAME
                 || numeric_types::is_value_type(&self.base_type_name(ty)?)
                 || immutable_collections::is_value_type(&self.base_type_name(ty)?)
                 || regex::is_value_type(&self.base_type_name(ty)?)
@@ -2215,6 +2216,7 @@ impl Runtime {
             if let Some(value) = self.linked_priority_default_value(ty)? {
                 return Ok(value);
             }
+            if self.base_type_name(ty)? == standard_format::NAME { return Ok(standard_format::default_value(ty)); }
             if let Some(value) = self.numeric_types_default(ty)? {
                 return Ok(value);
             }
@@ -3066,6 +3068,9 @@ impl Runtime {
                 parents.push(("System.Enum", vec![]))
             }
             "System.Text.Rune" => {
+                parents.push(("System.IFormattable", vec![]));
+                parents.push(("System.ISpanFormattable", vec![]));
+                parents.push(("System.IUtf8SpanFormattable", vec![]));
                 parents.push(("System.ValueType", vec![]));
                 parents.push(("System.IComparable", vec![]));
                 parents.push(("System.IComparable`1", vec![ty.clone()]));

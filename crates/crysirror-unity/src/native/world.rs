@@ -34,7 +34,7 @@ pub(crate) const CLASS_RECT_TRANSFORM: i32 = 224;
 /// Scene handle of objects moved by `DontDestroyOnLoad`.
 pub(crate) const PERSISTENT_SCENE: i32 = -1;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RectData {
     pub anchor_min: Vec2,
     pub anchor_max: Vec2,
@@ -94,7 +94,6 @@ pub(crate) struct Script {
     pub awoken: bool,
     pub enable_called: bool,
     pub started: bool,
-    pub start_pending: bool,
     pub destroying: bool,
 }
 
@@ -152,6 +151,10 @@ pub(crate) struct World {
     next_scene: i32,
     /// Objects in creation order (component callbacks follow it).
     pub order: Vec<i32>,
+    /// Native components in registration order. Stores only IDs, one per live
+    /// component; enabled state and hierarchy are read at the point of use.
+    component_classes: std::cell::OnceCell<HashMap<i32, Vec<i32>>>,
+    pub pending_starts: BTreeSet<i32>,
     /// Screen size in pixels (root canvases are driven from it).
     pub screen: Vec2,
     /// Bumped by every mutable object access; invalidates `derived`.
@@ -191,6 +194,8 @@ impl World {
             persistent_roots: Vec::new(),
             next_scene: 1,
             order: Vec::new(),
+            component_classes: Default::default(),
+            pending_starts: Default::default(),
             screen: Vec2::new(1280.0, 720.0),
             revision: 1,
             membership: 1,
@@ -230,6 +235,9 @@ impl World {
         self.by_wrapper.insert(wrapper, id);
         self.revision += 1;
         self.membership += 1;
+        if matches!(&kind, Kind::Component(_)) {
+            self.component_classes.take();
+        }
         self.objects.insert(
             id,
             Obj { wrapper: rooted, class, ty, name, hide_flags: 0, kind, rev: self.revision },
@@ -239,6 +247,21 @@ impl World {
         if crate::native::bind::physics2d::tracked_class(class) { self.physics_2d.insert(id); }
         self.order.push(id);
         Ok(id)
+    }
+
+    pub fn component_ids(&self, class: i32) -> &[i32] {
+        let classes = self.component_classes.get_or_init(|| {
+            let mut by_class = HashMap::<i32, Vec<i32>>::default();
+            for &id in &self.order {
+                if let Some(obj) = self.objects.get(&id)
+                    && matches!(obj.kind, Kind::Component(_))
+                {
+                    by_class.entry(obj.class).or_default().push(id);
+                }
+            }
+            by_class
+        });
+        classes.get(&class).map_or(&[], Vec::as_slice)
     }
 
     pub fn id(&self, value: &Value) -> R<i32> {
@@ -449,12 +472,12 @@ impl World {
     }
     pub fn world_matrix(&self, tr: i32) -> R<Mat4> {
         // Walk up to the nearest memoized ancestor, then compose downwards.
-        let mut chain = vec![tr];
-        let mut base = Mat4::IDENTITY;
-        let mut parent = self.tr(tr)?.parent;
         if let Some(&m) = self.derived().world.get(&tr) {
             return Ok(m);
         }
+        let mut chain = vec![tr];
+        let mut base = Mat4::IDENTITY;
+        let mut parent = self.tr(tr)?.parent;
         while let Some(p) = parent {
             if chain.len() > 4096 {
                 return Err(host("cyclic transform hierarchy"));
@@ -660,6 +683,10 @@ impl World {
         self.revision += 1;
         self.membership += 1;
         let Some(obj) = self.objects.remove(&id) else { return Ok(None) };
+        if matches!(&obj.kind, Kind::Component(_)) {
+            self.component_classes.take();
+        }
+        self.pending_starts.remove(&id);
         self.rigidbodies.remove(&id);
         self.physics_colliders.remove(&id);
         self.physics_2d.remove(&id);

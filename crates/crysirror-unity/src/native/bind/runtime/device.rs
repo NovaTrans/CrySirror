@@ -13,7 +13,6 @@ use std::sync::Mutex;
 
 #[derive(Default)]
 struct State {
-    composition_cursor: [f32; 2],
     back_button_leaves_app: bool,
     compensate_sensors: Option<bool>,
     eat_key_press: Option<bool>,
@@ -108,16 +107,6 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         state()?.eat_key_press = Some(bool_arg(&a[0])?);
         Ok(None)
     });
-    on(vm, e, I, &["INTERNAL_set_compositionCursorPos", "set_compositionCursorPos_Injected"], 1, true, |e, vm, a| {
-        state()?.composition_cursor = e.layouts.vec2(vm, &a[0])?.to_array();
-        Ok(None)
-    });
-    on(vm, e, I, &["INTERNAL_get_compositionCursorPos", "get_compositionCursorPos_Injected"], 1, true, |e, vm, a| {
-        let p = state()?.composition_cursor;
-        e.layouts.put_vec2(vm, &a[0], glam::Vec2::from(p))?;
-        Ok(None)
-    });
-
     const L: &str = "UnityEngine.Light";
     // Lights of `type` whose culling mask includes `layer`, in load order.
     on(vm, e, L, &["GetLights"], 2, true, |e, vm, a| {

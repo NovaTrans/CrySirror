@@ -40,6 +40,12 @@ impl Runtime {
         }
         Ok(())
     }
+    pub(crate) fn ser_update_type(&mut self, object: ObjectRef, ty: &TypeHandle) -> Result<()> {
+        if self.ser_get(object, ROOT_TYPE)? != Value::Token(RuntimeToken::Type(ty.clone())) {
+            self.ser_set_type(object, ty)?;
+        }
+        Ok(())
+    }
     fn ser_entry(&mut self, name: Value, value: Value, declared: TypeHandle) -> Value {
         let ty = self.builtin_type(ENTRY);
         Value::Struct(Box::new(StructValue {
@@ -288,9 +294,7 @@ impl Runtime {
                     return Err(null("type").into());
                 }
                 let ty = self.reflected_type(&args[1])?;
-                if self.ser_get(info, ROOT_TYPE)? != Value::Token(RuntimeToken::Type(ty.clone())) {
-                    self.ser_set_type(info, &ty)?;
-                }
+                self.ser_update_type(info, &ty)?;
                 Ok(None)
             }
             "set_FullTypeName" | "set_AssemblyName" => {

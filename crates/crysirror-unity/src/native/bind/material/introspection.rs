@@ -16,7 +16,6 @@ use std::sync::{Arc, Mutex};
 
 #[derive(Default)]
 struct State {
-    shaders: HashMap<i32, Arc<ShaderInfo>>,
     tags: Vec<String>,
     tag_ids: HashMap<String, i32>,
     override_tags: HashMap<i32, HashMap<String, String>>,
@@ -49,13 +48,13 @@ fn tag_id(name: &str) -> R<i32> {
 }
 
 /// The parsed form of a Shader object (cached per object).
-fn info(e: &Engine, shader: i32) -> R<Arc<ShaderInfo>> {
-    if let Some(i) = state()?.shaders.get(&shader) {
+pub(super) fn info(e: &Engine, shader: i32) -> R<Arc<ShaderInfo>> {
+    if let Some(i) = e.gfx()?.parsed_shaders.get(&shader) {
         return Ok(i.clone());
     }
     let parsed = props::with_fields(e, shader, |f, _| ShaderInfo::decode(f))?.map_err(anyhow_err)?;
     let parsed = Arc::new(parsed);
-    state()?.shaders.insert(shader, parsed.clone());
+    e.gfx()?.parsed_shaders.insert(shader, parsed.clone());
     Ok(parsed)
 }
 

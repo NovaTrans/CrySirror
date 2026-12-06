@@ -5,6 +5,8 @@
 use super::*;
 mod nullable;
 mod interpolation;
+mod hash_code;
+mod ascii;
 mod search_values;
 mod spans;
 mod tuple_comparison;
@@ -93,6 +95,7 @@ impl Runtime {
         let applies = matches!(
             name.as_str(),
             "System.Nullable`1"
+                | "System.HashCode"
                 | "System.Index"
                 | "System.Range"
                 | "System.Span`1"
@@ -172,6 +175,7 @@ impl Runtime {
         let applies = matches!(
             name.as_str(),
             "System.Nullable`1"
+                | "System.HashCode"
                 | "System.Index"
                 | "System.Range"
                 | "System.Span`1"
@@ -192,7 +196,7 @@ impl Runtime {
     }
 
     pub(crate) fn modern_handles(name: &str, method: &str) -> bool {
-        search_values::handles(name, method)
+        name == "System.Text.Ascii" || search_values::handles(name, method)
             || string_builder::handles(name)
             || name == "System.Nullable`1"
             || tuple_arity(name).is_some()
@@ -205,7 +209,8 @@ impl Runtime {
             || name == "System.MemoryExtensions" && matches!(method, "AsSpan" | "CopyTo")
             || matches!(
                 name,
-                "System.Index"
+                "System.HashCode"
+                    | "System.Index"
                     | "System.Range"
                     | "System.Collections.Generic.EqualityComparer`1"
                     | "System.Text.StringBuilder"
@@ -230,7 +235,8 @@ impl Runtime {
             || tuple_arity(&name).is_some_and(|n| n == ty.generic_args.len())
             || matches!(
                 name.as_str(),
-                "System.Index"
+                "System.HashCode"
+                    | "System.Index"
                     | "System.Range"
                     | "System.Runtime.CompilerServices.DefaultInterpolatedStringHandler"
             ) && ty.generic_args.is_empty())
@@ -319,6 +325,8 @@ impl Runtime {
                 fields.insert(field(ty, TUPLE_FIRST + n as u32), self.default_value(arg)?);
             }
             fields
+        } else if name == "System.HashCode" {
+            HashMap::default()
         } else if name == "System.Index" {
             HashMap::from_iter([(field(ty, INDEX_VALUE), Value::I32(0))])
         } else if name == "System.Range" {
@@ -411,6 +419,8 @@ impl Runtime {
         }
         match name.as_str() {
             "System.Nullable`1" => self.nullable_call(e, args),
+            "System.Text.Ascii" => ascii::call(self, e, args),
+            "System.HashCode" => hash_code::call(self, e, args),
             "System.Index" => self.index_call(e, args),
             "System.Range" => self.range_call(e, args),
             "System.Collections.Generic.EqualityComparer`1" => self.equality_comparer_call(e, args),
@@ -708,7 +718,7 @@ impl Runtime {
             (".ctor", 2 | 3) => {
                 let n = args[1].as_i32()?;
                 if n < 0 {
-                    return Err(range_error("Index value must be nonnegative").into());
+                    return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "value"));
                 }
                 let value = self.index_value(
                     &e.owner,
@@ -721,7 +731,7 @@ impl Runtime {
             ("op_Implicit" | "FromStart" | "FromEnd", 1) => {
                 let n = args[0].as_i32()?;
                 if n < 0 {
-                    return Err(range_error("Index value must be nonnegative").into());
+                    return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "value"));
                 }
                 Ok(Some(self.index_value(&e.owner, n, e.name == "FromEnd")))
             }
@@ -778,7 +788,7 @@ impl Runtime {
         Ok((self.index_encoded(start)?, self.index_encoded(end)?))
     }
 
-    fn range_offsets(&self, range: &Value, length: i32) -> Result<(i32, i32)> {
+    fn range_offsets(&mut self, range: &Value, length: i32) -> VmResult<(i32, i32)> {
         let record = self.modern_record(range)?;
         let start = record
             .fields
@@ -791,9 +801,9 @@ impl Runtime {
         let start = self.index_offset(start, length)?;
         let end = self.index_offset(end, length)?;
         if end as u32 > length as u32 || start as u32 > end as u32 {
-            return Err(range_error("Range is outside the sequence"));
+            return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "length"));
         }
-        Ok((start, end - start))
+        Ok((start, end.wrapping_sub(start)))
     }
 
     fn range_call(&mut self, e: &ExternalMethod, args: &[Value]) -> VmResult<Option<Value>> {
@@ -931,6 +941,9 @@ impl Runtime {
         if let Some(hash) = self.core_identity_hash(&value)? {
             return Ok(hash);
         }
+        if let Some((s,n)) = standard_format::parts(self,&value)? {
+            return Ok(i32::from(s^n));
+        }
         if let Some(hash) = self.numeric_types_hash(&value)? {
             return Ok(hash);
         }
@@ -993,6 +1006,10 @@ impl Runtime {
                 bits as i32 ^ (bits >> 32) as i32
             }
             Value::Struct(record) => {
+                if record.ty.is_builtin() && self.base_type_name(&record.ty)? == "System.Range" {
+                    let (start, end) = self.range_encoded(&Value::Struct(record))?;
+                    return Ok(hash_code::combine(&[start, end]));
+                }
                 let mut fields: Vec<_> = record
                     .fields
                     .into_iter()

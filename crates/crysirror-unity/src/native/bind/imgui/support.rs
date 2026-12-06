@@ -156,12 +156,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_vec3(vm, &a[2], m.transform_point3(p))?;
         Ok(None)
     });
-    for name in ["get_compositionCursorPos_Injected", "get_s_EditorScreenPointOffset_Injected"] {
-        on(vm, e, U, &[name], 1, true, |e, vm, a| {
-            e.layouts.put_vec2(vm, &a[0], Vec2::ZERO)?;
-            Ok(None)
-        });
-    }
+    on(vm, e, U, &["get_s_EditorScreenPointOffset_Injected"], 1, true, |e, vm, a| {
+        e.layouts.put_vec2(vm, &a[0], Vec2::ZERO)?;
+        Ok(None)
+    });
     on(vm, e, U, &["set_s_EditorScreenPointOffset_Injected"], 1, true, |_, _, _| Ok(None));
 
     const C: &str = "UnityEngine.GUIClip";

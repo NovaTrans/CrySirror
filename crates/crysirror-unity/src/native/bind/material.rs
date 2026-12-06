@@ -3,6 +3,9 @@
 //! ImageConversion and the presentation-only Graphics/RenderTexture calls.
 pub(crate) mod volume;
 mod introspection;
+mod sprite_data;
+mod pixel_data;
+pub(crate) mod mips;
 pub(crate) mod textures;
 pub(crate) use volume::array_bytes;
 use super::{on, props::{self, P, table}};
@@ -72,6 +75,13 @@ pub(crate) fn material(e: &Engine, vm: &mut Runtime, id: i32) -> R<std::sync::Ar
     Ok(m)
 }
 
+/// Default values and property existence come from the assigned shader.
+fn declared_property(e: &Engine, material: &MaterialData, name: &str) -> R<Option<(i64, [f32; 4])>> {
+    let Some(shader) = material.shader else { return Ok(None) };
+    let info = introspection::info(e, shader)?;
+    Ok(info.properties.iter().find(|p| p.name == name).map(|p| (p.ty, p.default)))
+}
+
 pub(crate) fn update_material(e: &Engine, vm: &mut Runtime, id: i32, f: impl FnOnce(&mut MaterialData)) -> R<()> {
     let mut m = material(e, vm, id)?;
     f(std::sync::Arc::make_mut(&mut m));
@@ -124,40 +134,46 @@ pub(crate) fn pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
     if let Some(p) = e.gfx()?.textures.get(&id) {
         return Ok(Some(p.clone()));
     }
-    let (class, fields, file) = {
-        let w = e.world()?;
-        let o = w.obj(id)?;
-        let (f, file) = match &o.kind {
-            Kind::Asset(a) => (a.fields.clone(), a.source.map(|s| s.file)),
-            _ => (None, None),
-        };
-        (o.class, f, file)
-    };
-    if class != CLASS_TEXTURE_2D {
-        return Ok(None);
+    let Some(mut p) = serialized_pixels(e, id, 0)? else { return Ok(None) };
+    let mut g = e.gfx()?;
+    p.revision = g.revision();
+    g.textures.insert(id, p.clone());
+    Ok(Some(p))
+}
+
+/// A model conversion owns its staging pixels. Runtime textures (including
+/// guest writes) still use the same authoritative storage as other readers.
+pub(crate) fn model_pixels(e: &Engine, id: i32) -> R<Option<Pixels>> {
+    if let Some(p) = e.gfx()?.textures.get(&id) {
+        return Ok(Some(p.clone()));
     }
-    let Some(fields) = fields else { return Ok(None) };
+    serialized_pixels(e, id, 0)
+}
+
+fn texture_stream(files: &crate::native::assets::Files, file: Option<usize>, path: &str) -> Option<std::sync::Arc<dyn crysirror_core::service::AssetReader>> {
+    let name = crate::native::assets::key(path);
+    let short = name.rsplit('/').next().unwrap_or(&name);
+    file.and_then(|i| files.files.get(i)).into_iter().chain(files.files.iter())
+        .find_map(|f| f.streams.get(&name).or_else(|| f.streams.get(short)).cloned())
+}
+
+fn serialized_pixels(e: &Engine, id: i32, mip: u32) -> R<Option<Pixels>> {
+    let (level, file) = {
+        let world = e.world()?;
+        let obj = world.obj(id)?;
+        if obj.class != CLASS_TEXTURE_2D { return Ok(None); }
+        let Kind::Asset(asset) = &obj.kind else { return Ok(None) };
+        let Some(fields) = &asset.fields else { return Ok(None) };
+        (crate::unity6::TextureLevel::select(fields, mip), asset.source.map(|s| s.file))
+    };
     let surface = {
         let files = e.files()?;
-        // Streams beside the texture's own file (bundle nodes or `.resS`).
-        let resolve = |p: &str| -> Option<std::sync::Arc<dyn crysirror_core::service::AssetReader>> {
-            let name = crate::native::assets::key(p);
-            let short = name.rsplit('/').next().unwrap_or(&name).to_owned();
-            let own = file.and_then(|f| files.files.get(f));
-            own.into_iter()
-                .chain(files.files.iter())
-                .find_map(|lf| lf.streams.get(&name).or_else(|| lf.streams.get(&short)).cloned())
-        };
-        crate::unity6::texture_2d(&fields, &resolve)
+        level.and_then(|level| level.decode(&|path| texture_stream(&files, file, path)))
     };
     match surface {
-        Ok(s) => {
-            let mut g = e.gfx()?;
-            let revision = g.revision();
-            let p = Pixels { width: s.width, height: s.height, rgba: std::sync::Arc::new(s.rgba), revision };
-            g.textures.insert(id, p.clone());
-            Ok(Some(p))
-        }
+        Ok(s) => Ok(Some(Pixels {
+            width: s.width, height: s.height, rgba: std::sync::Arc::new(s.rgba), revision: 0,
+        })),
         Err(err) => {
             e.warn(format!("texture {}: {err:#}", e.world()?.obj(id)?.name));
             Ok(None)
@@ -169,8 +185,7 @@ pub(crate) fn texture_size(e: &Engine, id: i32) -> R<(i32, i32)> {
     if let Some(p) = e.gfx()?.textures.get(&id) {
         return Ok((p.width as i32, p.height as i32));
     }
-    let (f, _) = asset_fields(e, id)?;
-    Ok((f.int("m_Width").unwrap_or(0) as i32, f.int("m_Height").unwrap_or(0) as i32))
+    props::with_fields(e, id, |f, _| (f.int("m_Width").unwrap_or(0) as i32, f.int("m_Height").unwrap_or(0) as i32))
 }
 
 fn colors_in(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<[u8; 4]>> {
@@ -199,45 +214,115 @@ fn require_readable(e: &Engine, id: i32) -> R<()> {
 
 fn cpu_pixels(e: &Engine, id: i32) -> R<Pixels> {
     require_readable(e, id)?;
-    if let Some(p) = e.gfx()?.texture_edits.get(&id) { return Ok(p.clone()); }
+    if let Some(p) = e.gfx()?.texture_edits.get(&id) {
+        return Ok(p.clone());
+    }
+    if let Some(raw) = e
+        .gfx()?
+        .mip_chains
+        .get(&id)
+        .and_then(|c| c.staged_raw.clone())
+    {
+        return raw.decode(0);
+    }
     pixels(e, id)?.ok_or_else(|| host("texture has no pixel data"))
 }
 
 /// Write a block in Unity (bottom-up) coordinates.
-fn write_block(e: &Engine, id: i32, x: i32, y: i32, bw: i32, bh: i32, colors: &[[u8; 4]]) -> R<()> {
+fn write_block(
+    e: &Engine,
+    id: i32,
+    mip: i32,
+    x: i32,
+    y: i32,
+    bw: i32,
+    bh: i32,
+    colors: &[[u8; 4]],
+) -> R<()> {
     require_readable(e, id)?;
-    if !e.gfx()?.texture_edits.contains_key(&id) {
-        let data = pixels(e, id)?.ok_or_else(|| host("texture has no pixel storage"))?;
-        e.gfx()?.texture_edits.insert(id, data);
+    let (width, height) = mips::size(e, id, mip)?;
+    let (left, bottom) = (x.max(0), y.max(0));
+    let (right, top) = (
+        x.saturating_add(bw).min(width),
+        y.saturating_add(bh).min(height),
+    );
+    if colors.is_empty() || left >= right || bottom >= top {
+        return Ok(());
     }
     let mut g = e.gfx()?;
-    let p = g.texture_edits.get_mut(&id).ok_or_else(|| host("texture edit storage"))?;
-    let (w, h) = (p.width as i32, p.height as i32);
-    for j in 0..bh {
-        for i in 0..bw {
-            let (tx, ty) = (x + i, y + j);
-            if tx < 0 || ty < 0 || tx >= w || ty >= h {
-                continue;
-            }
-            let Some(c) = colors.get((j * bw + i) as usize) else { continue };
-            let at = (((h - 1 - ty) * w + tx) * 4) as usize;
-            std::sync::Arc::make_mut(&mut p.rgba)[at..at + 4].copy_from_slice(c);
+    let p = if mip == 0 {
+        if !g.texture_edits.contains_key(&id) {
+            drop(g);
+            let data = mips::cpu(e, id, mip)?;
+            g = e.gfx()?;
+            g.texture_edits.insert(id, data);
         }
+        g.texture_edits.get_mut(&id).unwrap()
+    } else {
+        if !g
+            .mip_chains
+            .get(&id)
+            .is_some_and(|c| c.pending.contains_key(&(mip as u32)))
+        {
+            drop(g);
+            let data = mips::cpu(e, id, mip)?;
+            g = e.gfx()?;
+            g.mip_chains
+                .entry(id)
+                .or_default()
+                .pending
+                .insert(mip as u32, data);
+        }
+        g.mip_chains
+            .get_mut(&id)
+            .unwrap()
+            .pending
+            .get_mut(&(mip as u32))
+            .unwrap()
+    };
+    let mut touched = false;
+    for ty in bottom..top {
+        let row = (i64::from(ty) - i64::from(y)) * i64::from(bw);
+        for tx in left..right {
+            let Ok(index) = usize::try_from(row + i64::from(tx) - i64::from(x)) else {
+                break;
+            };
+            let Some(color) = colors.get(index) else {
+                break;
+            };
+            let at = (((height - 1 - ty) as usize) * (width as usize) + tx as usize) * 4;
+            std::sync::Arc::make_mut(&mut p.rgba)[at..at + 4].copy_from_slice(color);
+            touched = true;
+        }
+    }
+    if touched && let Some(chain) = g.mip_chains.get_mut(&id) {
+        chain.encoded_levels.remove(&(mip as u32));
     }
     Ok(())
 }
 
-fn read_block(e: &Engine, id: i32, x: i32, y: i32, bw: i32, bh: i32) -> R<Vec<[u8; 4]>> {
-    let p = cpu_pixels(e, id)?;
+fn read_block(e: &Engine, id: i32, mip: i32, x: i32, y: i32, bw: i32, bh: i32) -> R<Vec<[u8; 4]>> {
+    let p = mips::cpu(e, id, mip)?;
     let (w, h) = (p.width as i32, p.height as i32);
-    let mut out = Vec::with_capacity((bw * bh).max(0) as usize);
+    let count = usize::try_from(bw)
+        .ok()
+        .zip(usize::try_from(bh).ok())
+        .and_then(|(x, y)| x.checked_mul(y))
+        .filter(|&n| n <= crysirror_image::MAX_DECODED_BYTES as usize / 4)
+        .ok_or_else(|| host("invalid pixel block extent"))?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(count)
+        .map_err(|_| host("pixel block allocation failed"))?;
     if w == 0 || h == 0 {
-        out.resize((bw * bh).max(0) as usize, [0; 4]);
+        out.resize(count, [0; 4]);
         return Ok(out);
     }
     for j in 0..bh {
         for i in 0..bw {
-            let (tx, ty) = ((x + i).clamp(0, w - 1), (y + j).clamp(0, h - 1));
+            let (tx, ty) = (
+                x.saturating_add(i).clamp(0, w - 1),
+                y.saturating_add(j).clamp(0, h - 1),
+            );
             let at = (((h - 1 - ty) * w + tx) * 4) as usize;
             out.push([p.rgba[at], p.rgba[at + 1], p.rgba[at + 2], p.rgba[at + 3]]);
         }
@@ -309,33 +394,21 @@ pub(crate) struct SpriteInfo {
     pub pivot: Vec2,
     pub ppu: f32,
     pub texture: Option<i32>,
-    pub packed: bool,
+
 }
 
 pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
-    let (f, file) = asset_fields(e, id)?;
+    let (f, _) = asset_fields(e, id)?;
     let fl = |path: &str, d: &[f32]| props::floats(props::field(&f, path), d.len()).unwrap_or_else(|| d.to_vec());
     let rect = fl("m_Rect", &[0.0, 0.0, 0.0, 0.0]);
-    let tex_rect = fl("m_RD.textureRect", &rect);
-    let off = fl("m_RD.textureRectOffset", &[0.0, 0.0]);
+    let render = sprite_data::read(e, vm, id)?;
+    let tex_rect = render.rect.unwrap_or([rect[0], rect[1], rect[2], rect[3]]);
+    let off = render.offset;
     let border = fl("m_Border", &[0.0; 4]);
     let pivot = fl("m_Pivot", &[0.5, 0.5]);
     let ppu = props::floats(props::field(&f, "m_PixelsToUnits"), 1).map_or(100.0, |v| v[0]);
-    let texture = match props::field(&f, "m_RD.texture") {
-        Some(managed::Value::PPtr(p)) if p.file_id == props::INSTANCE_FILE => Some(p.path_id as i32),
-        Some(managed::Value::PPtr(p)) => match file {
-            Some(file) => {
-                let v = loader::load_pptr(e, vm, file, *p)?;
-                e.world()?.try_id(&v)
-            }
-            None => None,
-        },
-        _ => None,
-    };
-    let settings = props::field(&f, "m_RD.settingsRaw").and_then(|v| match v {
-        managed::Value::Int(i) => Some(*i),
-        _ => None,
-    });
+    let color = props::resolve_pointer(e, vm, render.file, render.color)?;
+    let texture = e.world()?.try_id(&color);
     Ok(SpriteInfo {
         rect: [rect[0], rect[1], rect[2], rect[3]],
         texture_rect: [tex_rect[0], tex_rect[1], tex_rect[2], tex_rect[3]],
@@ -344,7 +417,7 @@ pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
         pivot: Vec2::new(pivot[0], pivot[1]),
         ppu,
         texture,
-        packed: settings.is_some_and(|s| s & 1 != 0),
+
     })
 }
 
@@ -428,14 +501,21 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             v => text(vm, v)?,
         };
         let m = material(e, vm, id)?;
-        Ok(boolean(m.floats.contains_key(&n) || m.colors.contains_key(&n) || m.textures.contains_key(&n) || m.matrices.contains_key(&n)))
+        Ok(boolean(declared_property(e, &m, &n)?.is_some()))
     });
-    on(vm, e, MA, &["GetFloatImpl", "GetIntImpl"], 1, false, move |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        let n = pname(e, &a[1])?;
-        let v = material(e, vm, id)?.floats.get(&n).copied().unwrap_or(0.0);
-        Ok(Some(Value::F32(v)))
-    });
+    for (name, integer) in [("GetFloatImpl", false), ("GetIntImpl", true)] {
+        on(vm, e, MA, &[name], 1, false, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let n = pname(e, &a[1])?;
+            let m = material(e, vm, id)?;
+            let value = match m.floats.get(&n) {
+                Some(value) => *value,
+                None => declared_property(e, &m, &n)?.filter(|(ty, _)| matches!(ty, 2 | 3))
+                    .map_or(0., |(_, default)| default[0]),
+            };
+            Ok(Some(if integer { Value::I32(value as i32) } else { Value::F32(value) }))
+        });
+    }
     on(vm, e, MA, &["SetFloatImpl", "SetIntImpl"], 2, false, move |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let n = pname(e, &a[1])?;
@@ -451,7 +531,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let get_color = move |e: &Engine, vm: &mut Runtime, this: &Value, name: &Value, out: &Value, vector: bool| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         let n = pname(e, name)?;
-        let c = material(e, vm, id)?.colors.get(&n).copied().unwrap_or(if vector { Vec4::ZERO } else { Vec4::ZERO });
+        let m = material(e, vm, id)?;
+        let c = match m.colors.get(&n) {
+            Some(color) => *color,
+            None => declared_property(e, &m, &n)?.filter(|(ty, _)| matches!(ty, 0 | 1))
+                .map_or(Vec4::ZERO, |(_, default)| Vec4::from_array(default)),
+        };
         if vector { e.layouts.put_vec4(vm, out, c)? } else { e.layouts.put_color(vm, out, c.to_array())? }
         Ok(None)
     };
@@ -668,12 +753,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     table(vm, e, TX, &[
         ("filterMode", "m_TextureSettings.m_FilterMode", P::Int(1)),
         ("anisoLevel", "m_TextureSettings.m_Aniso", P::Int(1)),
-        ("wrapMode", "m_TextureSettings.m_WrapU", P::Int(0)),
         ("wrapModeU", "m_TextureSettings.m_WrapU", P::Int(0)),
         ("wrapModeV", "m_TextureSettings.m_WrapV", P::Int(0)),
         ("wrapModeW", "m_TextureSettings.m_WrapW", P::Int(0)),
         ("mipMapBias", "m_TextureSettings.m_MipBias", P::Float(0.0)),
     ]);
+    on(vm, e, TX, &["get_wrapMode"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(props::get_num(e,id,"m_TextureSettings.m_WrapU",0.)? as i32)))
+    });
+    on(vm, e, TX, &["set_wrapMode"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let mode = a[1].as_i32()?;
+        props::update_fields(e, id, |f| {
+            for key in ["m_WrapU","m_WrapV","m_WrapW"] {
+                props::set_field(f,&format!("m_TextureSettings.{key}"),managed::Value::Int(mode.into()));
+            }
+        })?;
+        Ok(None)
+    });
     on(vm, e, TX, &["Internal_GetWidth"], 1, true, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(texture_size(e, id)?.0))) });
     on(vm, e, TX, &["Internal_GetHeight"], 1, true, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(texture_size(e, id)?.1))) });
     on(vm, e, TX, &["GetDataWidth", "get_width"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(texture_size(e, id)?.0))) });
@@ -700,10 +798,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     }
     on(vm, e, TX, &["get_mipmapCount"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
-        Ok(Some(Value::I32(asset_fields(e, id)?.0.int("m_MipCount").unwrap_or(1).max(1) as i32)))
+        Ok(Some(Value::I32(mips::count(e, id)?)))
     });
-    on(vm, e, TX, &["get_updateCount"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
-    on(vm, e, TX, &["IncrementUpdateCount"], 0, false, |_, _, _| Ok(None));
+    on(vm, e, TX, &["get_updateCount"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::I32(e.gfx()?.texture_updates.get(&id).copied().unwrap_or(0) as i32)))
+    });
+    on(vm, e, TX, &["IncrementUpdateCount"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        e.gfx()?.texture_updated(id);
+        Ok(None)
+    });
     on(vm, e, TX, &["INTERNAL_get_texelSize", "get_texelSize_Injected"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let (w, h) = texture_size(e, id)?;
@@ -717,17 +822,26 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, TX, &["SetGlobalAnisotropicFilteringLimits"], 2, true, |_, _, _| Ok(None));
 
     const T2: &str = "UnityEngine.Texture2D";
-    on(vm, e, T2, &["Internal_Create"], 7, true, |e, vm, a| {
-        create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?)?;
-        Ok(None)
-    });
+    // Only 2017 has this native signature. Later managed wrappers perform
+    // validation before forwarding to their version of Internal_CreateImpl.
+    let engine = e.clone();
+    vm.bind(crysirror_dotnet::clr::runtime::MethodKey::new(T2, "Internal_Create",
+        &[T2, "System.Int32", "System.Int32", "UnityEngine.TextureFormat", "System.Boolean", "System.Boolean", "System.IntPtr"], true),
+        move |vm, a| {
+            let (w,h) = (a[1].as_i32()?, a[2].as_i32()?);
+            let id = create_texture(&engine,vm,&a[0],w,h,a[3].as_i32()?)?;
+            mips::set_count(&engine,id,w,h,-1,bool_arg(&a[4])?)?;
+            Ok(None)
+        });
     // 2018+: Internal_CreateImpl(mono, w, h, mipCount, format, flags, nativeTex).
     on(vm, e, T2, &["Internal_CreateImpl"], 7, true, |e, vm, a| {
-        create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[4].as_i32()?)?)?;
+        let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[4].as_i32()?)?)?;
+        mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,a[3].as_i32()?,a[5].as_i32()? & 1 != 0)?;
         Ok(boolean(true))
     });
     on(vm, e, T2, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
-        create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[3].as_i32()?)?)?;
+        let id = create_texture(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, super::graphics_format::texture_id(a[3].as_i32()?)?)?;
+        mips::set_count(e,id,a[1].as_i32()?,a[2].as_i32()?,-1,a[4].as_i32()? & 1 != 0)?;
         Ok(boolean(true))
     });
     on(vm, e, T2, &["get_whiteTexture"], 0, true, |e, vm, _| solid_texture(e, vm, true).map(Some));
@@ -736,17 +850,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(asset_fields(e, id)?.0.int("m_TextureFormat").unwrap_or(4) as i32)))
     });
-    on(vm, e, T2, &["get_mipmapCount"], 0, false, |_, _, _| Ok(Some(Value::I32(1))));
+    on(vm, e, T2, &["get_mipmapCount"], 0, false, |e, _, a| { let id = e.world()?.id(&a[0])?; Ok(Some(Value::I32(mips::count(e,id)?))) });
     on(vm, e, T2, &["Apply", "ApplyImpl"], 2, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         require_readable(e, id)?;
-        {
-            let mut g = e.gfx()?;
-            if let Some(mut pending) = g.texture_edits.remove(&id) {
-                pending.revision = g.revision();
-                g.textures.insert(id, pending);
-            }
-        }
+        mips::apply(e,id,bool_arg(&a[1])?)?;
         if bool_arg(&a[2])? {
             props::update_fields(e, id, |f| props::set_field(f, "m_IsReadable", managed::Value::Bool(false)))?;
         }
@@ -755,122 +863,100 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, T2, &["SetPixels", "SetPixelsImpl"], 6, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let colors = colors_in(e, vm, &a[5])?;
-        write_block(e, id, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
+        write_block(e, id, a[6].as_i32()?, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
         Ok(None)
     });
     on(vm, e, T2, &["SetPixelsImpl"], 7, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let colors = colors_in(e, vm, &a[5])?;
-        write_block(e, id, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
+        write_block(e, id, a[6].as_i32()?, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
         Ok(None)
     });
     on(vm, e, T2, &["SetAllPixels32"], 2, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let (w, h) = texture_size(e, id)?;
+        let (w, h) = mips::size(e, id, a[2].as_i32()?)?;
         let colors = colors_in(e, vm, &a[1])?;
-        write_block(e, id, 0, 0, w, h, &colors)?;
+        write_block(e, id, a[2].as_i32()?, 0, 0, w, h, &colors)?;
         Ok(None)
     });
     on(vm, e, T2, &["SetBlockOfPixels32"], 6, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let colors = colors_in(e, vm, &a[5])?;
-        write_block(e, id, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
+        write_block(e, id, a[6].as_i32()?, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, &colors)?;
         Ok(None)
     });
-    let set_pixel = |e: &Engine, vm: &mut Runtime, this: &Value, x: &Value, y: &Value, c: &Value| -> R<Option<Value>> {
+    let set_pixel = |e: &Engine, vm: &mut Runtime, this: &Value, mip: i32, x: &Value, y: &Value, c: &Value| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         let c = e.layouts.color(vm, c)?;
         let px = c.map(|v| (v * 255.0).round().clamp(0.0, 255.0) as u8);
-        write_block(e, id, x.as_i32()?, y.as_i32()?, 1, 1, &[px])?;
+        write_block(e, id, mip, x.as_i32()?, y.as_i32()?, 1, 1, &[px])?;
         Ok(None)
     };
-    on(vm, e, T2, &["SetPixelImpl_Injected"], 4, false, move |e, vm, a| set_pixel(e, vm, &a[0], &a[2], &a[3], &a[4]));
-    on(vm, e, T2, &["INTERNAL_CALL_SetPixel"], 4, true, move |e, vm, a| set_pixel(e, vm, &a[0], &a[1], &a[2], &a[3]));
-    let get_pixel = |e: &Engine, vm: &mut Runtime, this: &Value, x: i32, y: i32, out: &Value| -> R<Option<Value>> {
-        let id = e.world()?.id(this)?;
-        let c = read_block(e, id, x, y, 1, 1)?[0];
-        e.layouts.put_color(vm, out, c.map(|b| f32::from(b) / 255.0))?;
-        Ok(None)
-    };
-    on(vm, e, T2, &["GetPixelImpl_Injected"], 4, false, move |e, vm, a| get_pixel(e, vm, &a[0], a[2].as_i32()?, a[3].as_i32()?, &a[4]));
-    on(vm, e, T2, &["INTERNAL_CALL_GetPixel"], 4, true, move |e, vm, a| get_pixel(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, &a[3]));
-    let bilinear = |e: &Engine, vm: &mut Runtime, this: &Value, u: &Value, v: &Value, out: &Value| -> R<Option<Value>> {
-        let id = e.world()?.id(this)?;
-        let (w, h) = texture_size(e, id)?;
-        let x = (f32_arg(u)? * w as f32).floor() as i32;
-        let y = (f32_arg(v)? * h as f32).floor() as i32;
-        let c = read_block(e, id, x, y, 1, 1)?[0];
-        e.layouts.put_color(vm, out, c.map(|b| f32::from(b) / 255.0))?;
-        Ok(None)
-    };
-    on(vm, e, T2, &["GetPixelBilinearImpl_Injected"], 4, false, move |e, vm, a| bilinear(e, vm, &a[0], &a[2], &a[3], &a[4]));
-    on(vm, e, T2, &["INTERNAL_CALL_GetPixelBilinear"], 4, true, move |e, vm, a| bilinear(e, vm, &a[0], &a[1], &a[2], &a[3]));
+    on(vm, e, T2, &["SetPixelImpl_Injected"], 4, false, move |e, vm, a| set_pixel(e, vm, &a[0], a[1].as_i32()?, &a[2], &a[3], &a[4]));
+    on(vm, e, T2, &["INTERNAL_CALL_SetPixel"], 4, true, move |e, vm, a| set_pixel(e, vm, &a[0], 0, &a[1], &a[2], &a[3]));
+    pixel_data::install_sampling(vm, e);
     on(vm, e, T2, &["GetPixels"], 5, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let c = read_block(e, id, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
+        let c = read_block(e, id, a[5].as_i32()?, a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
         color_array(e, vm, &c, false).map(Some)
     });
     on(vm, e, T2, &["GetPixels32"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let (w, h) = texture_size(e, id)?;
-        let c = read_block(e, id, 0, 0, w, h)?;
+        let mip = a[1].as_i32()?;
+        let (w, h) = mips::size(e,id,mip)?;
+        let c = read_block(e,id,mip,0,0,w,h)?;
         color_array(e, vm, &c, true).map(Some)
     });
-    on(vm, e, T2, &["Resize", "ResizeImpl", "Internal_ResizeWH", "ResizeWithFormatImpl"], 2, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
-        let (w, h) = (a[1].as_i32()?.max(1), a[2].as_i32()?.max(1));
-        require_readable(e, id)?;
-        let mut g = e.gfx()?;
-        let revision = g.revision();
-        g.texture_edits.remove(&id);
-        g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize].into(), revision });
-        drop(g);
-        props::update_fields(e, id, |f| {
-            props::set_field(f, "m_Width", managed::Value::Int(i64::from(w)));
-            props::set_field(f, "m_Height", managed::Value::Int(i64::from(h)));
-        })?;
-        Ok(boolean(true))
-    });
-    for arity in [3, 4] {
-        on(vm, e, T2, &["Resize", "ResizeWithFormatImpl"], arity, false, |e, _, a| {
-            let id = e.world()?.id(&a[0])?;
-            require_readable(e, id)?;
-            let (w, h) = (a[1].as_i32()?.max(1), a[2].as_i32()?.max(1));
-            let mut g = e.gfx()?;
-            let revision = g.revision();
-            g.texture_edits.remove(&id);
-            g.textures.insert(id, Pixels { width: w as u32, height: h as u32, rgba: vec![0; (w * h * 4) as usize].into(), revision });
-            drop(g);
-            props::update_fields(e, id, |f| {
-                props::set_field(f, "m_Width", managed::Value::Int(i64::from(w)));
-                props::set_field(f, "m_Height", managed::Value::Int(i64::from(h)));
+    for arity in [2,4] {
+        on(vm,e,T2,&["Resize","ResizeImpl","Internal_ResizeWH","ResizeWithFormatImpl"],arity,false,|e,_,a|{
+            let id=e.world()?.id(&a[0])?;
+            require_readable(e,id)?;
+            let (w,h)=(a[1].as_i32()?,a[2].as_i32()?);
+            if !(1..=16384).contains(&w) || !(1..=16384).contains(&h) {return Ok(boolean(false));}
+            let has_mips=match a.get(4) {Some(v)=>bool_arg(v)?,None=>mips::count(e,id)?>1};
+            let format=a.get(3).map(Value::as_i32).transpose()?;
+            let length=w as usize*h as usize*4;
+            let mut rgba=Vec::new();
+            rgba.try_reserve_exact(length).map_err(|_|host("Texture2D resize allocation failed"))?;
+            rgba.resize(length,0);
+            {
+                let mut g=e.gfx()?;
+                let revision=g.revision();
+                g.texture_edits.remove(&id);
+                g.mip_chains.remove(&id);
+                if g.offscreen_mips.as_ref().is_some_and(|(key,_)| *key==id) {g.offscreen_mips=None;}
+                g.textures.insert(id,Pixels {width:w as u32,height:h as u32,rgba:rgba.into(),revision});
+            }
+            props::update_fields(e,id,|f|{
+                f.0.retain(|(name,_)|name!="image data" && name!="m_StreamData");
+                props::set_field(f,"m_Width",managed::Value::Int(w.into()));
+                props::set_field(f,"m_Height",managed::Value::Int(h.into()));
+                if let Some(format)=format {props::set_field(f,"m_TextureFormat",managed::Value::Int(format.into()));}
             })?;
+            mips::set_count(e,id,w,h,-1,has_mips)?;
             Ok(boolean(true))
         });
     }
-    on(vm, e, T2, &["LoadRawTextureData_ImplArray", "LoadRawTextureDataImplArray"], 1, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        require_readable(e, id)?;
-        let bytes: Vec<u8> = crate::native::serial::array_items(vm, &a[1])?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
-        load_raw(e, id, bytes)
-    });
-    // From native memory (NativeArray and Marshal allocations).
-    on(vm, e, T2, &["LoadRawTextureDataImpl", "LoadRawTextureData_ImplPointer"], 2, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        require_readable(e, id)?;
-        let (address, size) = (a[1].as_native_int()? as usize, a[2].as_i32()?.max(0) as usize);
-        let bytes = vm.read_native(address, size)?;
-        load_raw(e, id, bytes)
-    });
-    fn load_raw(e: &Engine, id: i32, bytes: Vec<u8>) -> R<Option<Value>> {
-        let mut f = asset_fields(e, id)?.0;
-        f.0.retain(|(n, _)| n != "image data" && n != "m_StreamData");
-        f.0.push(("image data".into(), managed::Value::Bytes(bytes)));
-        props::update_fields(e, id, |d| *d = f)?;
-        e.gfx()?.texture_edits.remove(&id);
-        e.gfx()?.textures.remove(&id);
-        let _ = pixels(e, id)?;
-        Ok(boolean(true))
+    for (array, pointer, returns_bool) in [
+        ("LoadRawTextureData_ImplArray","LoadRawTextureData_ImplPointer",false),
+        ("LoadRawTextureDataImplArray","LoadRawTextureDataImpl",true),
+    ] {
+        let result = move |ok:bool| -> R<Option<Value>> {
+            if returns_bool { Ok(boolean(ok)) } else if ok { Ok(None) } else {
+                Err(crysirror_dotnet::clr::Error::Managed {type_name:"UnityEngine.UnityException".into(),message:"Insufficient raw texture data".into(),stack_trace:Vec::new()})
+            }
+        };
+        on(vm,e,T2,&[array],1,false,move |e,vm,a| {
+            let id=e.world()?.id(&a[0])?;
+            require_readable(e,id)?;
+            result(!a[1].is_null() && mips::stage_raw(e,id,vm.byte_array(a[1].as_object()?)?)?)
+        });
+        on(vm,e,T2,&[pointer],2,false,move |e,vm,a| {
+            let id=e.world()?.id(&a[0])?;
+            require_readable(e,id)?;
+            let len=usize::try_from(a[2].as_i32()?).map_err(|_|host("negative raw texture length"))?;
+            result(mips::stage_raw(e,id,vm.read_native(a[1].as_native_int()? as usize,len)?)?)
+        });
     }
     on(vm, e, T2, &["Compress", "INTERNAL_CALL_Compress"], 1, false, |_, _, _| Ok(None));
     // ReadPixels copies from the active RenderTexture (Unity coordinates,
@@ -911,7 +997,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 });
             }
         }
-        write_block(e, id, dx, dy, bw, bh, &colors)?;
+        write_block(e, id, 0, dx, dy, bw, bh, &colors)?;
         Ok(None)
     }
     on(vm, e, T2, &["ReadPixels", "ReadPixelsImpl_Injected"], 4, false, |e, vm, a| read_pixels(e, vm, &a[0], &a[1], &a[2], &a[3]));
@@ -921,26 +1007,52 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     for arity in [2, 3] {
         on(vm, e, IC, &["LoadImage"], arity, true, |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
-            let bytes: Vec<u8> = crate::native::serial::array_items(vm, &a[1])?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
+            let bytes = vm.byte_array(a[1].as_object()?)?;
+            // All three Windows players request RGB24 for JPEG and ARGB32 for PNG.
+            let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+                5
+            } else if bytes.starts_with(&[0xff, 0xd8]) {
+                3
+            } else {
+                return Ok(boolean(false));
+            };
+            let previous_format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+            if matches!(previous_format, 10 | 12) {
+                // The host currently has a BC decoder but no runtime DXT compressor.
+                return Ok(boolean(false));
+            }
             let Ok(img) = crysirror_image::decode_standard(&bytes) else { return Ok(boolean(false)) };
+            let has_mips=mips::count(e,id)?>1;
             let readable = !a.get(2).map(bool_arg).transpose()?.unwrap_or(false);
             let mut g = e.gfx()?;
             let revision = g.revision();
+            g.texture_updated(id);
             g.texture_edits.remove(&id);
+            g.mip_chains.remove(&id);
             g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: std::sync::Arc::new(img.rgba), revision });
             drop(g);
             props::update_fields(e, id, |f| {
+                f.0.retain(|(n,_)|n!="image data" && n!="m_StreamData");
                 props::set_field(f, "m_IsReadable", managed::Value::Bool(readable));
+                props::set_field(f, "m_TextureFormat", managed::Value::Int(format));
                 props::set_field(f, "m_Width", managed::Value::Int(i64::from(img.width)));
                 props::set_field(f, "m_Height", managed::Value::Int(i64::from(img.height)));
             })?;
+            mips::set_count(e,id,img.width as i32,img.height as i32,-1,has_mips)?;
+            if has_mips {
+                let mut g=e.gfx()?;
+                let base=g.textures.get(&id).cloned();
+                g.mip_chains.entry(id).or_default().base=base;
+            }
             Ok(boolean(true))
         });
     }
     on(vm, e, IC, &["EncodeToPNG"], 1, true, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let p = cpu_pixels(e, id)?;
-        let png = crysirror_image::encode_png(&crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: std::sync::Arc::unwrap_or_clone(p.rgba) }).map_err(anyhow_err)?;
+        let format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+        let surface = crysirror_image::ImageSurface { width: p.width, height: p.height, rgba: std::sync::Arc::unwrap_or_clone(p.rgba) };
+        let png = textures::encode_png_surface(&surface, format)?;
         Ok(Some(Value::Object(vm.new_byte_array(png)?)))
     });
 
@@ -984,16 +1096,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let t = sprite(e, vm, id)?.texture;
         Ok(Some(e.world()?.wrapper_opt(t)))
     });
-    on(vm, e, SP, &["get_associatedAlphaSplitTexture"], 0, false, |_, _, _| Ok(Some(Value::Null)));
-    on(vm, e, SP, &["get_packed", "IsPacked"], 0, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        Ok(boolean(sprite(e, vm, id)?.packed))
-    });
-    on(vm, e, SP, &["GetPacked"], 0, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
-        Ok(Some(Value::I32(i32::from(sprite(e, vm, id)?.packed))))
-    });
-    on(vm, e, SP, &["get_spriteAtlasTextureScale"], 0, false, |_, _, _| Ok(Some(Value::F32(1.0))));
+    sprite_data::install(vm, e);
     on(vm, e, SP, &["Internal_GetPhysicsShapePointCount"], 1, false, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, SP, &["GetPhysicsShapeImpl"], 3, true, |_, vm, a| {
         if let Value::Object(l) = &a[2] {
@@ -1003,7 +1106,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, SP, &["OverridePhysicsShape"], 3, true, |_, _, _| Ok(None));
     on(vm, e, SP, &["OverridePhysicsShapeCount"], 2, true, |_, _, _| Ok(None));
-    on(vm, e, SP, &["get_packingMode", "get_packingRotation", "GetPackingMode", "GetPackingRotation"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
     on(vm, e, SP, &["INTERNAL_get_bounds", "get_bounds_Injected"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let s = sprite(e, vm, id)?;

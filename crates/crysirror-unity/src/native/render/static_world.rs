@@ -290,11 +290,14 @@ fn particle_renderer(e: &Engine, ps: i32) -> Result<Option<i32>> {
 }
 
 /// Enabled SubModule entries of `ps`: (child system, type, probability).
-fn sub_emitters(e: &Engine, vm: &mut Runtime, ps: i32) -> Result<Vec<(i32, i64, f32)>> {
-    let (fields, file) = props::component_fields(e, ps)?;
-    let Some(module) = fields.fields("SubModule").filter(|m| m.bool("enabled").unwrap_or(false)) else { return Ok(Vec::new()) };
-    let mut out = Vec::new();
-    for entry in module.array("subEmitters").unwrap_or(&[]).to_vec() {
+pub(crate) fn sub_emitters(e: &Engine, vm: &mut Runtime, ps: i32) -> Result<Vec<(i32, i64, f32)>> {
+    let (entries, file) = props::with_fields(e, ps, |f,file| {
+        let entries = f.fields("SubModule").filter(|m| m.bool("enabled").unwrap_or(false))
+            .and_then(|m| m.array("subEmitters")).unwrap_or_default().to_vec();
+        (entries,file)
+    })?;
+    let mut out = Vec::with_capacity(entries.len());
+    for entry in entries {
         let crate::managed::Value::Struct(entry) = entry else { continue };
         let Some(p) = entry.pptr("emitter") else { continue };
         if p.path_id == 0 {
@@ -361,6 +364,10 @@ fn texture_revisions(
 }
 
 impl Presentation {
+    pub(in crate::native) fn encoded_bytes(&self) -> usize {
+        self.encoded.values().map(|png| png.capacity()).sum()
+    }
+
     /// The VFX entity of one ParticleSystem: serialized modules with script
     /// edits, the renderer's material and texture, playback and transform.
     fn particle_entry(
@@ -783,10 +790,13 @@ impl Presentation {
                             image_uris.insert(at, uri.clone());
                             Ok(uri)
                         };
-                        let mut images = model::ModelImages { encoded: &mut self.encoded, publish: Some(&mut publish) };
+                        let revision = |id| Ok(e.gfx()?.textures.get(&id).map_or(0, |p| p.revision));
+                        let mut images = model::ModelImages {
+                            encoded: &mut self.encoded, revision: Some(&revision), publish: Some(&mut publish),
+                        };
                         let glb =
                             match model::build(&name, &decoded, &geom, animation.as_ref(), |tex| {
-                                Ok(material::pixels(e, tex)?)
+                                Ok(material::model_pixels(e, tex)?)
                             }, &mut images) {
                                 Ok(glb) => glb,
                                 Err(err) => {

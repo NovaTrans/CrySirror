@@ -442,8 +442,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                     crate::native::world::Kind::Script(s) => s.go.is_none(),
                     _ => w.owner(id).is_ok_and(|g| w.go(g).is_ok_and(|g| g.scene == loader::ASSET_SCENE)),
                 });
-                if is_asset && w.forget(vm, id)?.is_some_and(|o| matches!(o.class, super::material::CLASS_TEXTURE_2D | super::material::volume::CLASS)) {
-                    e.gfx()?.forget_texture(id);
+                if is_asset && let Some(obj) = w.forget(vm,id)? {
+                    match obj.class {
+                        super::mesh::CLASS_MESH => e.gfx()?.forget_mesh(id),
+                        super::material::CLASS_TEXTURE_2D | super::material::volume::CLASS => e.gfx()?.forget_texture(id),
+                        _ => {}
+                    }
                 }
             }
         }

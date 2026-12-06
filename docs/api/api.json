@@ -25846,9 +25846,27 @@
         },
         {
           "default": null,
+          "doc": "Angular velocity in radians per second over normalized particle age.",
+          "name": "rotate_over_life",
+          "rust_type": "speed: Arc<VfxMotionRange>"
+        },
+        {
+          "default": null,
+          "doc": "Multiply the original RGBA by an age gradient, optionally selected between two gradients or sampled at a fixed random time per particle.",
+          "name": "tint_over_life",
+          "rust_type": "first: Arc<VfxColorCurve>, second: Option<Arc<VfxColorCurve>>, random_time: bool"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "color_over_life",
           "rust_type": "curve: VfxColorCurve"
+        },
+        {
+          "default": null,
+          "doc": "Scale billboards relative to each individual particle's original size. Without a second axis the same sampled scale applies to width and height.",
+          "name": "scale_birth_size_over_life",
+          "rust_type": "x: Arc<VfxMotionRange>, y: Option<Arc<VfxMotionRange>>"
         },
         {
           "default": null,
@@ -25876,6 +25894,18 @@
         },
         {
           "default": null,
+          "doc": "A lifetime velocity field displaces particles independently of their accumulated velocity.",
+          "name": "velocity_over_life",
+          "rust_type": "field: Arc<VfxMotionField>"
+        },
+        {
+          "default": null,
+          "doc": "A lifetime acceleration field changes the accumulated velocity.",
+          "name": "acceleration_over_life",
+          "rust_type": "field: Arc<VfxMotionField>"
+        },
+        {
+          "default": null,
           "doc": "Speed above `max` is reduced; `dampen` is the excess fraction removed per tick (1 clamps exactly).",
           "name": "limit_speed",
           "rust_type": "max: VfxScalarValue, dampen: f32"
@@ -25883,6 +25913,118 @@
       ],
       "name": "VfxModule",
       "used_by": "`VfxEmitterSpec.update` ordered typed module stack"
+    },
+    {
+      "doc": "A scalar key. Slopes are derivatives with respect to time. A missing slope makes that segment a step. Weights are fractions of the segment duration.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "time",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "value",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "incoming",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "outgoing",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "in_weight",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "out_weight",
+          "rust_type": "f32"
+        }
+      ],
+      "name": "VfxMotionKey",
+      "used_by": "Spline value, slope and weights for a lifetime axis"
+    },
+    {
+      "doc": "A constant or a spline clamped to its first and last authored key.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Serialized as a bare number or vector, without a variant tag.",
+          "name": "Constant",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "Serialized as an array of spline keys, without a variant tag.",
+          "name": "Keys",
+          "rust_type": "Vec<VfxMotionKey>"
+        }
+      ],
+      "name": "VfxMotionTrack",
+      "used_by": "Constant or keyed axis"
+    },
+    {
+      "doc": "Optional second track. The same particle random sample selects a value between the two tracks as it ages.",
+      "fields": [
+        {
+          "default": -1.0,
+          "doc": "",
+          "name": "first",
+          "rust_type": "VfxMotionTrack"
+        },
+        {
+          "default": 1.0,
+          "doc": "",
+          "name": "second",
+          "rust_type": "Option<VfxMotionTrack>"
+        }
+      ],
+      "name": "VfxMotionRange",
+      "used_by": "Per-particle sample between two optional endpoints"
+    },
+    {
+      "doc": "Three independent source-axis tracks and their basis in simulation space.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "space",
+          "rust_type": "VfxSimulationSpace"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "axes",
+          "rust_type": "[VfxMotionRange; 3]"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "basis",
+          "rust_type": "[[f32; 3]; 3]"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "randomize_each_tick",
+          "rust_type": "bool"
+        }
+      ],
+      "name": "VfxMotionField",
+      "used_by": "Velocity or acceleration axes in their simulation space"
     },
     {
       "doc": "Bounded curve segment interpolation; Smooth is cubic smoothstep.",
@@ -31027,7 +31169,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "dce9d770e7b5d7d9",
+  "fingerprint": "9f3f1a7b875494e5",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

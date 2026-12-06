@@ -259,6 +259,23 @@ fn record(g: &mut Gui, h: f32, texture: Option<i32>, polys: Vec<Vec<Corner>>) {
     }
 }
 
+pub(super) fn text_rect(e: &Engine, p: Vec2, size: Vec2, color: [f32; 4], clip: Option<[f32; 4]>) -> R<()> {
+    let mut a = p;
+    let mut b = p + size;
+    if let Some([x, y, w, h]) = clip {
+        a = a.max(Vec2::new(x, y));
+        b = b.min(Vec2::new(x + w, y + h));
+    }
+    if b.x > a.x && b.y > a.y {
+        let height = screen_height(e);
+        let mut g = gui(e)?;
+        let poly = quad(&g, height, [a.x, a.y, b.x - a.x, b.y - a.y],
+            [0., 0., 1., 1.], Vec4::from_array(color));
+        record(&mut g, height, None, vec![poly]);
+    }
+    Ok(())
+}
+
 fn warn_outside(e: &Engine, what: &str) {
     static WARNED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
     if WARNED.set(()).is_ok() {
@@ -369,6 +386,19 @@ pub(super) struct StyleDraw {
 }
 
 pub(super) fn draw_style(e: &Engine, vm: &mut Runtime, style: isize, content: &Value, s: StyleDraw) -> R<()> {
+    draw_style_selection(e, vm, style, content, s, None)
+}
+
+struct Selection {
+    active: usize,
+    anchor: usize,
+    cursor_color: [f32;4],
+    highlight: [f32;4],
+    composition: bool,
+}
+
+fn draw_style_selection(e: &Engine, vm: &mut Runtime, style: isize, content: &Value,
+    s: StyleDraw, selection: Option<Selection>) -> R<()> {
     let (in_gui, repaint, gui_color, background_color, content_color, enabled) = {
         let g = gui(e)?;
         (g.in_gui, g.repaint, Vec4::from_array(g.color), Vec4::from_array(g.background), Vec4::from_array(g.content), g.enabled)
@@ -403,6 +433,12 @@ pub(super) fn draw_style(e: &Engine, vm: &mut Runtime, style: isize, content: &V
     }
     if content.is_null() {
         return Ok(());
+    }
+    if let Some(sel) = selection.filter(|_| s.focus) {
+        if !sel.composition {
+            super::font::selection(e, vm, style, s.rect, content, sel.active, sel.anchor, sel.highlight)?;
+        }
+        super::font::draw_cursor(e, vm, style, s.rect, content, sel.active, sel.cursor_color)?;
     }
     let obj = content.as_object()?;
     let label = match vm.get_field(obj, "m_Text")? {
@@ -570,18 +606,33 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let rect = e.layouts.rect(vm, &a[1])?;
         let s = StyleDraw { rect, hover: bool_arg(&a[3])?, active: bool_arg(&a[4])?, on: bool_arg(&a[5])?, focus: bool_arg(&a[6])? };
         let style = ptr(vm, &a[0])?;
-        draw_style(e, vm, style, &a[2], s)?;
+        let selection = Selection {
+            active: a[8].as_i32()?.max(0) as usize, anchor: a[9].as_i32()?.max(0) as usize,
+            composition: bool_arg(&a[7])?, cursor_color: e.layouts.color(vm,&a[10])?,
+            highlight: e.layouts.color(vm,&a[11])?,
+        };
+        draw_style_selection(e, vm, style, &a[2], s, Some(selection))?;
         Ok(None)
     });
     // 2017.4: static calls taking an argument struct with the style pointer.
     for name in ["Internal_Draw", "Internal_DrawWithTextSelection"] {
-        on(vm, e, GS, &[name], 2, true, |e, vm, a| {
+        on(vm, e, GS, &[name], 2, true, move |e, vm, a| {
             let args = crate::native::math::deref(vm, &a[1])?;
             let flag = |vm: &Runtime, n: &str| get_field(vm, &args, n).ok().and_then(|v| v.as_i32().ok()).unwrap_or(0) != 0;
             let style = get_field(vm, &args, "target")?.as_native_int()?;
             let rect = { let v = get_field(vm, &args, "position")?; e.layouts.rect(vm, &v)? };
             let s = StyleDraw { rect, hover: flag(vm, "isHover"), active: flag(vm, "isActive"), on: flag(vm, "on"), focus: flag(vm, "hasKeyboardFocus") };
-            draw_style(e, vm, style, &a[0], s)?;
+            let selection = if name == "Internal_DrawWithTextSelection" {
+                let cursor = get_field(vm, &args, "cursorColor")?;
+                let color = get_field(vm, &args, "selectionColor")?;
+                Some(Selection {
+                    active: get_field(vm,&args,"firstPos")?.as_i32()?.max(0) as usize,
+                    anchor: get_field(vm,&args,"lastPos")?.as_i32()?.max(0) as usize,
+                    composition: flag(vm,"drawSelectionAsComposition"),
+                    cursor_color: e.layouts.color(vm,&cursor)?, highlight: e.layouts.color(vm,&color)?,
+                })
+            } else { None };
+            draw_style_selection(e, vm, style, &a[0], s, selection)?;
             Ok(None)
         });
     }
@@ -597,10 +648,6 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         draw2(e, vm, style, &a[1..])
     });
     on(vm, e, GS, &["INTERNAL_CALL_Internal_Draw2", "INTERNAL_CALL_Internal_DrawPrefixLabel"], 5, true, move |e, vm, a| draw2(e, vm, a[0].as_native_int()?, &a[1..]));
-    // The text cursor caret is not drawn.
-    on(vm, e, GS, &["Internal_DrawCursor_Injected"], 4, false, |_, _, _| Ok(None));
-    on(vm, e, GS, &["INTERNAL_CALL_Internal_DrawCursor"], 5, true, |_, _, _| Ok(None));
-
     const C: &str = "UnityEngine.GUIClip";
     on(vm, e, C, &["GetMatrix_Injected", "INTERNAL_CALL_GetMatrix"], 1, true, |e, vm, a| {
         let m = gui(e)?.matrix;

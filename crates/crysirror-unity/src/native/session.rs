@@ -23,7 +23,7 @@ pub(crate) struct Setup {
     pub registry: TreeRegistry,
     pub build_scenes: Vec<String>,
     pub unity_version: String,
-    pub identity: Vec<String>,
+    pub identity: crate::player_settings::ApplicationInfo,
     pub canvas: [u32; 2],
     pub log: Vec<String>,
 }
@@ -72,6 +72,7 @@ pub(crate) struct Session {
     /// Layer ids submitted by the previous presentation.
     presented: Vec<u32>,
     static_world: super::render::static_world::Presentation,
+    pub(crate) keyboard: bind::runtime::ime::TextSession,
     pub(crate) sound: bind::audio::output::Output,
 }
 
@@ -170,8 +171,13 @@ impl Session {
             audio: Mutex::new(bind::audio::Audio::new()),
         });
         bind::install(vm, &engine);
-        if let Some(path) = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT") {
-            icall_report(vm, std::path::Path::new(&path));
+        let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
+        let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
+        if missing.is_some() || inventory.is_some() {
+            if let Err(error) = icall_report(vm, missing.as_deref().map(std::path::Path::new),
+                inventory.as_deref().map(std::path::Path::new)) {
+                engine.warn(format!("Unity internal-call diagnostics: {error}"));
+            }
         }
         let e = &*engine;
         let first = e.build_scenes.first().cloned().context("empty build scene list")?;
@@ -185,7 +191,7 @@ impl Session {
         for c in callbacks.iter().filter(|c| c.phase == 0) {
             initialize(vm, c).with_context(|| format!("Unity startup {}!{}.{}::{}", c.assembly, c.namespace, c.class, c.method))?;
         }
-        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), sound: Default::default() })
+        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
     }
 
     pub fn update(&mut self, vm: &mut Runtime, now: u64) -> R<()> {
@@ -204,7 +210,7 @@ impl Session {
         lifecycle::frame(e, vm)?;
         if let Some(path) = std::env::var_os("CRYSIRROR_CLR_HEAP_REPORT") {
             if e.clock()?.frame % 100 == 0 {
-                heap_report(vm, std::path::Path::new(&path));
+                heap_report(vm, e, &self.static_world, std::path::Path::new(&path))?;
             }
         }
         bind::jobs::flush(e, vm)?;
@@ -322,7 +328,7 @@ impl Session {
 }
 
 /// Memory diagnostic: live managed objects by representation and type.
-fn heap_report(vm: &Runtime, path: &std::path::Path) {
+fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::Presentation, path: &std::path::Path) -> R<()> {
     let rows = vm.heap.census();
     let total: usize = rows.iter().map(|r| r.3).sum();
     let mut out = format!("live {} objects, {} payload bytes, Value {} bytes\n", rows.iter().map(|r| r.2).sum::<usize>(), total, std::mem::size_of::<Value>());
@@ -330,42 +336,70 @@ fn heap_report(vm: &Runtime, path: &std::path::Path) {
         let name = vm.type_name(ty).unwrap_or_else(|_| format!("{ty:?}"));
         out += &format!("{bytes:>14} {n:>9} {kind} {name}\n");
     }
+    let frame = e.clock()?.frame;
+    let world = e.world()?;
+    let active = world.scene(world.active_scene).map(|s| s.name.as_str());
+    let loaded: Vec<_> = world.scenes.iter().filter(|s| s.loaded).map(|s| s.name.as_str()).collect();
+    let gfx = e.gfx()?;
+    let mut unique = std::collections::HashSet::new();
+    let rgba_bytes: usize = gfx.textures.values().chain(gfx.texture_edits.values())
+        .chain(gfx.mip_chains.values().flat_map(|c| c.base.iter().chain(c.published.values()).chain(c.pending.values())))
+        .filter(|p| unique.insert(std::sync::Arc::as_ptr(&p.rgba)))
+        .map(|p| p.rgba.capacity()).sum();
+    let raw_texture_bytes: usize = gfx.mip_chains.values().map(|c| c.raw_capacity()).sum();
+    out += &format!("frame={frame} active={active:?} loaded={loaded:?} objects={} textures={} rgba_bytes={rgba_bytes} raw_texture_bytes={raw_texture_bytes} model_png_bytes={}\n",
+        world.objects.len(), unique.len(), models.encoded_bytes());
     let _ = std::fs::write(path, out);
+    Ok(())
 }
 
-/// Coverage diagnostic: every internal call of the loaded UnityEngine
-/// modules without a binding, as `Type::name/arity`.
-fn icall_report(vm: &Runtime, path: &std::path::Path) {
-    let mut lines = Vec::new();
-    for (id, asm) in vm.assemblies() {
-        if !asm.name.starts_with("UnityEngine") {
-            continue;
+/// Preserve the legacy call list and optionally identify each declaration by
+/// module and MethodDef token. A matching registration is only a candidate:
+/// same-arity overloads, placeholders and partial handlers need behavior tests.
+fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
+    use std::fmt::Write as _;
+    let mut lines = std::collections::BTreeSet::new();
+    let mut rows = String::from("module\tmvid\ttoken\tbinding\n");
+    for (_, asm) in vm.assemblies().filter(|(_, a)| a.name.starts_with("UnityEngine")) {
+        let mut mvid = String::new();
+        if matrix.is_some() {
+            let mut bytes = asm.module_version_id;
+            bytes[..4].reverse();
+            bytes[4..6].reverse();
+            bytes[6..8].reverse();
+            for (i, byte) in bytes.into_iter().enumerate() {
+                if matches!(i, 4 | 6 | 8 | 10) { mvid.push('-'); }
+                write!(mvid, "{byte:02x}")?;
+            }
         }
-        for (index, def) in asm.types.iter().enumerate() {
-            let token = 0x0200_0001 + index as u32;
-            let Ok(type_name) = asm.type_name(token) else { continue };
-            let _ = def;
-            let Ok(t) = asm.type_def(token) else { continue };
-            for &m in &t.methods {
-                let Ok(method) = asm.method(m) else { continue };
-                // Internal calls: no body, not abstract, not delegate runtime methods.
-                if method.body.is_some() || method.flags & 0x0400 != 0 || method.impl_flags & 0x0003 == 0x0003 {
-                    continue;
-                }
-                if method.impl_flags & 0x1000 == 0 {
+        for (index, ty) in asm.types.iter().enumerate() {
+            let type_name = asm.type_name(0x0200_0001 + index as u32)?;
+            let owner = type_name.replace('/', "+");
+            for &token in &ty.methods {
+                let method = asm.method(token)?;
+                if method.body.is_some() || method.flags & 0x0400 != 0 ||
+                    method.impl_flags & 3 == 3 || method.impl_flags & 0x1000 == 0 {
                     continue;
                 }
                 let arity = method.signature.params.len();
-                if !vm.has_any_binding(&type_name.replace('/', "+"), &method.name, arity, !method.signature.has_this) {
-                    lines.push(format!("{type_name}::{}/{arity}", method.name));
+                let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this);
+                if !found && missing.is_some() {
+                    lines.insert(format!("{type_name}::{}/{arity}", method.name));
+                }
+                if matrix.is_some() {
+                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{}", asm.module_name,
+                        if found { "candidate" } else { "unbound" })?;
                 }
             }
         }
-        let _ = id;
     }
-    lines.sort();
-    lines.dedup();
-    let _ = std::fs::write(path, lines.join("\n"));
+    if let Some(path) = missing {
+        std::fs::write(path, lines.into_iter().collect::<Vec<_>>().join("\n"))?;
+    }
+    if let Some(path) = matrix {
+        std::fs::write(path, rows)?;
+    }
+    Ok(())
 }
 
 /// The uploaded image path of texture `id`, uploading its current pixels

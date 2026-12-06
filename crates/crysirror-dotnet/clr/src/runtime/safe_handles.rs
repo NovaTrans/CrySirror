@@ -358,7 +358,7 @@ impl Runtime {
                 .unwrap_or_default();
             let name_object = self.string(&name)?;
             let _name = self.heap.root(name_object)?;
-            let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+            let newline = crate::runtime::environment::newline(self);
             let message = if name.is_empty() {
                 "Cannot access a disposed object.".to_string()
             } else {

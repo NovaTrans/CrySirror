@@ -21,11 +21,8 @@ const C: &str = "UnityEngine.Camera";
 pub(crate) fn cameras(e: &Engine) -> R<Vec<i32>> {
     let w = e.world()?;
     let mut out: Vec<(f32, i32)> = Vec::new();
-    for &id in &w.order {
+    for &id in w.component_ids(CLASS_CAMERA) {
         let Some(o) = w.objects.get(&id) else { continue };
-        if o.class != CLASS_CAMERA {
-            continue;
-        }
         let Kind::Component(c) = &o.kind else { continue };
         if !c.enabled || !w.active_in_hierarchy(c.go) || w.go(c.go).is_ok_and(|g| g.scene == crate::native::loader::ASSET_SCENE) {
             continue;

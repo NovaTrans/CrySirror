@@ -10,6 +10,7 @@
 //! system's particles with the script's: they are presented as given (the
 //! emitter's explicit particles) and read back until playback restarts;
 //! unlike Unity, the system does not simulate them further.
+mod sub_emitters;
 use super::{on, props};
 use crate::managed::{self, Fields};
 use crate::native::{Engine, R, Shared, host, math::{bool_arg, f32_arg, put}};
@@ -64,7 +65,7 @@ pub(crate) struct Particles {
     /// Scripted `Emit` totals by system for its restart epoch.
     emitted: HashMap<i32, (u64, u64)>,
     emit_params_reported: bool,
-    values: HashMap<(i32, String), (Value, Vec<RootedObject>)>,
+    values: HashMap<(i32, String), (Value, Vec<RootedObject>, Option<u64>)>,
     /// Bumped by every script-assigned module value.
     values_revision: u64,
     /// TriggerSubEmitter was reported.
@@ -209,9 +210,10 @@ fn serialized_path(module: &str, prop: &str) -> (String, bool) {
         ("RotationOverLifetimeModule" | "RotationBySpeedModule", "z") => "curve",
         ("TextureSheetAnimationModule", "numTilesX") => "tilesX",
         ("TextureSheetAnimationModule", "numTilesY") => "tilesY",
+        ("ForceOverLifetimeModule", "randomized") => "randomizePerFrame",
         ("InheritVelocityModule", "mode") => "m_Mode",
         ("InheritVelocityModule", "curve") => "m_Curve",
-        ("VelocityOverLifetimeModule" | "ForceOverLifetimeModule", "space") => "inWorldSpace",
+        ("VelocityOverLifetimeModule" | "ForceOverLifetimeModule", "space" | "worldSpace") => "inWorldSpace",
         (_, p) => p,
     };
     (format!("{ser}.{field}"), multiplier)
@@ -319,8 +321,25 @@ fn collect_refs(v: &Value, out: &mut Vec<ObjectRef>) {
 }
 
 fn get_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, key_suffix: &str, ty: &TypeHandle) -> R<Value> {
+    if let Some(axis) = lifetime_axis_multiplier(module, prop) {
+        let curve_ty = e.managed_type(vm, "UnityEngine.ParticleSystem+MinMaxCurve")?;
+        let Value::Struct(curve) = get_value(e, vm, ps, module, axis, key_suffix, &curve_ty)?
+            else { return Err(host("particle axis is not a MinMaxCurve")); };
+        let mut mode = 0;
+        let mut multiplier = 0.;
+        let mut constant = 0.;
+        for (field, value) in curve.fields.iter() {
+            match vm.assembly(field.assembly)?.field(field.token)?.name.as_str() {
+                "m_Mode" => mode = value.as_i32()?,
+                "m_CurveMultiplier" => multiplier = f32_arg(value)?,
+                "m_ConstantMax" => constant = f32_arg(value)?,
+                _ => {}
+            }
+        }
+        return Ok(Value::F32(if matches!(mode, 1 | 2) { multiplier } else { constant }));
+    }
     let key = format!("{module}.{prop}{key_suffix}");
-    if let Some((v, _)) = e.particles()?.values.get(&(ps, key.clone())) {
+    if let Some((v, _, _)) = e.particles()?.values.get(&(ps, key.clone())) {
         return Ok(v.clone());
     }
     let (path, multiplier) = serialized_path(module, prop);
@@ -337,17 +356,33 @@ fn get_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, ke
     let mut refs = Vec::new();
     collect_refs(&v, &mut refs);
     let roots = refs.into_iter().map(|o| vm.root(o)).collect::<Result<Vec<_>, _>>()?;
-    e.particles()?.values.insert((ps, key), (v.clone(), roots));
+    e.particles()?.values.insert((ps, key), (v.clone(), roots, None));
     Ok(v)
 }
 
+fn lifetime_axis_multiplier<'a>(module: &str, prop: &'a str) -> Option<&'a str> {
+    if !matches!(module, "ForceOverLifetimeModule" | "VelocityOverLifetimeModule" | "RotationOverLifetimeModule") {
+        return None;
+    }
+    prop.strip_suffix("Multiplier").filter(|axis| matches!(*axis, "x" | "y" | "z"))
+}
+
 fn set_value(e: &Engine, vm: &mut Runtime, ps: i32, module: &str, prop: &str, key_suffix: &str, v: Value) -> R<()> {
+    if let Some(axis) = lifetime_axis_multiplier(module, prop) {
+        let ty = e.managed_type(vm, "UnityEngine.ParticleSystem+MinMaxCurve")?;
+        let Value::Struct(mut curve) = get_value(e, vm, ps, module, axis, key_suffix, &ty)?
+            else { return Err(host("particle axis is not a MinMaxCurve")); };
+        set_struct_field(vm, &mut curve, &ty, "m_CurveMultiplier", v.clone())?;
+        set_struct_field(vm, &mut curve, &ty, "m_ConstantMax", v)?;
+        return set_value(e, vm, ps, module, axis, key_suffix, Value::Struct(curve));
+    }
     let mut refs = Vec::new();
     collect_refs(&v, &mut refs);
     let roots = refs.into_iter().map(|o| vm.root(o)).collect::<Result<Vec<_>, _>>()?;
     let mut p = e.particles()?;
-    p.values.insert((ps, format!("{module}.{prop}{key_suffix}")), (v, roots));
     p.values_revision += 1;
+    let revision = p.values_revision;
+    p.values.insert((ps, format!("{module}.{prop}{key_suffix}")), (v, roots, Some(revision)));
     Ok(())
 }
 
@@ -562,6 +597,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, PS, &["EnableMeshNonUniformScaleFix", "ResetPreMappedBufferMemory"], 1, true, |_, _, _| Ok(None));
     on(vm, e, PS, &["ResetPreMappedBufferMemory"], 0, true, |_, _, _| Ok(None));
 
+    sub_emitters::install(vm, e);
     // Module accessors (and the ParticleSystem's own legacy properties).
     let Ok(root) = e.managed_type(vm, PS) else { return };
     let mut plans = Vec::new();
@@ -892,8 +928,14 @@ pub(crate) fn presented(e: &Engine, id: i32) -> R<Presented> {
 /// at their serialized paths.
 pub(crate) fn effective_fields(e: &Engine, vm: &mut Runtime, id: i32) -> R<Fields> {
     let (mut fields, _) = props::component_fields(e, id)?;
-    let overrides: Vec<(String, Value)> = e.particles()?.values.iter().filter(|((ps, _), _)| *ps == id).map(|((_, k), (v, _))| (k.clone(), v.clone())).collect();
-    for (key, value) in overrides {
+    // Reads can cache managed wrappers but do not write them back to the scene.
+    // When two setters address the same serialized field, the last one wins.
+    let mut overrides: Vec<_> = e.particles()?.values.iter()
+        .filter(|((ps, _), _)| *ps == id)
+        .filter_map(|((_, key), (value, _, revision))| Some(((*revision)?, key.clone(), value.clone())))
+        .collect();
+    overrides.sort_unstable_by_key(|(revision, _, _)| *revision);
+    for (_, key, value) in overrides {
         let Some((module, prop)) = key.split_once('.') else { continue };
         // Indexed entries (bursts, sprites) keep their serialized arrays.
         if prop.contains('[') {

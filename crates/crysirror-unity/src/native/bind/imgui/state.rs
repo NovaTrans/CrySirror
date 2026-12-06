@@ -220,10 +220,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     // One while an OnGUI pass runs (GUI functions check it).
     on(vm, e, U, &["Internal_GetGUIDepth", "get_guiDepth"], 0, true, |e, _, _| Ok(Some(Value::I32(i32::from(gui(e)?.in_gui)))));
     on(vm, e, U, &["get_pixelsPerPoint"], 0, true, |_, _, _| Ok(Some(Value::F32(1.0))));
-    on(vm, e, U, &["get_compositionString"], 0, true, |e, vm, _| e.string(vm, ""));
-    on(vm, e, U, &["set_compositionCursorPos_Injected"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["set_mouseUsed"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, U, &["set_textFieldInput"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["get_systemCopyBuffer"], 0, true, |e, vm, _| {
         let t = gui(e)?.copy_buffer.clone();
         e.string(vm, &t)

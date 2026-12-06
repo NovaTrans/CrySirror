@@ -428,7 +428,9 @@ impl Extend<(FieldHandle, Value)> for FieldMap {
 
 impl From<HashMap<FieldHandle, Value>> for FieldMap {
     fn from(map: HashMap<FieldHandle, Value>) -> Self {
-        map.into_iter().collect()
+        // The source is already unique. Its exact length avoids reserving
+        // spare (handle, Value) slots on every instance of the managed type.
+        Self { entries: map.into_iter().collect() }
     }
 }
 

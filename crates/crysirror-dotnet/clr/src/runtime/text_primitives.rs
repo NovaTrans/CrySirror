@@ -5,6 +5,7 @@ use super::*;
 mod characters;
 mod encoding;
 mod runes;
+mod transcoding;
 mod searching;
 mod splitting;
 mod strings;
@@ -295,10 +296,11 @@ impl Runtime {
             );
         let direct = matches!(
             owner.as_str(),
-            "System.Char" | "System.Globalization.CharUnicodeInfo" | RUNE | ENUMERATOR
+            "System.Char" | "System.Globalization.CharUnicodeInfo" | "System.Text.Unicode.Utf8" | RUNE | ENUMERATOR
         );
         let forwarded = matches!(
             owner.as_str(),
+            "System.IFormattable" | "System.ISpanFormattable" | "System.IUtf8SpanFormattable" |
             "System.IComparable"
                 | "System.IComparable`1"
                 | "System.IEquatable`1"
@@ -343,6 +345,7 @@ impl Runtime {
                 "System.Globalization.CharUnicodeInfo" => {
                     self.text_char_call(e, args, &params, &result, true)
                 }
+                "System.Text.Unicode.Utf8" => self.transcode_utf8(e, args, &params, &result),
                 RUNE => self.text_rune_call(e, args, &params, &result),
                 ENUMERATOR => self.text_enumerator_call(e, args, &params, &result, &owner),
                 _ => Err(unsupported(e)),

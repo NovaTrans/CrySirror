@@ -6,38 +6,7 @@ use super::*;
 #[derive(Clone, Copy)]
 enum Operation { Equal(bool), Compare(bool), Hash(bool), Length, Item }
 
-// HashCode.Combine's xxHash32 mixing with a fixed host seed. CLR hash values
-// are not a cross-process persistence format; no oracle compares these raw
-// randomized integers. The same mixer is used by ordinary/structural tuples.
-fn combine(values: &[i32]) -> i32 {
-    const P1: u32 = 2_654_435_761;
-    const P2: u32 = 2_246_822_519;
-    const P3: u32 = 3_266_489_917;
-    const P4: u32 = 668_265_263;
-    const P5: u32 = 374_761_393;
-    fn round(hash: u32, input: u32) -> u32 {
-        hash.wrapping_add(input.wrapping_mul(P2)).rotate_left(13).wrapping_mul(P1)
-    }
-    let mut at = 0;
-    let mut hash = if values.len() >= 4 {
-        let mut lanes = [P1.wrapping_add(P2), P2, 0, 0u32.wrapping_sub(P1)];
-        while at + 4 <= values.len() {
-            for n in 0..4 { lanes[n] = round(lanes[n], values[at + n] as u32); }
-            at += 4;
-        }
-        lanes[0].rotate_left(1).wrapping_add(lanes[1].rotate_left(7))
-            .wrapping_add(lanes[2].rotate_left(12)).wrapping_add(lanes[3].rotate_left(18))
-    } else { P5 };
-    hash = hash.wrapping_add((values.len() as u32).wrapping_mul(4));
-    for &value in &values[at..] {
-        hash = hash.wrapping_add((value as u32).wrapping_mul(P3)).rotate_left(17).wrapping_mul(P4);
-    }
-    hash ^= hash >> 15;
-    hash = hash.wrapping_mul(P2);
-    hash ^= hash >> 13;
-    hash = hash.wrapping_mul(P3);
-    (hash ^ (hash >> 16)) as i32
-}
+
 
 impl Runtime {
     pub(super) fn tuple_comparison_call(
@@ -248,7 +217,7 @@ impl Runtime {
             hashes.push(result?);
         }
         if let Some(hash) = rest_hash { hashes.push(hash); }
-        Ok(match hashes.len() { 0 => 0, 1 => hashes[0], _ => combine(&hashes) })
+        Ok(match hashes.len() { 0 => 0, 1 => hashes[0], _ => super::hash_code::combine(&hashes) })
     }
 
     fn tuple_logical_length(&mut self, value: &Value) -> VmResult<usize> {

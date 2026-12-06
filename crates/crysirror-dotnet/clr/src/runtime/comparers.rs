@@ -8,6 +8,7 @@ mod tests;
 mod tests_dev32;
 
 const ORDER: &str = "System.Collections.Generic.Comparer`1";
+const ENUM_EQUAL: &str = "System.Collections.Generic.EnumEqualityComparer`1";
 const EQUAL: &str = "System.Collections.Generic.EqualityComparer`1";
 const NONGENERIC: &str = "System.Collections.Comparer";
 const IDENTITY: &str = "System.Collections.Generic.ReferenceEqualityComparer";
@@ -87,6 +88,9 @@ pub(crate) fn parents(
             },
             vec![element],
         )];
+    }
+    if name == ENUM_EQUAL && ty.generic_args.len() == 1 {
+        return vec![(EQUAL, ty.generic_args.to_vec()), ("System.Runtime.Serialization.ISerializable", vec![])];
     }
     if let Some(equal) = family(name) {
         if name != ORDER && name != EQUAL && ty.generic_args.len() == 1 {
@@ -505,7 +509,9 @@ impl Runtime {
                 | "System.Collections.IEqualityComparer"
                 | "System.Collections.Generic.IEqualityComparer`1"
         );
-        if !direct
+        let serializable = owner == "System.Runtime.Serialization.ISerializable"
+            && actual_name.as_deref() == Some(ENUM_EQUAL) && e.name == "GetObjectData";
+        if !direct && !serializable
             && !(interface && (native || actual_base.is_some()))
             && !(owner == "System.Object"
                 && native
@@ -679,6 +685,21 @@ impl Runtime {
         let (base, equal) = base.ok_or_else(|| unsupported(e))?;
         let equal = *equal;
         let element = self.comparer_element(base)?;
+        if actual_name == ENUM_EQUAL && matches!(e.name.as_str(), ".ctor" | "GetObjectData") && args.len() == 3 {
+            let info = self.builtin_type("System.Runtime.Serialization.SerializationInfo");
+            let context = self.builtin_type("System.Runtime.Serialization.StreamingContext");
+            if !self.comparer_signature(e, args, true, &[info, context], &void) {
+                return Err(unsupported(e));
+            }
+            // Both the Mono player and CoreCLR constructors just call the base constructor.
+            // The serialized type override preserves the legacy non-Int32 enum format.
+            if e.name == "GetObjectData" && self.enum_storage_type(&element)? != Some(TypeHandle::builtin(8)) {
+                let mut target = self.builtin_type("System.Collections.Generic.ObjectEqualityComparer`1");
+                target.generic_args = vec![element].into();
+                self.ser_update_type(args[1].as_object()?, &target)?;
+            }
+            return Ok(None);
+        }
         if e.name == ".ctor" && self.comparer_signature(e, args, true, &[], &void) {
             return Ok(None);
         }

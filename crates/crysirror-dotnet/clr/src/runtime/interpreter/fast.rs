@@ -192,10 +192,19 @@ fn compare_kind(kind: u8, x: &Value, b: &Value) -> Result<bool> {
     })
 }
 
+#[inline]
+fn has_byref_operand(stack: &[Value]) -> bool {
+    matches!(stack, [.., Value::ByRef(_), _] | [.., _, Value::ByRef(_)])
+}
+
 impl Runtime {
     /// Execute consecutive fast instructions of the top frame `id`. Returns
     /// when the next instruction needs `step` (including after any prefix).
     pub(super) fn run_fast(&mut self, id: u64) -> VmResult<()> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if self.frames.last().is_some_and(|f| f.id == id && f.pc == 0 && f.leaf.is_some()) {
+            self.try_leaf_jit(id)?;
+        }
         loop {
             {
                 let Some(f) = self.frames.last() else { return Ok(()) };
@@ -343,6 +352,9 @@ impl Runtime {
                     f.pc = if compare_kind(kind, &x, &b)? { to } else { next } as usize;
                 }
                 FastOp::Binary { op, next } => {
+                    if matches!(op, 0x58 | 0x59) && has_byref_operand(&f.stack) {
+                        return self.step_counted_slow();
+                    }
                     let b = pop!();
                     let x = pop!();
                     push!(numeric::binary(op, x, b)?);
@@ -359,7 +371,7 @@ impl Runtime {
                     {
                         // Byref-to-native conversion needs the full address model.
                         f.pc = pc;
-                        return self.step_conv_slow(id);
+                        return self.step_counted_slow();
                     }
                     let v = pop!();
                     push!(numeric::convert(op, v)?);
@@ -447,6 +459,7 @@ impl Runtime {
                 }
                 match op {
                     FastOp::Slow | FastOp::LdFld { .. } | FastOp::StFld { .. } => return Ok(()),
+                    FastOp::Binary { op: 0x58 | 0x59, .. } if has_byref_operand(&f.stack) => return Ok(()),
                     FastOp::Conv { op: 0xd3 | 0xe0, .. }
                         if matches!(f.stack.last(), Some(Value::ByRef(_) | Value::Object(_) | Value::Null)) =>
                     {
@@ -552,8 +565,8 @@ impl Runtime {
     }
 
     /// The fast path already counted this instruction; undo that so `step`
-    /// counts it once when it re-executes the conversion.
-    fn step_conv_slow(&mut self, _id: u64) -> VmResult<()> {
+    /// counts it once when it executes the address operation.
+    fn step_counted_slow(&mut self) -> VmResult<()> {
         self.steps -= 1;
         Ok(())
     }

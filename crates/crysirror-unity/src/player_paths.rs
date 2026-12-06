@@ -425,6 +425,49 @@ pub fn install(vm: &mut Runtime, data_dir: &str, storage: Arc<dyn ClientStorage>
 mod tests {
     use super::*;
     #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn scoped_file_moves_are_exclusive_and_preserve_targets_on_failure() -> anyhow::Result<()> {
+        use crysirror_core::state::ClientId;
+        use crysirror_dotnet::clr::runtime::io::host_fs::HostFileSystem;
+        let scratch = std::env::temp_dir().join(format!("crys-unity-move-{}-{}",
+            std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_nanos()));
+        let root = scratch.join("game");
+        std::fs::create_dir_all(root.join("UserData"))?;
+        std::fs::write(root.join("UserData/seed.bin"), [82])?;
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&root, &scratch.join("state"))?;
+        let client = ClientId(1);
+        vfs.register(client, "unity", "file-move")?;
+        let fs = Arc::new(host_fs::StorageFs(vfs.storage(client)?, "fixture.exe".into(), Default::default()));
+        let mut vm = Runtime::with_game_config(Default::default());
+        vm.set_host_file_system(fs.clone());
+        let asm = vm.load_assembly(include_bytes!("../../crysirror-dotnet/tests/fixtures/FileReplace.dll.bytes"))?;
+        let dir = Value::Object(vm.string("C:/save/replace")?);
+        assert_eq!(vm.invoke_static(asm, "FileReplace", "Run", &[dir])?, Some(Value::I32(0)));
+
+        let target = "C:/save/result.bin";
+        let a = "C:/save/first.bin";
+        let b = "C:/save/second.bin";
+        fs.write(a, &[1])?;
+        fs.write(b, &[2])?;
+        let (first, second) = std::thread::scope(|scope| {
+            let first = scope.spawn(|| fs.rename_no_replace(a, target));
+            let second = scope.spawn(|| fs.rename_no_replace(b, target));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_ne!(first.is_ok(), second.is_ok());
+        let (won, kept, payload) = if first.is_ok() { (a, b, 1) } else { (b, a, 2) };
+        assert!(HostFileSystem::metadata(&*fs, won).is_none());
+        assert_eq!(fs.read(kept)?, [3-payload]);
+        assert_eq!(fs.read(target)?, [payload]);
+        assert!(fs.rename(won, target).is_err());
+        assert!(fs.rename("C:/game/UserData/seed.bin", target).is_err());
+        assert_eq!(fs.read(target)?, [payload]);
+        assert_eq!(std::fs::read(root.join("UserData/seed.bin"))?, [82]);
+        std::fs::remove_dir_all(scratch)?;
+        Ok(())
+    }
+
+    #[test]
     fn windows_extensions_use_the_last_component() {
         assert_eq!(
             filename_part("C:\\assets.new\\file.BIN", "GetExtension"),

@@ -8,6 +8,8 @@ mod dispatch_intrinsics;
 mod game_intrinsics;
 pub(super) use game_intrinsics::mono_hash::installed_string_hash;
 mod math_intrinsics;
+mod ieee_math;
+mod integral_math;
 mod reflection_intrinsics;
 mod scalar_intrinsics;
 mod string_intrinsics;
@@ -370,6 +372,9 @@ impl Runtime {
         }
         if let Some(text) = self.core_identity_text(&value)? {
             return Ok(text);
+        }
+        if let Some((s,n)) = standard_format::parts(self,&value)? {
+            return Ok(standard_format::format_text(s,n).encode_utf16().collect());
         }
         if let Some(text) = self.numeric_types_text(&value)? {
             return Ok(text.encode_utf16().collect());
@@ -1910,6 +1915,9 @@ impl Runtime {
         }
         if let Some(equal) = self.core_identity_equal(left, right)? {
             return Ok(equal);
+        }
+        if let Some(pair) = standard_format::parts(self,left)? {
+            return Ok(standard_format::parts(self,right)? == Some(pair));
         }
         if let Some(equal) = self.numeric_types_equal(left, right)? {
             return Ok(equal);

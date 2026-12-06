@@ -201,6 +201,30 @@ pub(super) fn call(
         }
         return vm.call_pinvoke(e, &map, args);
     }
+    if e.owner.is_builtin() && key.type_name == "System.Runtime.InteropServices.Marshal" && matches!(key.name.as_str(), "SizeOf" | "OffsetOf") {
+        vm.validate_intrinsic_modifiers(e)?;
+        return marshal_layout::call(vm, e, &key, args);
+    }
+    if e.owner.is_builtin() && guid::utf8::handles(&key) {
+        vm.validate_intrinsic_modifiers(e)?;
+        return guid::utf8::invoke(vm, e, args);
+    }
+    if e.owner.is_builtin() && utf8_integers::handles(&key) {
+        vm.validate_intrinsic_modifiers(e)?;
+        return utf8_integers::call(vm, e, &key, args);
+    }
+    if e.owner.is_builtin() && key.type_name == standard_format::NAME {
+        vm.validate_intrinsic_modifiers(e)?;
+        return standard_format::call(vm,e,&key,args);
+    }
+    if e.owner.is_builtin() && key.type_name == "System.Buffers.Text.Base64" {
+        vm.validate_intrinsic_modifiers(e)?;
+        return base64::buffers::evaluate(vm, e, &key, args).map(Some);
+    }
+    if e.owner.is_builtin() && key.type_name == "System.Numerics.BitOperations" {
+        vm.validate_intrinsic_modifiers(e)?;
+        return bit_operations::evaluate(e, args).map(Some);
+    }
     if vm.game_host {
         let result = game_intrinsics::call(vm, e, args, &key);
         let result = match result {

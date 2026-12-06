@@ -5,6 +5,18 @@ use std::path::PathBuf;
 
 #[path = "bind/nav_settings/installed.rs"]
 mod installed_baked_nav;
+#[path = "bind/nav_settings/installed_paths.rs"]
+mod installed_paths;
+use installed_paths::{verify_agent_owner, verify_filtered_corridor, verify_markup_root, verify_runtime_links};
+#[path = "bind/runtime/installed_ime.rs"]
+mod installed_ime;
+#[path = "bind/material/installed_mips.rs"]
+mod installed_mips;
+#[path = "bind/material/installed_sprite.rs"]
+mod installed_sprite;
+#[path = "bind/installed_memory.rs"]
+mod installed_memory;
+
 pub(super) fn boot(profile: &str) -> Result<(Live, PathBuf)> {
     let data = PathBuf::from(std::env::var_os("UNITY_MONO_DATA").context("UNITY_MONO_DATA")?);
     let scratch = PathBuf::from(std::env::var_os("UNITY_QA_STATE").context("UNITY_QA_STATE")?);
@@ -800,7 +812,161 @@ fn installed_imgui_font_measures_glyphs_and_padding() -> Result<()> {
         ensure!(vm.invoke(fit.clone(), &[style.clone(), text.clone(), Value::F32(width)])? == Some(Value::I32(count)));
     }
     let missing = Value::Object(vm.string("i?")?);
-    ensure!(vm.invoke(fit, &[style, missing, Value::F32(20.)])? == Some(Value::I32(-1)));
+    ensure!(vm.invoke(fit, &[style.clone(), missing, Value::F32(20.)])? == Some(Value::I32(-1)));
+    verify_cursor_repaint(e, &mut vm, &style)?;
+    Ok(())
+}
+
+// Enter through the installed DrawCursor IL, including its Repaint and flash checks.
+fn verify_cursor_repaint(e: &crate::native::Engine, vm: &mut Runtime, style: &Value) -> Result<()> {
+    use crate::native::bind::imgui::{presented, test_hooks};
+    let gui = e.managed_type(vm, "UnityEngine.GUI")?;
+    let skin = e.managed_type(vm, "UnityEngine.GUISkin")?;
+    let settings = e.managed_type(vm, "UnityEngine.GUISettings")?;
+    let st = e.managed_type(vm, "UnityEngine.GUIStyle")?;
+    let ct = e.managed_type(vm, "UnityEngine.GUIContent")?;
+    let text = vm.string("i界\ni")?;
+    let content = vm.new_object(&ct)?;
+    let _content = vm.root(content)?;
+    vm.set_field(content, "m_Text", Value::Object(text))?;
+    let get_skin = vm.find_method(gui.assembly, "UnityEngine.GUI", "get_skin", 0)?;
+    let get_settings = vm.find_method(skin.assembly, "UnityEngine.GUISkin", "get_settings", 0)?;
+    let set_color = vm.find_method(
+        settings.assembly,
+        "UnityEngine.GUISettings",
+        "set_cursorColor",
+        1,
+    )?;
+    let set_flash = vm.find_method(
+        settings.assembly,
+        "UnityEngine.GUISettings",
+        "set_cursorFlashSpeed",
+        1,
+    )?;
+    let draw = vm.find_method(st.assembly, "UnityEngine.GUIStyle", "DrawCursor", 4)?;
+    test_hooks::layout_and_repaint(e, vm, &mut |e, vm| {
+        let current = vm
+            .invoke(get_skin.clone(), &[])?
+            .ok_or_else(|| crate::native::host("skin"))?;
+        let config = vm
+            .invoke(get_settings.clone(), &[current])?
+            .ok_or_else(|| crate::native::host("settings"))?;
+        vm.invoke(set_flash.clone(), &[config.clone(), Value::F32(0.)])?;
+        for (index, alpha) in [(2, 0.5), (4, 0.5), (0, 0.)] {
+            let color = e.layouts.new_color(vm, [1., 0., 0., alpha])?;
+            vm.invoke(set_color.clone(), &[config.clone(), color])?;
+            let rect = e.layouts.new_rect(vm, [10., 20., 100., 50.])?;
+            vm.invoke(
+                draw.clone(),
+                &[
+                    style.clone(),
+                    rect,
+                    Value::Object(content),
+                    Value::I32(42),
+                    Value::I32(index),
+                ],
+            )?;
+        }
+        Ok(())
+    })?;
+    let parts = presented(e, crate::native::bind::core::screen_size(e))?;
+    let quads: Vec<_> = parts
+        .iter()
+        .flat_map(|part| part.part.vertices.chunks_exact(4))
+        .collect();
+    ensure!(
+        quads.len() == 2,
+        "expected two visible carets, saw {}",
+        quads.len()
+    );
+    for (vertices, (x, y)) in quads.iter().zip([(22., 20.), (15., 33.)]) {
+        let xs: Vec<_> = vertices.iter().map(|v| v.position[0]).collect();
+        let ys: Vec<_> = vertices.iter().map(|v| v.position[1]).collect();
+        ensure!(
+            xs.contains(&x) && xs.contains(&(x + 1.)) && ys.contains(&y) && ys.contains(&(y + 13.)),
+            "caret vertices {xs:?} {ys:?}"
+        );
+        ensure!(
+            vertices.iter().all(|v| v.color == [1., 0., 0., 0.5]),
+            "caret colour"
+        );
+    }
+    let select = vm.find_method(
+        st.assembly,
+        "UnityEngine.GUIStyle",
+        "DrawWithTextSelection",
+        5,
+    )?;
+    let utility = e.managed_type(vm, "UnityEngine.GUIUtility")?;
+    let keyboard = vm.find_method(
+        utility.assembly,
+        "UnityEngine.GUIUtility",
+        "set_keyboardControl",
+        1,
+    )?;
+    let set_highlight = vm.find_method(
+        settings.assembly,
+        "UnityEngine.GUISettings",
+        "set_selectionColor",
+        1,
+    )?;
+    for (active, anchor, focused) in [(1, 4, true), (4, 1, true), (2, 2, true), (4, 1, false)] {
+        test_hooks::layout_and_repaint(e, vm, &mut |e, vm| {
+            let current = vm
+                .invoke(get_skin.clone(), &[])?
+                .ok_or_else(|| crate::native::host("skin"))?;
+            let config = vm
+                .invoke(get_settings.clone(), &[current])?
+                .ok_or_else(|| crate::native::host("settings"))?;
+            let color = e.layouts.new_color(vm, [0., 1., 0., 0.75])?;
+            vm.invoke(set_highlight.clone(), &[config, color])?;
+            vm.invoke(
+                keyboard.clone(),
+                &[Value::I32(if focused { 42 } else { 0 })],
+            )?;
+            let rect = e.layouts.new_rect(vm, [10., 20., 100., 50.])?;
+            vm.invoke(
+                select.clone(),
+                &[
+                    style.clone(),
+                    rect,
+                    Value::Object(content),
+                    Value::I32(42),
+                    Value::I32(active),
+                    Value::I32(anchor),
+                ],
+            )?;
+            Ok(())
+        })?;
+        let parts = presented(e, crate::native::bind::core::screen_size(e))?;
+        let highlights: Vec<_> = parts
+            .iter()
+            .flat_map(|p| p.part.vertices.chunks_exact(4))
+            .filter(|q| q.iter().all(|v| v.color == [0., 1., 0., 0.75]))
+            .collect();
+        if focused && active != anchor {
+            ensure!(
+                highlights.len() == 2,
+                "expected 2 highlighted lines, found {}",
+                highlights.len()
+            );
+            for (q, [left, right, top, bottom]) in highlights
+                .iter()
+                .zip([[15., 22., 20., 33.], [13., 15., 33., 46.]])
+            {
+                let xs: Vec<_> = q.iter().map(|v| v.position[0]).collect();
+                let ys: Vec<_> = q.iter().map(|v| v.position[1]).collect();
+                ensure!(
+                    xs.contains(&left)
+                        && xs.contains(&right)
+                        && ys.contains(&top)
+                        && ys.contains(&bottom)
+                );
+            }
+        } else {
+            ensure!(highlights.is_empty());
+        }
+    }
     Ok(())
 }
 
@@ -826,7 +992,8 @@ fn installed_runtime_navmesh_build_paths_around_an_obstacle() -> Result<()> {
     let v = e.layouts.new_vec3(&mut vm, Vec3::new(1., 2., 6.))?;
     vm.invoke(scale, &[t.clone(), v])?;
     let v = e.layouts.new_vec3(&mut vm, Vec3::new(0., 1., 0.))?;
-    vm.invoke(position, &[t, v])?;
+    vm.invoke(position, &[t.clone(), v])?;
+    verify_markup_root(e, &mut vm, &t)?;
     let d = e.managed_type(&vm, "UnityEngine.AI.NavMeshData")?;
     let data = vm.new_object(&d)?;
     let _data_root = vm.root(data)?;
@@ -838,7 +1005,8 @@ fn installed_runtime_navmesh_build_paths_around_an_obstacle() -> Result<()> {
     ensure!(sources >= 2, "{sources} sources");
     let nav = e.managed_type(&vm, "UnityEngine.AI.NavMesh")?;
     let add = vm.find_method(nav.assembly, "UnityEngine.AI.NavMesh", "AddNavMeshData", 1)?;
-    vm.invoke(add, &[Value::Object(data)])?;
+    let instance = vm.invoke(add.clone(), &[Value::Object(data)])?.context("NavMeshDataInstance")?;
+    verify_agent_owner(e, &mut vm, &instance, &plane)?;
     let p = test_hooks::project(e, Vec3::new(3., 0.2, 3.), 0.5, None, u32::MAX)?.context("floor sample")?;
     ensure!(p.y.abs() < 0.2, "{p}");
     let top = test_hooks::project(e, Vec3::new(0., 2.0, 0.), 0.3, None, u32::MAX)?;
@@ -846,9 +1014,43 @@ fn installed_runtime_navmesh_build_paths_around_an_obstacle() -> Result<()> {
     let (corners, complete) = test_hooks::plan(e, Vec3::new(-3., 0., 0.), Vec3::new(3., 0., 0.), None, u32::MAX, 1.0)?.context("path")?;
     // Around the cube's end (z = 3 plus the radius), not along the plane edge.
     ensure!(complete && corners.iter().any(|c| c.z.abs() > 3.) && corners.iter().all(|c| c.z.abs() < 4.), "{corners:?}");
+    // Exercise the shipped managed wrappers and the actual guest output arrays.
+    let path_ty = e.managed_type(&vm, "UnityEngine.AI.NavMeshPath")?;
+    let path = vm.new_object(&path_ty)?;
+    let _path_root = vm.root(path)?;
+    let path = Value::Object(path);
+    let path_method = |name, arity| vm.find_method(path_ty.assembly, "UnityEngine.AI.NavMeshPath", name, arity);
+    let (ctor, status, get, copy, clear) = (path_method(".ctor", 0)?, path_method("get_status", 0)?,
+        path_method("get_corners", 0)?, path_method("GetCornersNonAlloc", 1)?, path_method("ClearCorners", 0)?);
+    vm.invoke(ctor, std::slice::from_ref(&path))?;
+    let vec3 = e.managed_type(&vm, "UnityEngine.Vector3")?;
+    let calculate = vm.find_method_by_signature(&nav, "CalculatePath", &[vec3.clone(), vec3.clone(), crysirror_dotnet::clr::TypeHandle::builtin(8), path_ty])?;
+    let start = e.layouts.new_vec3(&mut vm, Vec3::new(-3., 0., 0.))?;
+    let end = e.layouts.new_vec3(&mut vm, Vec3::new(3., 0., 0.))?;
+    ensure!(vm.invoke(calculate, &[start, end, Value::I32(-1), path.clone()])? == Some(Value::I32(1)));
+    ensure!(vm.invoke(status, std::slice::from_ref(&path))? == Some(Value::I32(0)));
+    let array = vm.invoke(get.clone(), std::slice::from_ref(&path))?.context("path corners")?;
+    let values = vm.array_values(&array)?;
+    let observed: Vec<_> = values.iter().map(|v| e.layouts.vec3(&mut vm, v)).collect::<std::result::Result<_,_>>()?;
+    ensure!(observed == corners, "managed corners {observed:?}, baked path {corners:?}");
+    let sentinel = e.layouts.new_vec3(&mut vm, Vec3::splat(123.))?;
+    let dest = Value::Object(vm.new_array(vec3, vec![sentinel.clone(); values.len() + 1])?);
+    let _dest = vm.root(dest.as_object()?)?;
+    ensure!(vm.invoke(copy.clone(), &[path.clone(), dest.clone()])? == Some(Value::I32(values.len() as i32)));
+    let copied = vm.array_values(&dest)?;
+    ensure!(copied[..values.len()] == values && copied.last() == Some(&sentinel));
+    vm.invoke(clear, std::slice::from_ref(&path))?;
+    let empty = vm.invoke(get, std::slice::from_ref(&path))?.context("cleared path corners")?;
+    ensure!(vm.array_values(&empty)?.is_empty());
+    ensure!(vm.invoke(copy, &[path, dest.clone()])? == Some(Value::I32(0)));
+    ensure!(vm.array_values(&dest)? == copied);
+    verify_filtered_corridor(e, &mut vm, id, &settings)?;
+    verify_runtime_links(e, &mut vm, id, &settings, instance, Value::Object(data))?;
     eprintln!("{sources} sources, path {corners:?}");
     Ok(())
 }
+
+
 
 #[test]
 #[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE select a retail Unity player"]
@@ -1117,4 +1319,452 @@ fn installed_imgui_runs_on_gui_and_presents_repaint_draws() -> Result<()> {
 
 fn props_clip(e: &crate::native::Engine, vm: &mut Runtime, source: i32) -> Result<i32> {
     crate::native::bind::props::object_id(e, vm, source, "m_audioClip")?.context("source clip")
+}
+
+#[test]
+#[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE select a retail Unity player"]
+fn installed_ui_stencil_material_uses_shader_declarations() -> Result<()> {
+    let (live, _) = boot("ui-stencil")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let canvas = e.managed_type(&vm, "UnityEngine.Canvas")?;
+    let mat = e.managed_type(&vm, "UnityEngine.Material")?;
+    let stencil = e.managed_type(&vm, "UnityEngine.UI.StencilMaterial")?;
+    let get = vm.find_method(
+        canvas.assembly,
+        "UnityEngine.Canvas",
+        "GetDefaultCanvasMaterial",
+        0,
+    )?;
+    let material = vm.invoke(get, &[])?.context("default material")?;
+    let _material = vm.root(material.as_object()?)?;
+    let shader = vm.find_method(mat.assembly, "UnityEngine.Material", "get_shader", 0)?;
+    let shader = vm
+        .invoke(shader, std::slice::from_ref(&material))?
+        .context("shader")?;
+    ensure!(
+        !shader.is_null(),
+        "the default canvas material has no shader"
+    );
+    let has = vm.find_method_by_signature(
+        &mat,
+        "HasProperty",
+        &[crysirror_dotnet::clr::TypeHandle::builtin(14)],
+    )?;
+    let read = vm.find_method_by_signature(
+        &mat,
+        "GetFloat",
+        &[crysirror_dotnet::clr::TypeHandle::builtin(14)],
+    )?;
+    let defaults = [
+        ("_Stencil", 0.),
+        ("_StencilOp", 0.),
+        ("_StencilComp", 8.),
+        ("_StencilReadMask", 255.),
+        ("_StencilWriteMask", 255.),
+        ("_ColorMask", 15.),
+    ];
+    for (name, value) in defaults {
+        let key = Value::Object(vm.string(name)?);
+        ensure!(
+            vm.invoke(has.clone(), &[material.clone(), key.clone()])? == Some(Value::I32(1)),
+            "missing {name}"
+        );
+        ensure!(
+            vm.invoke(read.clone(), &[material.clone(), key])? == Some(Value::F32(value)),
+            "default {name}"
+        );
+    }
+    let get_int = vm.find_method_by_signature(
+        &mat,
+        "GetInt",
+        &[crysirror_dotnet::clr::TypeHandle::builtin(14)],
+    )?;
+    let mask_key = Value::Object(vm.string("_StencilReadMask")?);
+    ensure!(vm.invoke(get_int, &[material.clone(), mask_key])? == Some(Value::I32(255)));
+    let get_color = vm.find_method_by_signature(
+        &mat,
+        "GetColor",
+        &[crysirror_dotnet::clr::TypeHandle::builtin(14)],
+    )?;
+    let tint = Value::Object(vm.string("_Color")?);
+    let value = vm
+        .invoke(get_color, &[material.clone(), tint])?
+        .context("UI tint")?;
+    ensure!(e.layouts.color(&mut vm, &value)? == [1.; 4]);
+    let key = Value::Object(vm.string("_CrySirrorAbsentProperty")?);
+    ensure!(vm.invoke(has, &[material.clone(), key])? == Some(Value::I32(0)));
+    let add = vm.find_method(stencil.assembly, "UnityEngine.UI.StencilMaterial", "Add", 7)?;
+    let args = [
+        material.clone(),
+        Value::I32(3),
+        Value::I32(2),
+        Value::I32(8),
+        Value::I32(0),
+        Value::I32(3),
+        Value::I32(7),
+    ];
+    let variant = vm.invoke(add.clone(), &args)?.context("stencil variant")?;
+    ensure!(
+        variant != material,
+        "original UI assembly returned its unmasked base material"
+    );
+    let _variant = vm.root(variant.as_object()?)?;
+    ensure!(
+        vm.invoke(add, &args)? == Some(variant.clone()),
+        "cached material"
+    );
+    for (name, value) in [
+        ("_Stencil", 3.),
+        ("_StencilOp", 2.),
+        ("_StencilReadMask", 3.),
+        ("_StencilWriteMask", 7.),
+        ("_ColorMask", 0.),
+    ] {
+        let key = Value::Object(vm.string(name)?);
+        ensure!(
+            vm.invoke(read.clone(), &[variant.clone(), key])? == Some(Value::F32(value)),
+            "variant {name}"
+        );
+    }
+    let key = Value::Object(vm.string("_Stencil")?);
+    ensure!(
+        vm.invoke(read, &[material, key])? == Some(Value::F32(0.)),
+        "base remains independent"
+    );
+    let remove = vm.find_method(
+        stencil.assembly,
+        "UnityEngine.UI.StencilMaterial",
+        "Remove",
+        1,
+    )?;
+    vm.invoke(remove.clone(), std::slice::from_ref(&variant))?;
+    vm.invoke(remove, &[variant])?;
+    Ok(())
+}
+
+
+#[test]
+#[ignore = "requires installed UGUI and isolated QA state"]
+fn installed_animated_raycast_target_follows_clip_and_rest_pose() -> Result<()> {
+    let (live,_) = boot("raycast-clip")?;
+    let e=&live.session.as_ref().context("session")?.engine;
+    let mut vm=live.domain.lock()?;
+    crate::native::bind::animation::verify_raycast_target(e,&mut vm)
+}
+
+#[test]
+#[ignore = "requires installed Mono assemblies and isolated writable QA state"]
+fn installed_xml_settings_file_uses_guest_newlines_and_scoped_storage() -> Result<()> {
+    let (live, data) = boot("settings-xml-writer")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../crysirror-dotnet/tests/fixtures/XmlSettingsFile.exe.bytes"
+    )))?;
+    let stream_probe = vm.load_assembly(include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"), "/../crysirror-dotnet/tests/fixtures/FileStreamMode.exe.bytes"
+    )))?;
+    let path = Value::Object(vm.string("UserData/qa-stream-mode.bin")?);
+    let result = vm.invoke_static(stream_probe, "FileStreamMode", "Probe", &[path.clone(), Value::I32(1)])?;
+    ensure!(result == Some(Value::I32(0)), "FileStream mode check {result:?}");
+    let result = vm.invoke_static(stream_probe, "FileStreamMode", "AsyncRoundTrip", &[path])?;
+    ensure!(result == Some(Value::I32(0)), "async guest cursor check {result:?}");
+    let directory = data.file_name().and_then(|n| n.to_str()).context("game data directory")?;
+    let asset = Value::Object(vm.string(&format!("{directory}/Managed/Assembly-CSharp.dll"))?);
+    let result = vm.invoke_static(stream_probe, "FileStreamMode", "ReadAssembly", &[asset])?;
+    ensure!(result == Some(Value::I32(0)), "async installed asset check {result:?}");
+    let name = Value::Object(vm.string("UserData/qa-settings.xml")?);
+    let newline = Value::Object(vm.string("\r\n")?);
+    let result = vm.invoke_static(asm, "XmlSettingsFile", "WriteAndRead", &[name, newline])?;
+    ensure!(result == Some(Value::I32(0)), "XML setting check {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an installed Mono class library"]
+fn installed_marshal_fixed_field_layout_matches_mono() -> Result<()> {
+    let (live, _) = boot("fixed-field-sizes")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../../crysirror-dotnet/tests/fixtures/FixedFieldSizes.exe.bytes"))?;
+    let result = vm.invoke_static(asm, "FixedFieldSizes", "Run", &[])?.context("fixed field sizes")?;
+    ensure!(vm.array_values(&result)? == [134001132, 10002008, 22002020, 20004016, 264002262, 8004004, 4002002].map(Value::I32), "Mono fixed-field size/offsets");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the original particle and core modules"]
+fn installed_sub_emitter_list_updates_the_render_event_source() -> Result<()> {
+    let (live, _) = boot("sub-emitter-events")?;
+    let e = &live.session.as_ref().context("session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let ty = e.managed_type(&vm, "UnityEngine.ParticleSystem")?;
+    let go = e.managed_type(&vm, "UnityEngine.GameObject")?;
+    let ctor = vm.find_method(go.assembly,"UnityEngine.GameObject",".ctor",0)?;
+    let add = vm.find_method(go.assembly,"UnityEngine.GameObject","AddComponent",1)?;
+    let mut components = Vec::new();
+    for _ in 0..3 {
+        let obj = Value::Object(vm.new_object(&go)?);
+        vm.invoke(ctor.clone(),std::slice::from_ref(&obj))?;
+        let kind = Value::Object(vm.type_object(&ty)?);
+        components.push(vm.invoke(add.clone(),&[obj,kind])?.context("particle component")?);
+    }
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/SubEmitterLists.dll.bytes"))?;
+    let result = vm.invoke_static(asm,"SubEmitterLists","Arrange",&components)?;
+    ensure!(result == Some(Value::I32(0)), "ordered sub-emitter list {result:?}");
+    let ids = { let w = e.world()?; components.iter().map(|c| w.id(c)).collect::<Result<Vec<_>,_>>()? };
+    let refs = crate::native::render::static_world::sub_emitters(e,&mut vm,ids[0])?;
+    ensure!(refs == [(ids[1],2,1.)], "expected death child {refs:?}");
+    let mt = e.managed_type(&vm,"UnityEngine.ParticleSystem+SubEmittersModule")?;
+    if vm.find_method(mt.assembly,"UnityEngine.ParticleSystem+SubEmittersModule","GetSubEmitterEmitProbability",1).is_ok() {
+        let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/SubEmitterProbability.dll.bytes"))?;
+        let result = vm.invoke_static(asm,"SubEmitterProbability","Set",&[components[0].clone(),components[2].clone()])?;
+        ensure!(result == Some(Value::I32(0)), "event probability {result:?}");
+        let refs = crate::native::render::static_world::sub_emitters(e,&mut vm,ids[0])?;
+        ensure!(refs == [(ids[1],2,0.25),(ids[2],0,0.75)],"event probability was lost: {refs:?}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses installed mesh API and original value type definitions"]
+fn installed_mesh_ranges_bounds_and_buffer_writes_reach_renderer_state() -> Result<()> {
+    let (live,_) = boot("mesh-ranges")?;
+    let e=&live.session.as_ref().context("session")?.engine;
+    let mut vm=live.domain.lock()?;
+    let ty=e.managed_type(&vm,"UnityEngine.Mesh")?;
+    let ctor=vm.find_method(ty.assembly,"UnityEngine.Mesh",".ctor",0)?;
+    let m=Value::Object(vm.new_object(&ty)?);
+    vm.invoke(ctor,std::slice::from_ref(&m))?;
+    let asm=vm.load_assembly(include_bytes!("../../tests/fixtures/MeshRanges.dll.bytes"))?;
+    let result=vm.invoke_static(asm,"MeshRanges","Run",std::slice::from_ref(&m))?;
+    ensure!(result==Some(Value::I32(0)),"mesh ranges {result:?}");
+    let id=e.world()?.id(&m)?;
+    let mesh=crate::native::bind::mesh::mesh(e,id)?;
+    ensure!(mesh.positions.len()==5 && mesh.submeshes.len()==1 && mesh.submeshes[0].indices.is_empty());
+    if vm.find_method(ty.assembly,"UnityEngine.Mesh","SetIndexBufferParams",2).is_ok() {
+        let asm=vm.load_assembly(include_bytes!("../../tests/fixtures/MeshBuffers.dll.bytes"))?;
+        let result=vm.invoke_static(asm,"MeshBuffers","Run",std::slice::from_ref(&m))?;
+        ensure!(result==Some(Value::I32(0)),"mesh raw buffers {result:?}");
+        let newer=crate::native::bind::mesh::mesh(e,id)?;
+        ensure!(newer.submeshes[1].indices==[2,1,0] && newer.index_start(0)==1 && newer.index_start(1)==4);
+        let cleared = vm.invoke_static(asm, "MeshBuffers", "ClearRanges", std::slice::from_ref(&m))?;
+        ensure!(cleared == Some(Value::I32(0)), "mesh clear and dropped submesh {cleared:?}");
+        ensure!(newer.submeshes[1].indices == [2, 1, 0], "clearing mutated the retained snapshot");
+        ensure!(!e.gfx()?.mesh_buffers.contains_key(&id), "cleared buffers retained");
+        ensure!(mesh.positions.len()==5 && mesh.submeshes[0].indices.is_empty(),"retained reader snapshot changed");
+    }
+    let surface = vm.load_assembly(include_bytes!("../../tests/fixtures/MeshSurface.dll.bytes"))?;
+    let result = vm.invoke_static(surface, "MeshSurface", "Run", std::slice::from_ref(&m))?;
+    ensure!(result == Some(Value::I32(0)), "recalculated surface {result:?}");
+    let rendered = crate::native::bind::mesh::mesh(e, id)?;
+    ensure!(rendered.normals[4] == -glam::Vec3::Z && rendered.tangents[4].w == -1.);
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses installed Mono MidpointRounding and exception types"]
+fn installed_midpoint_rounding_matches_mono() -> Result<()> {
+    let (live,_) = boot("midpoint-rounding")?;
+    let mut vm=live.domain.lock()?;
+    let asm=vm.load_assembly(include_bytes!("../../../crysirror-dotnet/tests/fixtures/RoundDouble.exe.bytes"))?;
+    let result=vm.invoke_static(asm,"RoundDouble","Run",&[])?;
+    ensure!(result==Some(Value::I64(-2311452540596053843)),"Mono rounding signature {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires an installed Mono class library and isolated player storage"]
+fn installed_directory_mutations_are_visible_after_prior_lookups() -> Result<()> {
+    let (live, _) = boot("directory-mutations")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!(
+        "../../../crysirror-dotnet/tests/fixtures/DirectoryMutation.exe.bytes"
+    ))?;
+    let root = Value::Object(vm.string("C:/game/UserData/qa-directory-mutations")?);
+    let result = vm.invoke_static(asm, "DirectoryMutation", "Run", &[root])?;
+    ensure!(result == Some(Value::I32(0)), "directory mutation stage {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the installed Unity particle modules and managed AnimationCurve layout"]
+fn installed_particle_motion_curves_change_displacement_and_velocity_with_age() -> Result<()> {
+    let (live, _) = boot("particle-motion")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/ParticleMotion.dll.bytes"))?;
+    let component = vm.invoke_static(asm, "ParticleMotion", "Create", &[])?.context("ParticleSystem")?;
+    let _root = vm.root(component.as_object()?)?;
+    let result = vm.invoke_static(asm, "ParticleMotion", "Configure", std::slice::from_ref(&component))?;
+    ensure!(result == Some(Value::I32(0)), "particle module configuration {result:?}");
+    let id = e.world()?.id(&component)?;
+    let fields = crate::native::bind::particles::effective_fields(e, &mut vm, id)?;
+    let material = crate::world6::UnityMaterial { shader: "Custom/FX Add".into(), ..Default::default() };
+    let import = crate::particles::convert(&fields, None, glam::Mat4::IDENTITY, Some(&material), 13, 0.)?;
+    let spec = &import.system.emitters[0];
+    ensure!(spec.update.iter().any(|m| matches!(m, crysirror_vfx::Module::AccelerationOverLife { field }
+        if field.randomize_each_tick && field.space == crysirror_vfx::SimulationSpace::World)));
+    let compiled = spec.compile(&Default::default())?.specialize()?;
+    let tick = |id, age| -> Result<crysirror_vfx::Particle> {
+        let mut particle = crysirror_vfx::Particle {
+            id, position: [0.;3], previous_position: [0.;3], velocity: [0.;3],
+            age, lifetime: 1., color: [1.;4], size: [1.;2], rotation: 0., ribbon_id: 0,
+        };
+        crysirror_vfx::update_particle(&mut particle, &compiled, glam::Mat4::IDENTITY.to_cols_array_2d(), 0.02, 3.)?;
+        Ok(particle)
+    };
+    let mut widths = Vec::new();
+    for id in [29,33] {
+        let birth = crysirror_vfx::spawn_particle(&compiled,id,glam::Mat4::IDENTITY.to_cols_array_2d())?;
+        let aged = tick(id,0.48)?;
+        ensure!((aged.size[0]-birth.size[0]*0.5).abs()<1e-5
+            && (aged.size[1]-birth.size[1]*0.5).abs()<1e-5,
+            "size for {id}: {:?} from {:?}, {:?}", aged.size, birth.size, spec.update);
+        ensure!((aged.color[0]-birth.color[0]*0.5).abs()<1e-5
+            && (aged.color[2]-birth.color[2]*0.75).abs()<1e-5 && (aged.color[3]-0.375).abs()<1e-5,
+            "tint {:?} from {:?}",aged.color,birth.color);
+        let young = tick(id,0.23)?;
+        ensure!((young.size[0]-birth.size[0]*0.25).abs()<1e-5
+            && (young.size[1]-birth.size[1]*0.5).abs()<1e-5);
+        widths.push(birth.size[0]);
+    }
+    ensure!(widths[0]!=widths[1], "birth sizes {widths:?}");
+    let young = tick(29, 0.24)?;
+    let old = tick(29, 0.74)?;
+    ensure!((young.rotation+0.08).abs()<1e-5 && (old.rotation-0.08).abs()<1e-5,
+        "signed angle increments {} {}",young.rotation,old.rotation);
+    // Mid-step age is .25/.75. The X motion is velocity without acceleration,
+    // the independent Z force changes persistent velocity before integration.
+    ensure!((young.position[0]+0.04).abs()<1e-5 && (old.position[0]+0.12).abs()<1e-5, "displacements {:?} {:?}", young.position, old.position);
+    ensure!(young.velocity[0]==0. && (young.velocity[2]-0.04).abs()<1e-5 && (old.velocity[2]-0.12).abs()<1e-5, "velocity {:?} {:?}, modules {:?}", young.velocity, old.velocity, spec.update);
+    ensure!((old.position[2]-0.0024).abs()<1e-5);
+    ensure!((0.02..=0.10).contains(&young.position[1]) && young.position[1] == old.position[1]);
+    ensure!(tick(33, 0.24)?.position[1] != young.position[1]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses installed player file APIs and isolated writable storage"]
+fn installed_file_moves_preserve_occupied_names_and_update_file_info() -> Result<()> {
+    let (live, _) = boot("file-moves")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../../crysirror-dotnet/tests/fixtures/FileMove.exe.bytes"))?;
+    let root = Value::Object(vm.string("C:/game/UserData/qa-exclusive-move")?);
+    let result = vm.invoke_static(asm, "FileMove", "Run", &[root])?;
+    ensure!(result == Some(Value::I32(0)), "file move stage {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "reads the original player and build settings and calls its Application API"]
+fn installed_application_build_identity_matches_serialized_managers() -> Result<()> {
+    let (live,_) = boot("build-identity")?;
+    let e = &live.session.as_ref().context("session")?.engine;
+    let files = e.files()?;
+    let index = files.files.iter().position(|file| file.name == "globalgamemanagers").context("global managers")?;
+    let file = &files.files[index].file;
+    let build = file.objects.iter().find(|x| x.class_id==141).context("BuildSettings")?;
+    let player = file.objects.iter().find(|x| x.class_id==129).context("PlayerSettings")?.path_id;
+    let bytes = file.bytes(build)?;
+    let mut reader=crate::Reader::new(&bytes);
+    // Each of these three standalone player layouts has four string lists,
+    // a 16-byte GUID and the build flag. Decode independently of the type tree.
+    for _ in 0..4 { for _ in 0..reader.count(4)? { reader.bytes()?; } }
+    let raw=reader.take(16)?;
+    let guid: String=raw.iter().map(|b|format!("{:02x}", b.rotate_left(4))).collect();
+    let pro=reader.bool()?;
+    let settings=files.decode(crate::native::assets::Source{file:index,path_id:player})?;
+    let version=settings.string("bundleVersion").context("bundleVersion")?;
+    let cloud=settings.string("cloudProjectId").context("cloudProjectId")?;
+    ensure!(!version.is_empty() && raw.iter().any(|&b| b!=0),"fixture has no distinct build identity");
+    drop(files);
+    let mut vm=live.domain.lock()?;
+    let asm=vm.load_assembly(include_bytes!("../../tests/fixtures/PlayerBuildInfo.dll.bytes"))?;
+    let args=[Value::Object(vm.string(&guid)?),Value::I32(i32::from(pro)),Value::Object(vm.string(version)?),Value::Object(vm.string(cloud)?)];
+    let result=vm.invoke_static(asm,"PlayerBuildInfo","Check",&args)?;
+    ensure!(result==Some(Value::I32(0)), "Application build identity stage {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "loads the installed render target and texture assemblies"]
+fn installed_render_target_first_use_and_readback() -> Result<()> {
+    let (live, _) = boot("render-target-first-use")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/RenderTargetBinding.dll.bytes"))?;
+    let result = vm.invoke_static(asm, "RenderTargetBinding", "Run", &[])?;
+    ensure!(result == Some(Value::I32(0)), "render target stage {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "calls the installed ImageConversion module and decodes its output"]
+fn installed_png_texture_channels_and_rows() -> Result<()> {
+    let (live, _) = boot("texture-png")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/PngTexture.dll.bytes"))?;
+    for alpha in [false, true] {
+        let output = vm.invoke_static(asm, "PngTexture", "Encode", &[Value::I32(i32::from(alpha))])?.context("PNG result")?;
+        let bytes = vm.byte_array(output.as_object()?)?;
+        ensure!(bytes.get(25) == Some(if alpha { &6 } else { &2 }), "PNG IHDR color type");
+        let surface = crysirror_image::decode_standard(&bytes)?;
+        ensure!((surface.width, surface.height) == (1, 2));
+        ensure!(surface.rgba == [85, 98, 123, if alpha {16} else {255}, 23, 38, 47, if alpha {50} else {255}], "decoded texture rows: {:?}", surface.rgba);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the 2019 ImageConversion array API"]
+fn installed_png_array_stride_and_channels() -> Result<()> {
+    let (live, _) = boot("array-png")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/ArrayImage.dll.bytes"))?;
+    for (name, args, color, width, pixels) in [
+        ("Rgba", vec![Value::I32(0)], 6, 1, vec![50,60,70,80,1,2,3,4]),
+        ("Rgba", vec![Value::I32(1)], 6, 1, vec![50,60,70,80,1,2,3,4]),
+        ("Rgb", Vec::new(), 2, 1, vec![4,5,6,255,1,2,3,255]),
+        ("Gray", Vec::new(), 0, 2, vec![31,31,31,255,79,79,79,255,5,5,5,255,19,19,19,255]),
+    ] {
+        let output = vm.invoke_static(asm, "ArrayImage", name, &args)?.context("encoded array")?;
+        let bytes = vm.byte_array(output.as_object()?)?;
+        ensure!(bytes.get(25)==Some(&color), "{name} IHDR");
+        let image = crysirror_image::decode_standard(&bytes)?;
+        ensure!((image.width, image.height)==(width, 2) && image.rgba==pixels, "{name} decoded rows {:?}", image.rgba);
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "uses the original PNG/JPEG LoadImage wrappers and texture accessors"]
+fn installed_load_image_replaces_format_and_mips() -> Result<()> {
+    let (live, _) = boot("load-image-formats")?;
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/LoadImageFormats.dll.bytes"))?;
+    let png = crysirror_image::encode_png(&crysirror_image::ImageSurface {
+        width: 2, height: 2, rgba: vec![1,2,3,4, 5,6,7,8, 50,60,70,80, 90,100,110,120],
+    })?;
+    let jpeg = crysirror_image::encode_jpeg(&crysirror_image::ImageSurface {
+        width: 4, height: 2, rgba: [128,32,64,255].repeat(8),
+    }, 95)?;
+    let args = [Value::Object(vm.new_byte_array(png)?), Value::Object(vm.new_byte_array(jpeg)?)];
+    let result = vm.invoke_static(asm, "LoadImageFormats", "Read", &args)?;
+    ensure!(result == Some(Value::I32(0)), "LoadImage stage {result:?}");
+    Ok(())
+}
+
+#[test]
+#[ignore = "calls both original generic component entry points on installed scene objects"]
+fn installed_component_generic_lookup() -> Result<()> {
+    let (live, _) = boot("component-generic-lookup")?;
+    let session = live.session.as_ref().context("session")?;
+    let has_try = session.engine.unity_version.starts_with("2019.4.");
+    let mut vm = live.domain.lock()?;
+    let asm = vm.load_assembly(include_bytes!("../../tests/fixtures/ComponentLookup.dll.bytes"))?;
+    for name in if has_try { &["Get", "Try"][..] } else { &["Get"][..] } {
+        let result = vm.invoke_static(asm, "ComponentLookup", name, &[])?;
+        ensure!(result == Some(Value::I32(0)), "{name} lookup stage {result:?}");
+    }
+    Ok(())
 }

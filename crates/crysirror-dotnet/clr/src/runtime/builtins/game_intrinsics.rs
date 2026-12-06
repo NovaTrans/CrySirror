@@ -257,6 +257,9 @@ pub(super) fn call(
         params,
         &sig.return_type,
     ) {
+        ("System.Text.Unicode.Utf8", "FromUtf16" | "ToUtf16" | "IsValid", false, _, _)
+            if let Some(result) = vm.text_primitives_call(e, args) => result,
+        ("System.HashCode" | "System.Text.Ascii", _, _, _, _) => vm.modern_call(e, args),
         ("System.String", "Format", false, _, String) if sig.generic_arity == 0 => {
             vm.modern_call(e, args)
         }
@@ -360,10 +363,8 @@ pub(super) fn call(
         | ("System.UIntPtr", "ToUInt64", true, [], U8)
         | ("System.IntPtr" | "System.UIntPtr", "get_Size", false, [], I4) => vm.scalar_call(e, args, key),
         ("System.IntPtr" | "System.UIntPtr", "op_Explicit", false, [I | U | Ptr(_)], I | U | Ptr(_)) => vm.scalar_call(e, args, key),
-        ("System.IntPtr" | "System.UIntPtr", "ToPointer", true, [], Ptr(_)) => {
-            let Value::NativeInt(n) = vm.deref(&args[0])? else { return Err(invalid("IntPtr receiver").into()) };
-            Ok(Some(Value::NativeInt(n)))
-        }
+        ("System.IntPtr" | "System.UIntPtr", "ToPointer", true, [], Ptr(element))
+            if **element == Void => vm.scalar_call(e, args, key),
         (owner @ ("System.IntPtr" | "System.UIntPtr"), "op_Equality" | "op_Inequality",
             false, [I | U | ValueType(_), I | U | ValueType(_)], Bool)
             if key.parameter_types == [owner, owner] => vm.scalar_call(e, args, key),
@@ -400,6 +401,7 @@ pub(super) fn call(
 
 fn pure_math_signature(key: &MethodKey, sig: &MethodSig) -> bool {
     use TypeSig::*;
+    if key.type_name == "System.Math" && super::integral_math::signature(&key.name,sig) {return true;}
     let ret = &sig.return_type;
     let float = if key.type_name == "System.MathF" {
         R4
@@ -412,6 +414,10 @@ fn pure_math_signature(key: &MethodKey, sig: &MethodSig) -> bool {
                 && matches!(ty, I1 | I2 | I4 | I8 | U1 | U2 | U4 | U8 | R4))
     };
     match (key.name.as_str(), sig.params.as_slice()) {
+        ("Clamp", [a, b, c]) => key.type_name == "System.Math" && matches!(a, R4 | R8) && a == b && b == c && ret == a,
+        ("ILogB",[a]) => *a == float && *ret == I4,
+        ("ScaleB",[a,I4]) => *a == float && ret == a,
+        ("FusedMultiplyAdd",[a,b,c]) => *a == float && a == b && b == c && ret == a,
         ("Min" | "Max", [a, b]) => scalar(a) && a == b && ret == a,
         ("Abs" | "Sign", [a]) => {
             scalar(a)
@@ -424,7 +430,7 @@ fn pure_math_signature(key: &MethodKey, sig: &MethodSig) -> bool {
         }
         (
             "Sqrt" | "Sin" | "Cos" | "Tan" | "Asin" | "Acos" | "Atan" | "Sinh" | "Cosh" | "Tanh"
-            | "Exp" | "Log" | "Log10" | "Floor" | "Ceiling" | "Truncate" | "Round",
+            | "Asinh" | "Acosh" | "Atanh" | "Cbrt" | "Log2" | "BitIncrement" | "BitDecrement" | "Exp" | "Log" | "Log10" | "Floor" | "Ceiling" | "Truncate" | "Round",
             [a],
         ) => *a == float && ret == a,
         ("Round", [a, b]) if *a == float && ret == a => {
@@ -433,7 +439,7 @@ fn pure_math_signature(key: &MethodKey, sig: &MethodSig) -> bool {
         ("Round", [a, I4, _]) if *a == float && ret == a => {
             key.parameter_types.get(2).is_some_and(|t| t == "System.MidpointRounding")
         }
-        ("Pow" | "Atan2" | "Log", [a, b]) => *a == float && a == b && ret == a,
+        ("IEEERemainder" | "CopySign" | "MinMagnitude" | "MaxMagnitude" | "Pow" | "Atan2" | "Log", [a, b]) => *a == float && a == b && ret == a,
         _ => false,
     }
 }

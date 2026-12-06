@@ -88,7 +88,11 @@ fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec
     }
     let Some((w, h)) = ({
         if !e.gfx()?.textures.contains_key(&dst) {
-            super::material::pixels(e, dst)?;
+            if e.world()?.obj(dst)?.class == super::rendertexture::CLASS_RENDER_TEXTURE {
+                super::rendertexture::ensure_pixels(e, dst)?;
+            } else {
+                super::material::pixels(e, dst)?;
+            }
         }
         e.gfx()?.textures.get(&dst).map(|t| (t.width, t.height))
     }) else {
@@ -122,6 +126,15 @@ fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec
     let revision = g.revision();
     g.textures.insert(dst, Pixels { width: w, height: h, rgba: std::sync::Arc::new(out), revision });
     Ok(())
+}
+
+/// Plain Graphics.Blit leaves an explicit destination selected. CopyTexture
+/// and material overloads with a separate setRT flag have other contracts.
+fn blit_target(e: &Engine, src: Option<i32>, dest: Option<i32>, scale: Vec2, offset: Vec2) -> R<()> {
+    if let Some(id) = dest {
+        super::rendertexture::bind_target(e, Some(id))?;
+    }
+    blit(e, src, dest, scale, offset)
 }
 
 fn note_shader(e: &Engine, material: Option<i32>) {
@@ -183,17 +196,17 @@ fn queue(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4,
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const G: &str = "UnityEngine.Graphics";
     on(vm, e, G, &["Blit", "Blit2"], 2, true, |e, _, a| {
-        blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
+        blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(None)
     });
     on(vm, e, G, &["Blit3"], 4, true, |e, _, a| {
-        blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
+        blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(None)
     });
     for (names, arity) in [(&["Blit4_Injected", "INTERNAL_CALL_Blit"][..], 4usize), (&["Blit5_Injected"], 6)] {
         on(vm, e, G, names, arity, true, |e, vm, a| {
             let (s, o) = (e.layouts.vec2(vm, &a[2])?, e.layouts.vec2(vm, &a[3])?);
-            blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, s, o)?;
+            blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, s, o)?;
             Ok(None)
         });
     }
@@ -250,7 +263,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, G, &["Internal_SetRTSimple", "Internal_SetRTSimple_Injected"], 5, true, |e, vm, a| {
         let rt = render_buffer_target(vm, &a[0])?;
-        e.gfx()?.active_render_texture = rt;
+        super::rendertexture::bind_target(e, rt)?;
         Ok(None)
     });
     for (names, arity) in [(&["Internal_SetMRTSimple", "Internal_SetMRTSimple_Injected"][..], 5usize), (&["Internal_SetMRTFullSetup", "Internal_SetMRTFullSetup_Injected"], 9)] {
@@ -260,7 +273,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 Some(b) => render_buffer_target(vm, &b)?,
                 None => None,
             };
-            e.gfx()?.active_render_texture = rt;
+            super::rendertexture::bind_target(e, rt)?;
             Ok(None)
         });
     }

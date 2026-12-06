@@ -354,6 +354,8 @@ pub struct Assembly {
     /// A standalone netmodule has no Assembly row and is not an assembly.
     pub has_assembly_manifest: bool,
     pub module_name: String,
+    /// Module table MVID in ECMA-335 GUID heap byte order.
+    pub module_version_id: [u8; 16],
     /// ModuleRef names in metadata RID order.
     pub module_refs: Vec<String>,
     pub pe_machine: u16,
@@ -445,6 +447,7 @@ impl Assembly {
             strong_name_verification: Default::default(),
             has_assembly_manifest: Default::default(),
             module_name: Default::default(),
+            module_version_id: [0; 16],
             module_refs: Default::default(),
             pe_machine: Default::default(),
             pe_magic: Default::default(),

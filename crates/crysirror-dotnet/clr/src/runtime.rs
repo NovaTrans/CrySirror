@@ -6,14 +6,20 @@ use crate::{Assembly, Error, Result};
 use crate::fast_hash::{HashMap, HashSet};
 use std::sync::Arc;
 mod app_context;
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod leaf_jit;
 mod method_profile;
 mod arrays;
 mod assembly_resources;
 mod big_integer;
 pub mod binding;
 mod bit_converter;
+mod bit_operations;
+mod standard_format;
 mod corlib_reflection;
 mod base64;
+mod utf8_integers;
+mod marshal_layout;
 mod builtins;
 mod binary_io;
 mod buffer;
@@ -219,6 +225,8 @@ pub(crate) struct PreparedMethod {
     owner: TypeHandle,
     body: Arc<MethodBody>,
     boundaries: Arc<HashSet<usize>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    leaf: Option<Arc<leaf_jit::Kernel>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     locals: Vec<Value>,
     /// Bodies short enough to run at the call site without a frame.
@@ -368,6 +376,8 @@ pub(crate) struct Frame {
     exception: Option<ObjectRef>,
     prefixes: Prefixes,
     boundaries: Arc<HashSet<usize>>,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    leaf: Option<Arc<leaf_jit::Kernel>>,
     fast: Arc<[interpreter::fast::FastOp]>,
     continuation: Option<CallContinuation>,
     profile: Option<method_profile::FrameMark>,
@@ -403,6 +413,8 @@ pub struct RuntimeDomain {
     game_links: Option<Vec<game_network::Link>>,
     pub config: RuntimeConfig,
     pub heap: Heap,
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    leaf_jit: Option<leaf_jit::Cache>,
     pub(crate) method_profile: Option<Box<method_profile::MethodProfile>>,
     resources: resource_limits::ResourceState,
     pub(crate) assemblies: Vec<Arc<Assembly>>,
@@ -564,6 +576,8 @@ impl Runtime {
                 game_links: None,
                 config,
                 heap: Heap::new(),
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                leaf_jit: leaf_jit::Cache::from_env(),
                 method_profile: method_profile::MethodProfile::from_env(),
                 resources: resource_limits::ResourceState::default(),
                 assemblies: Vec::new(),
@@ -801,6 +815,14 @@ impl Runtime {
     }
     pub fn root(&self, object: ObjectRef) -> Result<RootedObject> {
         self.heap.root(object)
+    }
+    pub(crate) fn charge_bulk_steps(&mut self, count: u64) -> Result<()> {
+        self.steps = self.steps.checked_add(count)
+            .ok_or_else(|| Error::ResourceLimit("intrinsic work overflow".into()))?;
+        if self.config.max_steps.is_some_and(|limit| self.steps > limit) {
+            return Err(Error::ResourceLimit("intrinsic execution budget".into()));
+        }
+        Ok(())
     }
     /// Executed IL instructions plus charged work from metered numeric intrinsics.
     pub fn steps_executed(&self) -> u64 {
@@ -1241,6 +1263,7 @@ impl Runtime {
             if let Some(trivial) = &prepared.trivial
                 && let Some(value) = self.run_trivial(trivial, prepared.serial, &method, &args)?
             {
+                self.recycle_values(args);
                 return Ok(ManagedStart::Immediate(value));
             }
             let id = self.next_frame;
@@ -1248,8 +1271,13 @@ impl Runtime {
                 .next_frame
                 .checked_add(1)
                 .ok_or_else(|| Error::ResourceLimit("frame id exhausted".into()))?;
-            let mut locals = self.pooled_values();
-            locals.extend(prepared.locals.iter().cloned());
+            let locals = if prepared.locals.is_empty() {
+                Vec::new()
+            } else {
+                let mut locals = self.pooled_values();
+                locals.extend(prepared.locals.iter().cloned());
+                locals
+            };
             let mut stack = self.pooled_values();
             stack.reserve(usize::from(prepared.body.max_stack));
             self.frames.push(Frame {
@@ -1265,6 +1293,8 @@ impl Runtime {
                 exception: None,
                 prefixes: Prefixes::default(),
                 boundaries: prepared.boundaries.clone(),
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                leaf: prepared.leaf.clone(),
                 fast: prepared.fast.clone(),
                 continuation: None,
                 profile: self.profile_mark(),
@@ -1294,6 +1324,7 @@ impl Runtime {
             }
             .and_then(|()| self.run_prepared_call(&prepared, &method, &args));
             self.transient_roots.truncate(mark);
+            self.recycle_values(args);
             return result;
         }
         let mark = self.transient_roots.len();
@@ -1451,6 +1482,8 @@ impl Runtime {
             };
             let boundaries = Arc::new(interpreter::validate_code(&body)?);
             let fast = interpreter::fast::decode(&body.code, &boundaries);
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            let leaf = self.leaf_jit.as_mut().and_then(|cache| cache.prepare(&definition.signature, &body));
             // Locals of reference-free defaults can be reused as a template.
             if locals.iter().all(|v| !matches!(v, Value::Object(_) | Value::ByRef(_))) {
                 self.prepared.insert(
@@ -1462,6 +1495,8 @@ impl Runtime {
                         owner: owner.clone(),
                         body: body.clone(),
                         boundaries: boundaries.clone(),
+                        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                        leaf: leaf.clone(),
                         fast: fast.clone(),
                         locals: locals.clone(),
                         trivial: Trivial::detect(&definition, &body),
@@ -1481,6 +1516,8 @@ impl Runtime {
                 exception: None,
                 prefixes: Prefixes::default(),
                 boundaries,
+                #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+                leaf,
                 fast,
                 continuation: None,
                 profile: self.profile_mark(),

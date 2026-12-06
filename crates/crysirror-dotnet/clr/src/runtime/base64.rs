@@ -2,6 +2,7 @@
 //! whitespace continuation preserve the CLR's observable partial writes.
 //! MIT-licensed reference sources are retained in validation/dev28/base64-source.
 use super::*;
+pub(super) mod buffers;
 const STRING: &str = "System.String";
 const INT: &str = "System.Int32";
 const BOOL: &str = "System.Boolean";

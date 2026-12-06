@@ -81,6 +81,7 @@ pub enum UiProperty {
     /// `Transform.m_LocalScale` component.
     Scale(usize),
     Fill,
+    RaycastTarget,
 }
 
 impl Binding {
@@ -102,7 +103,11 @@ impl Binding {
                         return Some(UiProperty::Color(i));
                     }
                 }
-                (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                if a == crc32("m_RaycastTarget") {
+                    Some(UiProperty::RaycastTarget)
+                } else {
+                    (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                }
             }
             _ => None,
         }
@@ -740,6 +745,8 @@ pub fn apply_ugui(scene: &Scene6, root: usize, values: &[(Binding, usize, f32)],
                 st.scale = Some(p);
             }
             UiProperty::Fill => st.fill = Some(*v),
+            // The offline draw-only extractor has no GraphicRaycaster.
+            UiProperty::RaycastTarget => { if !unsupported.contains(b) {unsupported.push(b.clone());} }
         }
     }
     unsupported

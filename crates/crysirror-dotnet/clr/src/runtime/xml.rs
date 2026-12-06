@@ -269,7 +269,7 @@ fn initialize_settings(vm: &mut Runtime, r: &Value, writing: bool) -> Result<()>
     if writing {
         let indent = string(vm, "  ")?;
         set(vm, r, INDENT_CHARS, indent)?;
-        let newline = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+        let newline = string(vm, crate::runtime::environment::newline(vm))?;
         set(vm, r, NEWLINE, newline)?;
     }
     Ok(())

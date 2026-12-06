@@ -281,3 +281,31 @@ fn serialized_2017_mesh_preserves_uv0_and_color_in_their_original_slots() {
     assert_eq!(m.colors, [[1., 0., 0., 1.]]);
     assert!(m.tangents.is_empty());
 }
+
+#[test]
+fn model_texture_conversion_is_lazy_per_usage_and_observes_pixel_revisions() -> anyhow::Result<()> {
+    use std::cell::Cell;
+    let data = mesh::from_mesh6(&crate::unity6::mesh(&serialized_triangle(), &|_| None)?);
+    let geometry = geometry();
+    let mut encoded = model::EncodedImages::new();
+    let decodes = Cell::new(0);
+    let revision = Cell::new(0);
+    let lookup = |_| Ok(revision.get());
+    let mut images = model::ModelImages { encoded: &mut encoded, revision: Some(&lookup), publish: None };
+    let mut build = || {
+        model::build("texture", &data, &geometry, None, |_| {
+            decodes.set(decodes.get() + 1);
+            Ok(Some(Pixels { width: 1, height: 1, revision: revision.get(),
+                rgba: vec![revision.get() as u8, 0, 0, 255].into() }))
+        }, &mut images)
+    };
+    let first = build()?.unwrap();
+    let first_decodes = decodes.get();
+    assert!(first_decodes > 0);
+    assert_eq!(first, build()?.unwrap());
+    assert_eq!(decodes.get(), first_decodes);
+    revision.set(250);
+    assert_ne!(first, build()?.unwrap());
+    assert_eq!(decodes.get(), first_decodes * 2);
+    Ok(())
+}

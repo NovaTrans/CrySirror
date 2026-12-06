@@ -1,5 +1,9 @@
 # API change log
 
+## `9f3f1a7b875494e5` (2026-12-06) — CPU particle lifetime curves
+
+Compared with `dce9d770e7b5d7d9`, the CPU emitter accepts age-dependent velocity, acceleration and billboard angular velocity, tint relative to birth color, and scale relative to birth size. The wire format accepts constant or keyed scalar tracks and a second track for per-particle random ranges. Existing module and field names retain their meaning. The GPU profile rejects the new modules at validation.
+
 ## `dce9d770e7b5d7d9` (2026-12-05) — Integrated CMVS/CVNS configuration and emitter fields
 
 The `cmvs` adapter configuration exposes `root`, `profile`, `encoding`,

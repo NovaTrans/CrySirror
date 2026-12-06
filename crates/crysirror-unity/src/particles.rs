@@ -6,6 +6,8 @@
 //! emission axis use local +Y, so [`ParticleImport::rotation`] carries
 //! the Y→Z turn. Modules without an engine equivalent are reported in
 //! [`ParticleImport::notes`] instead of being dropped silently.
+mod motion;
+mod tint;
 use crate::{
     PPtr,
     managed::{Fields, Value},
@@ -13,7 +15,7 @@ use crate::{
     world6::{UnityMaterial, world_matrix},
 };
 use anyhow::{Result, bail};
-use crysirror_vfx::{BlendMode, Burst, ColorCurve, ColorKey, EmitterSpec, FacingMode, InitSpec, Interpolation, Module, RenderSpec, SimulationSpace, SpawnShape, SpawnSpec, SystemSpec, Vec2Curve, Vec2Key};
+use crysirror_vfx::{BlendMode, Burst, ColorCurve, ColorKey, EmitterSpec, FacingMode, InitSpec, Interpolation, Module, RenderSpec, SimulationSpace, SpawnShape, SpawnSpec, SystemSpec};
 use glam::{Mat4, Quat, Vec3};
 
 pub const PARTICLE_SYSTEM: i32 = 198;
@@ -22,7 +24,7 @@ pub const PARTICLE_SYSTEM_RENDERER: i32 = 199;
 /// Unity `Physics.gravity` magnitude (project default).
 const GRAVITY: f32 = 9.81;
 /// Samples of baked lifetime curves (engine curves take 2..32 keys).
-const CURVE_SAMPLES: usize = 9;
+
 
 /// A particle system of an active scene node.
 pub struct SceneParticles<'a> {
@@ -169,10 +171,7 @@ impl MinMax<'_> {
         let r = self.range(t);
         (r[0] + r[1]) * 0.5
     }
-    /// The mean over normalized particle lifetime (lifetime-module curves).
-    fn lifetime_mean(&self) -> f32 {
-        (0..CURVE_SAMPLES).map(|i| self.mean(i as f32 / (CURVE_SAMPLES - 1) as f32)).sum::<f32>() / CURVE_SAMPLES as f32
-    }
+
 }
 
 fn minmax<'a>(m: &'a Fields, k: &str) -> Option<MinMax<'a>> {
@@ -390,25 +389,9 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
     if gravity != 0. {
         update.push(Module::Acceleration { value: [0., -GRAVITY * gravity, 0.].into() });
     }
-    if let Some(force) = module("ForceModule") {
-        let v = Vec3::new(minmax(force, "x").map_or(0., |m| m.lifetime_mean()), minmax(force, "y").map_or(0., |m| m.lifetime_mean()), minmax(force, "z").map_or(0., |m| m.lifetime_mean()));
-        let local = force.int("inWorldSpace").unwrap_or(0) == 0;
-        let w = if local { rot * v } else { v };
-        // The engine's Unity-space mirror (x) of world vectors.
-        update.push(Module::Acceleration { value: [-w.x, w.y, w.z].into() });
-        if ["x", "y", "z"].iter().any(|k| minmax(force, k).is_some_and(|m| m.state() != 0)) {
-            notes.push("force over lifetime curves drawn at their lifetime mean".into());
-        }
-    }
-    if let Some(v) = module("VelocityModule") {
-        let value = Vec3::new(minmax(v, "x").map_or(0., |m| m.lifetime_mean()), minmax(v, "y").map_or(0., |m| m.lifetime_mean()), minmax(v, "z").map_or(0., |m| m.lifetime_mean()));
-        let local = v.int("inWorldSpace").unwrap_or(0) == 0;
-        let w = if local { rot * value } else { value };
-        if w != Vec3::ZERO {
-            update.push(Module::Velocity { value: [-w.x, w.y, w.z].into() });
-        }
-        if ["x", "y", "z"].iter().any(|k| minmax(v, k).is_some_and(|m| m.state() != 0)) {
-            notes.push("velocity over lifetime curves drawn at their lifetime mean".into());
+    for (name, force) in [("ForceModule", true), ("VelocityModule", false)] {
+        if let Some(fields) = module(name) && let Some(module) = motion::convert(fields, shape_rot, force)? {
+            update.push(module);
         }
     }
     if let Some(clamp) = module("ClampVelocityModule") {
@@ -423,32 +406,21 @@ pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Op
         update.push(Module::CurlNoise { strength: strength.into(), frequency: f(noise, "frequency").into() });
     }
     if let Some(r) = module("RotationModule") {
-        let v = minmax(r, "curve").map_or(0., |m| m.lifetime_mean());
-        if v != 0. {
-            update.push(Module::Rotate { radians_per_second: v.into() });
+        let speed = motion::axis(r, "curve")?;
+        update.push(Module::RotateOverLife { speed: speed.into() });
+        if r.bool("separateAxes").unwrap_or(false) {
+            notes.push("billboards rotate around Z; independent X/Y tilt is unavailable".into());
         }
     }
-    let samples = |g: &dyn Fn(f32) -> [f32; 4]| -> ColorCurve {
-        ColorCurve { keys: (0..CURVE_SAMPLES).map(|i| i as f32 / (CURVE_SAMPLES - 1) as f32).map(|t| ColorKey { time: t, value: clamp_a(tinted(g(t))) }).collect(), interpolation: Interpolation::Linear }
-    };
     if let Some(c) = module("ColorModule").and_then(|m| m.fields("gradient")) {
-        update.push(Module::ColorOverLife { curve: samples(&|t| minmax_gradient(c, t)) });
+        update.push(tint::over_life(c)?);
     }
-    let size_mean = (start_size[0] + start_size[1]) * 0.5;
-    if let Some(s) = module("SizeModule").and_then(|m| minmax(m, "curve")) {
-        if s.state() != 0 || f(s.0, "scalar") != 1. {
-            let keys = (0..CURVE_SAMPLES)
-                .map(|i| i as f32 / (CURVE_SAMPLES - 1) as f32)
-                .map(|t| {
-                    let v = (s.mean(t) * size_mean).max(0.);
-                    Vec2Key { time: t, value: [v, v] }
-                })
-                .collect();
-            update.push(Module::SizeOverLife { curve: Vec2Curve { keys, interpolation: Interpolation::Linear } });
-            if start_size[0] != start_size[1] {
-                notes.push("size over lifetime uses the mean start size".into());
-            }
-        }
+    if let Some(size) = module("SizeModule") && size.fields("curve").is_some() {
+        let x = motion::axis(size, "curve")?;
+        let y = if size.bool("separateAxes").unwrap_or(false) {
+            Some(motion::axis(size, "y")?.into())
+        } else { None };
+        update.push(Module::ScaleBirthSizeOverLife { x: x.into(), y });
     }
     for (k, what) in [("InheritVelocityModule", "inherit velocity"), ("CollisionModule", "collision"), ("TrailModule", "trails"), ("LightsModule", "particle lights"), ("SizeBySpeedModule", "size by speed"), ("ColorBySpeedModule", "colour by speed"), ("RotationBySpeedModule", "rotation by speed"), ("ExternalForcesModule", "external forces"), ("LifetimeByEmitterSpeedModule", "lifetime by emitter speed")] {
         if module(k).is_some() {
@@ -593,7 +565,7 @@ mod tests {
         assert_eq!(e.initialize.color_max, Some([0., 0., 1., 1.]));
         assert_eq!(e.initialize.size, [0.2, 0.2]);
         assert!(e.initialize.size_max.is_some_and(|s| (s[0] - 0.4).abs() < 1e-6));
-        assert!(e.update.iter().any(|m| matches!(m, Module::Velocity { value } if *value == [-0., 1., 0.].into())));
+        assert!(e.update.iter().any(|m| matches!(m, Module::VelocityOverLife { field } if field.sample(0.5, 7, 1, 0.) == Vec3::Y)));
         assert!(e.update.iter().any(|m| matches!(m, Module::LimitSpeed { dampen, .. } if *dampen == 0.5)));
         assert!(matches!(e.render, RenderSpec::Sprite { blend: BlendMode::Additive, .. }));
         assert!(!import.time_dependent);

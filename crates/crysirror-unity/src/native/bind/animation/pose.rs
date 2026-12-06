@@ -87,7 +87,11 @@ pub(super) fn rest(
                 };
                 (obj.class == 225).then(|| c.fields.float("m_Alpha").unwrap_or(1.) as f32)
             }),
-            (_, _, Some(prop @ (UiProperty::Color(_) | UiProperty::Fill))) => {
+            (
+                _,
+                _,
+                Some(prop @ (UiProperty::Color(_) | UiProperty::Fill | UiProperty::RaycastTarget)),
+            ) => {
                 drop(w);
                 let Some(name) = b
                     .script
@@ -107,6 +111,9 @@ pub(super) fn rest(
                         let field = color_field(b, i);
                         let v = vm.get_field(obj, field)?;
                         Some(e.layouts.color(vm, &v)?[i])
+                    }
+                    UiProperty::RaycastTarget => {
+                        Some(vm.get_field(obj, "m_RaycastTarget")?.as_i32()? as f32)
                     }
                     UiProperty::Fill => match vm.get_field(obj, "m_FillAmount")? {
                         Value::F32(v) => Some(v),
@@ -206,7 +213,7 @@ pub(super) fn apply(
                     w.mark_changed(id);
                 }
             }
-            Some(prop @ (UiProperty::Color(_) | UiProperty::Fill)) => {
+            Some(prop @ (UiProperty::Color(_) | UiProperty::Fill | UiProperty::RaycastTarget)) => {
                 let Some(name) = b
                     .script
                     .path_id
@@ -229,6 +236,13 @@ pub(super) fn apply(
                         color[i] = *value;
                         let value = e.layouts.make(vm, "UnityEngine.Color", &color)?;
                         vm.set_field(object, field, value)?;
+                    }
+                    UiProperty::RaycastTarget => {
+                        let enabled = i32::from(*value != 0.);
+                        if vm.get_field(object, "m_RaycastTarget")?.as_i32()? == enabled {
+                            continue;
+                        }
+                        vm.set_field(object, "m_RaycastTarget", Value::I32(enabled))?;
                     }
                     UiProperty::Fill => {
                         let old = vm.get_field(object, "m_FillAmount")?;
@@ -254,5 +268,49 @@ pub(super) fn apply(
     for id in changed {
         lifecycle::send(e, vm, id, "OnDidApplyAnimationProperties")?;
     }
+    Ok(())
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) fn verify_raycast_target(e: &Engine, vm: &mut Runtime) -> anyhow::Result<()> {
+    let image = e.managed_type(vm, "UnityEngine.UI.Image")?;
+    let graphic = e.managed_type(vm, "UnityEngine.UI.Graphic")?;
+    let go = crate::native::bind::core::create_game_object(e, vm, None, "animated", false)?;
+    let id = crate::native::bind::core::add_component(e, vm, go, &image)?;
+    let wrapper = e.world()?.wrapper(id)?;
+    let getter = vm.find_method(
+        graphic.assembly,
+        "UnityEngine.UI.Graphic",
+        "get_raycastTarget",
+        0,
+    )?;
+    let binding = Binding {
+        path: 0,
+        attribute: 4228073214,
+        class_id: 114,
+        script: crate::PPtr {
+            file_id: 0,
+            path_id: 1,
+        },
+        pptr: false,
+        curves: 1,
+    };
+    assert_eq!(binding.attribute, crc32("m_RaycastTarget"));
+    let types = vec!["UnityEngine.UI.Image".to_owned()];
+    let original = rest(e, vm, go, &types, &[(binding.clone(), 0)])?[0].unwrap();
+    let read = |vm: &mut Runtime| -> anyhow::Result<i32> {
+        Ok(vm
+            .invoke(getter.clone(), std::slice::from_ref(&wrapper))?
+            .unwrap()
+            .as_i32()?)
+    };
+    for n in [0., 1., 1., original] {
+        apply(e, vm, go, &types, &[(binding.clone(), 0, n)])?;
+        assert_eq!(read(vm)?, n as i32);
+        assert_eq!(rest(e, vm, go, &types, &[(binding.clone(), 0)])?, [Some(n)]);
+    }
+    let other = vec!["UnityEngine.UI.RawImage".to_string()];
+    apply(e, vm, go, &other, &[(binding, 0, 1. - original)])?;
+    assert_eq!(read(vm)?, original as i32);
     Ok(())
 }

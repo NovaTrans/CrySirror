@@ -335,10 +335,11 @@ impl Surface {
         self.polygons.len()
     }
 
-    fn nearest(&self, at: Vec3, radius: f32) -> Option<(usize, Vec3)> {
+    fn nearest(&self, at: Vec3, radius: f32, areas: u32) -> Option<(usize, Vec3)> {
         let mut best = None;
         let mut distance = radius * radius;
         for (i, p) in self.polygons.iter().enumerate() {
+            if p.area_mask & areas == 0 { continue; }
             for &[a, b, c] in &p.detail {
                 let cross = |u: Vec3, v: Vec3| u.x * v.z - u.z * v.x;
                 let denom = cross(b - a, c - a);
@@ -400,9 +401,14 @@ impl Surface {
     /// when the goal was unreachable and the path ends at the closest
     /// reachable polygon (Unity's PathPartial).
     pub fn corners(&self, from: Vec3, to: Vec3, snap: f32, areas: u32) -> Option<(Vec<Vec3>, bool)> {
+        self.weighted_corners(from, to, snap, areas, &[1.; 32]).map(|(corners, complete, _)| (corners, complete))
+    }
+
+    pub(crate) fn weighted_corners(&self, from: Vec3, to: Vec3, snap: f32, areas: u32, costs: &[f32; 32]) -> Option<(Vec<Vec3>, bool, f32)> {
         let usable = |i: usize| self.polygons[i].area_mask & areas != 0;
-        let (start, a) = self.nearest(from, snap).filter(|&(i, _)| usable(i))?;
-        let goal = self.nearest(to, snap).filter(|&(i, _)| usable(i));
+        let weight = |i: usize| costs[self.polygons[i].area_mask.trailing_zeros() as usize];
+        let (start, a) = self.nearest(from, snap, areas)?;
+        let goal = self.nearest(to, snap, areas);
         let target = goal.map_or(to, |(_, p)| p);
         let n = self.polygons.len();
         let mut cost = vec![f32::INFINITY; n];
@@ -426,12 +432,16 @@ impl Surface {
                     continue;
                 }
                 let mid = (l + r) * 0.5;
-                let c = cost[i] + point[i].distance(mid);
+                let last = goal.is_some_and(|(g, _)| g == next);
+                let mut c = cost[i] + point[i].distance(mid) * weight(i);
+                if last {
+                    c += mid.distance(target) * weight(next);
+                }
                 if c < cost[next] {
                     cost[next] = c;
                     via[next] = Some((i, l, r));
                     point[next] = mid;
-                    open.push((std::cmp::Reverse(ordered(c + mid.distance(target))), next));
+                    open.push((std::cmp::Reverse(ordered(c + if last { 0.0 } else { mid.distance(target) })), next));
                 }
             }
         }
@@ -457,12 +467,13 @@ impl Surface {
             i = prev;
         }
         portals.reverse();
-        Some((funnel(a, finish, &portals), complete))
+        let travel_cost = if end == start { a.distance(finish) * weight(start) } else { cost[end] };
+        Some((funnel(a, finish, &portals), complete, travel_cost))
     }
 
     pub fn path(&self, from: Vec3, to: Vec3, snap: f32) -> Option<Vec<Vec3>> {
-        let (start, a) = self.nearest(from, snap)?;
-        let (end, b) = self.nearest(to, snap)?;
+        let (start, a) = self.nearest(from, snap, u32::MAX)?;
+        let (end, b) = self.nearest(to, snap, u32::MAX)?;
         let mut parent = vec![None; self.polygons.len()];
         let mut todo = VecDeque::from([start]);
         parent[start] = Some((start, a));

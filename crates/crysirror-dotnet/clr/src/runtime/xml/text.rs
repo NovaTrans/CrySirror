@@ -75,7 +75,7 @@ pub(super) fn call(
                 return Err(unsupported(e));
             };
             set(vm, r, DATA, builder)?;
-            let nl = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+            let nl = string(vm, crate::runtime::environment::newline(vm))?;
             set(vm, r, NEWLINE, nl)?;
         }
         return Ok(None);
@@ -98,7 +98,7 @@ pub(super) fn call(
         }
         if e.name == "set_NewLine" && p == ["System.String"] {
             let v = if matches!(args[1], Value::Null) {
-                string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?
+                string(vm, crate::runtime::environment::newline(vm))?
             } else {
                 args[1].clone()
             };
@@ -220,7 +220,7 @@ pub(super) fn base_call(
     let r = &args[0];
     if e.name == ".ctor" && (p.is_empty() || writing && p == ["System.IFormatProvider"]) {
         if writing {
-            let n = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+            let n = string(vm, crate::runtime::environment::newline(vm))?;
             set(vm, r, NEWLINE, n)?;
         }
         return Ok(None);
@@ -249,7 +249,7 @@ pub(super) fn base_call(
         }
         if e.name == "set_NewLine" && p == ["System.String"] {
             let v = if matches!(args[1], Value::Null) {
-                string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?
+                string(vm, crate::runtime::environment::newline(vm))?
             } else {
                 args[1].clone()
             };

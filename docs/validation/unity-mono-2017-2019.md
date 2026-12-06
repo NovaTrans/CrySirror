@@ -399,3 +399,57 @@ a vector, flat copy and clear, indexed GetValue and SetValue, and EC's
 native shallow clone with independent element storage and retained bounds.
 The original List<T> constructors also passed with separate closed generic
 backing arrays in all three profiles.
+
+## Mono player CPU frame time, 2026-12-05
+
+The baseline was main at `881f77ffd1`. CPU sampling of the KKS title found
+most main-thread time in managed player-loop callbacks. The camera, animation,
+audio and Canvas passes also repeatedly walked the entire object registry.
+The player now shares a registration-ordered index of native component IDs
+across those passes, tracks scripts awaiting Start, and leaves unchanged root
+canvas transforms alone. The CLR reuses argument buffers for immediate calls
+and transfers the argument suffix of the evaluation stack in call order.
+
+Both desktop binaries used the same Apple M4 Max and release flags. Each run
+started a fresh QA data directory, used the installed Windows player and
+captured its title at frame 1,800. Builds, tests and sampling were stopped
+during the timed comparisons. To repeat with either executable:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo build --release --locked -p crysirror-desktop --bin crysirror
+qa=$(mktemp -d)
+./target/release/crysirror play "$game" --headless --no-audio --frames 1800 \
+  --data-dir "$qa/state" --capture "$qa/title.png" > "$qa/run.json"
+jq '.runtime.profile.stages[] | select(.name == "cpu:vm.step")' "$qa/run.json"
+```
+
+Set `game` to `KoikatsuSunshine.exe` or `AI-Syoujyo.exe`. The profiler retained
+1,363 VM samples per KKS run and 1,232 per AI run. End-to-end wall time also
+includes startup, final capture and process teardown. GPU/window frame pacing,
+IL2CPP, audio playback and interactive gameplay were outside this benchmark.
+
+Two passes reversed the order of the binaries. P50 and P95 below are the
+means of the two per-run percentiles. The maximum is the slowest retained
+VM step across the two runs, in milliseconds.
+
+| Title and capture size | Baseline P50 / P95 / max | Updated P50 / P95 / max | Total seconds, baseline | Total seconds, updated |
+| --- | --- | --- | --- | --- |
+| KKS, 1280×720 | 9.11 / 9.83 / 12.02 | 8.52 / 9.18 / 10.84 | 26.79, 26.67 | 28.43, 25.57 |
+| AI, 1920×1080 | 10.30 / 11.23 / 14.32 | 10.12 / 10.98 / 14.13 | 33.34, 33.29 | 32.96, 32.96 |
+
+The title PNGs were byte-identical across all four runs of each game. KKS
+showed a repeatable reduction in VM time but variable total elapsed time.
+AI still logged its two existing Odin serializer cast warnings on startup.
+
+The release Unity player library suite passed 106 tests with 72 ignored by
+default. The new installed-data registry and pending-Start regression also
+passed when explicitly enabled. CLR scalar IL, managed foundation and managed
+sequence integration suites passed 28 tests. Forcing the CLR unit harness
+with `--lib` requires the external dev36 fixture corpus; this checkout was
+missing seven fixture files, and that harness did not compile.
+
+The subsequent [title memory and optional JIT comparison](unity-mono-memory-jit-2026-12-06.md)
+uses the updated player above as its baseline.
+
+The [December 6 Unity and CLR API checks](unity-dotnet-api-2026-12-06.md) record exact member identities, reference-runtime comparisons and installed-player geometry, navigation and material results.

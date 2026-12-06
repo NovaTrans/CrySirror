@@ -234,6 +234,39 @@ pub(crate) fn call(
         return None;
     }
     Some((|| match (e.name.as_str(), args.len()) {
+        ("MemoryCopy", 4) if e.signature.return_type == TypeSig::Void && e.signature.generic_arity == 0 => {
+            let [TypeSig::Ptr(src), TypeSig::Ptr(dst), capacity, count] = &e.signature.params[..] else {
+                return Err(invalid("invalid Buffer.MemoryCopy signature").into());
+            };
+            if **src != TypeSig::Void || **dst != TypeSig::Void || capacity != count
+                || !matches!(count, TypeSig::I8 | TypeSig::U8) {
+                return Err(invalid("invalid Buffer.MemoryCopy parameter types").into());
+            }
+            let limit = args[2].as_i64()?;
+            let length = args[3].as_i64()?;
+            let exceeded = match count {
+                TypeSig::I8 => length > limit,
+                _ => length as u64 > limit as u64,
+            };
+            if exceeded {
+                return Err(vm.completion_parameter_error("System.ArgumentOutOfRangeException", "sourceBytesToCopy"));
+            }
+            if *count == TypeSig::I8 && length < 0 {
+                return Err(managed("System.OverflowException", "negative copy length").into());
+            }
+            let size = usize::try_from(length as u64).map_err(|_| managed("System.OverflowException", "copy length exceeds native size"))?;
+            if size != 0 {
+                vm.charge_bulk_steps(size as u64)?;
+                let mut address = |v: &Value| match v {
+                    Value::ByRef(r) => vm.byref_to_native(r),
+                    _ => Ok(v.as_native_int()? as usize),
+                };
+                let src = address(&args[0])?;
+                let dst = address(&args[1])?;
+                vm.move_guest_memory(dst, src, size)?;
+            }
+            Ok(None)
+        }
         ("BlockCopy" | "InternalBlockCopy", 5) => {
             block_copy(vm, args, e.name == "InternalBlockCopy")
         }

@@ -70,6 +70,8 @@ struct Registered {
 #[derive(Default)]
 pub(super) struct Instances {
     entries: BTreeMap<i32, Registered>,
+    links: BTreeMap<i32, Link>,
+    next_link: i32,
     scenes: BTreeMap<i32, Option<Baked>>,
     next: i32,
     /// Surfaces built at run time, by NavMeshData asset.
@@ -199,13 +201,13 @@ fn sync_scenes(e: &Engine) -> R<()> {
     Ok(())
 }
 
-fn sample(
+pub(super) fn placement(
     e: &Engine,
     from: Vec3,
     radius: f32,
     agent: Option<i32>,
     areas: u32,
-) -> R<Option<(Vec3, u32)>> {
+) -> R<Option<(SurfaceHit, i32)>> {
     sync_scenes(e)?;
     let settings = data(e)?;
     let all = &settings.baked;
@@ -213,21 +215,27 @@ fn sample(
         .scenes
         .values()
         .flatten()
-        .chain(all.entries.values().map(|r| &r.baked))
-        .filter(|b| agent.is_none_or(|id| id == -1 || id == b.agent))
-        .filter_map(|b| Some((b.sample(from, radius, areas)?, b.has_height_adjustments)))
-        .min_by(|(a, _), (b, _)| a.priority(b, from));
+        .map(|b| (b, 0))
+        .chain(all.entries.values().map(|r| (&r.baked, r.owner)))
+        .filter(|(b, _)| agent.is_none_or(|id| id == -1 || id == b.agent))
+        .filter_map(|(b, owner)| {
+            Some((
+                b.sample(from, radius, areas)?,
+                owner,
+                b.has_height_adjustments,
+            ))
+        })
+        .min_by(|(a, _, _), (b, _, _)| a.priority(b, from));
     match result {
-        Some((_, true)) => Err(host(
+        Some((_, _, true)) => Err(host(
             "NavMesh.SamplePosition: separate terrain or height mesh adjustment is unsupported",
         )),
-        Some((h, false)) => Ok(Some((h.point, h.mask))),
+        Some((hit, owner, false)) => Ok(Some((hit, owner))),
         None => Ok(None),
     }
 }
 
-/// Corner path between two points on one registered surface of the agent
-/// type; a complete path on any surface is preferred to a partial one.
+/// A surface corridor followed by a runtime link is one edge in this search.
 pub(super) fn plan(
     e: &Engine,
     from: Vec3,
@@ -235,59 +243,220 @@ pub(super) fn plan(
     agent: Option<i32>,
     areas: u32,
     snap: f32,
-) -> R<Option<(Vec<Vec3>, bool)>> {
-    let direct = plan_surfaces(e, from, to, agent, areas, snap)?;
-    if direct.as_ref().is_some_and(|(_, complete)| *complete) {
-        return Ok(direct);
-    }
-    // Runtime NavMesh links (NavMesh.AddLink) join otherwise separate
-    // surfaces: try one link in either direction.
-    let candidates: Vec<(Vec3, Vec3, f32)> = links()?.values().flat_map(|l| [(l.start, l.end, l.width), (l.end, l.start, l.width)]).collect();
-    for (a, b, width) in candidates {
-        let tolerance = snap.max(width * 0.5);
-        let Some((first, true)) = plan_surfaces(e, from, a, agent, areas, tolerance)? else { continue };
-        let Some((second, true)) = plan_surfaces(e, b, to, agent, areas, tolerance)? else { continue };
-        let mut corners = first;
-        corners.extend(second);
-        return Ok(Some((corners, true)));
-    }
-    Ok(direct)
-}
-
-fn plan_surfaces(
-    e: &Engine,
-    from: Vec3,
-    to: Vec3,
-    agent: Option<i32>,
-    areas: u32,
-    snap: f32,
-) -> R<Option<(Vec<Vec3>, bool)>> {
+    costs: &[f32; 32],
+) -> R<Option<PlannedPath>> {
     sync_scenes(e)?;
     let settings = data(e)?;
-    let all = &settings.baked;
-    let mut partial = None;
-    for b in all.scenes.values().flatten().chain(all.entries.values().map(|r| &r.baked)) {
-        if agent.is_some_and(|id| id != -1 && id != b.agent) {
-            continue;
+    let world = &settings.baked;
+    let type_matches = |id| agent.is_none_or(|wanted| wanted == -1 || wanted == id);
+    let surfaces: Vec<_> = world
+        .scenes
+        .values()
+        .flatten()
+        .chain(world.entries.values().map(|r| &r.baked))
+        .filter(|s| type_matches(s.agent))
+        .collect();
+    let walk = |a, b, radius| surface_route(&surfaces, a, b, areas, radius, costs);
+    let mut crossings = Vec::new();
+    for (&handle, link) in world
+        .links
+        .iter()
+        .filter(|(_, l)| l.active && type_matches(l.agent) && areas & (1 << l.area) != 0)
+    {
+        let price = if link.cost > 0.0 {
+            link.cost
+        } else {
+            costs[link.area as usize]
+        };
+        let cost = link.start.distance(link.end) * price;
+        let radius = snap.max(link.width * 0.5);
+        crossings.push((link.start, link.end, cost, radius, handle));
+        if link.bidirectional {
+            crossings.push((link.end, link.start, cost, radius, handle));
         }
-        let inverse = b.rotation.conjugate();
-        let Some((corners, complete)) =
-            b.surface.corners(inverse * (from - b.position), inverse * (to - b.position), snap, areas)
-        else {
+    }
+    if crossings.is_empty() {
+        return Ok(walk(from, to, snap).map(|route| PlannedPath {
+            corners: route.corners,
+            complete: route.complete,
+            crossings: vec![],
+        }));
+    }
+
+    // Node 0 is the start. Every other node is the exit of a directed link.
+    // Keep the best incoming segment so a multi-link path can be reconstructed.
+    let count = crossings.len() + 1;
+    let mut distances = vec![f32::INFINITY; count];
+    let mut visited = vec![false; count];
+    let mut parents: Vec<Option<(usize, Vec<Vec3>)>> = vec![None; count];
+    let mut best: Option<(usize, Route)> = None;
+    distances[0] = 0.;
+    while let Some(node) = (0..count)
+        .filter(|&n| !visited[n] && distances[n].is_finite())
+        .min_by(|&a, &b| distances[a].total_cmp(&distances[b]))
+    {
+        visited[node] = true;
+        let distance = distances[node];
+        if best
+            .as_ref()
+            .is_some_and(|(_, r)| r.complete && r.cost <= distance)
+        {
+            break;
+        }
+        let (at, radius) = if node == 0 {
+            (from, snap)
+        } else {
+            let (_, exit, _, radius, _) = crossings[node - 1];
+            (exit, radius)
+        };
+        if let Some(mut tail) = walk(at, to, radius) {
+            tail.cost += distance;
+            if best.as_ref().is_none_or(|(_, old)| tail.precedes(old, to)) {
+                best = Some((node, tail));
+            }
+        }
+        for (i, &(entry, _, price, width, _)) in crossings.iter().enumerate() {
+            let next = i + 1;
+            if visited[next] || distance + price >= distances[next] {
+                continue;
+            }
+            if let Some(approach) = walk(at, entry, radius.max(width))
+                && approach.complete
+            {
+                let total = distance + approach.cost + price;
+                if total < distances[next] {
+                    distances[next] = total;
+                    parents[next] = Some((node, approach.corners));
+                }
+            }
+        }
+    }
+    let Some((mut node, tail)) = best else {
+        return Ok(None);
+    };
+    let mut segments = Vec::new();
+    while let Some((previous, segment)) = parents[node].take() {
+        segments.push((segment, crossings[node - 1]));
+        node = previous;
+    }
+    let mut path = PlannedPath {
+        corners: Vec::new(),
+        crossings: Vec::new(),
+        complete: tail.complete,
+    };
+    for (segment, (start, end, _, _, handle)) in segments.into_iter().rev() {
+        path.extend(segment);
+        path.extend([start]);
+        path.extend([end]);
+        path.crossings.push(Crossing {
+            handle,
+            start,
+            end,
+            exit_corner: path.corners.len() - 1,
+        });
+    }
+    path.extend(tail.corners);
+    Ok(Some(path))
+}
+
+pub(super) struct PlannedPath {
+    pub corners: Vec<Vec3>,
+    pub complete: bool,
+    pub crossings: Vec<Crossing>,
+}
+
+impl PlannedPath {
+    fn extend(&mut self, segment: impl IntoIterator<Item=Vec3>) {
+        for point in segment {
+            if self.corners.last().is_none_or(|prev| prev.distance_squared(point) >= 1e-8) {
+                self.corners.push(point);
+            }
+        }
+    }
+}
+
+#[derive(Clone,Copy)]
+pub(super) struct Crossing {
+    pub handle:i32,
+    pub start:Vec3,
+    pub end:Vec3,
+    pub exit_corner:usize,
+}
+
+pub(super) fn link_status(e: &Engine, handle: i32) -> R<Option<(bool, i32)>> {
+    Ok(data(e)?
+        .baked
+        .links
+        .get(&handle)
+        .map(|link| (link.active, link.owner)))
+}
+
+pub(super) fn set_link_active(e: &Engine, handle: i32, active: bool) -> R<()> {
+    let mut settings = data(e)?;
+    if let Some(link) = settings.baked.links.get_mut(&handle) && link.active != active {
+        link.active = active;
+        settings.agent_runtime.invalidate(None);
+    }
+    Ok(())
+}
+
+struct Route {
+    corners: Vec<Vec3>,
+    complete: bool,
+    cost: f32,
+}
+
+impl Route {
+    fn precedes(&self, other: &Self, target: Vec3) -> bool {
+        if self.complete != other.complete { return self.complete; }
+        if !self.complete {
+            let gap = |r: &Self| r.corners.last().map_or(f32::INFINITY, |p| p.distance_squared(target));
+            let order = gap(self).total_cmp(&gap(other));
+            if !order.is_eq() { return order.is_lt(); }
+        }
+        self.cost < other.cost
+    }
+}
+
+fn surface_route(
+    surfaces: &[&Baked],
+    from: Vec3,
+    to: Vec3,
+    areas: u32,
+    snap: f32,
+    costs: &[f32; 32],
+) -> Option<Route> {
+    let mut best = None;
+    for surface in surfaces {
+        let inverse = surface.rotation.conjugate();
+        let Some((corners, complete, cost)) = surface.surface.weighted_corners(
+            inverse * (from - surface.position),
+            inverse * (to - surface.position),
+            snap,
+            areas,
+            costs,
+        ) else {
             continue;
         };
-        let corners: Vec<Vec3> = corners.into_iter().map(|p| b.position + b.rotation * p).collect();
-        if complete {
-            return Ok(Some((corners, true)));
+        let corners = corners
+            .into_iter()
+            .map(|p| surface.position + surface.rotation * p)
+            .collect();
+        let route = Route {
+            corners,
+            complete,
+            cost,
+        };
+        if best.as_ref().is_none_or(|old| route.precedes(old, to)) {
+            best = Some(route);
         }
-        partial.get_or_insert((corners, false));
     }
-    Ok(partial)
+    best
 }
 
 /// The closest surface point within `radius`, for agent placement.
 pub(super) fn project(e: &Engine, at: Vec3, radius: f32, agent: Option<i32>, areas: u32) -> R<Option<Vec3>> {
-    Ok(sample(e, at, radius, agent, areas).ok().flatten().map(|(p, _)| p))
+    Ok(placement(e, at, radius, agent, areas)?.map(|(hit, _)| hit.point))
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
@@ -381,13 +550,13 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             move |e, vm, a| {
                 let origin = e.layouts.vec3(vm, &a[0])?;
                 let agent = if filter { Some(a[3].as_i32()?) } else { None };
-                let hit = sample(
+                let hit = placement(
                     e,
                     origin,
                     f32_arg(&a[2])?,
                     agent,
                     a[3 + usize::from(filter)].as_i32()? as u32,
-                )?;
+                )?.map(|(hit, _)| (hit.point, hit.mask));
                 let layout = e.layouts.get(vm, "UnityEngine.AI.NavMeshHit")?;
                 let Value::Struct(mut result) = vm.default_value(&layout.ty)? else {
                     return Err(host("expected NavMeshHit"));
@@ -487,7 +656,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::I32(i32::from(found))))
         });
     }
-    // ---- off-mesh links registered at runtime (kept, not traversed) ----
+    // Runtime links belong to the navigation world that registered them.
     on(vm, e, NAV, &["INTERNAL_CALL_AddLinkInternal", "AddLinkInternal_Injected"], 3, true, |e, vm, a| {
         let p = e.layouts.vec3(vm, &a[1])?;
         let q = e.layouts.quat(vm, &a[2])?;
@@ -496,21 +665,69 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let (start, end) = (read(vm, "m_StartPosition")?, read(vm, "m_EndPosition")?);
         let (start, end) = (e.layouts.vec3(vm, &start)?, e.layouts.vec3(vm, &end)?);
         let width = f32_arg(&read(vm, "m_Width")?)?;
-        static NEXT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1);
-        let handle = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        links()?.insert(handle, Link { start: p + q * start, end: p + q * end, width, owner: 0 });
+        let area = read(vm, "m_Area")?.as_i32()?;
+        if !(0..32).contains(&area) {
+            return Err(host(format!("invalid NavMesh link area {area}")));
+        }
+        let link = Link {
+            active: true,
+            start: p + q * start, end: p + q * end, width, owner: 0,
+            cost: f32_arg(&read(vm, "m_CostModifier")?)?,
+            bidirectional: read(vm, "m_Bidirectional")?.as_i32()? != 0,
+            agent: read(vm, "m_AgentTypeID")?.as_i32()?,
+            area: area as u32,
+        };
+        let mut settings = data(e)?;
+        let instances = &mut settings.baked;
+        let handle = instances.next_link.checked_add(1).ok_or_else(|| host("NavMesh link handle space exhausted"))?;
+        instances.next_link = handle;
+        instances.links.insert(handle, link);
+        settings.agent_runtime.invalidate(None);
         Ok(Some(Value::I32(handle)))
     });
-    on(vm, e, NAV, &["RemoveLinkInternal"], 1, true, |_, _, a| { links()?.remove(&a[0].as_i32()?); Ok(None) });
-    on(vm, e, NAV, &["IsValidLinkHandle"], 1, true, |_, _, a| Ok(Some(Value::I32(i32::from(links()?.contains_key(&a[0].as_i32()?))))));
-    on(vm, e, NAV, &["InternalSetLinkOwner"], 2, true, |_, _, a| {
-        let owner = a[1].as_i32()?;
-        Ok(Some(Value::I32(i32::from(links()?.get_mut(&a[0].as_i32()?).map(|l| l.owner = owner).is_some()))))
+    on(vm, e, NAV, &["RemoveLinkInternal"], 1, true, |e, _, a| {
+        let mut settings = data(e)?;
+        if settings.baked.links.remove(&a[0].as_i32()?).is_some() {
+            settings.agent_runtime.invalidate(None);
+        }
+        Ok(None)
+    });
+    on(vm, e, NAV, &["IsValidLinkHandle"], 1, true, |e, _, a| {
+        Ok(Some(Value::I32(i32::from(data(e)?.baked.links.contains_key(&a[0].as_i32()?)))))
+    });
+    on(vm, e, NAV, &["InternalSetLinkOwner"], 2, true, |e, _, a| {
+        let mut settings = data(e)?;
+        let Some(link) = settings.baked.links.get_mut(&a[0].as_i32()?) else { return Ok(Some(Value::I32(0))) };
+        link.owner = a[1].as_i32()?;
+        Ok(Some(Value::I32(1)))
     });
     on(vm, e, NAV, &["InternalGetLinkOwner"], 1, true, |e, _, a| {
-        let owner = links()?.get(&a[0].as_i32()?).map(|l| l.owner);
+        let owner = data(e)?.baked.links.get(&a[0].as_i32()?).map(|l| l.owner);
         Ok(Some(e.world()?.wrapper_opt(owner)))
     });
+    on(vm, e, NAV, &["RemoveAllNavMeshData"], 0, true, |e, _, _| {
+        // Keep the scene handles so lazy discovery cannot resurrect removed surfaces.
+        // A new scene handle still gets its normal load-time NavMesh.
+        sync_scenes(e)?;
+        let mut settings = data(e)?;
+        let baked = &mut settings.baked;
+        baked.entries.clear();
+        baked.links.clear();
+        for scene in baked.scenes.values_mut() {
+            *scene = None;
+        }
+        Ok(None)
+    });
+    // 2017 calls this on the markup struct; 2018 and 2019 use a static icall.
+    for is_static in [true, false] {
+        on(vm, e, "UnityEngine.AI.NavMeshBuildMarkup", &["InternalGetRootGO"], 1, is_static, move |e, vm, a| {
+            let id = a[usize::from(!is_static)].as_i32()?;
+            let transform = e.managed_type(vm, "UnityEngine.Transform")?;
+            let world = e.world()?;
+            let Some(object) = world.objects.get(&id) else { return Ok(Some(Value::Null)) };
+            Ok(Some(if vm.type_assignable(&object.ty, &transform)? { world.wrapper(id)? } else { Value::Null }))
+        });
+    }
     for ty in ["UnityEngine.AI.NavMeshBuildSource"] {
         for is_static in [true, false] {
             on(vm, e, ty, &["InternalGetComponent", "InternalGetObject"], 1, is_static, move |e, _, a| {
@@ -531,16 +748,17 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, "UnityEngine.AI.OffMeshLink", &["UpdatePositions"], 0, false, |_, _, _| Ok(None));
 }
 
+#[derive(Clone, Copy)]
 struct Link {
+    active: bool,
+    area: u32,
+    agent: i32,
+    cost: f32,
+    bidirectional: bool,
     start: Vec3,
     end: Vec3,
     width: f32,
     owner: i32,
-}
-
-fn links() -> R<std::sync::MutexGuard<'static, BTreeMap<i32, Link>>> {
-    static L: std::sync::OnceLock<std::sync::Mutex<BTreeMap<i32, Link>>> = std::sync::OnceLock::new();
-    L.get_or_init(Default::default).lock().map_err(|_| host("NavMesh link lock"))
 }
 
 /// NavMeshHit of the closest boundary edge to `at` (of `agent` when given).

@@ -74,17 +74,68 @@ internal static class MonoIcallSurvey
         return "cil";
     }
 
+    static bool PublicType(TypeDefinition type)
+    {
+        return type.IsNested ? type.IsNestedPublic && PublicType(type.DeclaringType) : type.IsPublic;
+    }
+
+    // One row per MethodDef. Properties/events are represented by their
+    // accessors; fields, type forwarders and packages are not counted here.
+    // Implementation is the reference assembly's shape, not a CrySirror result.
+    static int Signatures(IEnumerable<string> files)
+    {
+        Console.WriteLine("assembly\tmvid\ttoken\tpublic\tinstance\tgeneric_arity\timplementation\tsignature");
+        int assemblies = 0;
+        foreach (var file in files.OrderBy(path => path, StringComparer.Ordinal))
+        {
+            using (var assembly = AssemblyDefinition.ReadAssembly(file))
+            {
+                assemblies++;
+                foreach (var type in Types(assembly.MainModule.Types))
+                foreach (var method in type.Methods)
+                    Console.WriteLine(string.Join("\t", new[] {
+                        assembly.Name.FullName, method.Module.Mvid.ToString(),
+                        method.MetadataToken.ToInt32().ToString("X8"),
+                        method.IsPublic && PublicType(type) ? "yes" : "no",
+                        method.HasThis ? "yes" : "no", method.GenericParameters.Count.ToString(),
+                        ClrImplementation(method), method.FullName,
+                    }));
+            }
+        }
+        return assemblies == 0 ? 1 : 0;
+    }
+
     static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--called-signatures")
+        {
+            using (var assembly = AssemblyDefinition.ReadAssembly(args[1]))
+            {
+                var references = Types(assembly.MainModule.Types)
+                    .SelectMany(type => type.Methods).Where(method => method.HasBody)
+                    .SelectMany(method => method.Body.Instructions)
+                    .Select(instruction => instruction.Operand).OfType<MethodReference>()
+                    .Select(method => method.FullName).Distinct().OrderBy(name => name, StringComparer.Ordinal);
+                foreach (var reference in references)
+                    Console.WriteLine(reference);
+            }
+            return 0;
+        }
+        if (args.Length == 2 && args[1] == "--engine-signatures")
+            return Signatures(Directory.GetFiles(Path.GetFullPath(args[0]), "UnityEngine*.dll")
+                .Where(file => Engine(Path.GetFileNameWithoutExtension(file))));
+        if (args.Length >= 2 && args[0] == "--assembly-signatures")
+            return Signatures(args.Skip(1));
         if (args.Length == 2 && args[1] == "--clr-profile")
             return ClrProfile(Path.GetFullPath(args[0]));
         if (args.Length < 3)
         {
-            Console.Error.WriteLine("MonoIcallSurvey MANAGED_DIR UNBOUND_REPORT ROOT_ASSEMBLY [...] | --engine-modules; or MANAGED_DIR --clr-profile");
+            Console.Error.WriteLine("MonoIcallSurvey MANAGED_DIR UNBOUND_REPORT ROOT_ASSEMBLY [...] | --engine-modules; or MANAGED_DIR --clr-profile | --engine-signatures; or --assembly-signatures ASSEMBLY [...]; or MANAGED_DIR --referenced-icalls ROOT_ASSEMBLY [...]");
             return 2;
         }
         var directory = Path.GetFullPath(args[0]);
-        var unbound = new HashSet<string>(File.ReadAllLines(args[1]), StringComparer.Ordinal);
+        bool exactReferences = args[1] == "--referenced-icalls";
+        var unbound = new HashSet<string>(exactReferences ? new string[0] : File.ReadAllLines(args[1]), StringComparer.Ordinal);
         using (var resolver = new DefaultAssemblyResolver())
         {
             resolver.AddSearchDirectory(directory);
@@ -96,6 +147,7 @@ internal static class MonoIcallSurvey
             var seen = new HashSet<string>();
             var calls = new SortedSet<string>(StringComparer.Ordinal);
             var unknown = new SortedSet<string>(StringComparer.Ordinal);
+            var exact = new SortedSet<string>(StringComparer.Ordinal);
             foreach (var root in roots)
             {
                 var assembly = resolver.Resolve(AssemblyNameReference.Parse(root));
@@ -110,7 +162,10 @@ internal static class MonoIcallSurvey
                     continue;
                 if (method.IsInternalCall && !method.IsAbstract && !method.IsRuntime && !method.HasBody && Engine(method.Module.Assembly.Name.Name))
                 {
-                    calls.Add(method.DeclaringType.FullName + "::" + method.Name + "/" + method.Parameters.Count);
+                    if (exactReferences)
+                        exact.Add(method.Module.Mvid + "\t" + method.MetadataToken.ToInt32().ToString("X8") + "\t" + method.FullName);
+                    else
+                        calls.Add(method.DeclaringType.FullName + "::" + method.Name + "/" + method.Parameters.Count);
                     continue;
                 }
                 if (declarations || !method.HasBody)
@@ -138,6 +193,14 @@ internal static class MonoIcallSurvey
                         unknown.Add(reference.FullName);
                     }
                 }
+            }
+            if (exactReferences)
+            {
+                Console.WriteLine("mvid\ttoken\tsignature");
+                foreach (var item in exact) Console.WriteLine(item);
+                foreach (var item in unknown) Console.Error.WriteLine("unresolved\t" + item);
+                Console.Error.WriteLine("Referenced internal-call MethodDefs: " + exact.Count + ", unresolved references: " + unknown.Count);
+                return 0;
             }
             foreach (var call in calls)
                 Console.WriteLine((unbound.Contains(call) ? "unbound" : "registered") + "\t" + call);

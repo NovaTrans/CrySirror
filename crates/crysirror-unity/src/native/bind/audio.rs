@@ -181,13 +181,10 @@ pub(crate) fn activate_sources(e: &Engine, vm: &mut Runtime) -> R<()> {
     let mut active = HashSet::new();
     let mut initial = Vec::new();
     let mut audio = e.audio()?;
-    for &id in &w.order {
+    for &id in w.component_ids(CLASS_AUDIO_SOURCE) {
         let Some(obj) = w.objects.get(&id) else {
             continue;
         };
-        if obj.class != CLASS_AUDIO_SOURCE {
-            continue;
-        }
         let Kind::Component(c) = &obj.kind else {
             continue;
         };

@@ -10,11 +10,14 @@ pub(crate) mod test_hooks {
     use crate::native::{Engine, R};
     use glam::Vec3;
     pub(crate) use super::builder::build_scene;
+    pub(crate) fn replace_surface(e: &Engine, id: i32, surface: crate::navmesh::Surface) -> R<()> {
+        super::baked::install_built(e, id, surface, Vec3::ZERO, Vec3::splat(5.), 0.4)
+    }
     pub(crate) fn project(e: &Engine, at: Vec3, radius: f32, agent: Option<i32>, areas: u32) -> R<Option<Vec3>> {
         super::baked::project(e, at, radius, agent, areas)
     }
     pub(crate) fn plan(e: &Engine, from: Vec3, to: Vec3, agent: Option<i32>, areas: u32, snap: f32) -> R<Option<(Vec<Vec3>, bool)>> {
-        super::baked::plan(e, from, to, agent, areas, snap)
+        Ok(super::baked::plan(e, from, to, agent, areas, snap, &[1.; 32])?.map(|path| (path.corners,path.complete)))
     }
 }
 pub(crate) use agent::frame as agent_frame;
@@ -99,10 +102,18 @@ impl Settings {
             .copied()
             .unwrap_or(global))
     }
+    fn path_costs(&self, agent: Option<i32>) -> [f32; 32] {
+        std::array::from_fn(|i| {
+            agent.and_then(|id| self.overrides.get(&(id, i)).copied())
+                .or_else(|| self.areas.get(i).map(|a| a.1))
+                .unwrap_or(1.0)
+        })
+    }
     fn set_cost(&mut self, agent: Option<i32>, idx: usize, value: f32) -> R<()> {
         if !value.is_finite() || value < 1.0 {
             return Err(host("NavMesh area cost must be at least one"));
         }
+        let changed = self.cost(agent, idx)? != value;
         let global = self
             .areas
             .get_mut(idx)
@@ -112,6 +123,9 @@ impl Settings {
         } else {
             global.1 = value;
             self.overrides.retain(|(_, i), _| *i != idx);
+        }
+        if changed {
+            self.agent_runtime.invalidate(agent);
         }
         Ok(())
     }
