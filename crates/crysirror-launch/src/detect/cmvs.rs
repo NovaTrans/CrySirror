@@ -110,12 +110,16 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
         "unsupported CMVS executable architecture"
     );
     let stamp = u32::from_le_bytes(header[8..12].try_into()?);
-    let profile = match (cvns, ps2, stamp) {
-        (true, false, 0x40a51966) => "cvns-20040515-x86",
-        (false, true, 0x45b04545) => "pc-20070119-x86",
-        (false, false, 0x56aedd70) => "pc-20160201-x64",
-        (false, false, 0x615e1fde) => "pc-20211007-x64",
-        _ => bail!("unsupported CMVS Windows build timestamp 0x{stamp:08x}"),
+    let profile = select_profile(cvns, ps2, stamp)?;
+    let archive_scheme = if let Some(name) = find(names, "cmvs.profile.json") {
+        let mut file = scoped_open(&root, &name)?;
+        let mut bytes = Vec::new();
+        file.by_ref().take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= 1024 * 1024, "CMVS profile byte budget");
+        let profile: serde_json::Value = serde_json::from_slice(&bytes)?;
+        Some(profile["scheme"].clone())
+    } else {
+        None
     };
     let canvas = if cvns {
         match cvns_size {
@@ -144,7 +148,8 @@ pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<O
             "effects":{"enabled":effects,"master_volume":master_volume,"effects_volume":effects_volume},
             "music":{"enabled":music,"master_volume":master_volume,"music_volume":music_volume},
             "voices":{"enabled":voices,"master_volume":master_volume,"voice_volume":voice_volume},
-            "movie_volume": movie_volume}),
+            "movie_volume": movie_volume,
+            "archive_scheme": archive_scheme}),
         ),
         profiles: Default::default(),
         mounts: Vec::new(),
@@ -159,4 +164,32 @@ fn scoped_open(root: &SourcePath, path: &str) -> Result<crate::source_path::Sour
         "CMVS detection source escapes selected root"
     );
     Ok(crate::source_path::SourceFile::open(path)?)
+}
+
+fn select_profile(cvns: bool, ps2: bool, stamp: u32) -> Result<&'static str> {
+    Ok(match (cvns, ps2, stamp) {
+        (true, false, 0x40a51966) => "cvns-20040515-x86",
+        (false, true, 0x45b04545) => "pc-20070119-x86",
+        (false, false, 0x56aedd70) => "pc-20160201-x64",
+        (false, false, 0x615e1fde) => "pc-20211007-x64",
+        (false, false, 0x6365776c) => "pc-20221105-x64",
+        _ => bail!("unsupported CMVS Windows build timestamp 0x{stamp:08x}"),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::select_profile;
+
+    #[test]
+    fn recognizes_each_registered_x64_build() {
+        assert_eq!(select_profile(false, false, 0x56aedd70).unwrap(), "pc-20160201-x64");
+        assert_eq!(select_profile(false, false, 0x615e1fde).unwrap(), "pc-20211007-x64");
+        assert_eq!(select_profile(false, false, 0x6365776c).unwrap(), "pc-20221105-x64");
+    }
+
+    #[test]
+    fn unknown_build_is_rejected() {
+        assert!(select_profile(false, false, 0x1234_5678).is_err());
+    }
 }

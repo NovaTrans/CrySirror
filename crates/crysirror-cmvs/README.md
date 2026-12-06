@@ -36,6 +36,15 @@ title, load screen and story opening under this profile. Unconnected selectors
 stop with a visible error, as tracked in
 [SATD-cmvs-20211007-profile](SATD.md#satd-cmvs-20211007-profile).
 
+`Pc20221105X64` identifies the Windows x64 build dated 2022-11-05
+(Hapymaher RE, PE stamp `0x6365776c`). It uses the CPZ5 SW4 layout and the
+scheme in the installation's `cmvs.profile.json`; the profile keeps the
+secret words in the scoped key provider and never in logs or package data.
+The title, load menu and story opening run under this profile. See the
+[Hapymaher validation record](../../docs/validation/cmvs-hapymaher.md).
+The CPZ5 reader is shared as `purple-software/cpz5-cmvs`, so a profile file
+selects it without executable table extraction.
+
 ## CMVS 2007 on Windows i386
 
 `Pc20070119X86` starts the installed `start.ps2` and reads PS2A scripts,
