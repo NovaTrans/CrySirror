@@ -15,6 +15,8 @@ pub mod domain;
 #[cfg(feature = "runtime")]
 pub mod native_image;
 #[cfg(feature = "runtime")]
+mod native_component;
+#[cfg(feature = "runtime")]
 pub mod runtime_metadata;
 #[cfg(feature = "runtime")]
 pub mod types;
@@ -49,3 +51,9 @@ mod managed_objects;
 
 #[cfg(feature="runtime")]
 mod array_empty;
+
+#[cfg(feature = "runtime")]
+mod vector_code;
+
+#[cfg(feature = "runtime")]
+mod time_interval;

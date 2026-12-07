@@ -17,9 +17,19 @@ const INT: &str = "System.Int32";
 const BYTES: &str = "System.Byte[]";
 const INFO: &str = "System.Runtime.Serialization.SerializationInfo";
 const CONTEXT: &str = "System.Runtime.Serialization.StreamingContext";
-pub(crate) use assembly_name::profile_only_assembly;
+pub(crate) use assembly_name::{profile_only_assembly, simple_name};
 pub(crate) use assembly_name::{loading_request, loading_name_from_reference, loading_name_from_string, loading_profile_object};
 
+/// A `System.Version` object.
+pub(crate) fn version_object(vm: &mut Runtime, values: [i32; 4]) -> Result<Value> {
+    version::make(vm, values)
+}
+/// `Version.ToString()` of a version object.
+pub(crate) fn version_text(vm: &Runtime, value: &Value) -> Result<String> {
+    let parts = version::parts(vm, value)?;
+    let count = if parts[3] >= 0 { 4 } else if parts[2] >= 0 { 3 } else { 2 };
+    Ok(version::format(parts, count))
+}
 fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
     FieldHandle::new(usize::MAX, token, ty.clone())
 }
@@ -122,7 +132,7 @@ fn actual(vm: &Runtime, value: &Value) -> Option<String> {
     if !ty.is_builtin() || !ty.generic_args.is_empty() {
         return None;
     }
-    vm.base_type_name(&ty).ok()
+    vm.base_type_name(&ty).ok().map(Into::into)
 }
 fn work(vm: &mut Runtime, count: usize) -> Result<()> {
     vm.steps = vm
@@ -186,7 +196,7 @@ pub(crate) fn call(
     } else {
         None
     };
-    let family = if direct { owner.clone() } else { receiver? };
+    let family = if direct { owner.clone() } else { (receiver?).into() };
     if !matches!(family.as_str(), VERSION | ASSEMBLY_NAME) {
         return None;
     }
@@ -227,6 +237,16 @@ pub(crate) fn call(
     Some(result)
 }
 impl Runtime {
+    /// `new Version(text)`: two to four non-negative components.
+    pub fn parse_version(&mut self, text: &str) -> Result<Value> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let parts = version::parse(&units).map_err(|_| invalid("invalid version string"))?;
+        version::make(self, parts)
+    }
+    /// `Version.ToString()`.
+    pub fn version_string(&self, value: &Value) -> Result<String> {
+        version_text(self, value)
+    }
     pub(crate) fn core_identity_text(&mut self, value: &Value) -> VmResult<Option<Vec<u16>>> {
         match actual(self, value).as_deref() {
             Some(VERSION) => {

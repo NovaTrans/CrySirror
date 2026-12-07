@@ -29,6 +29,7 @@ crysirror-unity.workspace = true
 crysirror-dotnet.workspace = true
 crysirror-audio.workspace = true
 unicode-segmentation = "1.13.3"
+log = "0.4"
 encoding_rs = "0.8"
 serde.workspace = true
 serde_json.workspace = true

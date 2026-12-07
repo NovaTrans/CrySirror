@@ -354,6 +354,8 @@ pub struct Assembly {
     /// A standalone netmodule has no Assembly row and is not an assembly.
     pub has_assembly_manifest: bool,
     pub module_name: String,
+    /// Module table MVID in ECMA-335 GUID heap byte order.
+    pub module_version_id: [u8; 16],
     /// ModuleRef names in metadata RID order.
     pub module_refs: Vec<String>,
     pub pe_machine: u16,
@@ -398,6 +400,13 @@ pub struct Assembly {
     sections: Vec<Section>,
     size_of_headers: u32,
     user_strings: Vec<u8>,
+    /// Display names of the TypeDef rows present at first use; rows appended
+    /// later resolve through the uncached path.
+    type_def_names: std::sync::OnceLock<Vec<Option<std::sync::Arc<str>>>>,
+    /// Reverse of `type_def_names`, built with it.
+    type_def_index: std::sync::OnceLock<(usize, std::collections::HashMap<String, u32>)>,
+    /// Attribute rows by parent token, for the rows present when built.
+    attribute_index: std::sync::OnceLock<(usize, std::collections::HashMap<u32, Vec<u32>>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -438,6 +447,7 @@ impl Assembly {
             strong_name_verification: Default::default(),
             has_assembly_manifest: Default::default(),
             module_name: Default::default(),
+            module_version_id: [0; 16],
             module_refs: Default::default(),
             pe_machine: Default::default(),
             pe_magic: Default::default(),
@@ -474,6 +484,9 @@ impl Assembly {
             sections: Default::default(),
             size_of_headers: Default::default(),
             user_strings: Default::default(),
+            type_def_names: Default::default(),
+            type_def_index: Default::default(),
+            attribute_index: Default::default(),
         }
     }
     pub fn parse(bytes: &[u8]) -> Result<Self> {
@@ -547,15 +560,57 @@ impl Assembly {
             }
         }
     }
+    /// TypeDef token of a display name (`Ns.Outer+Inner`). Rows appended
+    /// after the index was built are found by a linear scan.
+    pub fn type_def_by_name(&self, name: &str) -> Option<u32> {
+        let (indexed, index) = self.type_def_index.get_or_init(|| {
+            let mut map = std::collections::HashMap::with_capacity(self.types.len());
+            for t in &self.types {
+                if let Ok(n) = self.type_name(t.token) {
+                    map.entry(n).or_insert(t.token);
+                }
+            }
+            (self.types.len(), map)
+        });
+        if let Some(&t) = index.get(name) {
+            return Some(t);
+        }
+        self.types.get(*indexed..)?.iter().find(|t| self.type_name(t.token).is_ok_and(|n| n == name)).map(|t| t.token)
+    }
     pub fn type_name(&self, token: u32) -> Result<String> {
-        self.type_name_inner(token, 0)
+        self.type_name_shared(token).map(|n| n.to_string())
+    }
+    /// `type_name` without copying the cached TypeDef name.
+    pub fn type_name_shared(&self, token: u32) -> Result<std::sync::Arc<str>> {
+        if token >> 24 == 2 {
+            let names = self.type_def_names.get_or_init(|| {
+                (1..=self.types.len() as u32)
+                    .map(|rid| self.type_name_inner(0x0200_0000 | rid, 0).ok().map(Into::into))
+                    .collect()
+            });
+            let rid = (token & 0x00ff_ffff) as usize;
+            if let Some(Some(name)) = rid.checked_sub(1).and_then(|i| names.get(i)) {
+                return Ok(name.clone());
+            }
+        }
+        self.type_name_inner(token, 0).map(Into::into)
     }
 
     /// Returns raw attributes attached to one metadata parent token.
     pub fn custom_attributes_for(&self, parent: u32) -> impl Iterator<Item = &CustomAttribute> {
-        self.custom_attributes
-            .iter()
-            .filter(move |attribute| attribute.parent == parent)
+        let (indexed, index) = self.attribute_index.get_or_init(|| {
+            let mut map: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+            for (i, a) in self.custom_attributes.iter().enumerate() {
+                map.entry(a.parent).or_default().push(i as u32);
+            }
+            (self.custom_attributes.len(), map)
+        });
+        let rows: &[u32] = index.get(&parent).map_or(&[], Vec::as_slice);
+        // Rows appended after the index was built are scanned in order.
+        let later = self.custom_attributes.get(*indexed..).unwrap_or(&[]);
+        rows.iter()
+            .map(move |&i| &self.custom_attributes[i as usize])
+            .chain(later.iter().filter(move |a| a.parent == parent))
     }
 
     /// Resolves the declaring type of a custom-attribute constructor.

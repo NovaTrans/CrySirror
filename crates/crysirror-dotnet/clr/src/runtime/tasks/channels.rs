@@ -138,14 +138,14 @@ fn link(vm: &Runtime, object: ObjectRef, key: u32) -> Result<Option<ObjectRef>> 
     }
 }
 fn object(vm: &mut Runtime, ty: TypeHandle, values: &[(u32, Value)]) -> Result<ObjectRef> {
-    let mut fields = HashMap::new();
+    let mut fields = HashMap::default();
     fields
         .try_reserve(values.len())
         .map_err(|e| Error::ResourceLimit(e.to_string()))?;
     for (key, value) in values {
         fields.insert(field(&ty, *key), value.clone());
     }
-    vm.heap.allocate(ObjectData::Instance { ty, fields })
+    vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
 }
 fn generic(vm: &mut Runtime, name: &str, args: &[TypeHandle]) -> TypeHandle {
     vm.async_named_type(name, args)
@@ -164,23 +164,23 @@ pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<Typ
     let args = &ty.generic_args;
     match name {
         CHANNEL1 if args.len() == 1 => vec![(CHANNEL2, vec![args[0].clone(), args[0].clone()])],
-        BOUNDED | UNBOUNDED | SINGLE if args.len() == 1 => vec![(CHANNEL1, args.clone())],
+        BOUNDED | UNBOUNDED | SINGLE if args.len() == 1 => vec![(CHANNEL1, (args.clone()).into())],
         BOUNDED_READER | UNBOUNDED_READER | SINGLE_READER if args.len() == 1 => {
-            vec![(READER, args.clone())]
+            vec![(READER, (args.clone()).into())]
         }
         BOUNDED_WRITER | UNBOUNDED_WRITER | SINGLE_WRITER if args.len() == 1 => {
-            vec![(WRITER, args.clone())]
+            vec![(WRITER, (args.clone()).into())]
         }
         BOUNDED_OPTIONS | UNBOUNDED_OPTIONS => vec![(OPTIONS, vec![])],
         CLOSED_EXCEPTION => vec![("System.InvalidOperationException", vec![])],
         ITERATOR if args.len() == 1 => vec![
             (
                 "System.Collections.Generic.IAsyncEnumerable`1",
-                args.clone(),
+                (args.clone()).into(),
             ),
             (
                 "System.Collections.Generic.IAsyncEnumerator`1",
-                args.clone(),
+                (args.clone()).into(),
             ),
             ("System.IAsyncDisposable", vec![]),
         ],

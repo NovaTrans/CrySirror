@@ -108,7 +108,12 @@ impl QlieVm {
             commands.push(json!({"op":"copy_subtree","source":self.root_layer_for(ThreadKind::Game),"destination":canvas,"rect":[0,0,self.config.canvas[0],self.config.canvas[1]],"position":[0,0]}));
             let old_thread = self.host_thread;
             self.host_thread = ThreadKind::Game;
-            let ready = self.capture_scene(h, commands, priority);
+            let ready = self.capture_scene(
+                h,
+                commands,
+                priority,
+                capture::single_thread_capture(ThreadKind::Game),
+            );
             self.host_thread = old_thread;
             if !ready? {
                 return Ok(false);
@@ -204,10 +209,25 @@ impl QlieVm {
         );
         if let Some((expected, job)) = &mut self.load {
             ensure!(expected == path, "QLIE resource completion identity");
-            let Some(loaded) = job.try_take()? else {
-                return Ok(false);
+            let loaded = match job.try_take() {
+                Ok(Some(loaded)) => {
+                    self.load = None;
+                    Some(loaded)
+                }
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    self.load = None;
+                    self.degrade_asset("image", path, format!("{error:#}"));
+                    None
+                }
             };
-            self.load = None;
+            let Some(loaded) = loaded else {
+                let o = self.objects.get_mut(id).unwrap();
+                o.preparing = false;
+                o.started = h.now_ms();
+                self.apply_alignment(h, id)?;
+                return Ok(true);
+            };
             let o = self.objects.get_mut(id).unwrap();
             match loaded {
                 resources::Loaded::Blob(bytes) => o.pending_blob = Some((path.into(), bytes)),
@@ -219,7 +239,24 @@ impl QlieVm {
             if let Some(job) = &mut self.image_job {
                 match job.poll()? {
                     ImageProcessState::Pending => return Ok(false),
-                    ImageProcessState::Failed(e) => bail!("QLIE shared image decode: {e}"),
+                    ImageProcessState::Failed(error) => {
+                        let owner = self.objects[id]
+                            .asset
+                            .clone()
+                            .unwrap_or_else(|| path.to_owned());
+                        self.degrade_asset("image", &format!("{owner}#{index}"), error);
+                        self.image_job = None;
+                        let o = self.objects.get_mut(id).unwrap();
+                        o.images.push(None);
+                        if let Some(bundle) = &mut o.bundle {
+                            if let Some(member) = bundle.slot_mut(index) {
+                                member.bytes = Arc::from([]);
+                            }
+                        } else {
+                            o.pending_blob = None;
+                        }
+                        continue;
+                    }
                     ImageProcessState::Ready(image) => {
                         self.next_image = self
                             .next_image
@@ -269,8 +306,27 @@ impl QlieVm {
                 o.images.push(None);
                 continue;
             }
-            self.image_job = Some(h.image_metadata(self.client)?.begin_encoded(&name, bytes)?);
-            return Ok(false);
+            let owner = o.asset.clone().unwrap_or_default();
+            let begun = h.image_metadata(self.client)?.begin_encoded(&name, bytes);
+            match begun {
+                Ok(job) => {
+                    self.image_job = Some(job);
+                    return Ok(false);
+                }
+                Err(error) => {
+                    self.degrade_asset("image", &format!("{owner}#{index}"), format!("{error:#}"));
+                    let o = self.objects.get_mut(id).unwrap();
+                    o.images.push(None);
+                    if let Some(bundle) = &mut o.bundle {
+                        if let Some(member) = bundle.slot_mut(index) {
+                            member.bytes = Arc::from([]);
+                        }
+                    } else {
+                        o.pending_blob = None;
+                    }
+                    continue;
+                }
+            }
         }
     }
     fn load_video_image(&mut self, h: &mut dyn HostServices, id: &str, path: &str) -> Result<bool> {
@@ -289,7 +345,7 @@ impl QlieVm {
             let media = (0..1024)
                 .find(|n| !self.media_ids.contains(n))
                 .context("QLIE media IDs exhausted")?;
-            let image = h.media_request(
+            let play = h.media_request(
                 self.client,
                 MediaRequest::Play {
                     id: media,
@@ -298,20 +354,31 @@ impl QlieVm {
                     audio: false,
                     gain: 1.,
                 },
-            )?;
-            self.media_ids.insert(media);
-            h.media_request(
-                self.client,
-                MediaRequest::SetClock {
-                    id: media,
-                    now_ms: 0,
-                },
-            )?;
-            let mut properties = old.properties;
-            properties.insert(
-                "media_image".into(),
-                vec![Value::Text(image.relative().into())],
             );
+            let (media, image) = match play {
+                Ok(image) => {
+                    self.media_ids.insert(media);
+                    h.media_request(
+                        self.client,
+                        MediaRequest::SetClock {
+                            id: media,
+                            now_ms: 0,
+                        },
+                    )?;
+                    (Some(media), Some(image))
+                }
+                Err(error) => {
+                    self.degrade_asset("movie", path, format!("{error:#}"));
+                    (None, None)
+                }
+            };
+            let mut properties = old.properties;
+            if let Some(image) = &image {
+                properties.insert(
+                    "media_image".into(),
+                    vec![Value::Text(image.relative().into())],
+                );
+            }
             self.objects.insert(
                 id.into(),
                 Object {
@@ -323,26 +390,36 @@ impl QlieVm {
                     message,
                     generator,
                     asset: Some(path.into()),
-                    media: Some(media),
-                    preparing: true,
+                    media,
+                    preparing: media.is_some(),
                     gain: old.gain,
                     ..Default::default()
                 },
             );
+            if media.is_none() {
+                self.objects.get_mut(id).unwrap().started = h.now_ms();
+                return Ok(true);
+            }
         }
-        let o = &self.objects[id];
         ensure!(
-            o.asset.as_deref() == Some(path),
+            self.objects[id].asset.as_deref() == Some(path),
             "QLIE video-image continuation owner"
         );
-        let info = h.media_info(
-            self.client,
-            o.media.context("QLIE video image media handle")?,
-        )?;
-        ensure!(
-            info.phase != MediaPhase::Failed,
-            "QLIE video-image decoder failed: {path}"
-        );
+        let media = self.objects[id]
+            .media
+            .context("QLIE video image media handle")?;
+        let info = h.media_info(self.client, media)?;
+        if info.phase == MediaPhase::Failed {
+            self.degrade_asset("movie", path, "video decoder failed");
+            if let Some(o) = self.objects.get_mut(id) {
+                o.media = None;
+                o.preparing = false;
+                o.started = h.now_ms();
+            }
+            self.media_ids.remove(&media);
+            h.media_request(self.client, MediaRequest::Stop { id: media })?;
+            return Ok(true);
+        }
         if info.size.is_none() || info.published_frames == 0 {
             return Ok(false);
         }
@@ -453,12 +530,23 @@ impl QlieVm {
             }
             let (expected, job) = self.load.as_mut().unwrap();
             ensure!(expected == path, "QLIE replacement resource ownership");
-            let Some(loaded) = job.try_take()? else {
-                return Ok(false);
+            let loaded = match job.try_take() {
+                Ok(Some(loaded)) => {
+                    self.load = None;
+                    loaded
+                }
+                Ok(None) => return Ok(false),
+                Err(error) => {
+                    self.load = None;
+                    self.degrade_asset("image", path, format!("{error:#}"));
+                    return self.replace_image(h, id, requested, "");
+                }
             };
-            self.load = None;
             let resources::Loaded::Blob(bytes) = loaded else {
-                bail!("QLIE nested animation replacement is not implemented")
+                // A nested animation cannot be bound to a flat image slot;
+                // keep the slot empty instead of ending the run.
+                self.degrade_asset("image", path, "replacement is an animation bundle");
+                return self.replace_image(h, id, requested, "");
             };
             if bytes.is_empty() {
                 return self.replace_image(h, id, requested, "");
@@ -491,11 +579,21 @@ impl QlieVm {
                 );
                 return Ok(true);
             }
-            self.image_job = Some(h.image_metadata(self.client)?.begin_encoded(path, bytes)?);
+            match h.image_metadata(self.client)?.begin_encoded(path, bytes) {
+                Ok(job) => self.image_job = Some(job),
+                Err(error) => {
+                    self.degrade_asset("image", path, format!("{error:#}"));
+                    return self.replace_image(h, id, requested, "");
+                }
+            }
         }
         match self.image_job.as_mut().unwrap().poll()? {
             ImageProcessState::Pending => Ok(false),
-            ImageProcessState::Failed(e) => bail!("QLIE replacement image: {e}"),
+            ImageProcessState::Failed(error) => {
+                self.image_job = None;
+                self.degrade_asset("image", path, error);
+                self.replace_image(h, id, requested, "")
+            }
             ImageProcessState::Ready(image) => {
                 self.next_image += 1;
                 let published = h.publish_image_resource(self.client, self.next_image, image)?;
@@ -625,10 +723,14 @@ impl QlieVm {
         let parent = self.camera_parent(a.thread, a.position[2]);
         let [w, height] = self.config.canvas;
         self.submit(h, json!({"layers":[{"op":"put","layer":{"id":proxy,"parent":parent,"rect":[a.position[0],a.position[1],w,height],"order":[a.position[2],0],"paint":{"kind":"group"}}},{"op":"set_depth","id":proxy,"depth":null}]}))?;
+        self.objects.get_mut(anchor).unwrap().anchor_parent = Some(parent);
         self.anchor_proxies.insert(anchor.into(), proxy);
         Ok(proxy)
     }
     /// Copy each anchor's sampled rect/transform to its proxy this frame.
+    /// The parent edge is re-issued when the anchor's current camera differs
+    /// from the one the proxy already sits in (single-valued camera
+    /// authority, C30): a priority migration cannot leave it on a stale group.
     pub(super) fn update_anchor_proxies(&mut self, h: &mut dyn HostServices) -> Result<()> {
         let mut commands = Vec::new();
         for (anchor, proxy) in &self.anchor_proxies {
@@ -636,12 +738,23 @@ impl QlieVm {
             let Some(a) = self.objects.get(anchor).filter(|a| a.created) else {
                 continue;
             };
-            let Ok(bytes) = h.query_engine(self.client, EngineQuery::Layer(a.layer)) else {
+            let (layer, thread, priority) = (a.layer, a.thread, a.position[2]);
+            let Ok(bytes) = h.query_engine(self.client, EngineQuery::Layer(layer)) else {
                 continue;
             };
             let spec: serde_json::Value = serde_json::from_slice(&bytes)?;
             if spec.is_null() {
                 continue;
+            }
+            // Reattach to the anchor's current camera so a priority migration
+            // cannot leave the proxy on a stale camera group (audit E3).
+            let parent = self.camera_parent(thread, priority);
+            let stored = self.objects.get(anchor).and_then(|o| o.anchor_parent);
+            if super::save_state::anchor_needs_reattach(stored, parent) {
+                commands.push(json!({"op":"set_parent","id":proxy,"parent":parent}));
+                if let Some(o) = self.objects.get_mut(anchor) {
+                    o.anchor_parent = Some(parent);
+                }
             }
             commands.push(json!({"op":"set_rect","id":proxy,"rect":spec["rect"]}));
             if !spec["transform"].is_null() {
@@ -840,7 +953,12 @@ impl QlieVm {
                 commands.push(json!({"op":"clear","id":capture,"color":[0,0,0,255]}));
                 commands.push(json!({"op":"copy_subtree","source":root,"destination":capture,"rect":[0,0,w,height],"position":[0,0]}));
                 let priority = a.first().map(Value::integer).transpose()?.unwrap_or(60000);
-                if !self.capture_scene(h, commands, priority)? {
+                if !self.capture_scene(
+                    h,
+                    commands,
+                    priority,
+                    capture::single_thread_capture(self.host_thread),
+                )? {
                     return Ok(false);
                 }
                 // Native Draw6B9010 case1 presents the frozen old scene while
@@ -962,8 +1080,10 @@ impl QlieVm {
                             return Ok(false);
                         }
                     }
-                    let Some(rule) = self.prepare_rule(h, &eff, &path)? else {
-                        return Ok(false);
+                    let rule = match self.prepare_rule(h, &eff, &path)? {
+                        rule_prepare::RuleState::Pending => return Ok(false),
+                        rule_prepare::RuleState::Ready(rule) => Some(rule),
+                        rule_prepare::RuleState::Unavailable => None,
                     };
                     let power = a
                         .get(4)
@@ -980,11 +1100,22 @@ impl QlieVm {
                     }
                     commands.push(json!({"op":"begin_motion","id":clock,"track":{"property":"x","from":from,"to":to,"duration":duration,"easing":easing}}));
                     commands.push(json!({"op":"set_visible","id":capture,"visible":true}));
-                    commands.push(json!({"op":"set_opacity","id":capture,"opacity":255}));
-                    commands.push(json!({"op":"set_filter","id":capture,"filter":{"mask":{"asset":rule,"channel":"red","offset":255.*(power+1.),"scale":-power,"preserve_source_alpha":true}}}));
+                    match &rule {
+                        Some(rule) => {
+                            commands.push(json!({"op":"set_opacity","id":capture,"opacity":255}));
+                            commands.push(json!({"op":"set_filter","id":capture,"filter":{"mask":{"asset":rule,"channel":"red","offset":255.*(power+1.),"scale":-power,"preserve_source_alpha":true}}}));
+                        }
+                        None => {
+                            // Rule image unavailable: keep the transition as a
+                            // plain capture fade with the same timing.
+                            commands.push(json!({"op":"set_opacity","id":capture,"opacity":from}));
+                            commands.push(json!({"op":"set_filter","id":capture,"filter":null}));
+                            commands.push(json!({"op":"begin_motion","id":capture,"track":{"property":"opacity","from":from,"to":to,"duration":duration,"easing":easing}}));
+                        }
+                    }
                     self.submit(h,json!({"canvases":[{"op":"present_target","id":capture,"layer":capture,"parent":root,"order":priority}],"layers":commands}))?;
                     self.effect_clock = true;
-                    self.rule_fade = Some((rule, power, op == "fdo"));
+                    self.rule_fade = rule.map(|rule| (rule, power, op == "fdo"));
                 }
                 self.capture_waiting = false;
                 self.effect_priority = priority;

@@ -35,7 +35,7 @@ fn add(total: &mut usize, count: usize, width: usize) -> Result<()> {
 fn fields<'a>(
     total: &mut usize,
     pending: &mut Vec<Part<'a>>,
-    values: &'a HashMap<FieldHandle, Value>,
+    values: &'a crate::value::FieldMap,
 ) -> Result<()> {
     add(
         total,
@@ -152,9 +152,12 @@ pub(crate) fn object_payload_bytes(data: &ObjectData) -> Result<usize> {
             push(&mut pending, Part::Type(element_type))?;
             add(&mut total, lengths.len(), size_of::<usize>())?;
             add(&mut total, lower_bounds.len(), size_of::<isize>())?;
-            add(&mut total, elements.len(), size_of::<Value>())?;
-            for value in elements {
-                push(&mut pending, Part::Value(value))?;
+            total = checked_add(total, elements.payload_bytes(), "array entries")?;
+            // Primitive and packed elements own no further storage.
+            if !element_type.is_primitive_scalar() {
+                for value in elements.values().unwrap_or_default() {
+                    push(&mut pending, Part::Value(value))?;
+                }
             }
         }
         ObjectData::Boxed { ty, value } => {
@@ -496,10 +499,7 @@ impl Heap {
         if let Some(error) = invalid {
             return Err(error);
         }
-        *self.slots[index]
-            .data
-            .as_deref_mut()
-            .expect("validated object") = data;
+        *self.data_mut(index) = data;
         Ok(())
     }
 
@@ -537,9 +537,9 @@ impl Heap {
             return Ok(());
         }
         let mut bytes = object_payload_bytes(data)?;
-        for value in &elements[start..end] {
+        for value in elements.range_to_vec(start, end - start)? {
             bytes = bytes
-                .checked_sub(value_payload_bytes(value)?)
+                .checked_sub(value_payload_bytes(&value)?)
                 .ok_or_else(|| {
                     crate::Error::InvalidProgram("array payload charge underflow".into())
                 })?;
@@ -550,6 +550,11 @@ impl Heap {
         self.check_payload_admission(bytes, Some(object))
     }
 
+    /// Whether value updates are charged against payload limits.
+    pub(crate) fn payload_limited(&self) -> bool {
+        self.resource_limits.max_live_payload_bytes.is_some()
+            || self.resource_limits.max_object_payload_bytes.is_some()
+    }
     pub(crate) fn admit_value_update(
         &self,
         object: ObjectRef,
@@ -620,10 +625,7 @@ impl Heap {
         // Native codecs already checked the unchanged reference-free layouts.
         // No callback, allocation or admission follows the first publication.
         for (object, data) in updates {
-            *self.slots[object.slot as usize]
-                .data
-                .as_deref_mut()
-                .expect("validated native target") = data;
+            *self.data_mut(object.slot as usize) = data;
         }
         Ok(())
     }

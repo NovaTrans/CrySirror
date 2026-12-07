@@ -82,6 +82,8 @@ pub enum Geometry {
         #[serde(default)]
         overlay: bool,
     },
+    /// Drawn by client shader programs (see [`crate::program`]).
+    Program(crate::program::ProgramSpec),
 }
 fn finite(v: &[f32]) -> bool {
     v.iter().all(|n| n.is_finite() && n.abs() <= 1_000_000.)
@@ -181,6 +183,10 @@ impl Scene3d {
                         "mesh index out of range"
                     );
                     indices.len()
+                }
+                Geometry::Program(p) => {
+                    p.validate()?;
+                    0
                 }
                 Geometry::Lines { positions, colors, .. } => {
                     ensure!(

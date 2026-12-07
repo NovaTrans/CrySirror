@@ -26,7 +26,7 @@ impl Runtime {
                 let owner = TypeHandle {
                     assembly: method.assembly,
                     token: definition.owner,
-                    generic_args: method.type_args.clone(),
+                    generic_args: (method.type_args.clone()).into(),
                 };
                 (
                     owner,
@@ -43,7 +43,7 @@ impl Runtime {
                 external.signature.clone(),
                 external.assembly,
                 external.owner.generic_args.clone(),
-                external.method_args.clone(),
+                external.method_args.clone().into(),
             ),
         };
         if name != ".ctor"
@@ -219,7 +219,7 @@ impl Runtime {
         let record_type = self.builtin_type(TYPED);
         Ok(Value::Struct(Box::new(StructValue {
             ty: record_type.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (
                     field(&record_type, ARG_TYPE),
                     Value::Token(RuntimeToken::Type(ty)),
@@ -297,7 +297,7 @@ impl Runtime {
                 fixed.push(value);
             }
             let mut named = Vec::new();
-            let mut keys = HashSet::new();
+            let mut keys = HashSet::default();
             for argument in &decoded.named_arguments {
                 let member = self.ca_find_named(&ctor.owner, argument, true)?;
                 let key = (
@@ -318,7 +318,7 @@ impl Runtime {
                 let ty = self.builtin_type(NAMED);
                 let value = Value::Struct(Box::new(StructValue {
                     ty: ty.clone(),
-                    fields: HashMap::from([
+                    fields: crate::value::FieldMap::from_iter([
                         (field(&ty, NAMED_MEMBER), info),
                         (field(&ty, NAMED_VALUE), typed),
                     ]),
@@ -491,7 +491,7 @@ impl Runtime {
                         let value = self.ca_canonical_value(args[2].clone())?;
                         Value::Struct(Box::new(StructValue {
                             ty: typed.clone(),
-                            fields: HashMap::from([
+                            fields: crate::value::FieldMap::from_iter([
                                 (
                                     field(&typed, ARG_TYPE),
                                     Value::Token(RuntimeToken::Type(ty)),

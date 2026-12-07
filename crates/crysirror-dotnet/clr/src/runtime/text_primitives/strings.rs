@@ -5,7 +5,7 @@ impl Runtime {
         let current = self.rune_value(0);
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, TEXT), text),
                 (field(&ty, CURRENT), current),
                 (field(&ty, NEXT), Value::I32(0)),
@@ -466,7 +466,7 @@ impl Runtime {
         }
         Ok(None)
     }
-    pub(super) fn text_work(&mut self, size: usize) -> VmResult<()> {
+    pub(in crate::runtime) fn text_work(&mut self, size: usize) -> VmResult<()> {
         self.steps = self
             .steps
             .checked_add(size as u64)

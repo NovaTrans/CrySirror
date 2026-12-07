@@ -4,6 +4,7 @@ use super::*;
 mod hash_set;
 mod object_model;
 mod array_list;
+mod legacy;
 
 const DATA: u32 = 0xf930_0001;
 const COUNT: u32 = 0xf930_0002;
@@ -89,7 +90,7 @@ impl Runtime {
         let current = self.default_value(&ty.generic_args[0])?;
         Ok(Some(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(ty, OWNER), Value::Null),
                 (field(ty, POSITION), Value::I32(0)),
                 (field(ty, VERSION), Value::I32(0)),
@@ -105,6 +106,7 @@ impl Runtime {
     ) -> Option<VmResult<Option<Value>>> {
         if let Some(result) = object_model::call(self, e, args) { return Some(result); }
         if let Some(result) = array_list::call(self, e, args) { return Some(result); }
+        if let Some(result) = legacy::call(self, e, args) { return Some(result); }
         let declared = self.base_type_name(&e.owner).ok()?;
         let actual = if e.signature.has_this {
             self.value_type(&self.deref(args.first()?).ok()?).ok()?
@@ -286,7 +288,7 @@ impl Runtime {
             Sig::Named(name) => resolved == self.builtin_type(name),
             Sig::Generic(name) => {
                 let mut expected = self.builtin_type(name);
-                expected.generic_args = vec![element.clone()];
+                expected.generic_args = (vec![element.clone()]).into();
                 resolved == expected
             }
             Sig::Enumerator => {
@@ -373,7 +375,7 @@ impl Runtime {
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("collection array index")),
             _ => Err(invalid("collection storage is not an array")),
         }
@@ -387,9 +389,7 @@ impl Runtime {
     ) -> Result<()> {
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("collection array index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("collection array index"))?;
                 Ok(())
             }
             _ => Err(invalid("collection storage is not an array")),
@@ -427,6 +427,54 @@ impl Runtime {
         }
         self.thread_safepoint()?;
         Ok(())
+    }
+
+    /// A new `Queue<T>`, `Stack<T>` or `HashSet<T>` (`ty`) whose
+    /// enumeration yields `values` (a set keeps the first of equal values);
+    /// `None` for other types.
+    pub fn new_collection(&mut self, ty: &TypeHandle, values: Vec<Value>) -> Result<Option<ObjectRef>> {
+        let Some(which) = self.base_type_name(ty).ok().and_then(|n| kind(&n)) else { return Ok(None) };
+        let element = ty.generic_args.first().cloned().ok_or_else(|| invalid("collection without an element type"))?;
+        let mark = self.transient_roots.len();
+        self.transient_roots.extend(values.iter().cloned());
+        let result = (|| -> VmResult<ObjectRef> {
+            if which == Kind::Set {
+                let object = self.collections_new_hash_set(element, Value::Null)?.as_object()?;
+                self.transient_roots.push(Value::Object(object));
+                for v in values {
+                    self.collections_set_add(object, ty, v)?;
+                }
+                return Ok(object);
+            }
+            let mut values = values;
+            // A stack enumerates from its top: push in reverse.
+            if which == Kind::Stack {
+                values.reverse();
+            }
+            let n = values.len();
+            let object = self.heap.allocate(ObjectData::Instance { ty: ty.clone(), fields: crate::value::FieldMap::new() })?;
+            self.transient_roots.push(Value::Object(object));
+            let data = self.make_array(element, values)?;
+            self.collections_put(object, DATA, Value::Object(data))?;
+            for (key, value) in [(COUNT, count(n)?), (CAPACITY, count(n)?), (VERSION, 0), (HEAD, 0)] {
+                self.collections_put(object, key, Value::I32(value))?;
+            }
+            Ok(object)
+        })();
+        self.transient_roots.truncate(mark);
+        result.map(Some).map_err(|e| match e {
+            Trap::Error(e) => e,
+            other => invalid(&format!("collection construction: {other:?}")),
+        })
+    }
+
+    /// The enumeration-order elements of a `Queue<T>`, `Stack<T>` or
+    /// `HashSet<T>`; `None` for other objects.
+    pub fn collection_values(&mut self, value: &Value) -> Result<Option<Vec<Value>>> {
+        let Value::Object(object) = self.deref(value)? else { return Ok(None) };
+        let ty = self.value_type(&Value::Object(object))?;
+        let Some(which) = self.base_type_name(&ty).ok().and_then(|n| kind(&n)) else { return Ok(None) };
+        self.collections_values(object, which).map(Some)
     }
 
     fn collections_values(&self, object: ObjectRef, which: Kind) -> Result<Vec<Value>> {
@@ -556,7 +604,7 @@ impl Runtime {
             }
         }
         let mut interface = self.builtin_type("System.Collections.Generic.ICollection`1");
-        interface.generic_args = vec![element.clone()];
+        interface.generic_args = (vec![element.clone()]).into();
         if !self.assignable(source, &interface)? {
             return Ok(None);
         }
@@ -586,9 +634,9 @@ impl Runtime {
     ) -> VmResult<ObjectRef> {
         if let Value::Object(object) = source {
             if let ObjectData::Array { elements, .. } = self.heap.get(*object)? {
-                let elements = elements.clone();
+                let elements = elements.to_vec();
                 return self
-                    .make_array(element.clone(), elements)
+                    .make_array(element.clone(), elements.to_vec())
                     .map_err(Trap::from);
             }
             let actual = self.value_type(source)?;
@@ -855,7 +903,7 @@ impl Runtime {
                 let data = self.collections_get(object, DATA)?.as_object()?;
                 let default = self.default_value(element)?;
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(data)? {
-                    elements.fill(default);
+                    elements.fill(0, elements.len(), &default)?;
                 }
                 self.collections_put(object, COUNT, Value::I32(0))?;
                 self.collections_put(object, HEAD, Value::I32(0))?;
@@ -932,7 +980,7 @@ impl Runtime {
         enum_ty.generic_args = ty.generic_args.clone();
         let record = StructValue {
             ty: enum_ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&enum_ty, OWNER), Value::Object(object)),
                 (
                     field(&enum_ty, POSITION),

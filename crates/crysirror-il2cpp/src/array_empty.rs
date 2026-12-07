@@ -57,12 +57,17 @@ fn barrier(types: &RegisteredTypes<'_, '_>, target: u64) -> Result<()> {
     Ok(())
 }
 
-struct ContextTable<'a> {
+pub(crate) struct ContextTable<'a> {
     ranges: &'a [u8],
     entries: &'a [u8],
+    stride: usize,
 }
 impl<'p> ContextTable<'p> {
-    fn mscorlib(types: &RegisteredTypes<'_, 'p>, module: Pointers<'p>) -> Result<Self> {
+    pub(crate) fn for_image(
+        types: &RegisteredTypes<'_, 'p>,
+        module: Pointers<'p>,
+        image: &str,
+    ) -> Result<Self> {
         let pe = &types.pe;
         let mut found = None;
         for section in pe.sections().iter().filter(|s| is_data(s)) {
@@ -76,10 +81,9 @@ impl<'p> ContextTable<'p> {
                 {
                     continue;
                 }
-                if !pe
-                    .va_slice(word(h), 13)
-                    .is_ok_and(|name| name == b"mscorlib.dll\0")
-                {
+                if !pe.va_slice(word(h), image.len() + 1).is_ok_and(|name| {
+                    name.last() == Some(&0) && &name[..image.len()] == image.as_bytes()
+                }) {
                     continue;
                 }
                 let count = usize::try_from(word(&h[64..]))?;
@@ -88,16 +92,23 @@ impl<'p> ContextTable<'p> {
                     (1..=1_000_000).contains(&count) && (1..=4_000_000).contains(&n),
                     "unbounded module RGCTX"
                 );
-                let rg = Self {
-                    ranges: data(pe, types.arch, word(&h[72..]), 12 * count)?,
-                    entries: data(pe, types.arch, word(&h[88..]), 8 * n)?,
+                let stride = if types.metadata.version() == 29 {
+                    16
+                } else {
+                    8
                 };
-                ensure!(found.replace(rg).is_none(), "ambiguous mscorlib RGCTX");
+                let rg = Self {
+                    stride,
+                    ranges: data(pe, types.arch, word(&h[72..]), 12 * count)?,
+                    entries: data(pe, types.arch, word(&h[88..]), stride * n)?,
+                };
+                ensure!(found.replace(rg).is_none(), "ambiguous module RGCTX");
             }
         }
-        found.context("missing mscorlib RGCTX registration")
+        found.context("missing module RGCTX registration")
     }
-    fn classes<const N: usize>(&self, token: u32) -> Result<[u32; N]> {
+    pub(crate) fn entries<const N: usize>(&self, token: u32) -> Result<[(u32, u32); N]> {
+        ensure!(self.stride == 8, "expected inline v27 RGCTX entries");
         let mut ranges = self.ranges.chunks_exact(12).filter(|r| int(r) == token);
         let row = ranges.next().context("missing generic context extent")?;
         ensure!(
@@ -109,12 +120,47 @@ impl<'p> ContextTable<'p> {
             .entries
             .get(first * 8..(first + N) * 8)
             .context("generic context entries out of range")?;
-        let mut out = [0; N];
+        let mut out = [(0, 0); N];
         for (dst, e) in out.iter_mut().zip(entries.chunks_exact(8)) {
-            ensure!(int(e) == 2, "generic context expected a class");
-            *dst = int(&e[4..]);
+            *dst = (int(e), int(&e[4..]));
         }
         Ok(out)
+    }
+    pub(crate) fn first_v29_class(&self, types: &RegisteredTypes, token: u32) -> Result<u32> {
+        ensure!(self.stride == 16, "expected v29 RGCTX pointer entries");
+        let mut matches = self.ranges.chunks_exact(12).filter(|r| int(r) == token);
+        let range = matches.next().context("missing RGCTX extent")?;
+        let (start, count) = (int(&range[4..]) as usize, int(&range[8..]) as usize);
+        ensure!(
+            matches.next().is_none() && count > 0 && start + count <= self.entries.len() / 16,
+            "invalid RGCTX range"
+        );
+        let entry = &self.entries[start * 16..][..16];
+        ensure!(word(entry) == 2, "expected RGCTX class");
+        let address = word(&entry[8..]);
+        let rva = u32::try_from(
+            address
+                .checked_sub(types.pe.image_base())
+                .context("foreign RGCTX operand")?,
+        )?;
+        ensure!(
+            rva % 4 == 0
+                && types
+                    .pe
+                    .sections()
+                    .iter()
+                    .any(|s| is_data(s) && crate::code::within_section(s, rva, 4)),
+            "invalid RGCTX TypeIndex pointer"
+        );
+        Ok(int(types.pe.rva_slice(rva, 4)?))
+    }
+    fn classes<const N: usize>(&self, token: u32) -> Result<[u32; N]> {
+        let entries = self.entries::<N>(token)?;
+        ensure!(
+            entries.iter().all(|(kind, _)| *kind == 2),
+            "generic context expected a class"
+        );
+        Ok(entries.map(|(_, id)| id))
     }
 }
 
@@ -131,7 +177,7 @@ fn type_va(types: &RegisteredTypes, i: u32) -> Result<u64> {
 }
 // Validate EmptyArray<!!0>/EmptyArray<!0> against registered open types, and
 // the corresponding vector operands against the very same VAR/MVAR identity.
-fn open_argument(
+pub(crate) fn open_argument(
     types: &RegisteredTypes,
     idx: u32,
     owner: Option<u32>,
@@ -163,7 +209,57 @@ fn open_argument(
     Ok(())
 }
 
-fn shared_ctor(types: &RegisteredTypes, table: &[[u8; 8]], ctor: u32, arg: u32) -> Result<u32> {
+/// Resolve a v27 RGCTX method whose single open argument belongs to the
+/// enclosing type (VAR) or method (MVAR).
+pub(crate) fn context_method<'m>(
+    types: &RegisteredTypes<'m, '_>,
+    entry: (u32, u32),
+    variable: (u32, u32),
+    method_arguments: bool,
+) -> Result<crate::runtime_metadata::RuntimeMethod<'m>> {
+    use crate::types::data;
+    let word = |row: &[u8]| u64::from_le_bytes(row[..8].try_into().unwrap());
+    let int = |row: &[u8]| u32::from_le_bytes(row[..4].try_into().unwrap());
+    let (n, base) = types.registration_pair(4)?;
+    ensure!(
+        entry.0 == 3 && u64::from(entry.1) < n,
+        "invalid generic context method"
+    );
+    ensure!(n <= 0x00ff_ffff, "unbounded MethodSpec table");
+    let rows = data(&types.pe, types.arch, base, n as usize * 12)?;
+    let start = entry.1 as usize * 12;
+    let row = &rows[start..start + 12];
+    let m = types.method_definition(int(row))?;
+    let (open, unused) = if method_arguments {
+        (int(&row[8..]), int(&row[4..]))
+    } else {
+        (int(&row[4..]), int(&row[8..]))
+    };
+    let (n, va) = types.registration_pair(1)?;
+    ensure!(
+        unused == u32::MAX && u64::from(open) < n,
+        "incorrect generic method argument ownership"
+    );
+    let list = crate::types::table(&types.pe, types.arch, n, va)?;
+    let inst = data(&types.pe, types.arch, list.get(open as usize).unwrap(), 16)?;
+    ensure!(word(inst) == 1, "unexpected generic argument count");
+    let args = data(&types.pe, types.arch, word(&inst[8..]), 8)?;
+    let va = word(args);
+    types.registered_index(3, va)?;
+    let g = data(&types.pe, types.arch, va, 16)?;
+    ensure!(
+        word(g) == u64::from(variable.1) && int(&g[8..]) == variable.0 << 16,
+        "incorrect open generic context parameter"
+    );
+    Ok(m)
+}
+
+pub(crate) fn shared_reference_method(
+    types: &RegisteredTypes,
+    table: &[[u8; 8]],
+    method_def: u32,
+    arg: u32,
+) -> Result<u32> {
     let (count, va) = types.registration_pair(4)?;
     let (n, ptr) = types.registration_pair(2)?;
     let (ninst, inst) = types.registration_pair(1)?;
@@ -186,17 +282,14 @@ fn shared_ctor(types: &RegisteredTypes, table: &[[u8; 8]], ctor: u32, arg: u32) 
         let spec = specs
             .get(j..j + 12)
             .context("invalid generic MethodSpec index")?;
-        if int(spec) != ctor || int(&spec[8..]) != u32::MAX {
+        if int(spec) != method_def || int(&spec[8..]) != u32::MAX {
             continue;
         }
         let gi = insts
             .get(int(&spec[4..]) as usize)
-            .context("invalid EmptyArray instantiation")?;
+            .context("invalid closed class instantiation")?;
         let g = data(&types.pe, types.arch, gi, 16)?;
-        ensure!(
-            word(g) == 1,
-            "invalid EmptyArray constructor instantiation arity"
-        );
+        ensure!(word(g) == 1, "invalid closed method class arity");
         let ty = word(data(&types.pe, types.arch, word(&g[8..]), 8)?);
         let entry = if ty == concrete {
             &mut exact
@@ -208,19 +301,19 @@ fn shared_ctor(types: &RegisteredTypes, table: &[[u8; 8]], ctor: u32, arg: u32) 
         let code = word(
             table
                 .get(int(&f[4..]) as usize)
-                .context("invalid shared constructor index")?,
+                .context("invalid shared method index")?,
         );
         ensure!(
             entry.replace(code).is_none(),
-            "ambiguous shared EmptyArray<Object> constructor"
+            "ambiguous generic method registration"
         );
     }
     u32::try_from(
         exact
             .or(shared)
-            .context("missing reference-shared EmptyArray<Object> constructor")?
+            .context("missing reference-shared method")?
             .checked_sub(types.pe.image_base())
-            .context("foreign constructor")?,
+            .context("foreign shared method")?,
     )
     .map_err(Into::into)
 }
@@ -390,15 +483,25 @@ pub(crate) fn element(
     let owner = types
         .metadata
         .named_type(m.image, "System", "EmptyArray`1")?;
-    let rg = ContextTable::mscorlib(types, module)?;
+    let rg = ContextTable::for_image(types, module, m.image)?;
     let methodvar = (
         0x1e,
         types.metadata.sole_generic_parameter(method_def, true)?,
     );
-    let classvar = (0x13, types.metadata.sole_generic_parameter(owner, false)?);
     let [cache] = rg.classes(m.token)?;
     open_argument(types, cache, Some(owner), methodvar)?;
     open_argument(types, m.return_type, None, methodvar)?;
+    body(types, target, false)?;
+    verify_cache(types, owner, arg)?;
+    Ok(Some(arg))
+}
+
+pub(crate) fn verify_cache(types:&RegisteredTypes, owner:u32, arg:u32) -> Result<()> {
+    ensure!(types.metadata.version()==27 && types.arch==Architecture::Amd64 && owner==types.metadata.named_type("mscorlib","System","EmptyArray`1")?, "unrecognized closed array storage");
+    let module=module_table(&types.pe,types.arch,"mscorlib.dll")?;
+    let generic=generic_table(&types.metadata,types,module)?;
+    let rg=ContextTable::for_image(types,module,"mscorlib.dll")?;
+    let classvar=(0x13,types.metadata.sole_generic_parameter(owner,false)?);
     let [vector, cache] = rg.classes(types.metadata.runtime_class_token(owner)?)?;
     open_argument(types, vector, None, classvar)?;
     open_argument(types, cache, Some(owner), classvar)?;
@@ -416,9 +519,13 @@ pub(crate) fn element(
         .metadata
         .class_initializer_index(owner)?
         .context("missing EmptyArray .cctor")?;
-    body(types, target, false)?;
-    body(types, shared_ctor(types, generic, ctor, arg)?, true)?;
-    Ok(Some(arg))
+
+    body(
+        types,
+        shared_reference_method(types, generic, ctor, arg)?,
+        true,
+    )?;
+    Ok(())
 }
 
 #[cfg(test)]

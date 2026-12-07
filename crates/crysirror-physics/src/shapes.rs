@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 use crate::{Pose, Shape};
-use anyhow::{ensure, Result};
+use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3};
 use rapier3d::{na, prelude::*};
 use std::{
@@ -287,31 +287,7 @@ impl ShapeCache {
                 return Ok(entry.shape.clone());
             }
         }
-        let shape = match desc {
-            Shape::Cuboid { half_extents: h } => SharedShape::cuboid(h.x, h.y, h.z),
-            Shape::Ball { radius } => SharedShape::ball(*radius),
-            Shape::Capsule {
-                radius,
-                half_height,
-            } => SharedShape::capsule_y(*half_height, *radius),
-            Shape::TriMesh { vertices, indices } => SharedShape::trimesh(
-                vertices.iter().copied().map(point).collect(),
-                indices.as_ref().clone(),
-            ),
-            Shape::ConvexHull { points } => {
-                SharedShape::convex_hull(&points.iter().copied().map(point).collect::<Vec<_>>())
-                    .ok_or_else(|| anyhow::anyhow!("convex hull is degenerate"))?
-            }
-            Shape::HeightField {
-                heights,
-                rows,
-                cols,
-                scale,
-            } => SharedShape::heightfield(
-                na::DMatrix::from_fn(*rows, *cols, |r, c| heights[r * cols + c]),
-                vector(*scale),
-            ),
-        };
+        let shape = build_shape(desc)?;
         self.builds += 1;
         if self.len() >= self.capacity {
             if let Some((hash, index)) = self
@@ -335,4 +311,32 @@ impl ShapeCache {
         });
         Ok(shape)
     }
+}
+
+pub(crate) fn build_shape(desc: &Shape) -> Result<SharedShape> {
+    Ok(match desc {
+        Shape::Cuboid { half_extents: h } => SharedShape::cuboid(h.x, h.y, h.z),
+        Shape::Ball { radius } => SharedShape::ball(*radius),
+        Shape::Capsule {
+            radius,
+            half_height,
+        } => SharedShape::capsule_y(*half_height, *radius),
+        Shape::TriMesh { vertices, indices } => SharedShape::trimesh(
+            vertices.iter().copied().map(point).collect(),
+            indices.as_ref().clone(),
+        ),
+        Shape::ConvexHull { points } => {
+            SharedShape::convex_hull(&points.iter().copied().map(point).collect::<Vec<_>>())
+                .ok_or_else(|| anyhow::anyhow!("convex hull is degenerate"))?
+        }
+        Shape::HeightField {
+            heights,
+            rows,
+            cols,
+            scale,
+        } => SharedShape::heightfield(
+            na::DMatrix::from_fn(*rows, *cols, |r, c| heights[r * cols + c]),
+            vector(*scale),
+        ),
+    })
 }

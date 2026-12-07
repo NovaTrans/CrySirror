@@ -202,7 +202,7 @@ impl Runtime {
             };
             self.heap.allocate(ObjectData::Instance {
                 ty: ty.clone(),
-                fields: HashMap::from([
+                fields: crate::value::FieldMap::from_iter([
                     (
                         FieldHandle::new(usize::MAX, 0xff00_0021, ty.clone()),
                         Value::Object(message),
@@ -380,7 +380,7 @@ impl Runtime {
                 }
                 let mut constructed = ty.clone();
                 constructed.generic_args =
-                    self.reflection_instantiation_arguments(&args[1], "instantiation")?;
+                    (self.reflection_instantiation_arguments(&args[1], "instantiation")?).into();
                 if constructed.generic_args.len() != self.reflection_generic_arity(ty)? {
                     return Err(self.reflection_instantiation_error(
                         "System.ArgumentException",
@@ -504,7 +504,7 @@ impl Runtime {
                 }
                 let mut constructed = method.clone();
                 constructed.method_args =
-                    self.reflection_instantiation_arguments(&args[1], "methodInstantiation")?;
+                    (self.reflection_instantiation_arguments(&args[1], "methodInstantiation")?).into();
                 if constructed.method_args.len() != definition.signature.generic_arity as usize {
                     return Err(self.reflection_instantiation_error(
                         "System.ArgumentException",
@@ -565,7 +565,7 @@ impl Runtime {
                 .reflection_full_type_name(&element, depth + 1)?
                 .map(|name| name + &compound_suffix(kind)));
         }
-        let mut name = self.base_type_name(ty)?;
+        let mut name = self.base_type_name(ty)?.to_string();
         if !ty.generic_args.is_empty() {
             if self.reflection_contains_generic_parameters(ty)? {
                 return Ok(None);
@@ -584,7 +584,7 @@ impl Runtime {
             name.push_str(&arguments.join(","));
             name.push(']');
         }
-        Ok(Some(name))
+        Ok(Some((name).into()))
     }
 
     pub(crate) fn reflection_display_type_name(
@@ -600,9 +600,9 @@ impl Runtime {
                 self.reflection_display_type_name(&element, depth + 1)? + &compound_suffix(kind)
             );
         }
-        let mut name = self.base_type_name(ty)?;
+        let mut name = self.base_type_name(ty)?.to_string();
         if self.is_generic_parameter(ty) {
-            return Ok(name);
+            return Ok((name).into());
         }
         let arguments = self.reflection_type_context(ty)?;
         if !arguments.is_empty() {
@@ -614,7 +614,7 @@ impl Runtime {
             name.push_str(&rendered.join(","));
             name.push(']');
         }
-        Ok(name)
+        Ok((name).into())
     }
 }
 

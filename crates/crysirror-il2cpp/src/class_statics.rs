@@ -4,14 +4,31 @@ use crate::{UsageIdentity, class_layout::FieldLayout, clr, native_image::ImageRu
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering as MemoryOrder},
+    },
 };
 
 #[derive(Default)]
 pub(crate) struct Statics {
     loads: HashMap<u32, clr::MethodHandle>,
     fields: HashMap<(u32, u32), u32>,
+    wide_fields: HashMap<(u32, u32), WideField>,
     initializers: HashMap<u32, Initializer>,
+}
+
+#[derive(Clone)]
+pub(crate) struct WideField {
+    pub read: [clr::MethodHandle; 2],
+    pub write: clr::MethodHandle,
+    value: Arc<AtomicU64>,
+}
+
+impl WideField {
+    pub(crate) fn bits(&self) -> u64 {
+        self.value.load(MemoryOrder::Relaxed)
+    }
 }
 
 #[derive(Clone)]
@@ -28,10 +45,21 @@ enum State {
     Ready(clr::MethodHandle),
     Running(u64),
     Complete,
-    Failed(String),
+    Failed(clr::Error),
 }
 
 impl Initializer {
+    pub(crate) fn new(vm: &mut ImageRuntime) -> Result<Self> {
+        let state = Arc::new(Mutex::new(State::Unlinked));
+        let captured = state.clone();
+        let method = vm
+            .shared_runtime()
+            .lock()?
+            .define_scalar_runtime_action(move |vm| invoke_initializer(vm, &captured))
+            .context("register class initialization action")?;
+        Ok(Self { method, state })
+    }
+
     pub(crate) fn begin_link(&self) -> Result<Option<Self>> {
         let mut state = self
             .state
@@ -90,7 +118,7 @@ fn invoke_initializer(vm: &mut clr::Runtime, state: &Mutex<State>) -> clr::Resul
                 drop(state);
                 vm.wait_for_scalar_action()?;
             }
-            State::Failed(error) => return Err(clr::Error::Host(error.clone())),
+            State::Failed(error) => return Err(error.clone()),
             State::Ready(method) => {
                 let method = method.clone();
                 *state = State::Running(thread);
@@ -105,7 +133,7 @@ fn invoke_initializer(vm: &mut clr::Runtime, state: &Mutex<State>) -> clr::Resul
     };
     // Each domain executes under the CLR lock. Reentry from this constructor
     // observes Running without taking another CLR lock or calling it twice.
-    let result = vm.invoke(method, &[]).and_then(|v| {
+    let result = vm.invoke_preserving_exception(method, &[]).and_then(|v| {
         if v.is_none() {
             Ok(())
         } else {
@@ -114,7 +142,7 @@ fn invoke_initializer(vm: &mut clr::Runtime, state: &Mutex<State>) -> clr::Resul
     });
     *lock()? = match &result {
         Ok(()) => State::Complete,
-        Err(e) => State::Failed(e.to_string()),
+        Err(e) => State::Failed(e.clone()),
     };
     vm.notify_scalar_waiters();
     result
@@ -133,6 +161,7 @@ impl Statics {
                 UsageIdentity::Class { .. }
                     | UsageIdentity::VectorClass { .. }
                     | UsageIdentity::GenericClass { .. }
+                    | UsageIdentity::Type { .. }
                     | UsageIdentity::Method { .. }
             ),
             "unsupported metadata handle load"
@@ -179,7 +208,7 @@ impl Statics {
         let mut clr = runtime.lock()?;
         let token = match (field.type_tag, width) {
             (2 | 4 | 5, 1) => clr.define_image_byte(0)?,
-            (8 | 9, 4) => clr.define_scalar_field()?,
+            (3 | 6 | 7, 2) | (8 | 9, 4) => clr.define_scalar_field()?,
             _ => bail!(
                 "unsupported managed static field type {:#x} (width {width})",
                 field.type_tag
@@ -189,18 +218,86 @@ impl Statics {
         Ok(token)
     }
 
+    /// A field write commits both halves in one callback. The two reads run
+    /// consecutively in the same locked CLR, without parking or invoking guest code.
+    pub(crate) fn wide_field(
+        &mut self,
+        vm: &mut ImageRuntime,
+        field: &FieldLayout<'_>,
+    ) -> Result<WideField> {
+        ensure!(
+            field.attributes & 0x100 == 0,
+            "wide field with RVA initializer requires data binding"
+        );
+        let key = (field.owner, field.token);
+        if let Some(field) = self.wide_fields.get(&key) {
+            return Ok(field.clone());
+        }
+        let value = Arc::new(AtomicU64::new(0));
+        let runtime = vm.shared_runtime();
+        let mut vm = runtime.lock()?;
+        let mut reader = |shift: u32| {
+            let value = value.clone();
+            vm.define_scalar_factory(
+                move |_| Ok((value.load(MemoryOrder::Relaxed) >> shift) as i32),
+            )
+        };
+        let read = [reader(0)?, reader(32)?];
+        let dest = value.clone();
+        let write = vm.define_scalar_callback(
+            2,
+            false,
+            Arc::new(move |_, args| {
+                let [clr::Value::I32(lo), clr::Value::I32(hi)] = args else {
+                    return Err(clr::Error::Host("invalid qword store arguments".into()));
+                };
+                dest.store(
+                    u64::from(*lo as u32) | (u64::from(*hi as u32) << 32),
+                    MemoryOrder::Relaxed,
+                );
+                Ok(None)
+            }),
+        )?;
+        let field = WideField { read, write, value };
+        self.wide_fields.insert(key, field.clone());
+        Ok(field)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scalar_value(
+        &self,
+        vm: &ImageRuntime,
+        owner: u32,
+        field: u32,
+    ) -> Result<Option<i32>> {
+        let Some(token) = self.fields.get(&(owner, field)) else {
+            return Ok(None);
+        };
+        let mut code = vec![0x7e];
+        code.extend(token.to_le_bytes());
+        code.push(0x2a);
+        let shared = vm.shared_runtime();
+        let mut clr = shared.lock()?;
+        let method = clr.define_scalar_il(0, true, 1, code)?;
+        let value = clr
+            .invoke(method, &[])?
+            .context("static field read returned void")?
+            .as_i32()?;
+        Ok(Some(value))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wide_value(&self, owner: u32, field: u32) -> Option<u64> {
+        self.wide_fields
+            .get(&(owner, field))
+            .map(|f| f.value.load(MemoryOrder::Relaxed))
+    }
+
     pub(crate) fn initializer(&mut self, vm: &mut ImageRuntime, owner: u32) -> Result<Initializer> {
         if let Some(entry) = self.initializers.get(&owner) {
             return Ok(entry.clone());
         }
-        let state = Arc::new(Mutex::new(State::Unlinked));
-        let captured = state.clone();
-        let method = vm
-            .shared_runtime()
-            .lock()?
-            .define_scalar_runtime_action(move |vm| invoke_initializer(vm, &captured))
-            .context("register class initialization action")?;
-        let entry = Initializer { method, state };
+        let entry = Initializer::new(vm)?;
         self.initializers.insert(owner, entry.clone());
         Ok(entry)
     }

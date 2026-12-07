@@ -100,7 +100,7 @@ impl Runtime {
             && method.signature.return_type == TypeSig::String
         {
             let mut method = method.clone();
-            method.owner = actual.clone();
+            std::sync::Arc::make_mut(&mut method).owner = actual.clone();
             return Ok(Some(CallTarget::External(method)));
         }
         Ok(None)
@@ -193,9 +193,9 @@ impl Runtime {
         let boolean = self.builtin_type("System.Boolean");
         let string = self.builtin_type("System.String");
         let mut factory_type = self.builtin_type("System.Func`1");
-        factory_type.generic_args = vec![element.clone()];
+        factory_type.generic_args = (vec![element.clone()]).into();
         let mut values_type = self.builtin_type("System.Collections.Generic.IList`1");
-        values_type.generic_args = vec![element.clone()];
+        values_type.generic_args = (vec![element.clone()]).into();
         match method.name.as_str() {
             ".ctor"
                 if local_owner
@@ -225,7 +225,7 @@ impl Runtime {
                     false
                 };
                 let mut slot_type = self.builtin_type("UnityClr.ThreadLocalSlot`1");
-                slot_type.generic_args = vec![element];
+                slot_type.generic_args = (vec![element]).into();
                 let slots = self.make_array(slot_type, vec![])?;
                 let ObjectData::Instance { ty, fields } = self.heap.get_mut(object)? else {
                     return Err(invalid("ThreadLocal receiver is not an instance").into());
@@ -283,7 +283,7 @@ impl Runtime {
                     .map(|slot| self.thread_local_slot_value(slot))
                     .collect::<Result<Vec<_>>>()?;
                 let mut ty = self.builtin_type("System.Collections.Generic.List`1");
-                ty.generic_args = vec![actual.generic_args[0].clone()];
+                ty.generic_args = (vec![actual.generic_args[0].clone()]).into();
                 Ok(Some(Value::Object(
                     self.serialization_new_list(&ty, values)?,
                 )))
@@ -313,7 +313,7 @@ impl Runtime {
                     .into());
                 }
                 self.transient_roots.push(boxed.clone());
-                let target = CallTarget::External(ExternalMethod {
+                let target = CallTarget::External(std::sync::Arc::new(ExternalMethod {
                     owner: self.builtin_type("System.Object"),
                     name: "ToString".into(),
                     signature: MethodSig {
@@ -328,7 +328,7 @@ impl Runtime {
                     assembly: method.assembly,
                     method_args: vec![],
                     method_token: None,
-                });
+                }));
                 let target = self.virtual_target(target, &boxed)?;
                 // Match the interpreter's callvirt entry conversion: a managed
                 // struct override receives the address of the boxed copy.
@@ -458,7 +458,7 @@ impl Runtime {
         slot_type.generic_args = ty.generic_args.clone();
         let slot = self.heap.allocate(ObjectData::Instance {
             ty: slot_type.clone(),
-            fields: HashMap::from([(local_field(&slot_type, SLOT_VALUE), value)]),
+            fields: crate::value::FieldMap::from_iter([(local_field(&slot_type, SLOT_VALUE), value)]),
         })?;
         let slots = match self.heap.get(object)? {
             ObjectData::Instance { ty, fields } => fields
@@ -474,7 +474,7 @@ impl Runtime {
         else {
             return Err(invalid("ThreadLocal slot table is not an array"));
         };
-        elements.push(Value::Object(slot));
+        elements.push(Value::Object(slot))?;
         lengths[0] = elements.len();
         let thread = self.thread_id;
         self.thread_local
@@ -537,7 +537,8 @@ impl Runtime {
                     elements, lengths, ..
                 }) = self.heap.get_mut(array)
                 {
-                    elements.retain(|value| value != &Value::Object(slot));
+                    // Object arrays are never packed, so this cannot fail.
+                    let _ = elements.retain(|value| value != &Value::Object(slot));
                     lengths[0] = elements.len();
                 }
             }

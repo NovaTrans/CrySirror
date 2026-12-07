@@ -404,7 +404,7 @@ fn value_chunk(vm: &mut Runtime, r: &Value, args: &[Value]) -> VmResult<i32> {
         }
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(buffer)? {
             for (i, &unit) in value[..n].iter().enumerate() {
-                elements[index + copied + i] = Value::I32(unit as i32);
+                elements.set(index + copied + i, Value::I32(unit as i32))?;
             }
         }
         if (0xd800..=0xdbff).contains(&value[n - 1]) {
@@ -809,6 +809,28 @@ fn close(vm: &mut Runtime, r: &Value) -> VmResult<()> {
     }
     Ok(())
 }
+// Reuse only an explicit game-domain File.ReadAllBytes binding. The Unity
+// player supplies its scoped ClientStorage implementation for this operation.
+fn scoped_uri_stream(vm: &mut Runtime, uri: &Value) -> VmResult<Value> {
+    let unsupported = || Error::Unsupported("XML URI requires a scoped game file reader".into());
+    let path = text(vm, uri)?;
+    if path.is_empty() || path.starts_with(['/', '\\']) || path.contains(['?', '#'])
+        || path.split_once(':').is_some_and(|(drive, rest)| {
+            drive.len() != 1 || !drive.as_bytes()[0].is_ascii_alphabetic()
+                || !rest.starts_with(['/', '\\']) || rest.contains(':')
+        }) {
+        return Err(unsupported().into());
+    }
+    let key = MethodKey::new("System.IO.File", "ReadAllBytes", &["System.String"], true);
+    let callback = vm.bindings.get(&key).cloned().ok_or_else(unsupported)?;
+    let data = vm.call_host_binding(&callback, std::slice::from_ref(uri))?
+        .ok_or_else(|| invalid("XML file reader returned void"))?;
+    vm.transient_roots.push(data.clone());
+    let stream = vm.io_readonly_array_stream(data.as_object()?)?;
+    vm.transient_roots.push(stream.clone());
+    Ok(stream)
+}
+
 pub(super) fn call(
     vm: &mut Runtime,
     e: &ExternalMethod,
@@ -825,7 +847,16 @@ pub(super) fn call(
         if matches!(args[0], Value::Null) {
             return Err(null("input").into());
         }
-        let endpoint=match p[0].as_str(){"System.IO.TextReader"=>1,"System.IO.Stream"=>2,"System.String"=>return Err(Error::Unsupported("XmlReader.Create(uri) requires an explicit URI resolver; use a Stream or TextReader".into()).into()),_=>return Err(unsupported(e))};
+        let is_uri = p[0] == "System.String";
+        let endpoint = match p[0].as_str() {
+            "System.IO.TextReader" => 1,
+            "System.IO.Stream" => 2,
+            "System.String" if vm.game_host && p.len() <= 2 => 2,
+            "System.String" => return Err(Error::Unsupported(
+                "XmlReader.Create(uri) requires an explicit URI resolver; use a Stream or TextReader".into()
+            ).into()),
+            _ => return Err(unsupported(e)),
+        };
         let s = if p.len() >= 2 && !matches!(args[1], Value::Null) {
             snapshot(vm, &args[1], true)?
         } else {
@@ -845,8 +876,14 @@ pub(super) fn call(
                 Error::Unsupported("asynchronous XML reader is not implemented".into()).into(),
             );
         }
-        let result = reader(vm, args[0].clone(), s, endpoint)?;
-        let base = if p.len() == 3 {
+        let source = if is_uri {
+            set(vm, &s, CLOSE_ENDPOINT, Value::I32(1))?;
+            scoped_uri_stream(vm, &args[0])?
+        } else { args[0].clone() };
+        let result = reader(vm, source, s, endpoint)?;
+        let base = if is_uri {
+            args[0].clone()
+        } else if p.len() == 3 {
             args[2].clone()
         } else {
             string(vm, "")?

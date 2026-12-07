@@ -9,6 +9,26 @@ pub(super) fn call(
     args: &[Value],
     key: &MethodKey,
 ) -> VmResult<Option<Value>> {
+    if e.owner.is_builtin() && key.type_name == "System.Type" && e.name == "GetType" && !e.signature.has_this {
+        let result = vm.builtin_type("System.Type");
+        let string = TypeHandle::builtin(14);
+        let boolean = TypeHandle::builtin(2);
+        let ordinary = vm.async_signature_shape(e, args, false, 0, &[string.clone()], &result)
+            || vm.async_signature_shape(e, args, false, 0, &[string, boolean], &result);
+        if ordinary {
+            if args[0].is_null() {
+                return Err(vm.completion_parameter_error("System.ArgumentNullException", "typeName"));
+            }
+            let name = String::from_utf16_lossy(&vm.string_value(&args[0])?);
+            let throw_on_error = args.get(1).map(Value::as_i32).transpose()?.is_some_and(|v| v != 0);
+            return match vm.ca_resolve_serialized(e.assembly, &name) {
+                Ok(ty) => Ok(Some(Value::Object(vm.type_object(&ty)?))),
+                Err(Error::TypeLoad(message)) if throw_on_error => Err(managed("System.TypeLoadException", &message).into()),
+                Err(Error::TypeLoad(_)) => Ok(Some(Value::Null)),
+                Err(error) => Err(error.into()),
+            };
+        }
+    }
     if let Some(result) = vm.intrinsic_literal_field_call(e, args) {
         return result;
     }
@@ -319,6 +339,64 @@ pub(super) fn call(
             "Equals" if args.len() == 2 => Ok(boolean(
                 vm.reflected_type(&args[1]).is_ok_and(|other| other == ty),
             )),
+            // RuntimeType.GetMembers concatenates methods, constructors,
+            // properties, events, fields and nested types, each filtered by
+            // the same binding flags (the no-argument defaults coincide).
+            "GetMembers"
+                if args.len() == 1 || key.parameter_types == ["System.Reflection.BindingFlags"] =>
+            {
+                let flags = if args.len() == 1 {
+                    ReflectionFlags::DEFAULT
+                } else {
+                    ReflectionFlags::parse(&args[1])?
+                };
+                let mark = vm.transient_roots.len();
+                let members = (|| -> VmResult<Vec<Value>> {
+                let mut members = Vec::new();
+                for method in vm.reflect_methods(&ty, flags, None)? {
+                    members.push(Value::Object(vm.reflection_object(RuntimeToken::Method(method))?));
+                    vm.transient_roots.push(members[members.len() - 1].clone());
+                }
+                let mut constructors = e.clone();
+                constructors.name = "GetConstructors".into();
+                let ctor_flags = [args[0].clone(), Value::I32(flags.0 as i32)];
+                // Intrinsic types record no constructor metadata; their member
+                // list holds the methods, properties, events and fields only.
+                let found = match vm.reflection_constructor_discovery(
+                    &constructors,
+                    &ctor_flags,
+                    &["System.Reflection.BindingFlags"],
+                    "System.Reflection.ConstructorInfo[]",
+                ) {
+                    Err(Trap::Error(Error::Unsupported(_))) if ty.is_builtin() => None,
+                    other => other?,
+                };
+                if let Some(array) = found {
+                    vm.transient_roots.push(array.clone());
+                    members.extend(vm.array_elements(&array)?);
+                }
+                for event in [false, true] {
+                    let found = vm.reflection_property_or_event_objects(&ty, event, flags.0)?;
+                    vm.transient_roots.extend(found.iter().cloned());
+                    members.extend(found);
+                }
+                // A natively implemented type has no managed field storage to list.
+                let fields = match vm.reflect_fields_flags(&ty, flags) {
+                    Err(Trap::Error(Error::Unsupported(_))) if ty.is_builtin() => Vec::new(),
+                    other => other?,
+                };
+                for field in fields {
+                    members.push(Value::Object(vm.reflection_object(RuntimeToken::Field(field))?));
+                    vm.transient_roots.push(members[members.len() - 1].clone());
+                }
+                members.extend(vm.reflection_nested_types(&ty, flags.0)?);
+                Ok(members)
+                })();
+                vm.transient_roots.truncate(mark);
+                let members = members?;
+                let element_type = vm.builtin_type("System.Reflection.MemberInfo");
+                Ok(Some(Value::Object(vm.make_array(element_type, members)?)))
+            }
             _ => Err(unsupported(e)),
         },
         RuntimeToken::Method(method) => {
@@ -402,7 +480,7 @@ pub(super) fn call(
                         };
                         values.push(Value::Object(vm.heap.allocate(ObjectData::Instance {
                             ty: parameter_type.clone(),
-                            fields: HashMap::from([
+                            fields: crate::value::FieldMap::from_iter([
                                 (
                                     synthetic(&parameter_type, PARAMETER_POSITION),
                                     Value::I32(index as i32),
@@ -448,9 +526,15 @@ pub(super) fn call(
                 ("get_IsLiteral", 1) => Ok(boolean(definition.flags & 0x40 != 0)),
                 ("get_Attributes", 1) => Ok(Some(Value::I32(definition.flags as i32))),
                 ("get_MetadataToken", 1) => Ok(Some(Value::I32(field.token as i32))),
-                ("get_DeclaringType", 1) => Ok(Some(Value::Object(
+                // Field objects do not record the type they were obtained
+                // through; ReflectedType reports the declaring type.
+                ("get_DeclaringType" | "get_ReflectedType", 1) => Ok(Some(Value::Object(
                     vm.reflection_object(RuntimeToken::Type(field.owner.clone()))?,
                 ))),
+                ("get_FieldType", 1) if vm.emit_declared_field_type(&field).is_some() => {
+                    let ty = vm.emit_declared_field_type(&field).unwrap();
+                    Ok(Some(Value::Object(vm.reflection_object(RuntimeToken::Type(ty))?)))
+                }
                 ("get_FieldType", 1) => {
                     let ty = vm.resolve_sig(
                         field.assembly,

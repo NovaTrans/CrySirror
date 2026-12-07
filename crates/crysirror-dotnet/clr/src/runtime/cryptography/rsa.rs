@@ -158,14 +158,8 @@ fn read_bytes(
         let ObjectData::Array { elements, .. } = vm.heap.get(vm.deref(value)?.as_object()?)? else {
             return Err(invalid("RSA input vector").into());
         };
-        let slice = elements
-            .get(
-                start
-                    ..start
-                        .checked_add(length)
-                        .ok_or_else(|| invalid("RSA range overflow"))?,
-            )
-            .ok_or_else(|| invalid("RSA byte range"))?;
+        start.checked_add(length).ok_or_else(|| invalid("RSA range overflow"))?;
+        let slice = elements.range_to_vec(start, length).map_err(|_| invalid("RSA byte range"))?;
         for value in slice {
             bytes.0.push(value.as_i32()? as u8);
         }
@@ -313,9 +307,7 @@ fn erase(vm: &mut Runtime, value: &Value) -> Result<()> {
     let ObjectData::Array { elements, .. } = vm.heap.get_mut(object)? else {
         return Err(invalid("RSA key array required"));
     };
-    for value in elements {
-        *value = Value::I32(0);
-    }
+    elements.fill(0, elements.len(), &Value::I32(0))?;
     Ok(())
 }
 fn publish(vm: &mut Runtime, receiver: &Value, key: &math::Key) -> VmResult<()> {
@@ -408,7 +400,7 @@ fn export(vm: &mut Runtime, receiver: &Value, private: bool) -> VmResult<Value> 
     let ty = vm.builtin_type(PARAMETERS);
     let mut exported = Vec::new();
     let result = (|| {
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         for (i, part) in p.0.iter().enumerate() {
             let v = if let Some(part) = part {
                 let value = bytes(vm, &part.0)?;
@@ -422,7 +414,7 @@ fn export(vm: &mut Runtime, receiver: &Value, private: bool) -> VmResult<Value> 
         if fresh {
             publish(vm, receiver, &key)?;
         }
-        Ok(Value::Struct(Box::new(StructValue { ty, fields })))
+        Ok(Value::Struct(Box::new(StructValue { ty, fields: fields.into() })))
     })();
     if result.is_err() {
         for value in exported {

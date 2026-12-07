@@ -1448,12 +1448,15 @@ pub trait ClientStorage: Send + Sync {
     }
     fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> Result<()>;
     fn remove(&self, path: &VfsPath) -> Result<()>;
-    /// Create exactly one directory level in a writable namespace. Existing
-    /// directories fail; implicit parent creation is an atomic-write policy.
     /// Move a file/directory atomically without replacing an existing target.
     /// Both names are capability paths; unsupported hosts reject admission.
     fn rename_no_replace(&self,_source:&VfsPath,_target:&VfsPath)->Result<()>{
         Err(crate::Error::Unsupported("atomic no-replace rename"))
+    }
+    /// Move an entry between writable capability paths, replacing the destination
+    /// in a single filesystem operation. A failed move preserves both entries.
+    fn rename_replace(&self, _source: &VfsPath, _target: &VfsPath) -> Result<()> {
+        Err(crate::Error::Unsupported("atomic replacing rename"))
     }
     /// Atomic replacement which requires the destination's parent to exist.
     fn write_atomic_existing_parent(&self, _path: &VfsPath, _data: &[u8]) -> Result<()> {
@@ -1461,6 +1464,7 @@ pub trait ClientStorage: Send + Sync {
             "atomic write requiring an existing parent",
         ))
     }
+    /// Create exactly one directory level in a writable namespace.
     fn create_directory(&self, _path: &VfsPath) -> Result<()> {
         Err(crate::Error::Unsupported("storage directory creation"))
     }
@@ -1659,6 +1663,13 @@ pub enum PresentationScale {
     Stretch,
     /// Native pixel size centered in the surface; fit if it would be cropped.
     Center,
+}
+
+/// An optional client-scoped General MIDI bank. Call on a worker, since the
+/// first preparation reads and parses the configured SoundFont. Keeping this
+/// handle permits subsequent score opens to reuse the same immutable bank.
+pub trait MidiBankPreparation: Send + Sync {
+    fn prepare(&self) -> Result<()>;
 }
 
 pub trait HostServices: FileSystem {
@@ -1899,6 +1910,10 @@ pub trait HostServices: FileSystem {
         Err(crate::Error::Unsupported("audio voice release"))
     }
 
+    /// Acquire an optional bank handle without doing I/O on the control thread.
+    fn midi_bank_preparation(&mut self, _client: ClientId) -> Result<Arc<dyn MidiBankPreparation>> {
+        Err(crate::Error::Unsupported("MIDI bank preparation"))
+    }
     /// Availability of a canonical codec in the host's actual decoder registry.
     /// This does not promise support for every channel mapping or metadata mode.
     fn audio_codec_supported(&self, _client: ClientId, _codec: &str) -> Result<bool> {
@@ -2486,6 +2501,16 @@ pub trait HostServices: FileSystem {
     /// example Unity prefabs) rather than stored as one file.
     fn upload_model(&mut self, _client: ClientId, _id: u32, _glb: &[u8]) -> Result<VfsPath> {
         Err(crate::Error::Unsupported("model upload"))
+    }
+    /// Register encoded PNG/JPEG bytes that adapter-built GLBs reference by
+    /// URI, under a content-addressed path in the directory of uploaded
+    /// models (the returned file name is the URI). Models sharing a texture
+    /// then store and decode it once. The host keeps the image while a
+    /// registered model references it and drops it with the last such model;
+    /// an image no model references is dropped when its upload batch is
+    /// published. `extension` is `png` or `jpg`.
+    fn upload_model_image(&mut self, _client: ClientId, _encoded: &[u8], _extension: &str) -> Result<VfsPath> {
+        Err(crate::Error::Unsupported("model image upload"))
     }
     /// Register an adapter-built linear-RGB equirectangular environment
     /// (`width = 2 × height`, rows from +Y down) as a Radiance `.hdr` asset

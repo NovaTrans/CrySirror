@@ -479,7 +479,7 @@ impl MethodCompilation {
         {
             return Err(contract("void hidden ABI argument"));
         }
-        let mut types = HashSet::new();
+        let mut types = HashSet::default();
         for ty in &self.type_layouts {
             if !types.insert(&ty.ty) {
                 return Err(contract("duplicate native type layout"));

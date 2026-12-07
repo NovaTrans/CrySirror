@@ -150,7 +150,7 @@ fn initialize(
     let current = vm.heap.get(object)?.clone();
     let (ty, mut fields) = match current {
         ObjectData::Instance { ty, fields } => (ty, fields),
-        ObjectData::Exception { ty, .. } => (ty, HashMap::new()),
+        ObjectData::Exception { ty, .. } => (ty, crate::value::FieldMap::new()),
         _ => return Err(invalid("Regex exception instance")),
     };
     fields.insert(field(&ty, MESSAGE), message);

@@ -226,7 +226,10 @@ impl QlieVm {
                 self.position(h, id, n(3)?.max(0) as u64)?;
             }
             "?p" => {
-                for (i, value) in self.objects[id].position.into_iter().enumerate() {
+                // Same adapter pose record as the image dispatcher: canvas
+                // space, this frame's time point (audit A5).
+                let pose = super::super::render::ObjectPose::of(&self.objects[id]);
+                for (i, value) in pose.position_query().into_iter().enumerate() {
                     m.result(i, Value::Int(value));
                 }
             }

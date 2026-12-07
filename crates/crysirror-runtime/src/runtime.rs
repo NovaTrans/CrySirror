@@ -1651,6 +1651,10 @@ impl HostServices for SharedHost {
         Ok(self.media.frame(client, id))
     }
 
+    fn midi_bank_preparation(&mut self, client: ClientId) -> crysirror_core::Result<Arc<dyn crysirror_core::service::MidiBankPreparation>> {
+        let storage = self.storage(client)?;
+        Ok(self.channel_audio.midi_bank(client.0, storage))
+    }
     fn begin_audio(
         &mut self,
         client: ClientId,
@@ -1953,6 +1957,23 @@ impl HostServices for SharedHost {
         self.generated.push((client, path.clone(), glb.to_vec()));
         VfsPath::new(crysirror_core::path::Mount::Asset, &path)
     }
+    fn upload_model_image(&mut self, client: ClientId, encoded: &[u8], extension: &str) -> crysirror_core::Result<VfsPath> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        if !matches!(extension, "png" | "jpg") || encoded.is_empty() {
+            return Err(Error::Invalid("model image is not a PNG or JPEG upload"));
+        }
+        let path = format!("__crysirror/tex-{}.{extension}", blake3::hash(encoded).to_hex());
+        if !self.generated.iter().any(|(c, p, _)| *c == client && *p == path) {
+            let limit = crysirror_core::limits::LARGE_ASSET_BYTES as usize;
+            if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + encoded.len() > 2 * limit {
+                return Err(Error::Limit("model upload batch"));
+            }
+            self.generated.push((client, path.clone(), encoded.to_vec()));
+        }
+        VfsPath::new(crysirror_core::path::Mount::Asset, &path)
+    }
     fn upload_hdr(&mut self, client: ClientId, id: u32, width: u32, height: u32, rgb: &[[f32; 3]]) -> crysirror_core::Result<VfsPath> {
         if !self.clients.contains(&client) {
             return Err(Error::NotFound);
@@ -2014,7 +2035,7 @@ impl HostServices for SharedHost {
         let images = self
             .generated
             .iter()
-            .filter(|(_, p, _)| p.ends_with(".png"))
+            .filter(|(_, p, _)| p.ends_with(".png") && !p.starts_with("__crysirror/tex-"))
             .map(|(_, _, b)| b.len())
             .sum::<usize>();
         let total = self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>();
@@ -2227,6 +2248,9 @@ impl HostServices for RestoreResources<'_> {
     }
     fn upload_hdr(&mut self, c: ClientId, id: u32, w: u32, h: u32, rgb: &[[f32; 3]]) -> crysirror_core::Result<VfsPath> {
         self.source.upload_hdr(c, id, w, h, rgb)
+    }
+    fn upload_model_image(&mut self, c: ClientId, encoded: &[u8], extension: &str) -> crysirror_core::Result<VfsPath> {
+        self.source.upload_model_image(c, encoded, extension)
     }
     fn upload_encoded_image(
         &mut self,
@@ -2928,6 +2952,7 @@ impl Runtime {
         for (client, path, bytes) in std::mem::take(&mut self.host.generated) {
             self.assets.register_generated(client, &path, bytes)?;
         }
+        self.assets.purge_unreferenced_model_images();
         // Released generated models leave the cache once no entity uses them.
         let mut deferred = Vec::new();
         for (client, path) in std::mem::take(&mut self.host.released_models) {

@@ -156,8 +156,13 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
             size[1] as i32,
             kind,
         )?;
+        let tick = if header.is_some() {
+            stats.outputs as u64
+        } else {
+            decoder.picture_tick().context("Ogg picture without a presentation tick")?
+        };
         let frame = VideoFrame {
-            pts_ms: (stats.outputs as f64 * frame_ms).round() as i64,
+            pts_ms: (tick as f64 * frame_ms).round() as i64,
             width: size[0],
             height: size[1],
             rgba,

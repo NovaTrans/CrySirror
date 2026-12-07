@@ -156,7 +156,7 @@ pub(super) fn copy(vm: &mut Runtime, source: &Value) -> VmResult<Value> {
 fn entry(vm: &mut Runtime, key: Value, value: Value) -> Value {
     let ty = vm.builtin_type("System.Collections.DictionaryEntry");
     Value::Struct(Box::new(StructValue {
-        fields: HashMap::from([
+        fields: crate::value::FieldMap::from_iter([
             (field(&ty, 0xf960_0020), key),
             (field(&ty, 0xf960_0021), value),
         ]),

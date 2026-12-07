@@ -3,6 +3,7 @@
 pub mod compatibility;
 pub mod deployment;
 pub mod error;
+pub mod fast_hash;
 pub mod ffi;
 pub mod heap;
 pub mod jit;
@@ -21,4 +22,4 @@ pub use resource_limits::{HeapResourceLimits, HeapResourceUsage, ResourceLimits,
 pub use runtime::{
     BigIntegerFloatMode, FinalizerMode, LinqIntegerSumMode, Runtime, RuntimeConfig, SharedRuntime,
 };
-pub use value::{MethodHandle, ObjectRef, TypeHandle, Value};
+pub use value::{Elements, MethodHandle, ObjectRef, PackedLayout, TypeHandle, Value};

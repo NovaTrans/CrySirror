@@ -17,25 +17,25 @@ pub(super) fn recognizes(name: &str) -> bool {
 pub(super) fn parents(ty: &TypeHandle) -> Vec<(&'static str, Vec<TypeHandle>)> {
     vec![(
         "System.Collections.Generic.IEnumerable`1",
-        ty.generic_args.clone(),
+        (ty.generic_args.clone()).into(),
     )]
 }
 fn stack_new(vm: &mut Runtime, height: usize) -> VmResult<Value> {
     let ty = vm.builtin_type("UnityClr.ImmutableTraversalStack");
     let data = vm.make_array(TypeHandle::builtin(28), vec![Value::Null; height.max(1)])?;
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&ty, DATA), Value::Object(data)),
         (field(&ty, POSITION), Value::I32(0)),
         (field(&ty, DISPOSED), Value::I32(0)),
     ]);
-    let value = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields })?);
+    let value = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?);
     vm.transient_roots.push(value.clone());
     Ok(value)
 }
 fn clear(vm: &mut Runtime, stack: &Value) -> Result<()> {
     let data = get(vm, stack, DATA)?.as_object()?;
     if let ObjectData::Array { elements, .. } = vm.heap.get_mut(data)? {
-        elements.fill(Value::Null);
+        elements.fill(0, elements.len(), &Value::Null)?;
     }
     put(vm, stack, POSITION, Value::I32(0))
 }
@@ -54,7 +54,7 @@ fn push(vm: &mut Runtime, stack: &Value, value: Value) -> VmResult<()> {
         put(vm, stack, DATA, Value::Object(data))?;
     }
     if let ObjectData::Array { elements, .. } = vm.heap.get_mut(data)? {
-        elements[count] = value;
+        elements.set(count, value)?;
     }
     put(vm, stack, POSITION, Value::I32(count as i32 + 1))?;
     Ok(())
@@ -67,7 +67,11 @@ fn pop(vm: &mut Runtime, stack: &Value) -> Result<Value> {
     let data = get(vm, stack, DATA)?.as_object()?;
     let value = match vm.heap.get_mut(data)? {
         ObjectData::Array { elements, .. } => {
-            std::mem::replace(&mut elements[count as usize - 1], Value::Null)
+            {
+                let old = elements.at(count as usize - 1);
+                elements.set(count as usize - 1, Value::Null)?;
+                old
+            }
         }
         _ => return Err(invalid("AVL stack backing")),
     };
@@ -149,7 +153,7 @@ pub(super) fn create(
     } else {
         expected_version(vm, &owner)?
     };
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&enumty, TREE_ROOT), root),
         (field(&enumty, TREE_STORAGE), Value::I32(1)),
         (field(&enumty, OWNER), owner),
@@ -167,7 +171,7 @@ pub(super) fn create(
     ]);
     let value = Value::Struct(Box::new(StructValue {
         ty: enumty.clone(),
-        fields,
+        fields: fields.into(),
     }));
     if boxed {
         Ok(Value::Object(
@@ -450,9 +454,9 @@ pub(super) fn call(
 }
 pub(super) fn reverse_view(vm: &mut Runtime, root: Value, ty: &TypeHandle) -> VmResult<Value> {
     let ty = generic(vm, REVERSE_VIEW, &ty.generic_args);
-    let fields = HashMap::from([(field(&ty, TREE_ROOT), root)]);
+    let fields = HashMap::from_iter([(field(&ty, TREE_ROOT), root)]);
     Ok(Value::Object(
-        vm.heap.allocate(ObjectData::Instance { ty, fields })?,
+        vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?,
     ))
 }
 pub(super) fn view_call(

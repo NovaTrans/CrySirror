@@ -135,8 +135,11 @@ pub fn install_fstat(rt: &mut Rt) {
             ("atime", info.accessed_ms),
         ] {
             if let Some(millis) = millis {
-                let date =
-                    rt.call_function(rt.global_member("Date"), vec![Variant::Integer(millis)])?;
+                // Date(one-number) means a calendar year in TJS2; the native
+                // file time is an epoch stamp, so build the object and set it.
+                let date = rt.call_function(rt.global_member("Date"), Vec::new())?;
+                let handle = date.object_handle().ok_or_else(|| error("date object"))?;
+                rt.call_object_method(handle, "setTime", vec![Variant::Integer(millis)])?;
                 rt.set_object_member(dict, key, date);
             }
         }
@@ -174,7 +177,7 @@ pub fn install_fstat(rt: &mut Rt) {
             ("createDirectory", |_, _, a| {
                 let name = string(&a, 0, "Storages.createDirectory")?;
                 Ok(Variant::Integer(
-                    crate::storage::save_path(name.trim_end_matches('/'))
+                    crate::storage::overlay_path(name.trim_end_matches('/'))
                         .map_err(error)?
                         .is_some() as i64,
                 ))

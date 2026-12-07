@@ -35,7 +35,7 @@ fn int_argument(value: &AttributeValue) -> Result<i32> {
 fn attributes(vm: &mut Runtime, ty: &TypeHandle, token: u32) -> VmResult<Attributes> {
     let rows: Vec<_> = vm.assembly(ty.assembly)?.custom_attributes_for(token).cloned().collect();
     let mut result = Attributes::default();
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for row in rows {
         work(vm, 1)?;
         let target = vm.resolve_method(ty.assembly, row.constructor, &ty.generic_args, &[])?;
@@ -70,7 +70,7 @@ fn attributes(vm: &mut Runtime, ty: &TypeHandle, token: u32) -> VmResult<Attribu
         }).map_err(|e| match e {Error::BadImage(message) => malformed(&message), other => other})?;
         let mut attr = MappingAttribute::default();
         if let Some(value) = decoded.fixed_arguments.first() { attr.name = string_argument(value)?; }
-        let mut named = HashSet::new();
+        let mut named = HashSet::default();
         for named_arg in decoded.named_arguments {
             if named_arg.is_field || !named.insert(named_arg.name.clone()) { return Err(malformed("XML named attribute argument differs.").into()); }
             let value = &named_arg.value;
@@ -141,7 +141,7 @@ fn mapped_ns(attr: Option<&MappingAttribute>, fallback: &str) -> VmResult<String
     Ok(attr.and_then(|a|a.ns.clone()).unwrap_or_else(||fallback.into()))
 }
 fn method(ty: &TypeHandle, token: u32) -> MethodHandle {
-    MethodHandle {assembly:ty.assembly,token,type_args:ty.generic_args.clone(),method_args:Vec::new()}
+    MethodHandle {assembly:ty.assembly,token,type_args:(ty.generic_args.clone()).into(),method_args:(Vec::new()).into()}
 }
 fn scalar_name(vm: &Runtime, ty: &TypeHandle) -> Result<Option<&'static str>> {
     if !ty.is_builtin() { return Ok(None); }
@@ -184,7 +184,7 @@ fn add_node(vm:&mut Runtime,nodes:&mut Vec<Node>,ty:&TypeHandle,ns:&str)->VmResu
     nodes.push(Node{ty:ty.clone(),name,ns:actual_ns,kind:Kind::Pending});Ok(i)
 }
 fn visible(vm:&Runtime,ty:&TypeHandle)->Result<bool>{
-    let mut token=ty.token; let assembly=vm.assembly(ty.assembly)?; let mut seen=HashSet::new();
+    let mut token=ty.token; let assembly=vm.assembly(ty.assembly)?; let mut seen=HashSet::default();
     loop {
         if !seen.insert(token){return Err(Error::TypeLoad("cyclic nested XML DTO type".into()));}
         let def=assembly.type_def(token)?;
@@ -242,7 +242,7 @@ fn build_kind(vm:&mut Runtime,nodes:&mut Vec<Node>,index:usize)->VmResult<Kind>{
         }
     }
     let constructor=match constructor {Some(c)=>c,None if private_constructor=>return Err(policy("non-public parameterless constructors").into()),None=>return Err(mapping("Type has no parameterless constructor.").into())};
-    let mut hierarchy=Vec::new();let mut current=ty.clone();let mut seen=HashSet::new();
+    let mut hierarchy=Vec::new();let mut current=ty.clone();let mut seen=HashSet::default();
     loop {
         if current.is_builtin(){
             if vm.base_type_name(&current)?!="System.Object"{return Err(policy("intrinsic DTO base classes").into());}
@@ -331,7 +331,7 @@ fn build_kind(vm:&mut Runtime,nodes:&mut Vec<Node>,index:usize)->VmResult<Kind>{
     }
     let ordered=members.iter().any(|m|!m.attribute&&m.order.is_some());
     if ordered {
-        let mut orders=HashSet::new();
+        let mut orders=HashSet::default();
         if members.iter().filter(|m|!m.attribute).any(|m|m.order.is_none()||!orders.insert(m.order.unwrap())){
             let inner:Trap=mapping("Order must be specified once for every element member.").into();return Err(wrap(vm,inner,"There was an error reflecting a type."));
         }

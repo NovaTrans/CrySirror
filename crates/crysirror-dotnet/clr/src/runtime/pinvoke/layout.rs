@@ -168,7 +168,7 @@ impl Runtime {
     }
 
     pub(super) fn pinvoke_struct_layout(&mut self, ty: &TypeHandle) -> Result<NativeValueLayout> {
-        self.pinvoke_struct_layout_inner(ty, &mut HashSet::new())
+        self.pinvoke_struct_layout_inner(ty, &mut HashSet::default())
     }
 
     pub(super) fn pinvoke_struct_layout_inner(

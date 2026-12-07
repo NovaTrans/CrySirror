@@ -60,7 +60,7 @@ pub(super) fn new(
     } else {
         public
     };
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&enum_ty, DATA), data),
         (
             field(&enum_ty, OWNER),
@@ -84,12 +84,12 @@ pub(super) fn new(
     if vm.base_type_name(&enum_ty)?.ends_with("+EnumeratorObject") {
         return Ok(Value::Object(vm.heap.allocate(ObjectData::Instance {
             ty: enum_ty,
-            fields,
+            fields: fields.into(),
         })?));
     }
     let value = Value::Struct(Box::new(StructValue {
         ty: enum_ty.clone(),
-        fields,
+        fields: fields.into(),
     }));
     if boxed {
         Ok(Value::Object(

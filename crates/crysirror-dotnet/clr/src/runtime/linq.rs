@@ -4,6 +4,7 @@
 use super::*;
 mod advanced;
 mod completion;
+mod classic;
 mod modern_sequence;
 mod sequence;
 
@@ -157,7 +158,7 @@ impl Runtime {
         values: Vec<(u32, Value)>,
     ) -> Result<ObjectRef> {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = vec![element];
+        ty.generic_args = (vec![element]).into();
         let fields = values
             .into_iter()
             .map(|(k, v)| (field(&ty, k), v))
@@ -207,7 +208,7 @@ impl Runtime {
         args: &[Value],
     ) -> VmResult<Option<Value>> {
         let mut owner = self.builtin_type(owner_name);
-        owner.generic_args = type_args;
+        owner.generic_args = (type_args).into();
         // Arrays and immutable collections use the fully resolved private
         // bridge. Keep older native adapters on their existing descriptors;
         // their erased internal return is separate from guest MemberRefs.
@@ -266,12 +267,12 @@ impl Runtime {
             method_args,
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         let receiver = if let CallTarget::Managed(method) = &target {
             let owner = TypeHandle {
                 assembly: method.assembly,
                 token: self.assembly(method.assembly)?.method(method.token)?.owner,
-                generic_args: method.type_args.clone(),
+                generic_args: (method.type_args.clone()).into(),
             };
             if self.is_value_type(&owner)? {
                 match &receiver {
@@ -397,7 +398,7 @@ impl Runtime {
             if !element.is_builtin() || *element == TypeHandle::builtin(28)
                 || self.base_type_name(element)? == "System.Security.PermissionSet" {
                 let mut equatable = self.builtin_type("System.IEquatable`1");
-                equatable.generic_args = vec![element.clone()];
+                equatable.generic_args = (vec![element.clone()]).into();
                 let receiver = self.box_for_type(left.clone(), element)?;
                 self.transient_roots.push(receiver.clone());
                 if self.type_assignable(element, &equatable)? {
@@ -452,6 +453,9 @@ impl Runtime {
         if let Some(result) = self.linq_sequence_enumerable(e, args) {
             return result;
         }
+        if self.game_host {
+            self.linq_classic_signature(e, args)?;
+        }
         if let Some(result) = self.linq_advanced_enumerable(e, args) {
             return result;
         }
@@ -459,7 +463,7 @@ impl Runtime {
             ("AsEnumerable", 1) => return Ok(args[0].clone()),
             ("Empty", 0) => {
                 let t = self.linq_generic(e, 0)?;
-                return Ok(self.linq_plan(EMPTY, t.clone(), t, vec![])?);
+                return Ok(self.arr_empty(&t)?);
             }
             ("Range", 2) => {
                 let start = args[0].as_i32()?;
@@ -916,33 +920,34 @@ impl Runtime {
                             element_type: input.clone(),
                             lengths: vec![0],
                             lower_bounds: vec![0],
-                            elements: vec![],
+                            elements: Elements::new(),
                         })?);
                         self.linq_put(cursor, SEEN, seen.clone())?;
                         let hashes = self.heap.allocate(ObjectData::Array {
                             element_type: TypeHandle::builtin(8),
                             lengths: vec![0],
                             lower_bounds: vec![0],
-                            elements: vec![],
+                            elements: Elements::new(),
                         })?;
+
                         self.linq_put(cursor, SEEN_HASHES, Value::Object(hashes))?;
                     }
                     let seen_ref = seen.as_object()?;
                     let previous = match self.heap.get(seen_ref)? {
-                        ObjectData::Array { elements, .. } => elements.clone(),
+                        ObjectData::Array { elements, .. } => elements.to_vec(),
                         _ => return Err(invalid("LINQ distinct history is invalid").into()),
                     };
                     let comparer = self.linq_get(plan, COMPARER)?;
                     let hash = self.linq_hash(&input, &value, &comparer)?;
                     let hashes_ref = self.linq_get(cursor, SEEN_HASHES)?.as_object()?;
                     let hashes = match self.heap.get(hashes_ref)? {
-                        ObjectData::Array { elements, .. } => elements.clone(),
+                        ObjectData::Array { elements, .. } => elements.to_vec(),
                         _ => return Err(invalid("LINQ distinct hashes are invalid").into()),
                     };
                     let mut duplicate = false;
-                    for (item, previous_hash) in previous.iter().zip(&hashes) {
+                    for (item, previous_hash) in previous.iter().zip(hashes.iter()) {
                         if previous_hash.as_i32()? == hash
-                            && self.linq_equal(&input, item, &value, &comparer)?
+                            && self.linq_equal(&input, &item, &value, &comparer)?
                         {
                             duplicate = true;
                             break;
@@ -953,14 +958,14 @@ impl Runtime {
                             elements, lengths, ..
                         } = self.heap.get_mut(seen_ref)?
                         {
-                            elements.push(value);
+                            elements.push(value)?;
                             lengths[0] = elements.len();
                         }
                         if let ObjectData::Array {
                             elements, lengths, ..
                         } = self.heap.get_mut(hashes_ref)?
                         {
-                            elements.push(Value::I32(hash));
+                            elements.push(Value::I32(hash))?;
                             lengths[0] = elements.len();
                         }
                         return Ok(true);
@@ -1097,7 +1102,7 @@ impl Runtime {
         if (name == "Count" && args.len() == 1) || (contains && args.len() == 2) {
             let actual = self.value_type(&args[0])?;
             let mut collection = self.builtin_type("System.Collections.Generic.ICollection`1");
-            collection.generic_args = vec![input.clone()];
+            collection.generic_args = (vec![input.clone()]).into();
             if (!contains || !actual.is_builtin()) && self.type_assignable(&actual, &collection)? {
                 let result = if contains {
                     self.linq_interface(
@@ -1337,15 +1342,15 @@ impl Runtime {
                         element_type: input.clone(),
                         lengths: vec![values.len()],
                         lower_bounds: vec![0],
-                        elements: values,
+                        elements: values.into(),
                     })?));
                 }
                 if name == "ToList" {
                     let mut ty = self.builtin_type("System.Collections.Generic.List`1");
-                    ty.generic_args = vec![input.clone()];
+                    ty.generic_args = (vec![input.clone()]).into();
                     let list = Value::Object(self.heap.allocate(ObjectData::Instance {
                         ty,
-                        fields: HashMap::new(),
+                        fields: crate::value::FieldMap::new(),
                     })?);
                     self.transient_roots.push(list.clone());
                     self.linq_interface(

@@ -41,13 +41,16 @@ STD_LIBC_PATCH := ../patches/libc-$(STD_LIBC_VERSION)-horizon-aarch64.patch
 RUST_SRC := $(BUILD)/rust-src
 STD_LIBC_DIR := $(BUILD)/libc-$(STD_LIBC_VERSION)
 
-OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o $(BUILD)/csdk.o
+OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o $(BUILD)/csdk.o $(BUILD)/cmvs_gpu.o
 # The integrated Siglus renderer's own WGSL, translated by siglus-shaderc
 # (naga 0.20) and compiled by uam.
 SIGLUS_WGSL := $(WORKSPACE)/crates/crysirror-siglus-integrated/src/native_vm/render/shaders
 GLSL_DIR := $(BUILD)/glsl
 SIGLUS_SHADERS := sprite mesh shadow wipe page emote
-SHADERS := $(foreach n,$(SIGLUS_SHADERS),$(ROMFS)/shaders/$(n)_vsh.dksh $(ROMFS)/shaders/$(n)_fsh.dksh)
+CMVS_GLSL := $(WORKSPACE)/crates/crysirror-cmvs-integrated/native/switch/shaders
+CMVS_SHADERS := scene present
+SHADERS := $(foreach n,$(SIGLUS_SHADERS),$(ROMFS)/shaders/$(n)_vsh.dksh $(ROMFS)/shaders/$(n)_fsh.dksh) \
+	$(foreach n,$(CMVS_SHADERS),$(ROMFS)/shaders/cmvs_$(n)_vsh.dksh $(ROMFS)/shaders/cmvs_$(n)_fsh.dksh)
 
 .PHONY: all clean rust
 all: $(TARGET).nro
@@ -98,6 +101,10 @@ $(GLSL_DIR)/.stamp: $(wildcard $(SIGLUS_WGSL)/*.wgsl) ../siglus-shaderc/src/main
 	cargo run --release --manifest-path ../siglus-shaderc/Cargo.toml -- $(SIGLUS_WGSL) $(GLSL_DIR)
 	touch $@
 
+$(ROMFS)/shaders/cmvs_%_vsh.dksh: $(CMVS_GLSL)/%_vsh.glsl | $(ROMFS)/shaders
+	$(UAM) --stage=vert --out=$@ $<
+$(ROMFS)/shaders/cmvs_%_fsh.dksh: $(CMVS_GLSL)/%_fsh.glsl | $(ROMFS)/shaders
+	$(UAM) --stage=frag --out=$@ $<
 $(ROMFS)/shaders/%_vsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 	$(UAM) --stage=vert --out=$@ $(GLSL_DIR)/$*_vsh.glsl
 $(ROMFS)/shaders/%_fsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders

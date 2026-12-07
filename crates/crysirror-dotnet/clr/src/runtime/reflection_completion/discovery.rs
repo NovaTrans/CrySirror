@@ -26,7 +26,7 @@ impl Runtime {
         }
         Some(Ok(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(ty, MODIFIER_BITS), Value::Null)]),
+            fields: crate::value::FieldMap::from_iter([(field(ty, MODIFIER_BITS), Value::Null)]),
         }))))
     }
 
@@ -61,7 +61,7 @@ impl Runtime {
                 let bits = Value::Object(self.make_array(element, values)?);
                 let value = Value::Struct(Box::new(StructValue {
                     ty: e.owner.clone(),
-                    fields: HashMap::from([(field(&e.owner, MODIFIER_BITS), bits)]),
+                    fields: crate::value::FieldMap::from_iter([(field(&e.owner, MODIFIER_BITS), bits)]),
                 }));
                 match &args[0] {
                     Value::ByRef(reference) => self.write_byref(reference, value)?,
@@ -103,7 +103,7 @@ impl Runtime {
                     ObjectData::Array { elements, .. } => usize::try_from(index)
                         .ok()
                         .and_then(|i| elements.get(i))
-                        .cloned()
+                        
                         .ok_or_else(|| {
                             managed(
                                 "System.IndexOutOfRangeException",
@@ -116,7 +116,7 @@ impl Runtime {
                     return Ok(Some(value));
                 }
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                    elements[index as usize] = Value::I32(i32::from(args[2].as_i32()? != 0));
+                    elements.set(index as usize, Value::I32(i32::from(args[2].as_i32()? != 0)))?;
                 }
                 Ok(None)
             }
@@ -308,7 +308,7 @@ impl Runtime {
         })
     }
 
-    pub(super) fn reflection_constructor_discovery(
+    pub(crate) fn reflection_constructor_discovery(
         &mut self,
         e: &ExternalMethod,
         args: &[Value],
@@ -385,12 +385,23 @@ impl Runtime {
         let owner = self.reflected_type(&args[0])?;
         let context = self.reflection_type_context(&owner)?;
         let definitions = if owner.is_builtin() {
-            if flags & 32 != 0 {
-                return Err(Error::Unsupported("nonpublic intrinsic constructor metadata".into()).into());
-            }
-            let methods = self.initialization_reflection_members(&owner)
-                .or_else(|| self.bcl_reflection_members(&owner))
-                .or_else(|| self.intrinsic_collection_members(&owner))
+            // Recorded descriptors cover public constructors; otherwise the
+            // installed core library's own rows describe them.
+            let recorded = if flags & 32 != 0 {
+                // Prefer the selected player's private rows. The standalone
+                // catalog also records both enum-comparer constructors.
+                self.corlib_reflection_members(&owner).or_else(|| {
+                    if self.base_type_name(&owner).ok()?.as_str() == "System.Collections.Generic.EnumEqualityComparer`1" {
+                        self.intrinsic_collection_members(&owner)
+                    } else { None }
+                })
+            } else {
+                self.initialization_reflection_members(&owner)
+                    .or_else(|| self.bcl_reflection_members(&owner))
+                    .or_else(|| self.intrinsic_collection_members(&owner))
+            };
+            let methods = recorded
+                .or_else(|| self.corlib_reflection_members(&owner))
                 .ok_or_else(|| Error::Unsupported("intrinsic constructor metadata is not recorded".into()))??;
             methods.iter().map(|method| self.reflection_method_definition(method))
                 .collect::<Result<Vec<_>>>()?

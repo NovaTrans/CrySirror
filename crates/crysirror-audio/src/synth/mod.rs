@@ -4,6 +4,7 @@
 //! Shared bounded OPNA synthesis. No UK2 VM, Kira mixer, device or ambient I/O.
 //! `.pmd`/`.mmm` select the PMD-M OPNA profile; `.opna` is a schema-1 JSON
 //! register score. Decoders are worker-owned through the normal audio pipeline.
+pub(crate) mod midi;
 mod opna;
 mod pmd;
 use crate::decoder::{AudioSource, StereoFrame};

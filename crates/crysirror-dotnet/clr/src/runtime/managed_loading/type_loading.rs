@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn prepare(vm: &mut Runtime, ty: &TypeHandle) -> Result<()> {
-    visit(vm, ty, &mut HashSet::new(), &mut HashSet::new(), 0)
+    visit(vm, ty, &mut HashSet::default(), &mut HashSet::default(), 0)
 }
 
 fn visit(

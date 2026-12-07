@@ -73,6 +73,20 @@ impl GlbBuilder {
         Ok(i)
     }
 
+    /// Like `image`, but the GLB references the image by a relative URI
+    /// (for example a host-registered model image) instead of embedding it.
+    pub fn image_uri(&mut self, key: &str, uri: impl FnOnce() -> Result<(String, &'static str)>) -> Result<usize> {
+        if let Some(i) = self.images.get(key) {
+            return Ok(*i);
+        }
+        let (uri, mime) = uri()?;
+        self.doc.images.push((Vec::new(), mime));
+        let i = self.doc.images.len() - 1;
+        self.doc.image_uris.insert(i, uri);
+        self.images.insert(key.to_owned(), i);
+        Ok(i)
+    }
+
     pub fn material(&mut self, name: &str, engine: PbrMaterial) -> usize {
         self.doc.materials.push(glb::Material {
             name: name.into(),
@@ -271,21 +285,34 @@ impl GlbBuilder {
             }
             if morphs && !mesh.blend_shapes.is_empty() {
                 let n = p.positions.len();
-                // Position deltas only: dense per-target data is large, and
-                // normal deltas change little of a face.
                 for shape in &mesh.blend_shapes {
+                    let stream_bytes = n.checked_mul(12).ok_or_else(|| anyhow::anyhow!("morph stream size overflow"))?;
+                    let additional_stream = |bytes: usize| -> Result<usize> {
+                        let next = bytes.checked_add(stream_bytes).ok_or_else(|| anyhow::anyhow!("morph payload overflow"))?;
+                        ensure!(next as u64 <= crysirror_core::limits::LARGE_ASSET_BYTES, "mesh {} exceeds the model payload limit", mesh.name);
+                        Ok(next)
+                    };
+                    self.bytes = additional_stream(self.bytes)?;
                     let mut dp = vec![[0f32; 3]; n];
+                    let mut dn = Vec::new();
                     if let Some((_, deltas)) = shape.frames.last() {
-                        for (v, pos, _) in deltas {
-                            if let Some(&at) = remap.get(v) {
-                                dp[at as usize] = mirror_point(*pos);
+                        for delta in deltas {
+                            if let Some(&at) = remap.get(&delta.index) {
+                                dp[at as usize] = mirror_point(delta.position);
+                                if delta.normal != [0.; 3] {
+                                    if dn.is_empty() {
+                                        self.bytes = additional_stream(self.bytes)?;
+                                        dn.resize(n, [0.; 3]);
+                                    }
+                                    dn[at as usize] = mirror_point(delta.normal);
+                                }
                             }
                         }
                     }
                     p.targets.push(dp);
+                    p.target_normals.push(dn);
                     p.target_names.push(shape.name.clone());
                 }
-                self.bytes += n * mesh.blend_shapes.len() * 12;
             }
             if !p.indices.is_empty() {
                 self.bytes += p.positions.len() * if skinned { 56 } else { 32 } + p.indices.len() * 4;

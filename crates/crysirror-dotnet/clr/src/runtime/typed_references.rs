@@ -17,7 +17,7 @@ impl Runtime {
         let ty = self.builtin_type("System.TypedReference");
         Ok(Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (
                     FieldHandle::new(usize::MAX, ADDRESS, ty.clone()),
                     Value::ByRef(address),

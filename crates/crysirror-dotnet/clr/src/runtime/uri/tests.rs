@@ -56,7 +56,7 @@ fn instance(vm: &mut Runtime, owner: &str) -> Value {
     let ty = vm.builtin_type(owner);
     Value::Object(vm.heap.allocate(ObjectData::Instance {
                     ty,
-                    fields: HashMap::new(),
+                    fields: crate::value::FieldMap::new(),
                 }).unwrap())
 }
 fn fixture_method(vm: &mut Runtime, owner: &str, name: &str,

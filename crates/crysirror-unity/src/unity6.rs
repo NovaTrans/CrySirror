@@ -44,23 +44,30 @@ pub fn stream_or_inline(f: &Fields, inline: &str, resolve: StreamResolver) -> Re
     bytes_of(f, inline).with_context(|| format!("no {inline} data"))
 }
 
-/// `Texture2D` level 0 as top-down RGBA8.
+mod texture_level;
+pub(crate) use texture_level::{TextureLevel, encoded_size, mip_count};
+
+/// Decode only the base mip, even when the stream contains a full chain.
 pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
-    let (w, h) = (f.int("m_Width").unwrap_or(0), f.int("m_Height").unwrap_or(0));
-    ensure!(w > 0 && h > 0 && w <= 16384 && h <= 16384, "Texture2D size {w}x{h}");
-    let (w, h) = (w as u32, h as u32);
-    let format = f.int("m_TextureFormat").unwrap_or(-1);
-    let data = stream_or_inline(f, "image data", resolve)?;
+    TextureLevel::select(f, 0)?.decode(resolve)
+}
+
+pub(crate) fn decode_texture_level(w: u32, h: u32, format: i32, data: Vec<u8>) -> Result<ImageSurface> {
     let block = |b: Block| -> Result<ImageSurface> { crysirror_image::block_compressed::decode(b, w, h, &data) };
     let mut surface = match format {
         // Alpha8, ARGB4444, RGB24, RGBA32, ARGB32, DXT1, DXT5: the Unity 4
         // decoders.
-        1..=5 | 10 | 12 => {
+        4 => ImageSurface { width: w, height: h, rgba: data },
+        // The DDS frontend requires block-aligned dimensions. The standalone
+        // decoder crops edge blocks correctly, including 2x2 and 1x1 mips.
+        10 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc1)?,
+        12 if w % 4 != 0 || h % 4 != 0 => block(Block::Bc3)?,
+        1..=3 | 5 | 10 | 12 => {
             let t = crate::classes::Texture2D {
-                name: f.string("m_Name").unwrap_or("").to_owned(),
+                name: String::new(),
                 width: w,
                 height: h,
-                format: format as i32,
+                format,
                 mipmap: false,
                 image_count: 1,
                 filter_mode: 0,
@@ -70,6 +77,8 @@ pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
             // The Unity 4 decoder flips rows itself.
             return crate::texture::decode(&t);
         }
+        14 => ImageSurface { width: w, height: h, rgba: data.chunks_exact(4).flat_map(|p| [p[2], p[1], p[0], p[3]]).collect() },
+        63 => ImageSurface { width: w, height: h, rgba: data.iter().flat_map(|&r| [r, 0, 0, 255]).collect() },
         24 => block(Block::Bc6hUnsigned)?,
         25 => block(Block::Bc7)?,
         26 => block(Block::Bc4)?,
@@ -78,11 +87,10 @@ pub fn texture_2d(f: &Fields, resolve: StreamResolver) -> Result<ImageSurface> {
     };
     // Unity rows are bottom-up.
     let row = w as usize * 4;
-    let mut flipped = Vec::with_capacity(surface.rgba.len());
-    for y in (0..h as usize).rev() {
-        flipped.extend_from_slice(&surface.rgba[y * row..(y + 1) * row]);
+    for y in 0..h as usize / 2 {
+        let (before, after) = surface.rgba.split_at_mut((h as usize - 1 - y) * row);
+        before[y * row..(y + 1) * row].swap_with_slice(&mut after[..row]);
     }
-    surface.rgba = flipped;
     Ok(surface)
 }
 
@@ -151,7 +159,16 @@ pub struct SubMesh6 {
 #[derive(Clone, Debug, PartialEq)]
 pub struct BlendShape {
     pub name: String,
-    pub frames: Vec<(f32, Vec<(u32, [f32; 3], [f32; 3])>)>,
+    pub frames: Vec<(f32, Vec<BlendDelta>)>,
+}
+
+/// Sparse Unity blend-shape displacement for one mesh vertex.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct BlendDelta {
+    pub index: u32,
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub tangent: [f32; 3],
 }
 
 /// A decoded Unity 2020+ `Mesh`.
@@ -236,40 +253,69 @@ fn array(v: Option<&Value>) -> &[Value] {
 /// Decode a `Mesh` (uncompressed vertex data; `m_MeshCompression` meshes
 /// fail visibly).
 pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
+    decode_mesh(f, resolve, 6000)
+}
+
+/// In 2017.4, Mesh.InternalShaderChannel and the serialized channel array
+/// both order color, UV0..3, tangent after position and normal. Unity
+/// 2018.2 moved tangent to slot 2 and UV0 to slot 4.
+pub(crate) fn mesh_for_version(f: &Fields, resolve: StreamResolver, version: &str) -> Result<Mesh6> {
+    let major = version.split('.').next().context("missing mesh version")?.parse::<u32>().context("invalid mesh version")?;
+    decode_mesh(f, resolve, major)
+}
+
+fn decode_mesh(f: &Fields, resolve: StreamResolver, major: u32) -> Result<Mesh6> {
+    let legacy = major < 2018;
     let mut m = Mesh6 { name: f.string("m_Name").unwrap_or("").to_owned(), ..Default::default() };
     ensure!(f.int("m_MeshCompression").unwrap_or(0) == 0, "compressed mesh {}", m.name);
     let vd = match f.get("m_VertexData") {
         Some(Value::Struct(s)) => s,
         _ => bail!("mesh {} without vertex data", m.name),
     };
-    let count = vd.int("m_VertexCount").unwrap_or(0).max(0) as usize;
+    let count = usize::try_from(vd.int("m_VertexCount").unwrap_or(0)).context("negative mesh vertex count")?;
     let data = match f.get("m_StreamData") {
         Some(Value::Struct(s)) if s.int("size").unwrap_or(0) > 0 => stream_or_inline(f, "", resolve)?,
         _ => bytes_of(vd, "m_DataSize").unwrap_or_default(),
     };
     // Channels: (stream, offset, format, dimension & 0xf).
-    let channels: Vec<(i64, usize, i64, usize)> = array(vd.get("m_Channels"))
+    let mut channels: Vec<(i64, usize, i64, usize)> = array(vd.get("m_Channels"))
         .iter()
         .map(|c| match c {
             Value::Struct(s) => (s.int("stream").unwrap_or(0), s.int("offset").unwrap_or(0) as usize, s.int("format").unwrap_or(0), (s.int("dimension").unwrap_or(0) & 0xf) as usize),
             _ => (0, 0, 0, 0),
         })
         .collect();
-    let streams = channels.iter().map(|c| c.0).max().map_or(0, |s| s + 1);
-    let mut stream_offset = vec![0usize; streams as usize];
-    let mut stride = vec![0usize; streams as usize];
+    for (slot, (_, _, format, dim)) in channels.iter_mut().enumerate().filter(|(_, c)| c.3 != 0) {
+        // In 2017-18 Color and UNorm8 had separate serialized identifiers.
+        // The 2018.2 player stores UInt32 bone indices as 11, 2019.4 as 10.
+        if legacy && slot == 2 && *format == 2 { *dim = 4; }
+        *format = match (major, *format) {
+            (0..2017, 3) => 6, // Byte
+            (0..2017, 4) => 10, // UInt32
+            (0..2017, 0..=2) => *format,
+            (0..2017, other) => bail!("legacy vertex format {other}"),
+            (2017..=2018, 3..=12) => *format - 1,
+            (2017..=2018, 0..=2) => *format,
+            (2017..=2018, other) => bail!("2017/18 vertex format {other}"),
+            _ => *format,
+        };
+    }
+    ensure!(channels.iter().all(|&(stream, offset, _, dim)| (0..=255).contains(&stream) && offset <= 255 && dim <= 4), "invalid mesh channel");
+    let streams = channels.iter().map(|c| c.0 as usize).max().map_or(0, |s| s + 1);
+    let mut stream_offset = vec![0usize; streams];
+    let mut stride = vec![0usize; streams];
+    for c in channels.iter().filter(|c| c.3 > 0) {
+        let stream = c.0 as usize;
+        stride[stream] = stride[stream].max(c.1 + format_size(c.2)? * c.3);
+    }
+    let mut end = 0usize;
     for s in 0..streams {
-        for c in channels.iter().filter(|c| c.0 == s && c.3 > 0) {
-            stride[s as usize] = stride[s as usize].max(c.1 + format_size(c.2)? * c.3);
-        }
+        if stride[s] == 0 { continue; }
+        let start = end.checked_add(15).context("mesh stream alignment")? & !15;
+        stream_offset[s] = start;
+        end = stride[s].checked_mul(count).and_then(|size| start.checked_add(size)).context("mesh stream extent")?;
+        ensure!(end <= data.len(), "mesh {} vertex data {} < {end}", m.name, data.len());
     }
-    let mut at = 0usize;
-    for s in 0..streams as usize {
-        stream_offset[s] = at;
-        at += stride[s] * count;
-        at = at.div_ceil(16) * 16;
-    }
-    ensure!(at.saturating_sub(16) <= data.len(), "mesh {} vertex data {} < {at}", m.name, data.len());
     let read = |ch: usize| -> Result<Vec<Vec<f32>>> {
         let Some(&(s, off, fmt, dim)) = channels.get(ch).filter(|c| c.3 > 0) else { return Ok(Vec::new()) };
         let size = format_size(fmt)?;
@@ -285,10 +331,11 @@ pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
     let take4 = |v: Vec<Vec<f32>>, w: f32| v.into_iter().map(|c| [c.first().copied().unwrap_or(0.), c.get(1).copied().unwrap_or(0.), c.get(2).copied().unwrap_or(0.), c.get(3).copied().unwrap_or(w)]).collect::<Vec<_>>();
     m.positions = take3(read(0)?);
     m.normals = take3(read(1)?);
-    m.tangents = take4(read(2)?, 1.);
-    m.colors = take4(read(3)?, 1.);
+    m.tangents = take4(read(if legacy { 7 } else { 2 })?, 1.);
+    m.colors = take4(read(if legacy { 2 } else { 3 })?, 1.);
+    let first_uv = if legacy { 3 } else { 4 };
     for i in 0..4 {
-        m.uv[i] = read(4 + i)?.into_iter().map(|c| [c.first().copied().unwrap_or(0.), c.get(1).copied().unwrap_or(0.)]).collect();
+        m.uv[i] = read(first_uv + i)?.into_iter().map(|c| [c.first().copied().unwrap_or(0.), c.get(1).copied().unwrap_or(0.)]).collect();
     }
     m.weights = take4(read(12)?, 0.);
     m.joints = read(13)?.into_iter().map(|c| [0, 1, 2, 3].map(|i| c.get(i).copied().unwrap_or(0.) as u16)).collect();
@@ -300,6 +347,24 @@ pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
             if used < 1. {
                 w[channels[12].3.min(3)] = 1. - used;
             }
+        }
+    }
+    if !array(f.get("m_Skin")).is_empty() && m.weights.is_empty() {
+        // 2017.4 stores the four influences in a separate BoneWeights4
+        // array. The array is absent for rigid meshes.
+        for item in array(f.get("m_Skin")) {
+            let Value::Struct(s) = item else { bail!("invalid legacy mesh skin record") };
+            let mut weights = [0.; 4];
+            let mut bones = [0u16; 4];
+            for j in 0..4 {
+                weights[j] = s.float(&format!("weight[{j}]")).context("legacy mesh bone weight")? as f32;
+                let id = s.int(&format!("boneIndex[{j}]")).context("legacy mesh bone index")?;
+                if weights[j] != 0. {
+                    bones[j] = id.try_into().context("legacy mesh bone index out of range")?;
+                }
+            }
+            m.weights.push(weights);
+            m.joints.push(bones);
         }
     }
     let index_bytes = bytes_of(f, "m_IndexBuffer").unwrap_or_default();
@@ -333,9 +398,9 @@ pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
     m.bone_name_hashes = array(f.get("m_BoneNameHashes")).iter().filter_map(|v| if let Value::Int(i) = v { Some(*i as u32) } else { None }).collect();
     m.root_bone_name_hash = f.int("m_RootBoneNameHash").unwrap_or(0) as u32;
     if let Some(Value::Struct(shapes)) = f.get("m_Shapes") {
-        let verts: Vec<(u32, [f32; 3], [f32; 3])> = array(shapes.get("vertices"))
+        let verts: Vec<BlendDelta> = array(shapes.get("vertices"))
             .iter()
-            .filter_map(|v| if let Value::Struct(s) = v { Some((s.int("index").unwrap_or(0) as u32, vec3(s.get("vertex")), vec3(s.get("normal")))) } else { None })
+            .filter_map(|v| if let Value::Struct(s) = v { Some(BlendDelta { index: s.int("index").unwrap_or(0) as u32, position: vec3(s.get("vertex")), normal: vec3(s.get("normal")), tangent: vec3(s.get("tangent")) }) } else { None })
             .collect();
         let frames: Vec<(usize, usize)> = array(shapes.get("shapes"))
             .iter()
@@ -355,6 +420,13 @@ pub fn mesh(f: &Fields, resolve: StreamResolver) -> Result<Mesh6> {
         }
     }
     Ok(m)
+}
+
+pub(crate) fn atlas_entry<'a>(atlas: &'a Fields, key: &Value) -> Option<&'a Fields> {
+    atlas.array("m_RenderDataMap")?.iter().find_map(|row| {
+        let Value::Struct(pair) = row else { return None };
+        if pair.get("first") == Some(key) { pair.fields("second") } else { None }
+    })
 }
 
 /// A sprite's texture and texture rectangle (x, y, w, h in texture pixels,
@@ -382,22 +454,8 @@ pub fn sprite_render(sprite: &Fields, atlas: &dyn Fn(crate::PPtr) -> Option<Fiel
         return None;
     }
     let atlas = atlas(*a)?;
-    let key = match sprite.get("m_RenderDataKey") {
-        Some(Value::Struct(k)) => k.clone(),
-        _ => return None,
-    };
-    let Some(Value::Array(map)) = atlas.get("m_RenderDataMap") else { return None };
-    for e in map {
-        let Value::Struct(pair) = e else { continue };
-        if pair.get("first") == Some(&Value::Struct(key.clone())) {
-            if let Some(Value::Struct(d)) = pair.get("second") {
-                if let Some(Value::PPtr(t)) = d.get("texture") {
-                    return Some((*t, rect(d)?, true));
-                }
-            }
-        }
-    }
-    None
+    let data = atlas_entry(&atlas, sprite.get("m_RenderDataKey")?)?;
+    Some((data.pptr("texture")?, rect(data)?, true))
 }
 
 #[cfg(test)]

@@ -32,7 +32,7 @@ fn instance(vm: &mut Runtime, name: &str) -> Value {
         vm.heap
             .allocate(ObjectData::Instance {
                 ty,
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap(),
     );

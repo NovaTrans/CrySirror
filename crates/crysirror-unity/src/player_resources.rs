@@ -156,7 +156,7 @@ pub fn prepare(
     Ok(out)
 }
 
-fn managed_type(vm: &Runtime, name: &str, assembly: Option<&str>) -> Result<TypeHandle> {
+pub(crate) fn managed_type(vm: &Runtime, name: &str, assembly: Option<&str>) -> Result<TypeHandle> {
     let assembly = assembly.map(|a| a.strip_suffix(".dll").unwrap_or(a));
     let mut found = vm
         .assemblies()
@@ -172,7 +172,7 @@ fn managed_type(vm: &Runtime, name: &str, assembly: Option<&str>) -> Result<Type
     Ok(ty)
 }
 
-fn derives(vm: &mut Runtime, ty: &TypeHandle, expected: &TypeHandle) -> Result<bool> {
+pub(crate) fn derives(vm: &mut Runtime, ty: &TypeHandle, expected: &TypeHandle) -> Result<bool> {
     let mut ty = ty.clone();
     let mut seen = HashSet::new();
     loop {
@@ -410,11 +410,7 @@ pub fn install(vm: &mut Runtime, resources: PlayerResources) {
                         "ScriptableObject construction outside resource deserialization".into(),
                     ));
                 }
-                // Native liveness is represented by an opaque managed-heap slot,
-                // never an address into the embedding process. Loaded assets are rooted.
-                let identity = isize::try_from(u64::from(obj.slot) + 1)
-                    .map_err(|_| Error::ResourceLimit("Unity object identity overflow".into()))?;
-                vm.set_field(obj, "m_CachedPtr", Value::NativeInt(identity))?;
+                crate::player_objects::mark_native(vm, obj)?;
                 Ok(None)
             },
         );

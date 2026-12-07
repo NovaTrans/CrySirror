@@ -5,6 +5,8 @@
 pub mod falling_atlas;
 pub mod orbit_atlas;
 mod schema;
+mod motion_curve;
+pub use motion_curve::{MotionField, MotionKey, MotionRange, MotionTrack, bezier_time_parameter};
 pub mod screen;
 /// Device-free screen/layer shake curves (pattern, oscillation, circle, zoom).
 pub mod shake;

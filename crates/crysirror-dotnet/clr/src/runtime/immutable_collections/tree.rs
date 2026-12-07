@@ -70,7 +70,7 @@ fn allocate(
         .and_then(|n| n.checked_add(1))
         .ok_or_else(|| Error::ResourceLimit("immutable AVL exceeds Int32 count".into()))?;
     let h = 1 + height(vm, &left)?.max(height(vm, &right)?);
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&ty, ITEM), item),
         (field(&ty, VALUE), value),
         (field(&ty, LEFT), left),
@@ -79,7 +79,7 @@ fn allocate(
         (field(&ty, SIZE), Value::I32(count)),
         (field(&ty, FROZEN), Value::I32(i32::from(frozen))),
     ]);
-    let value = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields })?);
+    let value = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?);
     // Recursive updates can call user comparers after creating an unattached
     // branch. Keep new nodes alive until the enclosing intrinsic completes.
     vm.transient_roots.push(value.clone());
@@ -260,7 +260,7 @@ pub(super) fn wrap(
         Family::HashSet => 5,
         _ => 3,
     };
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&ty, TREE_ROOT), root),
         (field(&ty, TREE_COUNT), Value::I32(count)),
         (field(&ty, TREE_STORAGE), Value::I32(mode)),
@@ -269,7 +269,7 @@ pub(super) fn wrap(
         (field(&ty, VERSION), Value::I32(0)),
         (field(&ty, CACHED), Value::Null),
     ]);
-    let result = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields })?);
+    let result = Value::Object(vm.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?);
     vm.transient_roots.push(result.clone());
     Ok(result)
 }
@@ -387,7 +387,7 @@ pub(super) fn snapshot(vm: &Runtime, receiver: &Value) -> Result<Snapshot> {
         }
         current = child(vm, &node, RIGHT)?;
     }
-    let mut objects = HashSet::new();
+    let mut objects = HashSet::default();
     for value in &values {
         value.visit_object_refs(|o| {
             objects.insert(o);

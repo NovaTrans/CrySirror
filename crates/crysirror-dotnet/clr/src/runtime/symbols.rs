@@ -220,7 +220,7 @@ impl Runtime {
             let owner = TypeHandle {
                 assembly: frame.method.assembly,
                 token: definition.owner,
-                generic_args: frame.method.type_args.clone(),
+                generic_args: (frame.method.type_args.clone()).into(),
             };
             let symbols = self.symbols.pdbs.get(&frame.method.assembly);
             let source =
@@ -267,7 +267,7 @@ impl Runtime {
         object: ObjectRef,
     ) -> Result<(Vec<ManagedExceptionRecord>, bool)> {
         let mut chain = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut current = Some(object);
         let mut truncated = false;
         while let Some(object) = current {
@@ -311,7 +311,7 @@ impl Runtime {
         self.thread_status_check().map_err(host_error)?;
         let top = self.frames.is_empty();
         if top {
-            self.steps = 0;
+            self.reset_step_budget();
         }
         let scopes = self
             .symbols
@@ -411,7 +411,7 @@ impl Runtime {
                         element_type: TypeHandle::builtin(14),
                         lengths: vec![values.len()],
                         lower_bounds: vec![0],
-                        elements: values,
+                        elements: values.into(),
                     })?;
                     self.transient_roots.push(Value::Object(object));
                     vec![Value::Object(object)]

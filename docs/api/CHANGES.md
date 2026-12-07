@@ -1,5 +1,64 @@
 # API change log
 
+## `9f3f1a7b875494e5` (2026-12-06) — CPU particle lifetime curves
+
+Compared with `dce9d770e7b5d7d9`, the CPU emitter accepts age-dependent velocity, acceleration and billboard angular velocity, tint relative to birth color, and scale relative to birth size. The wire format accepts constant or keyed scalar tracks and a second track for per-particle random ranges. Existing module and field names retain their meaning. The GPU profile rejects the new modules at validation.
+
+## `dce9d770e7b5d7d9` (2026-12-05) — Integrated CMVS/CVNS configuration and emitter fields
+
+The `cmvs` adapter configuration exposes `root`, `profile`, `encoding`,
+`default_font`, `font_file`, `font_face_index`, `screen` and `remote`.
+For an existing project with the previous CMVS configuration, use game
+directory detection to generate the integrated adapter configuration.
+
+The regenerated reference also includes the existing `VfxEmitterSpec.explicit`
+and `VfxEmitterSpec.emitted` fields from main.
+
+The previous mainline fingerprint was `253592fcb03fdc4c`. The CMVS branch recorded
+its adapter schema under `61ea933cac9a7648` before merging main.
+
+## `253592fcb03fdc4c` (2026-12-04) — Shadow casting modes, program skinning and shadow mask
+
+* `EntitySpec.shadow_casting` (`ShadowCasting::on` default, `off`, `only`;
+  scripts: `shadowCasting`): whether an entity's geometry is drawn for
+  cameras and probe captures, into shadow maps, or both. `PbrInstance`
+  carries it.
+* `ProgramPackage.skin` (`ProgramSkin`: deformed position/normal/tangent
+  streams, joint and weight ranges, blend-shape delta ranges of
+  `MORPH_DELTA_BYTES` records) and `ProgramSpec.skin` (`SkinPose`: joint
+  palette and active blend-shape weights): blend shapes then linear blend
+  skinning before the vertex stage.
+* `SceneTexture::shadow_mask`: the sun shadow visibility of the opaque
+  depth, bound for every program draw. `SceneTexture::reversed_depth` is now
+  stored bottom row first, as `shadow_mask` is.
+
+New fields default to the previous behaviour. Rust struct literals need
+`shadow_casting` (`EntitySpec`, `PbrInstance`), `skin: None`
+(`ProgramPackage`, `ProgramSpec`); exhaustive matches on `SceneTexture` need
+the new arm. The prior fingerprint was `9b88c25315803508`.
+
+## `9b88c25315803508` (2026-12-04) — Program draws, particle ranges and delays
+
+* `Geometry::Program` (`crysirror_scene::program::ProgramSpec`) and the
+  world command `set_program`: an entity drawn by client shader programs
+  (WGSL vertex/fragment pair, vertex streams and bind layouts in a GLB
+  program package; per-entity constants, textures, samplers, raster state
+  and a render queue). Queue ≤ 2500 draws in the opaque stage and writes the
+  prepass depth; later queues draw after it in queue order.
+* `TextureData.scene` (`SceneTexture::color`, `reversed_depth`): draws after
+  the opaque stage may sample the opaque colour or the opaque depth stored
+  reversed (near 1). `TextureData.bottom_up` stores an image bottom row
+  first. `encode_texture`/`decode_texture`: an encoded image as a program
+  texture asset (generated GLB).
+* `VfxInitSpec.color_max`, `size_max`, `radial`; `VfxSpawnSpec.delay`;
+  update modules `velocity` and `limit_speed` (CPU target only).
+
+New fields default to the previous behaviour. Rust struct literals need
+`scene: None, bottom_up: false` (`TextureData`), `delay` (`VfxSpawnSpec`)
+and the `VfxInitSpec` fields; exhaustive matches on `Geometry`,
+`PbrDrawable` and `VfxModule` need the new arms. The prior fingerprint was
+`7fd94ad2ac7009e1`.
+
 ## `7fd94ad2ac7009e1` (2026-12-02) — World lines, orthographic cameras, material effects, distance laws
 
 * `Geometry::lines` (`positions`, `colors`, `overlay`): unlit one-pixel line

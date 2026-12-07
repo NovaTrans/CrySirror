@@ -11,6 +11,7 @@ members = [
     "crates/crysirror-io",
     "crates/crysirror-tasks",
     "crates/crysirror-vfx",
+    "crates/crysirror-dxbc",
     "crates/crysirror-core",
     "crates/crysirror-compat",
     "crates/crysirror-host",
@@ -61,6 +62,7 @@ members = [
     "crates/crysirror-cm3d2",
     "crates/crysirror-naughty-dog",
     "crates/crysirror-exhibit",
+    "crates/crysirror-rgss",
     "crates/crysirror-amanatsu",
     "crates/crysirror-unity",
     "crates/crysirror-dotnet",
@@ -79,6 +81,8 @@ members = [
     "crates/crysirror-circus",
     "crates/crysirror-catsystem2",
     "crates/crysirror-cmvs",
+    "crates/crysirror-cmvs-native",
+    "crates/crysirror-cmvs-integrated",
     "crates/crysirror-system4",
     "crates/crysirror-system-nnn",
     "crates/crysirror-majiro",
@@ -132,6 +136,7 @@ crysirror-network = { path = "crates/crysirror-network", default-features = fals
 crysirror-io = { path = "crates/crysirror-io" }
 crysirror-tasks = { path = "crates/crysirror-tasks" }
 crysirror-vfx = { path = "crates/crysirror-vfx" }
+crysirror-dxbc = { path = "crates/crysirror-dxbc" }
 crysirror-core = { path = "crates/crysirror-core" }
 crysirror-compat = { path = "crates/crysirror-compat" }
 crysirror-host = { path = "crates/crysirror-host" }
@@ -153,6 +158,8 @@ crysirror-console = { path = "crates/crysirror-console" }
 crysirror-capfs = { path = "crates/crysirror-capfs" }
 crysirror-launch = { path = "crates/crysirror-launch" }
 crysirror-cmvs = { path = "crates/crysirror-cmvs" }
+crysirror-cmvs-native = { path = "crates/crysirror-cmvs-native", default-features = false }
+crysirror-cmvs-integrated = { path = "crates/crysirror-cmvs-integrated" }
 crysirror-wgpu-deko3d = { path = "crates/crysirror-wgpu-deko3d" }
 crysirror-wgpu-gxm = { path = "crates/crysirror-wgpu-gxm" }
 crysirror-vita-io = { path = "crates/crysirror-vita-io" }
@@ -181,6 +188,7 @@ crysirror-tjs2 = { path = "crates/crysirror-tjs2" }
 crysirror-kag = { path = "crates/crysirror-kag" }
 crysirror-cm3d2 = { path = "crates/crysirror-cm3d2" }
 crysirror-exhibit = { path = "crates/crysirror-exhibit" }
+crysirror-rgss = { path = "crates/crysirror-rgss" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
 crysirror-unity = { path = "crates/crysirror-unity" }

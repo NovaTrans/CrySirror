@@ -38,7 +38,7 @@ impl Runtime {
     fn gc_handle_value(&self, ty: &TypeHandle, id: isize) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(ty), Value::NativeInt(id))]),
+            fields: crate::value::FieldMap::from_iter([(field(ty), Value::NativeInt(id))]),
         }))
     }
 

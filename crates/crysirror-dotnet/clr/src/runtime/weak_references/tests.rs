@@ -249,7 +249,7 @@ fn value_type_arguments_fail_before_weak_or_conditional_initialization() {
             .heap
             .allocate(ObjectData::Instance {
                 ty: owner.clone(),
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap();
         let mut supplied = vec![Value::Object(object)];

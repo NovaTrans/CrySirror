@@ -72,7 +72,7 @@ impl Runtime {
         // A public host load can also occur reentrantly from a binding.
         let top = self.frames.is_empty();
         if top {
-            self.steps = 0;
+            self.reset_step_budget();
         }
         let result = notify_assembly_loaded(self, id).map_err(|e| self.public_error(e));
         if top {

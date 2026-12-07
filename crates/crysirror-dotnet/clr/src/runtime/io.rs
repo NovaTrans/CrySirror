@@ -8,6 +8,10 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 mod async_file;
+pub mod file_data;
+pub mod host_fs;
+use host_fs::HostEntry;
+use file_data::FileData;
 mod text_stream;
 #[cfg(test)]
 mod dev32_tests;
@@ -34,6 +38,7 @@ const LEAVE_OPEN: u32 = 0xfe10_0013;
 const AUTO_FLUSH: u32 = 0xfe10_0014;
 const PREFIX_WRITTEN: u32 = 0xfe10_0015;
 const NEW_LINE: u32 = 0xfe10_0016;
+const ASYNC_HANDLE: u32 = 0xfe10_0017;
 static TEMP_COUNTER: Counter64 = Counter64::new(0);
 
 #[derive(Default)]
@@ -41,12 +46,193 @@ pub(crate) struct IoState {
     files: HashMap<ObjectRef, FileResource>,
 }
 struct FileResource {
-    file: File,
+    file: FileData,
     path: PathBuf,
     access: i32,
     share: i32,
     append_start: Option<u64>,
     async_gate: std::sync::Arc<std::sync::Mutex<()>>,
+}
+impl Runtime {
+    /// Attach a host-supplied file image to a new FileStream object. A
+    /// writable stream passes its final contents to `commit` when closed.
+    pub fn attach_memory_file(
+        &mut self,
+        object: ObjectRef,
+        path: &str,
+        bytes: Vec<u8>,
+        access: i32,
+        append: bool,
+        commit: Option<file_data::Commit>,
+    ) -> Result<()> {
+        let mut data = FileData::memory(bytes, commit);
+        if append {
+            data.seek(SeekFrom::End(0)).map_err(|e| Error::Io(e.to_string()))?;
+        }
+        let start = append.then(|| data.metadata().map(|m| m.len()).unwrap_or(0));
+        self.io_attach_file(object, FileResource {
+            async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
+            file: data,
+            path: PathBuf::from(path),
+            access,
+            share: 1,
+            append_start: start,
+        })
+    }
+}
+impl Runtime {
+    /// Route path-based IO through `fs` (see [`host_fs`]).
+    pub fn set_host_file_system(&mut self, fs: std::sync::Arc<dyn host_fs::HostFileSystem>) {
+        self.host_fs = Some(fs);
+    }
+    /// The file system set by `set_host_file_system`.
+    pub fn host_file_system(&self) -> Option<std::sync::Arc<dyn host_fs::HostFileSystem>> {
+        self.host_fs.clone()
+    }
+    pub fn has_host_file_system(&self) -> bool {
+        self.host_fs.is_some()
+    }
+    fn io_full(&self, path: &Path) -> Result<PathBuf> {
+        match &self.host_fs {
+            Some(h) => Ok(PathBuf::from(h.full_path(&path.to_string_lossy()))),
+            None => lexical_full_path(path, None),
+        }
+    }
+    fn io_meta(&self, path: &Path) -> Option<HostEntry> {
+        match &self.host_fs {
+            Some(h) => h.metadata(&path.to_string_lossy()),
+            None => fs::metadata(path).ok().map(|m| HostEntry { is_dir: m.is_dir(), len: m.len(), modified: m.modified().ok() }),
+        }
+    }
+    fn io_remove_file(&self, path: &Path) -> std::io::Result<()> {
+        match &self.host_fs {
+            Some(h) => h.remove_file(&path.to_string_lossy()),
+            None => fs::remove_file(path),
+        }
+    }
+    fn io_rename(&self, from: &Path, to: &Path, overwrite: bool) -> std::io::Result<()> {
+        match &self.host_fs {
+            Some(h) if !overwrite => h.rename_no_replace(&from.to_string_lossy(), &to.to_string_lossy()),
+            Some(h) => h.rename(&from.to_string_lossy(), &to.to_string_lossy()),
+            None if overwrite => fs::rename(from, to),
+            // std::fs::rename may overwrite a destination created between an
+            // existence check and the rename. The portable no-overwrite move
+            // uses atomic link creation, then unlinks the source.
+            None => fs::hard_link(from, to).and_then(|()| fs::remove_file(from)),
+        }
+    }
+    fn io_move_file(&self, from: &Path, to: &Path, overwrite: bool) -> Result<()> {
+        self.io_check_delete_sharing(from)?;
+        self.io_check_delete_sharing(to)?;
+        if self.io_meta(from).is_none_or(|m| m.is_dir) {
+            return Err(managed("System.IO.FileNotFoundException", &from.to_string_lossy()));
+        }
+        if from == to {
+            return Ok(());
+        }
+        if let Some(parent) = to.parent().filter(|p| !p.as_os_str().is_empty())
+            && self.io_meta(parent).is_none_or(|m| !m.is_dir)
+        {
+            return Err(managed("System.IO.DirectoryNotFoundException", &parent.to_string_lossy()));
+        }
+        self.io_rename(from, to, overwrite).map_err(|err| io_error(err, Some(to)))
+    }
+    fn io_create_dir_all(&self, path: &Path) -> std::io::Result<()> {
+        match &self.host_fs {
+            Some(h) => h.create_dir_all(&path.to_string_lossy()),
+            None => fs::create_dir_all(path),
+        }
+    }
+    fn io_remove_dir(&self, path: &Path, recursive: bool) -> std::io::Result<()> {
+        match &self.host_fs {
+            Some(h) => h.remove_dir(&path.to_string_lossy(), recursive),
+            None if recursive => fs::remove_dir_all(path),
+            None => fs::remove_dir(path),
+        }
+    }
+    fn io_list(&self, path: &Path) -> std::io::Result<Vec<(PathBuf, bool)>> {
+        match &self.host_fs {
+            Some(h) => {
+                let base = path.to_string_lossy().trim_end_matches(['/', '\\']).to_owned();
+                Ok(h.list(&base)?.into_iter().map(|(n, d)| (PathBuf::from(format!("{base}/{n}")), d)).collect())
+            }
+            None => {
+                let mut out = Vec::new();
+                for entry in fs::read_dir(path)? {
+                    let entry = entry?;
+                    out.push((entry.path(), entry.file_type()?.is_dir()));
+                }
+                Ok(out)
+            }
+        }
+    }
+    /// A host file opened as a memory image; writable modes commit on close.
+    fn io_open_host(&self, path: &Path, mode: i32, access: i32, share: i32) -> Result<FileResource> {
+        let host = self.host_fs.clone().expect("host file system");
+        let guest = path.to_string_lossy().into_owned();
+        self.io_check_sharing(path, access, share)?;
+        let existing = host.metadata(&guest);
+        if existing.as_ref().is_some_and(|m| m.is_dir) {
+            return Err(managed("System.UnauthorizedAccessException", &format!("Access to the path '{guest}' is denied.")));
+        }
+        if access == 1 && matches!(mode, 3 | 4) && existing.is_some()
+            && let Some(reader) = host.open_read(&guest).map_err(|err| io_error(err, Some(path)))?
+        {
+            return Ok(FileResource {
+                async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
+                file: FileData::reader(reader),
+                path: path.to_path_buf(),
+                access,
+                share,
+                append_start: None,
+            });
+        }
+        let bytes = match (existing.is_some(), mode) {
+            (true, 1) => return Err(managed("System.IO.IOException", &format!("The file '{guest}' already exists."))),
+            (true, 2 | 5) => Vec::new(),
+            (true, _) => host.read(&guest).map_err(|err| io_error(err, Some(path)))?,
+            (false, 3 | 5) => return Err(managed("System.IO.FileNotFoundException", &format!("Could not find file '{guest}'."))),
+            (false, _) => Vec::new(),
+        };
+        let writes = access & 2 != 0;
+        if writes && existing.is_none() {
+            // Creation is visible immediately, as with an OS handle.
+            host.write(&guest, &[]).map_err(|err| io_error(err, Some(path)))?;
+        }
+        let commit: Option<file_data::Commit> = writes.then(|| {
+            let host = host.clone();
+            let guest = guest.clone();
+            Box::new(move |data: &[u8]| host.write(&guest, data)) as file_data::Commit
+        });
+        let mut file = FileData::memory(bytes, commit);
+        let append_start = if mode == 6 { Some(file.seek(SeekFrom::End(0)).map_err(|err| io_error(err, Some(path)))?) } else { None };
+        Ok(FileResource {
+            async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
+            file,
+            path: path.to_path_buf(),
+            access,
+            share,
+            append_start,
+        })
+    }
+    /// A file-system timestamp as a DateTime (local unless `utc`).
+    fn io_time(&mut self, time: Option<std::time::SystemTime>, utc: bool) -> Result<Value> {
+        // Missing entries report 1601-01-01 UTC, as the CLR does.
+        const FILE_EPOCH: i64 = 504_911_232_000_000_000;
+        const UNIX: i64 = 621_355_968_000_000_000;
+        let ticks = match time {
+            Some(t) => match t.duration_since(std::time::UNIX_EPOCH) {
+                Ok(d) => UNIX + (d.as_nanos() / 100) as i64,
+                Err(e) => UNIX - (e.duration().as_nanos() / 100) as i64,
+            },
+            None => FILE_EPOCH,
+        };
+        if utc {
+            return Ok(self.time_value("System.DateTime", ticks, 1, 0));
+        }
+        let offset = self.local_offset_for_utc(ticks)?;
+        Ok(self.time_value("System.DateTime", ticks + i64::from(offset) * 600_000_000, 2, 0))
+    }
 }
 impl IoState {
     pub(crate) fn release_unreachable(&mut self, heap: &Heap) {
@@ -430,7 +616,7 @@ impl Runtime {
         match name.as_str() {
             "System.IO.Path" => return Some(self.path_call(e, args)),
             "System.IO.File" => return Some(self.file_call(e, args)),
-            "System.IO.Directory" | "System.IO.DirectoryInfo" | "System.IO.FileSystemInfo" => {
+            "System.IO.Directory" | "System.IO.DirectoryInfo" | "System.IO.FileSystemInfo" | "System.IO.FileInfo" => {
                 return Some(self.directory_call(e, args, &name))
             }
             _ => {}
@@ -546,7 +732,7 @@ impl Runtime {
             element_type,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
     fn io_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
@@ -572,10 +758,40 @@ impl Runtime {
                 && lengths.len() == 1
                 && lower_bounds == &[0] =>
             {
-                elements
-                    .iter()
-                    .map(|v| v.as_i32().map(|n| n as u8))
-                    .collect()
+                match elements.bytes() {
+                    Some(bytes) => Ok(bytes.to_vec()),
+                    None => elements.iter().map(|v| v.as_i32().map(|n| n as u8)).collect(),
+                }
+            }
+            _ => Err(argument("expected a byte array")),
+        }
+    }
+    /// Elements `start..start + count` of a byte vector, without converting
+    /// the rest of the array.
+    pub(in crate::runtime) fn io_byte_range(&self, value: &Value, start: usize, count: usize) -> Result<Vec<u8>> {
+        let elements = self.io_byte_elements(value)?;
+        let end = start.checked_add(count).filter(|&end| end <= elements.len())
+            .ok_or_else(|| argument("offset and count exceed buffer length"))?;
+        match elements.bytes() {
+            Some(bytes) => Ok(bytes[start..end].to_vec()),
+            None => elements.slice_vec(start..end)?.into_iter().map(|v| v.as_i32().map(|n| n as u8)).collect(),
+        }
+    }
+    fn io_byte_elements(&self, value: &Value) -> Result<&Elements> {
+        if matches!(value, Value::Null) {
+            return Err(null_argument("buffer is null"));
+        }
+        match self.heap.get(value.as_object()?)? {
+            ObjectData::Array {
+                element_type,
+                lengths,
+                lower_bounds,
+                elements,
+            } if *element_type == TypeHandle::builtin(5)
+                && lengths.len() == 1
+                && lower_bounds == &[0] =>
+            {
+                Ok(elements)
             }
             _ => Err(argument("expected a byte array")),
         }
@@ -586,10 +802,10 @@ impl Runtime {
         offset: &Value,
         count: &Value,
     ) -> Result<(ObjectRef, usize, usize)> {
-        let bytes = self.io_bytes(buffer)?;
+        let length = self.io_byte_elements(buffer)?.len();
         let offset = nonnegative(offset)?;
         let count = nonnegative(count)?;
-        if offset > bytes.len() || count > bytes.len() - offset {
+        if offset > length || count > length - offset {
             return Err(argument("offset and count exceed buffer length"));
         }
         Ok((buffer.as_object()?, offset, count))
@@ -605,11 +821,15 @@ impl Runtime {
                 let end = offset
                     .checked_add(bytes.len())
                     .ok_or_else(|| range("array range overflow"))?;
-                let slice = elements
-                    .get_mut(offset..end)
-                    .ok_or_else(|| argument("array range exceeds length"))?;
-                for (value, byte) in slice.iter_mut().zip(bytes) {
-                    *value = Value::I32(i32::from(*byte));
+                if end > elements.len() {
+                    return Err(argument("array range exceeds length"));
+                }
+                if let Some(slice) = elements.bytes_mut() {
+                    slice[offset..end].copy_from_slice(bytes);
+                    return Ok(());
+                }
+                for (k, byte) in bytes.iter().enumerate() {
+                    elements.set(offset + k, Value::I32(i32::from(*byte)))?;
                 }
                 Ok(())
             }
@@ -632,11 +852,11 @@ impl Runtime {
         match (e.name.as_str(), args.len()) {
             ("Combine", 1) if matches!(e.signature.params.first(), Some(TypeSig::SzArray(_))) => {
                 let values = match self.heap.get(args[0].as_object()?)? {
-                    ObjectData::Array { elements, .. } => elements.clone(),
+                    ObjectData::Array { elements, .. } => elements.to_vec(),
                     _ => return Err(argument("paths must be an array").into()),
                 };
                 let mut path = PathBuf::new();
-                for value in values {
+                for value in values.iter() {
                     let s = self.io_string(&value)?;
                     if !s.is_empty() {
                         path.push(s);
@@ -814,14 +1034,16 @@ impl Runtime {
         self.io_set_field(object, PREAMBLE, Value::I32(i32::from(encoding.preamble)))?;
         self.io_set_field(object, STRICT, Value::I32(i32::from(encoding.strict)))
     }
+    fn io_same_file(&self, a: &Path, b: &Path) -> bool {
+        // Virtual paths are already normalized by the game storage provider.
+        // Only native paths can use the OS inode or symlink identity.
+        a == b || self.host_fs.is_none() && same_file(a, b)
+    }
+
     fn io_check_sharing(&self, path: &Path, access: i32, share: i32) -> Result<()> {
-        let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         for resource in self.io_state.files.values() {
-            let existing =
-                fs::canonicalize(&resource.path).unwrap_or_else(|_| resource.path.clone());
-            if (existing == path || same_file(&resource.path, &path))
-                && ((resource.share & access) != access
-                    || (share & resource.access) != resource.access)
+            if self.io_same_file(&resource.path, path)
+                && ((resource.share & access) != access || (share & resource.access) != resource.access)
             {
                 return Err(managed("System.IO.IOException", "file sharing violation"));
             }
@@ -849,7 +1071,10 @@ impl Runtime {
         if mode == 6 && access != 2 || access == 1 && matches!(mode, 1 | 2 | 5 | 6) {
             return Err(argument("FileMode is incompatible with FileAccess"));
         }
-        let path = lexical_full_path(path, None)?;
+        let path = self.io_full(path)?;
+        if self.host_fs.is_some() {
+            return self.io_open_host(&path, mode, access, share);
+        }
         self.io_check_sharing(&path, access, share)?;
         let mut options = OpenOptions::new();
         // Rust OpenOptions requires write access to create. A read-only
@@ -920,7 +1145,7 @@ impl Runtime {
         };
         Ok(FileResource {
             async_gate: std::sync::Arc::new(std::sync::Mutex::new(())),
-            file,
+            file: FileData::os(file),
             path,
             access,
             share,
@@ -968,15 +1193,44 @@ impl Runtime {
     }
     fn file_call(&mut self, e: &ExternalMethod, args: &[Value]) -> VmResult<Option<Value>> {
         if e.name == "Exists" && args.len() == 1 {
-            return Ok(boolean(
-                self.io_path(&args[0]).ok().is_some_and(|p| p.is_file()),
-            ));
+            let exists = self.io_path(&args[0]).ok().and_then(|p| self.io_full(&p).ok()).and_then(|p| self.io_meta(&p));
+            return Ok(boolean(exists.is_some_and(|m| !m.is_dir)));
         }
         if args.is_empty() {
             return Err(unsupported(e));
         }
-        let path = self.io_path(&args[0])?;
+        let path = self.io_full(&self.io_path(&args[0])?)?;
         match (e.name.as_str(), args.len()) {
+            ("GetLastWriteTime" | "GetLastWriteTimeUtc" | "GetCreationTime" | "GetCreationTimeUtc"
+            | "GetLastAccessTime" | "GetLastAccessTimeUtc", 1) => {
+                let time = self.io_meta(&path).and_then(|m| m.modified);
+                Ok(Some(self.io_time(time, e.name.ends_with("Utc"))?))
+            }
+            ("SetLastWriteTime" | "SetLastWriteTimeUtc" | "SetCreationTime" | "SetCreationTimeUtc"
+            | "SetLastAccessTime" | "SetLastAccessTimeUtc" | "SetAttributes", 2) => {
+                if self.io_meta(&path).is_none() {
+                    return Err(managed("System.IO.FileNotFoundException", &format!("Could not find file '{}'.", path.display())).into());
+                }
+                Ok(None)
+            }
+            ("GetAttributes", 1) => match self.io_meta(&path) {
+                Some(m) => Ok(Some(Value::I32(if m.is_dir { 16 } else { 32 }))),
+                None => Err(managed("System.IO.FileNotFoundException", &format!("Could not find file '{}'.", path.display())).into()),
+            },
+            ("CreateText" | "AppendText" | "OpenText", 1) => {
+                let writing = e.name != "OpenText";
+                let ty = self.builtin_type(if writing { "System.IO.StreamWriter" } else { "System.IO.StreamReader" });
+                let object = self.new_object(&ty)?;
+                let _root = self.root(object)?;
+                let full = Value::Object(self.string(&path.to_string_lossy())?);
+                if writing {
+                    let append = Value::I32(i32::from(e.name == "AppendText"));
+                    self.io_text_constructor(&[Value::Object(object), full, append], object, true, &["System.String".into(), "System.Boolean".into()])?;
+                } else {
+                    self.io_text_constructor(&[Value::Object(object), full], object, false, &["System.String".into()])?;
+                }
+                Ok(Some(Value::Object(object)))
+            }
             ("ReadAllBytes", 1) => {
                 let bytes = self.io_read_file(&path)?;
                 Ok(Some(Value::Object(self.io_byte_array(bytes)?)))
@@ -1013,7 +1267,7 @@ impl Runtime {
                 };
                 let append = e.name == "AppendAllText";
                 let mut bytes = Vec::new();
-                if !append || fs::metadata(&path).map_or(true, |m| m.len() == 0) {
+                if !append || self.io_meta(&path).map_or(true, |m| m.len == 0) {
                     bytes.extend_from_slice(encoding.prefix());
                 }
                 bytes.extend(encoding.encode(&units)?);
@@ -1029,14 +1283,14 @@ impl Runtime {
                 if matches!(args[1], Value::Null) {
                     return Err(null_argument("contents is null").into());
                 }
-                let elements = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { element_type, elements, .. } if *element_type == TypeHandle::builtin(14) => elements.clone(), _ => return Err(Error::Unsupported("File.*AllLines currently accepts string arrays, including through IEnumerable<string>".into()).into()) };
+                let elements = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { element_type, elements, .. } if *element_type == TypeHandle::builtin(14) => elements.to_vec(), _ => return Err(Error::Unsupported("File.*AllLines currently accepts string arrays, including through IEnumerable<string>".into()).into()) };
                 let encoding = if args.len() == 3 {
                     self.io_encoding(&args[2])?
                 } else {
                     Encoding::default()
                 };
                 let mut units = Vec::new();
-                for line in elements {
+                for line in elements.iter() {
                     if !matches!(line, Value::Null) {
                         units.extend(self.string_value(&line)?);
                     }
@@ -1047,7 +1301,7 @@ impl Runtime {
                 }
                 let append = e.name == "AppendAllLines";
                 let mut bytes = Vec::new();
-                if !append || fs::metadata(&path).map_or(true, |m| m.len() == 0) {
+                if !append || self.io_meta(&path).map_or(true, |m| m.len == 0) {
                     bytes.extend_from_slice(encoding.prefix());
                 }
                 bytes.extend(encoding.encode(&units)?);
@@ -1056,13 +1310,13 @@ impl Runtime {
             }
             ("Delete", 1) => {
                 self.io_check_delete_sharing(&path)?;
-                match fs::remove_file(&path) {
+                match self.io_remove_file(&path) {
                     Ok(()) => Ok(None),
                     Err(err)
                         if err.kind() == std::io::ErrorKind::NotFound
                             && path
                                 .parent()
-                                .is_some_and(|p| p.exists() || p.as_os_str().is_empty()) =>
+                                .is_some_and(|p| p.as_os_str().is_empty() || self.io_meta(p).is_some()) =>
                     {
                         Ok(None)
                     }
@@ -1070,9 +1324,9 @@ impl Runtime {
                 }
             }
             ("Copy", 2 | 3) => {
-                let destination = self.io_path(&args[1])?;
+                let destination = self.io_full(&self.io_path(&args[1])?)?;
                 let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                if same_file(&path, &destination) {
+                if path == destination || same_file(&path, &destination) {
                     return Err(managed(
                         "System.IO.IOException",
                         "source and destination denote the same file",
@@ -1087,22 +1341,9 @@ impl Runtime {
                 Ok(None)
             }
             ("Move", 2 | 3) => {
-                let destination = self.io_path(&args[1])?;
+                let destination = self.io_full(&self.io_path(&args[1])?)?;
                 let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                self.io_check_delete_sharing(&path)?;
-                self.io_check_delete_sharing(&destination)?;
-                if overwrite {
-                    fs::rename(&path, &destination).map_err(|err| io_error(err, Some(&path)))?;
-                } else {
-                    // std::fs::rename may overwrite a destination created
-                    // between an existence check and the rename. The portable
-                    // no-overwrite file move uses atomic link creation, then
-                    // unlinks the source. Unsupported filesystems report an
-                    // IO error; they never silently overwrite another file.
-                    fs::hard_link(&path, &destination)
-                        .map_err(|err| io_error(err, Some(&destination)))?;
-                    fs::remove_file(&path).map_err(|err| io_error(err, Some(&path)))?;
-                }
+                self.io_move_file(&path, &destination, overwrite)?;
                 Ok(None)
             }
             ("OpenRead" | "OpenWrite", 1) | ("Create", 1) | ("Open", 2..=4) => {
@@ -1131,12 +1372,182 @@ impl Runtime {
             _ => Err(unsupported(e)),
         }
     }
+    /// Entries under `path` matching `pattern`; `kind` names the member
+    /// (Files, Directories or FileSystemEntries).
+    fn io_search(&self, path: &Path, pattern: &str, recursive: bool, kind: &str) -> Result<Vec<String>> {
+        let files = kind.ends_with("Files");
+        let dirs = kind.ends_with("Directories");
+        let mut pending = vec![path.to_path_buf()];
+        let mut results = Vec::new();
+        while let Some(directory) = pending.pop() {
+            let mut entries = self.io_list(&directory).map_err(|err| directory_error(err, &directory))?;
+            entries.sort();
+            for (entry, is_dir) in entries {
+                if recursive && is_dir {
+                    pending.push(entry.clone());
+                }
+                let name = entry.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                if (!files && !dirs || files && !is_dir || dirs && is_dir) && wildcard_match(pattern, &name) {
+                    results.push(entry.to_string_lossy().into_owned());
+                }
+            }
+        }
+        Ok(results)
+    }
+    fn io_info_object(&mut self, path: &str, file: bool) -> Result<Value> {
+        let ty = self.builtin_type(if file { "System.IO.FileInfo" } else { "System.IO.DirectoryInfo" });
+        let object = self.new_object(&ty)?;
+        self.set_file_system_info_name(object, path)?;
+        Ok(Value::Object(object))
+    }
+    /// FileSystemInfo/FileInfo/DirectoryInfo members beyond the directory
+    /// operations; `None` when the member is not one of them.
+    fn file_system_info_call(&mut self, e: &ExternalMethod, args: &[Value], path: &Path, count: usize, file_info: bool)
+        -> VmResult<Option<Option<Value>>> {
+        let this = e.signature.has_this;
+        let text = path.to_string_lossy().into_owned();
+        let not_found = || -> Trap {
+            managed("System.IO.FileNotFoundException", &format!("Could not find file '{text}'.")).into()
+        };
+        let result = match (e.name.as_str(), count) {
+            ("GetCreationTime" | "GetCreationTimeUtc" | "GetLastWriteTime" | "GetLastWriteTimeUtc"
+            | "GetLastAccessTime" | "GetLastAccessTimeUtc", 1) if !this => {
+                let t = self.io_meta(path).and_then(|m| m.modified);
+                Some(self.io_time(t, e.name.ends_with("Utc"))?)
+            }
+            ("SetCreationTime" | "SetCreationTimeUtc" | "SetLastWriteTime" | "SetLastWriteTimeUtc"
+            | "SetLastAccessTime" | "SetLastAccessTimeUtc", 2) if !this => None,
+            ("get_CreationTime" | "get_CreationTimeUtc" | "get_LastWriteTime" | "get_LastWriteTimeUtc"
+            | "get_LastAccessTime" | "get_LastAccessTimeUtc", 0) if this => {
+                let t = self.io_meta(path).and_then(|m| m.modified);
+                Some(self.io_time(t, e.name.ends_with("Utc"))?)
+            }
+            ("set_CreationTime" | "set_CreationTimeUtc" | "set_LastWriteTime" | "set_LastWriteTimeUtc"
+            | "set_LastAccessTime" | "set_LastAccessTimeUtc" | "set_Attributes", 1) if this => None,
+            ("get_Attributes", 0) if this => match self.io_meta(path) {
+                Some(m) => Some(Value::I32(if m.is_dir { 16 } else { 32 })),
+                None => Some(Value::I32(-1)),
+            },
+            ("get_Extension", 0) if this => {
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let ext = name.rfind('.').map(|i| name[i..].to_owned()).unwrap_or_default();
+                Some(Value::Object(self.string(&ext)?))
+            }
+            ("get_Length", 0) if this && file_info => match self.io_meta(path) {
+                Some(m) if !m.is_dir => Some(Value::I64(m.len as i64)),
+                _ => return Err(not_found()),
+            },
+            ("get_DirectoryName", 0) if this && file_info => {
+                let parent = path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+                Some(Value::Object(self.string(&parent)?))
+            }
+            ("get_Directory", 0) if this && file_info => match path.parent() {
+                Some(p) => Some(self.io_info_object(&p.to_string_lossy(), false)?),
+                None => Some(Value::Null),
+            },
+            ("get_Parent", 0) if this && !file_info => match path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                Some(p) => Some(self.io_info_object(&p.to_string_lossy(), false)?),
+                None => Some(Value::Null),
+            },
+            ("get_Root", 0) if this => {
+                let root: PathBuf = path.components().take(2).collect();
+                Some(self.io_info_object(&root.to_string_lossy(), false)?)
+            }
+            ("Delete", 0) if this && file_info => {
+                match self.io_remove_file(path) {
+                    Ok(()) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(err) => return Err(io_error(err, Some(path)).into()),
+                }
+                None
+            }
+            ("MoveTo", 1 | 2) if this => {
+                let destination = self.io_full(&self.io_path(&args[1])?)?;
+                let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
+                if file_info {
+                    self.io_move_file(path, &destination, overwrite)?;
+                } else {
+                    self.io_rename(path, &destination, overwrite).map_err(|err| directory_error(err, path))?;
+                }
+                let value = Value::Object(self.string(&destination.to_string_lossy())?);
+                self.io_set_field(args[0].as_object()?, PATH, value)?;
+                None
+            }
+            ("CopyTo", 1 | 2) if this && file_info => {
+                let destination = self.io_full(&self.io_path(&args[1])?)?;
+                let overwrite = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
+                let bytes = self.io_read_file(path)?;
+                let mut target = self.io_open_file(&destination, if overwrite { 2 } else { 1 }, 2, 0)?;
+                target.file.write_all(&bytes).map_err(|err| io_error(err, Some(&destination)))?;
+                drop(target);
+                Some(self.io_info_object(&destination.to_string_lossy(), true)?)
+            }
+            ("OpenRead" | "OpenWrite" | "Create" | "Open", _) if this && file_info => {
+                let (mode, access, share) = match e.name.as_str() {
+                    "OpenRead" => (3, 1, 1),
+                    "OpenWrite" => (4, 2, 0),
+                    "Create" => (2, 3, 0),
+                    _ => {
+                        let mode = args[1].as_i32()?;
+                        (mode, args.get(2).map(Value::as_i32).transpose()?.unwrap_or(if mode == 6 { 2 } else { 3 }),
+                            args.get(3).map(Value::as_i32).transpose()?.unwrap_or(0))
+                    }
+                };
+                let resource = self.io_open_file(path, mode, access, share)?;
+                let ty = self.builtin_type("System.IO.FileStream");
+                let object = self.new_object(&ty)?;
+                self.io_attach_file(object, resource)?;
+                Some(Value::Object(object))
+            }
+            ("OpenText" | "CreateText" | "AppendText", 0) if this && file_info => {
+                let writing = e.name != "OpenText";
+                let ty = self.builtin_type(if writing { "System.IO.StreamWriter" } else { "System.IO.StreamReader" });
+                let object = self.new_object(&ty)?;
+                let _root = self.root(object)?;
+                let full = Value::Object(self.string(&text)?);
+                if writing {
+                    let append = Value::I32(i32::from(e.name == "AppendText"));
+                    self.io_text_constructor(&[Value::Object(object), full, append], object, true, &["System.String".into(), "System.Boolean".into()])?;
+                } else {
+                    self.io_text_constructor(&[Value::Object(object), full], object, false, &["System.String".into()])?;
+                }
+                Some(Value::Object(object))
+            }
+            ("GetFiles" | "GetDirectories" | "GetFileSystemInfos" | "EnumerateFiles" | "EnumerateDirectories"
+            | "EnumerateFileSystemInfos", 0..=2) if this && !file_info => {
+                let pattern = match args.get(1) {
+                    Some(v) if !v.is_null() => self.io_string(v)?,
+                    _ => "*".into(),
+                };
+                let recursive = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(0) == 1;
+                let kind = if e.name.ends_with("Files") { "Files" } else if e.name.ends_with("Directories") { "Directories" } else { "Entries" };
+                let found = self.io_search(path, &pattern, recursive, kind)?;
+                let element = self.builtin_type(match kind {
+                    "Files" => "System.IO.FileInfo",
+                    "Directories" => "System.IO.DirectoryInfo",
+                    _ => "System.IO.FileSystemInfo",
+                });
+                let mut values = Vec::with_capacity(found.len());
+                let mut roots = Vec::with_capacity(found.len());
+                for f in found {
+                    let is_file = self.io_meta(Path::new(&f)).is_some_and(|m| !m.is_dir);
+                    let v = self.io_info_object(&f, is_file)?;
+                    roots.push(self.root(v.as_object()?)?);
+                    values.push(v);
+                }
+                let array = self.io_array(element, values)?;
+                drop(roots);
+                Some(Value::Object(array))
+            }
+            ("ToString", 0) if this => Some(Value::Object(self.string(&text)?)),
+            _ => return Ok(None),
+        };
+        Ok(Some(result))
+    }
     fn io_check_delete_sharing(&self, path: &Path) -> Result<()> {
-        let path = fs::canonicalize(path).unwrap_or(lexical_full_path(path, None)?);
+        let path = self.io_full(path)?;
         if self.io_state.files.values().any(|f| {
-            f.share & 4 == 0
-                && (fs::canonicalize(&f.path).unwrap_or_else(|_| f.path.clone()) == path
-                    || same_file(&f.path, &path))
+            f.share & 4 == 0 && self.io_same_file(&f.path, &path)
         }) {
             return Err(managed(
                 "System.IO.IOException",
@@ -1152,6 +1563,10 @@ impl Runtime {
         owner: &str,
     ) -> VmResult<Option<Value>> {
         if owner == "System.IO.Directory" && e.name == "GetCurrentDirectory" && args.is_empty() {
+            if let Some(h) = &self.host_fs {
+                let d = h.current_dir();
+                return self.io_return_string(&d);
+            }
             return self
                 .io_return_path(&std::env::current_dir().map_err(|err| io_error(err, None))?);
         }
@@ -1162,29 +1577,37 @@ impl Runtime {
             self.io_path(&self.io_field(args[0].as_object()?, PATH)?)?
         } else {
             match self.io_path(&args[usize::from(e.signature.has_this)]) {
-                Ok(p) => p,
+                Ok(p) => self.io_full(&p)?,
                 Err(_) if e.name == "Exists" => return Ok(boolean(false)),
                 Err(err) => return Err(err.into()),
             }
         };
         let count = args.len() - usize::from(e.signature.has_this);
+        // FileInfo members reached through FileSystemInfo describe a file.
+        let file_info = owner == "System.IO.FileInfo"
+            || e.signature.has_this && e.name != ".ctor" && {
+                let actual = self.object_type_data(self.heap.get(args[0].as_object()?)?);
+                self.base_type_name(&actual).is_ok_and(|n| n == "System.IO.FileInfo")
+            };
+        if let Some(result) = self.file_system_info_call(e, args, &path, count, file_info)? {
+            return Ok(result);
+        }
         match (e.name.as_str(), count) {
             (".ctor", 1) if e.signature.has_this => {
-                let full = lexical_full_path(&path, None)?;
+                let full = self.io_full(&path)?;
                 let value = Value::Object(self.string(&full.to_string_lossy())?);
                 self.io_set_field(args[0].as_object()?, PATH, value)?;
                 Ok(None)
             }
-            ("Exists", 1) | ("get_Exists", 0) => Ok(boolean(path.is_dir())),
+            ("Exists", 1) | ("get_Exists", 0) => Ok(boolean(self.io_meta(&path).is_some_and(|m| m.is_dir != file_info))),
             ("CreateDirectory", 1) | ("Create", 0) => {
-                fs::create_dir_all(&path).map_err(|err| io_error(err, Some(&path)))?;
+                self.io_create_dir_all(&path).map_err(|err| io_error(err, Some(&path)))?;
                 if e.signature.has_this {
                     return Ok(None);
                 }
                 let ty = self.builtin_type("System.IO.DirectoryInfo");
                 let object = self.new_object(&ty)?;
-                let value =
-                    Value::Object(self.string(&lexical_full_path(&path, None)?.to_string_lossy())?);
+                let value = Value::Object(self.string(&self.io_full(&path)?.to_string_lossy())?);
                 self.io_set_field(object, PATH, value)?;
                 Ok(Some(Value::Object(object)))
             }
@@ -1198,25 +1621,16 @@ impl Runtime {
             ("Refresh", 0) => Ok(None), // Every property reads the current filesystem state.
             ("Delete", 1 | 2) if !e.signature.has_this => {
                 let recursive = args.get(1).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                let result = if recursive {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_dir(&path)
-                };
-                result.map_err(|err| directory_error(err, &path))?;
+                self.io_remove_dir(&path, recursive).map_err(|err| directory_error(err, &path))?;
                 Ok(None)
             }
             ("Delete", 0 | 1) if e.signature.has_this => {
                 let recursive = args.get(1).map(Value::as_i32).transpose()?.unwrap_or(0) != 0;
-                let result = if recursive {
-                    fs::remove_dir_all(&path)
-                } else {
-                    fs::remove_dir(&path)
-                };
-                result.map_err(|err| directory_error(err, &path))?;
+                self.io_remove_dir(&path, recursive).map_err(|err| directory_error(err, &path))?;
                 Ok(None)
             }
-            ("GetFiles" | "GetDirectories" | "GetFileSystemEntries", 1..=3)
+            ("GetFiles" | "GetDirectories" | "GetFileSystemEntries" | "EnumerateFiles" | "EnumerateDirectories"
+            | "EnumerateFileSystemEntries", 1..=3)
                 if !e.signature.has_this =>
             {
                 let pattern = if let Some(v) = args.get(1) {
@@ -1231,28 +1645,7 @@ impl Runtime {
                 if !(0..=1).contains(&option) {
                     return Err(range("invalid SearchOption").into());
                 }
-                let mut pending = vec![path.clone()];
-                let mut results = Vec::new();
-                while let Some(directory) = pending.pop() {
-                    for entry in
-                        fs::read_dir(&directory).map_err(|err| directory_error(err, &directory))?
-                    {
-                        let entry = entry.map_err(|err| io_error(err, Some(&directory)))?;
-                        let ty = entry
-                            .file_type()
-                            .map_err(|err| io_error(err, Some(&entry.path())))?;
-                        if option == 1 && ty.is_dir() {
-                            pending.push(entry.path());
-                        }
-                        if (e.name == "GetFileSystemEntries"
-                            || e.name == "GetFiles" && !ty.is_dir()
-                            || e.name == "GetDirectories" && ty.is_dir())
-                            && wildcard_match(&pattern, &entry.file_name().to_string_lossy())
-                        {
-                            results.push(entry.path().to_string_lossy().into_owned());
-                        }
-                    }
-                }
+                let results = self.io_search(&path, &pattern, option == 1, &e.name)?;
                 self.io_return_strings(results)
             }
             _ => Err(unsupported(e)),
@@ -1261,20 +1654,31 @@ impl Runtime {
     /// ResourceManager.GetObject's selected read-only MemoryStream behavior.
     /// Bytes are copied into a traced managed array; no native pointer escapes.
     pub(super) fn io_readonly_memory_stream(&mut self, bytes: &[u8]) -> Result<Value> {
+        let buffer = self.io_byte_array(bytes.to_vec())?;
+        self.io_readonly_array_stream(buffer)
+    }
+
+    pub(super) fn io_readonly_array_stream(&mut self, buffer: ObjectRef) -> Result<Value> {
+        let _buffer_root = self.root(buffer)?;
+        let length = match self.heap.get(buffer)? {
+            ObjectData::Array { element_type, lengths, lower_bounds, elements }
+                if *element_type == TypeHandle::builtin(5) && lengths.as_slice() == [elements.len()]
+                    && lower_bounds.as_slice() == [0] => elements.len(),
+            _ => return Err(invalid("read-only stream expects a managed byte vector")),
+        };
         let ty = self.builtin_type("System.IO.UnmanagedMemoryStreamWrapper");
         let object = self.heap.allocate(ObjectData::Instance {
             ty,
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?;
-        let buffer = self.io_byte_array(bytes.to_vec())?;
         self.io_save_memory(
             object,
             &MemoryState {
                 buffer,
                 origin: 0,
                 position: 0,
-                length: bytes.len(),
-                capacity: bytes.len(),
+                length,
+                capacity: length,
                 open: true,
                 writable: false,
                 expandable: false,
@@ -1350,6 +1754,7 @@ impl Runtime {
                 .max(256)
                 .min(i32::MAX as usize)
         };
+        self.heap.check_array_allocation_for_type(&TypeHandle::builtin(5), capacity, 1, &Value::I32(0))?;
         let previous = self.io_bytes(&Value::Object(state.buffer))?;
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(capacity).map_err(|_| {
@@ -1364,7 +1769,7 @@ impl Runtime {
         state.capacity = capacity;
         Ok(())
     }
-    fn memory_stream_call(
+    pub(super) fn memory_stream_call(
         &mut self,
         e: &ExternalMethod,
         args: &[Value],
@@ -1384,6 +1789,7 @@ impl Runtime {
             };
             if args.len() == 1 || args.len() == 2 && e.signature.params == [TypeSig::I4] {
                 state.capacity = args.get(1).map(nonnegative).transpose()?.unwrap_or(0);
+                self.heap.check_array_allocation_for_type(&TypeHandle::builtin(5), state.capacity, 1, &Value::I32(0))?;
                 let mut bytes = Vec::new();
                 bytes.try_reserve_exact(state.capacity).map_err(|_| {
                     managed(
@@ -1396,13 +1802,13 @@ impl Runtime {
             } else if (2..=6).contains(&args.len())
                 && matches!(e.signature.params.first(), Some(TypeSig::SzArray(_)))
             {
-                let bytes = self.io_bytes(&args[1])?;
+                let length = self.io_byte_elements(&args[1])?.len();
                 state.buffer = args[1].as_object()?;
                 state.expandable = false;
                 state.exposed = false;
                 if args.len() <= 3 {
-                    state.capacity = bytes.len();
-                    state.length = bytes.len();
+                    state.capacity = length;
+                    state.length = length;
                     state.writable = args.get(2).map(Value::as_i32).transpose()?.unwrap_or(1) != 0;
                 } else {
                     let (_, start, count) = self.io_buffer_range(&args[1], &args[2], &args[3])?;
@@ -1553,8 +1959,8 @@ impl Runtime {
             }
             ("Write", 4) => {
                 let (_, offset, count) = self.io_buffer_range(&args[1], &args[2], &args[3])?;
-                let bytes = self.io_bytes(&args[1])?;
-                self.io_stream_write(object, &bytes[offset..offset + count])?;
+                let bytes = self.io_byte_range(&args[1], offset, count)?;
+                self.io_stream_write(object, &bytes)?;
                 Ok(None)
             }
             ("WriteByte", 2) => {
@@ -1577,6 +1983,7 @@ impl Runtime {
     fn io_attach_file(&mut self, object: ObjectRef, resource: FileResource) -> Result<()> {
         let path = Value::Object(self.string(&resource.path.to_string_lossy())?);
         self.io_set_field(object, PATH, path)?;
+        self.io_set_field(object, ASYNC_HANDLE, Value::I32(0))?;
         self.io_state.files.insert(object, resource);
         Ok(())
     }
@@ -1587,7 +1994,8 @@ impl Runtime {
         object: ObjectRef,
     ) -> VmResult<Option<Value>> {
         if e.name == ".ctor" {
-            if !(3..=6).contains(&args.len())
+            let async_ctor = args.len() == 7 && e.signature.params.last() == Some(&TypeSig::Bool);
+            if (!(3..=6).contains(&args.len()) && !async_ctor)
                 || e.signature.params.first() != Some(&TypeSig::String)
             {
                 return Err(unsupported(e));
@@ -1601,16 +2009,22 @@ impl Runtime {
                 .unwrap_or(if mode == 6 { 2 } else { 3 });
             let share = args.get(4).map(Value::as_i32).transpose()?.unwrap_or(1);
             if let Some(buffer) = args.get(5) {
-                if buffer.as_i32()? <= 0 {
-                    return Err(range("bufferSize must be positive").into());
+                let n = buffer.as_i32()?;
+                if n < 0 || n == 0 && self.corlib_il.is_some() {
+                    return Err(self.completion_parameter_error("System.ArgumentOutOfRangeException", "bufferSize"));
                 }
             }
+            let asynchronous = async_ctor && args[6].as_i32()? != 0;
             let resource = self.io_open_file(&path, mode, access, share)?;
             self.io_attach_file(object, resource)?;
+            self.io_set_field(object, ASYNC_HANDLE, Value::I32(i32::from(asynchronous)))?;
             return Ok(None);
         }
         match (e.name.as_str(), args.len()) {
             ("Dispose" | "Close", 1) | ("Dispose", 2) => {
+                if let Some(resource) = self.io_state.files.get_mut(&object) {
+                    resource.file.flush().map_err(|err| io_error(err, Some(&resource.path)))?;
+                }
                 self.io_state.files.remove(&object);
                 return Ok(None);
             }
@@ -1631,7 +2045,8 @@ impl Runtime {
                 ))
             }
             ("get_CanSeek", 1) => return Ok(boolean(self.io_state.files.contains_key(&object))),
-            ("get_CanTimeout" | "get_IsAsync", 1) => return Ok(boolean(false)),
+            ("get_CanTimeout", 1) => return Ok(boolean(false)),
+            ("get_IsAsync", 1) => return Ok(Some(self.io_field(object, ASYNC_HANDLE)?)),
             ("get_Name", 1) => return Ok(Some(self.io_field(object, PATH)?)),
             _ => {}
         }
@@ -1713,8 +2128,8 @@ impl Runtime {
             }
             ("Write", 4) => {
                 let (_, offset, count) = self.io_buffer_range(&args[1], &args[2], &args[3])?;
-                let bytes = self.io_bytes(&args[1])?;
-                self.io_stream_write(object, &bytes[offset..offset + count])?;
+                let bytes = self.io_byte_range(&args[1], offset, count)?;
+                self.io_stream_write(object, &bytes)?;
                 Ok(None)
             }
             ("WriteByte", 2) => {
@@ -1733,6 +2148,33 @@ impl Runtime {
             }
             ("CopyTo", 2 | 3) => self.io_copy_stream(object, e, args),
             _ => Err(unsupported(e)),
+        }
+    }
+    /// Absolute seek of an intrinsic stream (MemoryStream offsets include its origin).
+    pub(in crate::runtime) fn io_stream_seek_to(&mut self, object: ObjectRef, position: usize) -> Result<()> {
+        let actual = self.object_type_data(self.heap.get(object)?);
+        match self.base_type_name(&actual)?.as_str() {
+            "System.IO.MemoryStream" | "System.IO.UnmanagedMemoryStreamWrapper" => {
+                let mut state = self.io_memory_state(object)?;
+                state.position = state.origin + position;
+                self.io_save_memory(object, &state)
+            }
+            "System.IO.FileStream" => self.io_file_seek(object, position as i64, 0).map(|_| ()),
+            _ => Err(Error::Unsupported("seek on this stream".into())),
+        }
+    }
+    pub(in crate::runtime) fn io_stream_length(&mut self, object: ObjectRef) -> Result<usize> {
+        let actual = self.object_type_data(self.heap.get(object)?);
+        match self.base_type_name(&actual)?.as_str() {
+            "System.IO.MemoryStream" | "System.IO.UnmanagedMemoryStreamWrapper" => {
+                let state = self.io_memory_state(object)?;
+                Ok(state.length - state.origin)
+            }
+            "System.IO.FileStream" => {
+                let f = self.io_state.files.get(&object).ok_or_else(disposed)?;
+                Ok(f.file.metadata().map_err(|e| io_error(e, Some(&f.path)))?.len() as usize)
+            }
+            _ => Err(Error::Unsupported("length of this stream".into())),
         }
     }
     fn io_file_seek(&mut self, object: ObjectRef, offset: i64, origin: i32) -> Result<i64> {
@@ -1767,7 +2209,7 @@ impl Runtime {
             .map_err(|err| io_error(err, Some(&f.path)))
             .map(|n| n as i64)
     }
-    pub(super) fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
+    pub(in crate::runtime) fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
         let actual = self.object_type_data(self.heap.get(object)?);
         if !actual.is_builtin() {
             return Err(Error::Unsupported(
@@ -1785,9 +2227,7 @@ impl Runtime {
                 if count == 0 {
                     return Ok(Vec::new());
                 }
-                let bytes = self.io_bytes(&Value::Object(state.buffer))?
-                    [state.position..state.position + count]
-                    .to_vec();
+                let bytes = self.io_byte_range(&Value::Object(state.buffer), state.position, count)?;
                 state.position += count;
                 self.io_save_memory(object, &state)?;
                 Ok(bytes)
@@ -1872,7 +2312,7 @@ impl Runtime {
             )),
         }
     }
-    pub(super) fn io_stream_position(&mut self, object: ObjectRef) -> Result<usize> {
+    pub(in crate::runtime) fn io_stream_position(&mut self, object: ObjectRef) -> Result<usize> {
         let actual = self.object_type_data(self.heap.get(object)?);
         match self.base_type_name(&actual)?.as_str() {
             "UnityClr.ManifestResourceStream" => self.assembly_resource_stream_position(object),
@@ -1895,7 +2335,7 @@ impl Runtime {
             )),
         }
     }
-    pub(super) fn io_close_stream(&mut self, object: ObjectRef) -> Result<()> {
+    pub(in crate::runtime) fn io_close_stream(&mut self, object: ObjectRef) -> Result<()> {
         let actual = self.object_type_data(self.heap.get(object)?);
         match self.base_type_name(&actual)?.as_str() {
             "UnityClr.ManifestResourceStream" => self.assembly_resource_stream_close(object),

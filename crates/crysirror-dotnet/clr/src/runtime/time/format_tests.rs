@@ -139,7 +139,7 @@ fn calendar_date_constructors_reject_forged_shapes_before_receiver_mutation() {
     let gregorian = vm.builtin_type("System.Globalization.GregorianCalendar");
     let calendar = Value::Object(vm.heap.allocate(ObjectData::Instance {
         ty: gregorian,
-        fields: HashMap::new(),
+        fields: crate::value::FieldMap::new(),
     }).unwrap());
     let _calendar_root = vm.heap.root(calendar.as_object().unwrap()).unwrap();
     let initial = vm.time_value("System.DateTime", 0, 0, 0);

@@ -250,6 +250,7 @@ impl ChannelAudio {
             !realtime || workers.is_some(),
             "configure audio workers before realtime preparation"
         );
+        let midi_bank = self.midi_banks.get(&client).and_then(std::sync::Weak::upgrade);
         let work = move |cancel: Cancellation| -> Result<Product> {
             cancel.check()?;
             let (tail, intro, p) = match request {
@@ -284,9 +285,9 @@ impl ChannelAudio {
                 } => {
                     let gain = p.decode_gain;
                     (
-                        asset(input, gain, storage.as_ref())?,
+                        asset(input, gain, storage.as_ref(), midi_bank.as_deref())?,
                         intro
-                            .map(|v| asset(v, gain, storage.as_ref()))
+                            .map(|v| asset(v, gain, storage.as_ref(), midi_bank.as_deref()))
                             .transpose()?,
                         p,
                     )

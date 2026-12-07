@@ -947,7 +947,8 @@ fn run() -> Result<()> {
                         "nscripter_native_vm":adapters.contains(&"nscripter"),
                         "reallive_native_vm":adapters.contains(&"reallive"),
                         "avg32_native_vm":adapters.contains(&"avg32"),
-                        "siglus_native_vm":adapters.contains(&"siglus")})
+                        "siglus_native_vm":adapters.contains(&"siglus"),
+                        "cmvs_native_vm":adapters.contains(&"cmvs")})
                 )?
             );
             Ok(())

@@ -306,7 +306,7 @@ impl Runtime {
                         return Err(null("assembly").into());
                     }
                     (
-                        self.get_string(args[1].as_object()?)?,
+                        self.get_string(args[1].as_object()?)?.into(),
                         self.reflected_resource_assembly(&args[2])?,
                     )
                 };

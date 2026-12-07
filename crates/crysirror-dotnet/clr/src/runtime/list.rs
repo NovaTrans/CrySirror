@@ -6,6 +6,7 @@ mod api;
 mod enumeration;
 mod readonly;
 mod storage;
+mod mono_fields;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -56,10 +57,10 @@ impl Runtime {
         &mut self, source: ObjectRef, element: &TypeHandle,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(READONLY);
-        ty.generic_args = vec![element.clone()];
+        ty.generic_args = (vec![element.clone()]).into();
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([(field(&ty, OWNER), Value::Object(source))]),
+            fields: crate::value::FieldMap::from_iter([(field(&ty, OWNER), Value::Object(source))]),
         })?))
     }
 
@@ -70,10 +71,10 @@ impl Runtime {
         element: &TypeHandle,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(READONLY);
-        ty.generic_args = vec![element.clone()];
+        ty.generic_args = (vec![element.clone()]).into();
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([(field(&ty, OWNER), Value::Object(array))]),
+            fields: crate::value::FieldMap::from_iter([(field(&ty, OWNER), Value::Object(array))]),
         })?))
     }
 
@@ -82,7 +83,7 @@ impl Runtime {
     /// receiver's managed type or requiring an exact builtin instance.
     pub(crate) fn collection_native_base(&mut self, actual: &TypeHandle) -> Result<TypeHandle> {
         let mut ty = actual.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while !ty.is_builtin() {
             if !seen.insert(ty.clone()) {
                 return Err(Error::TypeLoad("cyclic collection inheritance".into()));
@@ -90,34 +91,48 @@ impl Runtime {
             let Some(parent) = self.assembly(ty.assembly)?.type_def(ty.token)?.extends else {
                 return Ok(ty);
             };
-            ty = self.resolve_type(ty.assembly, parent, &ty.generic_args, &[])?;
+            let base = self.resolve_type(ty.assembly, parent, &ty.generic_args, &[])?;
+            // A base naming the core library's own definition of a native
+            // collection is that intrinsic collection.
+            ty = self.canonical_corlib_type(&base)?;
         }
         Ok(ty)
     }
     fn list_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
     fn list_get(&self, object: ObjectRef, token: u32) -> Result<Value> {
         match self.heap.get(object)? {
             ObjectData::Instance { ty, fields } => fields
-                .get(&field(ty, token))
+                .get(&self.list_storage_field(ty, token)?)
                 .cloned()
                 .ok_or_else(|| invalid("List storage is uninitialized")),
             _ => Err(invalid("List requires an instance")),
         }
     }
     fn list_put(&mut self, object: ObjectRef, token: u32, value: Value) -> Result<()> {
+        let key = match self.heap.get(object)? {
+            ObjectData::Instance { ty, .. } => self.list_storage_field(ty, token)?,
+            _ => return Err(invalid("List requires an instance")),
+        };
         match self.heap.get_mut(object)? {
-            ObjectData::Instance { ty, fields } => {
-                fields.insert(field(ty, token), value);
+            ObjectData::Instance { fields, .. } => {
+                fields.insert(key, value);
                 Ok(())
             }
             _ => Err(invalid("List requires an instance")),
         }
     }
     fn list_number(&self, object: ObjectRef, token: u32) -> Result<i32> {
+        if token == CAPACITY {
+            let array = self.list_data(object)?;
+            if let ObjectData::Array { elements, .. } = self.heap.get(array)? {
+                return count(elements.len());
+            }
+            return Err(invalid("invalid List backing array"));
+        }
         self.list_get(object, token)?.as_i32()
     }
     fn list_data(&self, object: ObjectRef) -> Result<ObjectRef> {
@@ -127,7 +142,7 @@ impl Runtime {
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| managed("System.IndexOutOfRangeException", "List backing index")),
             _ => Err(invalid("List backing store")),
         }
@@ -135,9 +150,9 @@ impl Runtime {
     fn list_set(&mut self, array: ObjectRef, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } => {
-                *elements.get_mut(index).ok_or_else(|| {
+                elements.set(index, value).map_err(|_| {
                     managed("System.IndexOutOfRangeException", "List backing index")
-                })? = value;
+                })?;
                 Ok(())
             }
             _ => Err(invalid("List backing store")),

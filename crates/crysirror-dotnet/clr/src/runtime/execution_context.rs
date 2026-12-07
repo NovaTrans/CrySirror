@@ -150,6 +150,7 @@ impl Runtime {
             return Err(invalid("execution context entry pair is incomplete"));
         }
         elements
+            .to_vec()
             .chunks_exact(2)
             .map(|pair| Ok((pair[0].as_object()?, pair[1].clone())))
             .collect()
@@ -178,7 +179,7 @@ impl Runtime {
         let entries = self.context_array(elements)?;
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (context_field(&ty, ENTRIES), Value::Object(entries)),
                 (
                     context_field(&ty, SUPPRESSED),
@@ -243,7 +244,7 @@ impl Runtime {
             element_type: TypeHandle::builtin(28),
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
 
@@ -270,7 +271,7 @@ impl Runtime {
         let current = self.unbox_for_type(current, &element)?;
         let value = Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (context_field(&ty, PREVIOUS), previous),
                 (context_field(&ty, CURRENT), current),
                 (
@@ -515,7 +516,7 @@ impl Runtime {
                     self.builtin_type("System.Threading.AsyncLocalValueChangedArgs`1");
                 arguments.generic_args = intrinsic_owner.generic_args.clone();
                 let mut callback = self.builtin_type("System.Action`1");
-                callback.generic_args = vec![arguments];
+                callback.generic_args = (vec![arguments]).into();
                 matches(true, &[], &void) || matches(true, &[callback], &void)
             }
             ("System.Threading.AsyncLocal`1", "get_Value") => {
@@ -1048,7 +1049,7 @@ mod tests {
         let flow = runtime.builtin_type("System.Threading.AsyncFlowControl");
         let value = Value::Struct(Box::new(StructValue {
             ty: flow.clone(),
-            fields: HashMap::from([(
+            fields: crate::value::FieldMap::from_iter([(
                 context_field(&flow, FLOW_THREAD),
                 Value::I64(runtime.thread_id as i64),
             )]),

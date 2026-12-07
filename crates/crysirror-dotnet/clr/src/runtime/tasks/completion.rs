@@ -58,7 +58,7 @@ impl Runtime {
             let text = self.string(parameter)?;
             self.heap.allocate(ObjectData::Instance {
                 ty: ty.clone(),
-                fields: HashMap::from([
+                fields: crate::value::FieldMap::from_iter([
                     (field(&ty, EXCEPTION_MESSAGE), Value::Object(text)),
                     (field(&ty, 0xff00_0024), Value::Object(text)),
                 ]),
@@ -469,7 +469,7 @@ impl Runtime {
         let ty = self.builtin_type("System.Threading.ManualResetEvent");
         let object = self.heap.allocate(ObjectData::Instance {
             ty,
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?;
         self.completion_event_call(object, ".ctor", Some(canceled))?;
         let value = Value::Object(object);

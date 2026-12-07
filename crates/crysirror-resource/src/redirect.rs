@@ -205,6 +205,9 @@ impl ClientStorage for RedirectStorage {
     fn rename_no_replace(&self, source: &VfsPath, target: &VfsPath) -> Result<()> {
         self.source.rename_no_replace(source, target)
     }
+    fn rename_replace(&self, source: &VfsPath, target: &VfsPath) -> Result<()> {
+        self.source.rename_replace(source, target)
+    }
     fn create_directory(&self, path: &VfsPath) -> Result<()> {
         self.source.create_directory(path)
     }

@@ -29,10 +29,10 @@ impl Runtime {
         let _root = self.heap.root(inner)?;
         let ty = self.builtin_type("System.Threading.BarrierPostPhaseException");
         let message = self.string("The barrier post-phase action threw an exception.")?;
-        let mut fields = HashMap::new();
+        let mut fields = HashMap::default();
         fields.insert(field(&ty, 0xff00_0021), Value::Object(message));
         fields.insert(field(&ty, 0xff00_0022), Value::Object(inner));
-        self.heap.allocate(ObjectData::Instance { ty, fields })
+        self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })
     }
     fn barrier_complete(&mut self, object: ObjectRef) -> VmResult<Option<ObjectRef>> {
         self.sync_set(object, COMPLETING, Value::I32(1))?;

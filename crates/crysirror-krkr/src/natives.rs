@@ -757,7 +757,10 @@ fn install_storages(rt: &mut Rt) {
                     crate::varfile_plugin::exists(rt,&name)?
                 } else if crate::psbfile_plugin::is_uri(&name) {
                     crate::psbfile_plugin::exists(rt, &name)?
-                } else { rt.host().storage()?.resolve(&name).is_some() };
+                } else {
+                    let storage = rt.host().storage()?;
+                    storage.resolve(&name).is_some() || storage.save_exists(&name)
+                };
                 if !found && std::env::var_os("CRYSIRROR_KRKR_TRACE_STORAGE").is_some() {
                     rt.host_mut().push_log(format!("[storage miss] {name}"));
                 }
@@ -2926,10 +2929,7 @@ fn layer_load_images(rt: &mut Rt, t: Option<ObjectHandle>, a: Vec<Variant>) -> R
     if int(&a, 1, 0x1fffffff)? != 0x1fffffff {
         return Err(unsupported("Layer.loadImages colour key", "colour-keyed image decoding"));
     }
-    if crate::storage::save_path(&name)
-        .map_err(|e| TjsError::runtime(e.to_string()))?
-        .is_some()
-    {
+    if rt.host().storage()?.save_exists(&name) {
         let mut bytes = rt.host().storage()?.read_limited(&name, 64 * 1024 * 1024)
             .map_err(|e| TjsError::runtime(format!("read save image `{name}`: {e}")))?;
         let end = crate::plugin_ports::packinone::image_end(&bytes)

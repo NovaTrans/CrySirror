@@ -248,7 +248,7 @@ impl Runtime {
         let mark = self.transient_roots.len();
         self.transient_roots
             .extend([Value::Null, Value::Null, Value::Null]);
-        let mut buckets: HashMap<i32, Vec<usize>> = HashMap::new();
+        let mut buckets: HashMap<i32, Vec<usize>> = HashMap::default();
         let result = (|| {
             while self.linq_next(&en)? {
                 self.linq_work()?;

@@ -116,19 +116,40 @@ impl Bridge<'_> {
         }
         let starting = state.starting.as_mut().unwrap();
         if let Some(receiver) = &starting.path {
-            let path = match receiver.try_recv() {
+            let result = match receiver.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(false),
                 Err(TryRecvError::Disconnected) => bail!("DC3 music path worker disconnected"),
-                Ok(result) => result.map_err(anyhow::Error::msg)?,
+                Ok(result) => result,
             };
-            let ticket = self.host.begin_audio(self.client, AudioRequest::PlayAsset {
+            let path = match result {
+                Ok(path) => path,
+                Err(error) => {
+                    state.starting = None;
+                    log::warn!(
+                        "circus: music '{}' unavailable, continuing without it: {error}",
+                        request.asset.name
+                    );
+                    return Ok(true);
+                }
+            };
+            let ticket = match self.host.begin_audio(self.client, AudioRequest::PlayAsset {
                 channel: 0, source: AudioAsset {path, frame_limit: None}, intro: None,
                 parameters: AudioParameters {
                     bus: PcmBus::Music, mix_group: Some("circus/music".into()),
                     looping: request.looping, loop_start: 0, loop_end: None,
                     ..Default::default()
                 },
-            })?;
+            }) {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    state.starting = None;
+                    log::warn!(
+                        "circus: music '{}' unavailable, continuing without it: {error:#}",
+                        request.asset.name
+                    );
+                    return Ok(true);
+                }
+            };
             starting.path = None;
             starting.ticket = Some(ticket);
             return Ok(false);
@@ -137,7 +158,18 @@ impl Bridge<'_> {
         let receipt = self.host.audio_preparation(self.client, ticket)?;
         match receipt.phase {
             AudioPreparePhase::Pending => Ok(false),
-            AudioPreparePhase::Failed => bail!("DC3 music preparation: {}", receipt.error.unwrap_or_else(|| "unknown decoder failure".into())),
+            AudioPreparePhase::Failed => {
+                let error = receipt
+                    .error
+                    .unwrap_or_else(|| "unknown decoder failure".into());
+                self.host.release_audio(self.client, ticket)?;
+                state.starting = None;
+                log::warn!(
+                    "circus: music '{}' unavailable, continuing without it: {error}",
+                    request.asset.name
+                );
+                Ok(true)
+            }
             AudioPreparePhase::Ready => {
                 self.host.release_audio(self.client, ticket)?;
                 state.starting = None;

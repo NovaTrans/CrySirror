@@ -234,3 +234,35 @@ impl RgbaColorMatrix {
         Ok(out)
     }
 }
+
+/// Rotate straight RGB hue in degrees, preserving alpha, value and chroma.
+/// The hue numerator stays integral in units of 1/(60 * chroma) of a
+/// sextant until the output channel is rounded to a byte.
+pub fn rotate_hue_degrees(surface: &mut ImageSurface, degrees: i32) {
+    let degrees = degrees.rem_euclid(360);
+    if degrees == 0 { return; }
+    for pixel in surface.rgba.chunks_exact_mut(4) {
+        let [r, g, b] = [pixel[0], pixel[1], pixel[2]].map(i32::from);
+        let high = r.max(g).max(b);
+        let low = r.min(g).min(b);
+        let chroma = high - low;
+        if chroma == 0 { continue; }
+        let sector = if r == high { g - b }
+            else if g == high { 2 * chroma + b - r }
+            else { 4 * chroma + r - g };
+        let width = 60 * chroma;
+        let hue = (60 * sector + degrees * chroma).rem_euclid(6 * width);
+        let fraction = hue % width;
+        let rising = low + (fraction + 30) / 60;
+        let falling = low + (width - fraction + 30) / 60;
+        let rgb = match hue / width {
+            0 => [high, rising, low],
+            1 => [falling, high, low],
+            2 => [low, high, rising],
+            3 => [low, falling, high],
+            4 => [rising, low, high],
+            _ => [high, low, falling],
+        };
+        pixel[..3].copy_from_slice(&rgb.map(|c| c as u8));
+    }
+}

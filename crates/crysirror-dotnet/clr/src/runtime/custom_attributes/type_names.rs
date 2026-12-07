@@ -171,7 +171,7 @@ impl Runtime {
         };
         let mut ty = if let Some(identity) = &requested_identity {
             let binding = self.resolve_assembly_identity(identity)?;
-            self.type_from_assembly_binding(binding, &name, &mut HashSet::new(), 0)?
+            self.type_from_assembly_binding(binding, &name, &mut HashSet::default(), 0)?
         } else if let Ok(local) = self.resolve_named_type(assembly, &name) {
             local
         } else {
@@ -193,7 +193,7 @@ impl Runtime {
             for reference in candidates {
                 let binding = self.resolve_assembly_reference(assembly, reference)?;
                 if let Ok(value) =
-                    self.type_from_assembly_binding(binding, &name, &mut HashSet::new(), 0)
+                    self.type_from_assembly_binding(binding, &name, &mut HashSet::default(), 0)
                 {
                     resolved = Some(value);
                     break;
@@ -219,9 +219,16 @@ impl Runtime {
                         identity.name.as_str(),
                         "mscorlib" | "system.runtime" | "netstandard" | "system.private.corelib"
                     );
-                if identity.name != physical_name && !core_alias {
+                // Unity's Mono 3.5 System.Core, for example, defines HashSet<T>
+                // itself. Keep the intrinsic type identity for execution, but
+                // require a matching guest TypeDef before accepting its old
+                // assembly-qualified name.
+                if identity.name != physical_name && !core_alias
+                    && !(self.game_host && self.assembly_identities.get(&identity)
+                        .is_some_and(|&assembly| self.find_type(assembly, &name).is_ok()))
+                {
                     return Err(Error::Unsupported(format!(
-                        "serialized intrinsic type forwarding from {} to {physical}",
+                        "serialized intrinsic type {name} forwarding from {} to {physical}",
                         identity.name
                     )));
                 }
@@ -322,6 +329,22 @@ impl Runtime {
                 content_type: content.unwrap_or(0),
             });
         }
+        let matches = |id: &AssemblyIdentity| {
+            id.name == name
+                && version.is_none_or(|v| id.version == v)
+                && culture.as_ref().is_none_or(|v| &id.culture == v)
+                && token.is_none_or(|v| id.public_key_token == v)
+                && content.is_none_or(|v| id.content_type == v)
+        };
+        // A player can reference another mscorlib version while running with
+        // its selected core library. Resolve partial names in that context.
+        // Explicit version, token and culture must still match.
+        if let Some(core) = self.corlib_il {
+            let identity = self.assembly(core)?.identity()?;
+            if matches(&identity) {
+                return Ok(identity);
+            }
+        }
         let mut candidates = self
             .assembly(assembly)?
             .references
@@ -335,13 +358,7 @@ impl Runtime {
                 .map(|a| a.identity())
                 .collect::<Result<Vec<_>>>()?,
         );
-        candidates.retain(|id| {
-            id.name == name
-                && version.is_none_or(|v| id.version == v)
-                && culture.as_ref().is_none_or(|v| &id.culture == v)
-                && token.is_none_or(|v| id.public_key_token == v)
-                && content.is_none_or(|v| id.content_type == v)
-        });
+        candidates.retain(matches);
         candidates.sort_by_key(ToString::to_string);
         candidates.dedup();
         match candidates.as_slice() {

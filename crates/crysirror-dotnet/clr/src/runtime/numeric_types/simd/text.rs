@@ -74,10 +74,10 @@ pub(super) fn float(number: f64, single: bool, format: &str) -> Result<String> {
         (b'G', None)
     } else {
         let bytes = format.as_bytes();
-        if !bytes[0].is_ascii_alphabetic() || !bytes[1..].iter().all(u8::is_ascii_digit) {
-            return Err(Error::Unsupported(
-                "vector custom numeric formatting".into(),
-            ));
+        if crate::runtime::custom_format::is_custom(format) {
+            use crate::runtime::custom_format::{self, Decimal};
+            let decimal = Decimal::from_f64(number, if single { 7 } else { 15 });
+            return Ok(custom_format::format(&decimal, format, (".", ",", "-", "%")));
         }
         let precision = if bytes.len() == 1 {
             None

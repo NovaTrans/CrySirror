@@ -30,7 +30,7 @@ pub(super) fn value_type(name: &str) -> bool {
 pub(super) fn default_value(ty: &TypeHandle) -> Value {
     Value::Struct(Box::new(StructValue {
                 ty: ty.clone(),
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             }))
 }
 fn argument(vm: &mut Runtime, kind: &str, name: &str) -> Trap {
@@ -253,7 +253,7 @@ fn read(vm: &Runtime, object: ObjectRef) -> Result<State> {
         match stored(vm, object, BUFFERS)? {
             Some(Value::Object(a)) =>
                 match vm.heap.get(a)? {
-                    ObjectData::Array { elements, .. } => elements.clone(),
+                    ObjectData::Array { elements, .. } => elements.to_vec(),
                     _ => return Err(invalid("StringBuilder buffers")),
                 },
             _ => vec![],
@@ -277,7 +277,7 @@ fn read(vm: &Runtime, object: ObjectRef) -> Result<State> {
                 if elements.len() != capacity {
                     return Err(invalid("StringBuilder chunk buffer capacity"));
                 }
-                elements[..length].iter().map(|v|
+                elements.slice_vec(..length)?.into_iter().map(|v|
                                 v.as_i32().map(|n| n as u16)).collect::<Result<Vec<_>>>()?
             } else { text[offset..offset + length].to_vec() };
         chunks.push(Chunk { data, capacity, buffer });
@@ -297,7 +297,7 @@ fn array(vm: &mut Runtime, element: TypeHandle, elements: Vec<Value>)
             element_type: element,
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
 }
 fn publish(vm: &mut Runtime, object: ObjectRef, state: &mut State)
@@ -347,8 +347,8 @@ fn publish(vm: &mut Runtime, object: ObjectRef, state: &mut State)
     for c in &state.chunks {
         let ObjectData::Array { elements, .. } =
             vm.heap.get_mut(c.buffer.unwrap())? else { unreachable!() };
-        for (slot, value) in elements.iter_mut().zip(&c.data) {
-            *slot = Value::I32(*value as i32);
+        for (k, value) in c.data.iter().enumerate().take(elements.len()) {
+            elements.set(k, Value::I32(*value as i32))?;
         }
     }
     let capacity = state.capacity();
@@ -436,7 +436,7 @@ fn check_shape(vm: &mut Runtime, e: &ExternalMethod, args: &[Value],
                         vm.linq_signature_type_kind(e, sig, 0)) {
         return Err(unsupported(e));
     }
-    Ok(vm.external_key(e)?.parameter_types)
+    Ok(vm.external_key(e)?.parameter_types.clone())
 }
 pub(super) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
     -> VmResult<Option<Value>> {
@@ -666,7 +666,7 @@ fn append_call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value],
                         let ty =
                             {
                                 let mut ty = vm.builtin_type("System.ReadOnlySpan`1");
-                                ty.generic_args = vec![TypeHandle::builtin(3)];
+                                ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                                 ty
                             };
                         let address = args[1].as_native_int()? as usize;
@@ -908,7 +908,7 @@ fn simple(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], p: &[&str],
             let ty = vm.builtin_type(ENUM);
             return Ok(Some(Value::Struct(Box::new(StructValue {
                                     ty: ty.clone(),
-                                    fields: HashMap::from([(field(&ty, ENUM_OWNER),
+                                    fields: crate::value::FieldMap::from_iter([(field(&ty, ENUM_OWNER),
                                                     Value::Object(object)),
                                                 (field(&ty, ENUM_INDEX), Value::I32(-1))]),
                                 }))));
@@ -997,9 +997,7 @@ fn copy_to(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], p: &[&str],
             vm.heap.get_mut(destination.as_object()?)? else {
                 unreachable!()
             };
-        elements[start as
-                        usize..start as usize +
-                        count as usize].clone_from_slice(&values);
+        elements.write_range(start as usize, &values[..count as usize])?;
     } else { vm.span_write_values(&destination, 0, &values)?; }
     Ok(None)
 }
@@ -1195,7 +1193,7 @@ fn typed_text(vm: &mut Runtime, value: &Value, declared: &TypeHandle,
                             };
                         let mut arguments = vec![receiver,formatting];
                         if !enumeration { arguments.push(provider.clone()); }
-                        vm.invoke_target(CallTarget::External(external), arguments)?
+                        vm.invoke_target(CallTarget::External(std::sync::Arc::new(external)), arguments)?
                     } else {
                         let receiver =
                             if vm.is_value_type(&actual)? &&
@@ -1256,7 +1254,7 @@ fn enumerator(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
             "MoveNext" => TypeHandle::builtin(2),
             "get_Current" => {
                 let mut ty = vm.builtin_type("System.ReadOnlyMemory`1");
-                ty.generic_args = vec![TypeHandle::builtin(3)];
+                ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                 ty
             }
             _ => return Err(unsupported(e)),
@@ -1301,7 +1299,7 @@ fn enumerator(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
         let memory =
             {
                 let mut ty = vm.builtin_type("System.ReadOnlyMemory`1");
-                ty.generic_args = vec![TypeHandle::builtin(3)];
+                ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                 ty
             };
         return Ok(Some(vm.memory_from_array(&memory,
@@ -1500,7 +1498,7 @@ fn join(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], p: &[&str],
             if i > 0 { append(vm, object, &separator, "valueCount")?; }
             let value =
                 match vm.heap.get(array)? {
-                    ObjectData::Array { elements, .. } => elements[i].clone(),
+                    ObjectData::Array { elements, .. } => elements.at(i),
                     _ => unreachable!(),
                 };
             let mark = vm.transient_roots.len();
@@ -1649,7 +1647,7 @@ fn composite(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
         let object =
             vm.heap.allocate(ObjectData::Instance {
                         ty: ty.clone(),
-                        fields: HashMap::from([(field(&ty, FORMAT_TEXT),
+                        fields: crate::value::FieldMap::from_iter([(field(&ty, FORMAT_TEXT),
                                         args[0].clone()),
                                     (field(&ty, FORMAT_MINIMUM), Value::I32(minimum as i32))]),
                     })?;
@@ -1692,7 +1690,7 @@ impl Arguments {
             Self::Array(o) =>
                 match vm.heap.get(*o)? {
                     ObjectData::Array { elements, .. } =>
-                        Ok((elements[index].clone(), TypeHandle::builtin(28))),
+                        Ok((elements.at(index), TypeHandle::builtin(28))),
                     _ => Err(invalid("format arguments")),
                 },
             Self::Span(s) =>
@@ -1952,7 +1950,7 @@ fn handler(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
         let value =
             Value::Struct(Box::new(StructValue {
                         ty: ty.clone(),
-                        fields: HashMap::from([(field(&ty, HANDLER_BUILDER),
+                        fields: crate::value::FieldMap::from_iter([(field(&ty, HANDLER_BUILDER),
                                         args[3].clone()), (field(&ty, HANDLER_PROVIDER), provider),
                                     (field(&ty, HANDLER_CUSTOM),
                                         Value::I32(i32::from(custom)))]),

@@ -20,6 +20,20 @@ pub struct TimelineClip {
 }
 
 impl TimelineClip {
+    pub(crate) fn from_fields(c: &Fields) -> Self {
+        Self {
+            start: float(c, "m_Start"),
+            duration: float(c, "m_Duration"),
+            clip_in: float(c, "m_ClipIn"),
+            time_scale: match float(c, "m_TimeScale") {
+                s if s > 0. => s,
+                _ => 1.,
+            },
+            asset: c.pptr("m_Asset").unwrap_or_default(),
+            display_name: c.string("m_DisplayName").unwrap_or("").to_owned(),
+        }
+    }
+
     pub fn end(&self) -> f64 {
         self.start + self.duration
     }
@@ -75,17 +89,7 @@ fn track(fields: &Fields, script: String, object: &mut dyn FnMut(PPtr) -> Option
         .iter()
         .filter_map(|v| {
             let Value::Struct(c) = v else { return None };
-            Some(TimelineClip {
-                start: float(c, "m_Start"),
-                duration: float(c, "m_Duration"),
-                clip_in: float(c, "m_ClipIn"),
-                time_scale: match float(c, "m_TimeScale") {
-                    s if s > 0. => s,
-                    _ => 1.,
-                },
-                asset: c.pptr("m_Asset").unwrap_or_default(),
-                display_name: c.string("m_DisplayName").unwrap_or("").to_owned(),
-            })
+            Some(TimelineClip::from_fields(c))
         })
         .collect();
     let children = if depth < 16 {

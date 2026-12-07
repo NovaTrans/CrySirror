@@ -23,7 +23,7 @@ const NUM_BUCKETS: usize = 27;
 
 pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<TypeHandle>)> {
     if matches!(name, CONFIGURABLE | SHARED) && ty.generic_args.len() == 1 {
-        vec![(POOL, ty.generic_args.clone())]
+        vec![(POOL, (ty.generic_args.clone()).into())]
     } else {
         vec![]
     }
@@ -133,6 +133,20 @@ fn configurable(
     }
     let ty = vm.async_named_type(CONFIGURABLE, std::slice::from_ref(element));
     Ok(new_record(vm, ty, &[(BUCKETS, buckets)])?)
+}
+
+impl Runtime {
+    /// Allocate a new traced pool using the same configurable buckets as managed ArrayPool.Create.
+    pub fn new_configurable_array_pool(
+        &mut self,
+        element: TypeHandle,
+        maximum: i32,
+        capacity: i32,
+    ) -> Result<crate::heap::RootedObject> {
+        let value =
+            configurable(self, &element, maximum, capacity).map_err(|e| self.transport_error(e))?;
+        self.root(value.as_object()?)
+    }
 }
 
 fn shared(vm: &mut Runtime, element: &TypeHandle) -> Result<Value> {
@@ -464,7 +478,7 @@ fn invoke(
                 configurable(vm, &element, 1 << 20, 50)?
             } else {
                 configurable(vm, &element, args[0].as_i32()?, args[1].as_i32()?)?
-            }))
+            }));
         }
         _ => {}
     }

@@ -200,8 +200,20 @@ impl QlieVm {
                 }
                 let pending = self.file_operation.as_mut().unwrap();
                 ensure!(pending.owner == owner, "QLIE text file completion owner");
-                let Some((filename, lines)) = pending.task.try_take()? else {
-                    return Ok(false);
+                let (filename, lines) = match pending.task.try_take() {
+                    Ok(Some(done)) => done,
+                    Ok(None) => return Ok(false),
+                    Err(error) => {
+                        self.file_operation = None;
+                        self.degrade_asset("text", &owner.4, format!("{error:#}"));
+                        let object = self
+                            .objects
+                            .get_mut(id)
+                            .context("QLIE file object absent")?;
+                        object.lines.clear();
+                        object.asset = None;
+                        return Ok(true);
+                    }
                 };
                 self.file_operation = None;
                 let object = self

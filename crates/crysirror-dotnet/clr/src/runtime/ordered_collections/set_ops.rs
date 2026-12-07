@@ -91,13 +91,13 @@ impl Runtime {
                         elements.try_reserve(1).map_err(|_| {
                             managed("System.OutOfMemoryException", "intersection buffer")
                         })?;
-                        elements.push(value);
+                        elements.push(value)?;
                         lengths[0] = elements.len();
                     }
                     Ok(true)
                 })?;
                 let values = match self.heap.get(buffer)? {
-                    ObjectData::Array { elements, .. } => elements.clone(),
+                    ObjectData::Array { elements, .. } => elements.to_vec(),
                     _ => unreachable!(),
                 };
                 self.ordered_clear(object)?;
@@ -127,7 +127,7 @@ impl Runtime {
                 Ok(None)
             }
             _ => {
-                let mut found = HashSet::new();
+                let mut found = HashSet::default();
                 let mut unfound = false;
                 let mut overlap = false;
                 self.ordered_source(source, element, |vm, value| {

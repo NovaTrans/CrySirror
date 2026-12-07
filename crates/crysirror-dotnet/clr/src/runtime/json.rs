@@ -398,7 +398,7 @@ fn signature(
         &e.owner.generic_args,
         &e.method_args,
     )?;
-    Ok((key.parameter_types, vm.type_name(&result)?))
+    Ok((key.parameter_types.clone(), vm.type_name(&result)?))
 }
 
 pub(crate) fn call(

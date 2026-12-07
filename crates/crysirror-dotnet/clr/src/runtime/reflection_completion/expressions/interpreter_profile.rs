@@ -72,7 +72,7 @@ impl Runtime {
 
     fn expr_profile_frame(&self, environment: &Value) -> Result<Option<Value>> {
         let mut at = environment.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while !matches!(at, Value::Null) {
             if !seen.insert(at.as_object()?) { return Err(invalid("cyclic expression environment")); }
             if let Ok(capacity) = self.expr_get(&at, K_PROFILE_STACK) {

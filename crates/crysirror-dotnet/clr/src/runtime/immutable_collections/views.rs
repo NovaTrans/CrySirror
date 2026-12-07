@@ -55,7 +55,7 @@ pub(super) fn new(
     } else {
         get(vm, source, DATA)?
     };
-    let fields = HashMap::from([
+    let fields = HashMap::from_iter([
         (field(&view_ty, OWNER), vm.deref(source)?),
         (field(&view_ty, DATA), data),
         (field(&view_ty, MODE), Value::I32(i32::from(live))),
@@ -67,7 +67,7 @@ pub(super) fn new(
     ]);
     Ok(Value::Object(vm.heap.allocate(ObjectData::Instance {
         ty: view_ty,
-        fields,
+        fields: fields.into(),
     })?))
 }
 pub(super) fn call(
@@ -208,7 +208,7 @@ pub(super) fn call(
             &ty.generic_args,
         );
         let current = vm.default_value(&output)?;
-        let fields = HashMap::from([
+        let fields = HashMap::from_iter([
             (field(&cursor_ty, OWNER), get(vm, this, OWNER)?),
             (field(&cursor_ty, DATA), get(vm, this, DATA)?),
             (field(&cursor_ty, MODE), get(vm, this, MODE)?),
@@ -224,7 +224,7 @@ pub(super) fn call(
         return Ok(Some(Value::Object(vm.heap.allocate(
             ObjectData::Instance {
                 ty: cursor_ty,
-                fields,
+                fields: fields.into(),
             },
         )?)));
     }

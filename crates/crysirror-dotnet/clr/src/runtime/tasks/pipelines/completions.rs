@@ -75,7 +75,7 @@ pub(super) fn execute(vm: &mut Runtime, callbacks: Value, error: Value) -> VmRes
     let _callbacks = roots(vm, &callbacks)?;
     let _error = roots(vm, &error)?;
     let values = match vm.heap.get(callbacks.as_object()?)? {
-        ObjectData::Array { elements, .. } => elements.clone(),
+        ObjectData::Array { elements, .. } => elements.to_vec(),
         _ => return Err(invalid("Pipe completion callbacks are not an array").into()),
     };
     if values.len() % 2 != 0 {

@@ -32,17 +32,21 @@ pub(super) fn call(
             .cloned()
             .ok_or_else(|| invalid("unknown array constructor type"))?;
         let dimensions = &args[1..];
+        let dimension = |value: &Value| -> Result<usize> {
+            usize::try_from(value.as_i32()?)
+                .map_err(|_| managed("System.OverflowException", "negative array dimension"))
+        };
         let mut lengths = Vec::new();
         let mut lower_bounds = Vec::new();
         if dimensions.len() == rank {
             for length in dimensions {
-                lengths.push(index(length)?);
+                lengths.push(dimension(length)?);
                 lower_bounds.push(0);
             }
         } else if dimensions.len() == rank * 2 {
             for pair in dimensions.chunks_exact(2) {
                 lower_bounds.push(pair[0].as_i32()? as isize);
-                lengths.push(index(&pair[1])?);
+                lengths.push(dimension(&pair[1])?);
             }
         } else {
             return Err(unsupported(e));
@@ -70,7 +74,7 @@ pub(super) fn call(
                 element_type: element,
                 lengths,
                 lower_bounds,
-                elements,
+                elements: elements.into(),
             },
         )?;
         return Ok(None);
@@ -131,7 +135,7 @@ pub(super) fn call(
         }
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(destination.as_object()?)? {
             for (offset, value) in values.into_iter().enumerate() {
-                elements[di + offset] = value;
+                elements.set(di + offset, value)?;
             }
         }
         return Ok(None);
@@ -148,7 +152,7 @@ pub(super) fn call(
             .ok_or_else(|| argument("range exceeds array"))?;
         let default = vm.default_value(&element)?;
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(args[0].as_object()?)? {
-            elements[start..end].fill(default);
+            elements.fill(start, end - start, &default)?;
         }
         return Ok(None);
     }
@@ -212,7 +216,7 @@ pub(super) fn call(
                     .into());
                 }
                 if let ObjectData::Array { elements, .. } = vm.heap.get_mut(object)? {
-                    elements[at] = value;
+                    elements.set(at, value)?;
                 }
                 Ok(None)
             } else if e.name == "Address" {
@@ -231,7 +235,7 @@ pub(super) fn call(
                 element_type: element,
                 lengths,
                 lower_bounds,
-                elements: values,
+                elements: values.into(),
             })?;
             Ok(Some(Value::Object(copy)))
         }

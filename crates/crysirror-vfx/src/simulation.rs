@@ -229,36 +229,15 @@ pub fn spawn_particle(
     let direction = Quat::from_rotation_arc(Vec3::Y, axis)
         * Vec3::new(sine * phi.cos(), cosine, sine * phi.sin());
     let mut position = Vec3::from_array(sample_shape(&init.shape, s.seed, id));
+    let direction = if init.radial && position.length_squared() > 1e-12 { position.normalize() } else { direction };
     let mut velocity = direction * speed;
     if s.space == SimulationSpace::World {
         let matrix = Mat4::from_cols_array_2d(&transform);
         position = matrix.transform_point3(position);
         velocity = matrix.transform_vector3(direction).normalize_or(Vec3::Y) * speed;
     }
-    let color = init
-        .color_parameter
-        .as_ref()
-        .and_then(|n| p.get(n))
-        .and_then(|p| {
-            if let ParameterValue::Color(v) = p {
-                Some(*v)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(init.color);
-    let size = init
-        .size_parameter
-        .as_ref()
-        .and_then(|n| p.get(n))
-        .and_then(|p| {
-            if let ParameterValue::Vector(v) = p {
-                Some([v[0], v[1]])
-            } else {
-                None
-            }
-        })
-        .unwrap_or(init.size);
+    let color = birth_color(emitter, id);
+    let size = birth_size(emitter, id);
     Ok(Particle {
         id,
         position: position.to_array(),
@@ -273,6 +252,54 @@ pub fn spawn_particle(
         ribbon_id: init.ribbon_id,
     })
 }
+fn birth_color(emitter: &CompiledEmitter, id: u64) -> [f32; 4] {
+    let s = &emitter.spec;
+    let init = &s.initialize;
+    let p = &emitter.parameters;
+    let color = init
+        .color_parameter
+        .as_ref()
+        .and_then(|n| p.get(n))
+        .and_then(|p| {
+            if let ParameterValue::Color(v) = p {
+                Some(*v)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(init.color);
+    match init.color_max {
+        Some(b) => {
+            let t = random_f32(s.seed, id, 9);
+            std::array::from_fn(|i| color[i] + (b[i] - color[i]) * t)
+        }
+        None => color,
+    }
+}
+fn birth_size(emitter: &CompiledEmitter, id: u64) -> [f32; 2] {
+    let s = &emitter.spec;
+    let init = &s.initialize;
+    let p = &emitter.parameters;
+    let size = init
+        .size_parameter
+        .as_ref()
+        .and_then(|n| p.get(n))
+        .and_then(|p| {
+            if let ParameterValue::Vector(v) = p {
+                Some([v[0], v[1]])
+            } else {
+                None
+            }
+        })
+        .unwrap_or(init.size);
+    match init.size_max {
+        Some(b) => {
+            let t = random_f32(s.seed, id, 10);
+            [size[0] + (b[0] - size[0]) * t, size[1] + (b[1] - size[1]) * t]
+        }
+        None => size,
+    }
+}
 /// One simulation tick: ordered forces, integration, then ordered responses and
 /// attributes. Newborn particles take this same tick; dead slots free next tick.
 pub fn update_particle(
@@ -281,6 +308,15 @@ pub fn update_particle(
     transform: [[f32; 4]; 4],
     dt: f32,
     time: f32,
+) -> Result<(bool, bool)> {
+    // Direct step callers use the authored initialization. CpuWorld retains the
+    // actual birth size and color even if parameters are subsequently animated.
+    update_particle_with_birth(particle, None, None, emitter, transform, dt, time)
+}
+
+fn update_particle_with_birth(
+    particle: &mut Particle, retained_birth_size: Option<[f32; 2]>, retained_color: Option<[f32; 4]>, emitter: &CompiledEmitter,
+    transform: [[f32; 4]; 4], dt: f32, time: f32,
 ) -> Result<(bool, bool)> {
     ensure!(
         dt.is_finite() && (0.0..=1.).contains(&dt) && time.is_finite(),
@@ -341,8 +377,39 @@ pub fn update_particle(
                 p = origin + q * (p - origin);
                 v = q * v;
             }
+            Module::RotateOverLife { speed } => {
+                let age = ((particle.age + dt * 0.5) / particle.lifetime).clamp(0., 1.);
+                particle.rotation += speed.sample(age, emitter.spec.seed, particle.id, 45) * dt;
+            }
             Module::Rotate { radians_per_second } => {
                 particle.rotation += radians_per_second.resolve(&emitter.parameters)? * dt
+            }
+            Module::VelocityOverLife { field } | Module::AccelerationOverLife { field } => {
+                let age = ((particle.age + 0.5 * dt) / particle.lifetime).clamp(0., 1.);
+                let mut motion = field.sample(age, emitter.spec.seed, particle.id, time);
+                if field.space != emitter.spec.space {
+                    let (_, rotation, _) = Mat4::from_cols_array_2d(&transform).to_scale_rotation_translation();
+                    motion = if field.space == SimulationSpace::Local {
+                        rotation * motion
+                    } else {
+                        rotation.inverse() * motion
+                    };
+                }
+                if matches!(module, Module::AccelerationOverLife { .. }) {
+                    v += motion * dt;
+                } else {
+                    p += motion * dt;
+                }
+            }
+            Module::Velocity { value } => {
+                p += Vec3::from_array(value.resolve(&emitter.parameters)?) * dt
+            }
+            Module::LimitSpeed { max, dampen } => {
+                let limit = max.resolve(&emitter.parameters)?;
+                let speed = v.length();
+                if speed > limit && speed > 1e-12 {
+                    v *= (speed - (speed - limit) * dampen) / speed;
+                }
             }
             _ => {}
         }
@@ -354,8 +421,25 @@ pub fn update_particle(
     let normalized = (age / particle.lifetime).clamp(0., 1.);
     for module in &emitter.spec.update {
         match module {
+            Module::TintOverLife { first, second, random_time } => {
+                let time = if *random_time { random_f32(emitter.spec.seed, particle.id, 46) } else { normalized };
+                let low = first.sample(time);
+                let color = if let Some(second) = second {
+                    let high = second.sample(time);
+                    let mix = random_f32(emitter.spec.seed, particle.id, 47);
+                    std::array::from_fn(|i| low[i] + (high[i] - low[i]) * mix)
+                } else { low };
+                let birth = retained_color.unwrap_or_else(|| birth_color(emitter, particle.id));
+                particle.color = std::array::from_fn(|i| birth[i] * color[i]);
+            }
             Module::ColorOverLife { curve } => particle.color = curve.sample(normalized),
             Module::SizeOverLife { curve } => particle.size = curve.sample(normalized),
+            Module::ScaleBirthSizeOverLife { x, y } => {
+                let birth_size = retained_birth_size.unwrap_or_else(|| birth_size(emitter, particle.id));
+                let scale = x.sample(normalized, emitter.spec.seed, particle.id, 43);
+                let height = y.as_ref().map_or(scale, |axis| axis.sample(normalized, emitter.spec.seed, particle.id, 44));
+                particle.size = [birth_size[0] * scale.max(0.), birth_size[1] * height.max(0.)];
+            }
             Module::CollisionPlane {
                 normal,
                 offset,
@@ -425,6 +509,8 @@ struct EmitterState {
     generation: u64,
     spec: EmitterSpec,
     slots: Vec<Option<Particle>>,
+    birth_sizes: Vec<[f32; 2]>,
+    birth_colors: Vec<[f32; 4]>,
     next_id: u64,
     spawn_fraction: f64,
     age: f64,
@@ -432,6 +518,8 @@ struct EmitterState {
     history: VecDeque<TickSpawn>,
     progress: GpuProgress,
     initialized: bool,
+    /// Client emission counter (`EmitterSpec::emitted`) already spawned.
+    emitted_seen: u64,
 }
 #[derive(Clone, Debug)]
 struct SystemState {
@@ -648,6 +736,7 @@ impl CpuWorld {
                         |old| old.retained_scales.clone(),
                     );
                     retained_scales.resize(spec.capacity as usize, 1.);
+                    let emitted_seen = previous.as_ref().map_or(0, |old| old.emitted_seen);
                     let (key, generation) = previous.map_or(
                         ((u64::from(input.client) << 32) | u64::from(serial), 1),
                         |old| (old.key, old.generation + 1),
@@ -700,6 +789,12 @@ impl CpuWorld {
                             key,
                             generation,
                             spec: spec.clone(),
+                            birth_colors: if spec.target == SimulationTarget::Cpu && spec.initialize.color_parameter.is_some() {
+                                vec![[0.; 4]; spec.capacity as usize]
+                            } else { Vec::new() },
+                            birth_sizes: if spec.target == SimulationTarget::Cpu && spec.initialize.size_parameter.is_some() {
+                                vec![[0.; 2]; spec.capacity as usize]
+                            } else { Vec::new() },
                             slots: if spec.target == SimulationTarget::Cpu {
                                 vec![None; spec.capacity as usize]
                             } else {
@@ -712,6 +807,7 @@ impl CpuWorld {
                             history: VecDeque::new(),
                             progress: GpuProgress::default(),
                             initialized: false,
+                            emitted_seen,
                         },
                     );
                 }
@@ -733,7 +829,26 @@ impl CpuWorld {
                 ) {
                     node.update_control(declaration.control.clone())?;
                 }
-                state.emitters.get_mut(&spec.id).unwrap().spec = spec.clone();
+                let emitter = state.emitters.get_mut(&spec.id).unwrap();
+                if !emitter.slots.is_empty() {
+                    let has_tint = |s: &EmitterSpec| s.update.iter().any(|m| matches!(m, Module::TintOverLife { .. }));
+                    let has_size = |s: &EmitterSpec| s.update.iter().any(|m| matches!(m, Module::ScaleBirthSizeOverLife { .. }));
+                    let restore_color = has_tint(&emitter.spec) && !has_tint(spec);
+                    let restore_size = has_size(&emitter.spec) && !has_size(spec);
+                    if restore_color || restore_size {
+                        let compiled = spec.compile(&input.spec.parameters)?.specialize()?;
+                        for (slot, particle) in emitter.slots.iter_mut().enumerate() {
+                            let Some(particle) = particle else { continue };
+                            if restore_color {
+                                particle.color = emitter.birth_colors.get(slot).copied().unwrap_or_else(|| birth_color(&compiled, particle.id));
+                            }
+                            if restore_size {
+                                particle.size = emitter.birth_sizes.get(slot).copied().unwrap_or_else(|| birth_size(&compiled, particle.id));
+                            }
+                        }
+                    }
+                }
+                emitter.spec = spec.clone();
                 state.emitters.get_mut(&spec.id).unwrap().transform = input.transform;
             }
             let gpu_bootstrap = initialize_system(state, input, &self.budget, &mut frame)?;
@@ -772,7 +887,10 @@ impl CpuWorld {
             for spec in &input.spec.emitters {
                 let emitter = state.emitters.get(&spec.id).unwrap();
                 if spec.target == SimulationTarget::Cpu {
-                    let particles = emitter.slots.iter().flatten().cloned().collect::<Vec<_>>();
+                    let particles = match &spec.explicit {
+                        Some(list) => list.clone(),
+                        None => emitter.slots.iter().flatten().cloned().collect::<Vec<_>>(),
+                    };
                     frame.stats.live_particles += particles.len();
                     frame.emitters.push(EmitterFrame {
                         system_key: input.key,
@@ -841,6 +959,16 @@ impl CpuWorld {
 }
 fn same_template(a: &EmitterSpec, b: &EmitterSpec) -> bool {
     let (mut a, mut b) = (a.clone(), b.clone());
+    // A lifetime field is sampled from the current specification on each tick.
+    // Editing it must preserve existing particles and their random identities.
+    for spec in [&mut a, &mut b] {
+        spec.update.retain(|module| !matches!(module,
+            Module::VelocityOverLife { .. } | Module::AccelerationOverLife { .. } | Module::TintOverLife { .. } | Module::RotateOverLife { .. } | Module::ScaleBirthSizeOverLife { .. }));
+    }
+    a.explicit = None;
+    b.explicit = None;
+    a.emitted = 0;
+    b.emitted = 0;
     a.enabled = true;
     b.enabled = true;
     a.paused = false;
@@ -1011,23 +1139,27 @@ fn spawn_count(e: &mut EmitterState, spec: &SystemSpec, dt: f64) -> Result<u32> 
     let enabled = emission_enabled(spec, &e.spec);
     let end = e.age + dt;
     let mut count = 0u64;
-    if enabled && e.spec.spawn.auto_start {
+    // The schedule runs on local time after the start delay.
+    let delay = f64::from(e.spec.spawn.delay);
+    let (age, local_end) = (e.age - delay, end - delay);
+    if enabled && e.spec.spawn.auto_start && local_end > 0. {
+        let dt = local_end - age.max(0.);
         let duration = e.spec.spawn.duration as f64;
         let active = if e.spec.spawn.looping {
             dt
         } else {
-            (duration - e.age).max(0.).min(dt)
+            (duration - age.max(0.)).max(0.).min(dt)
         };
         e.spawn_fraction += e.spec.spawn.rate.resolve(&spec.parameters)? as f64 * active;
         count = e.spawn_fraction.floor() as u64;
         e.spawn_fraction = e.spawn_fraction.fract();
         for b in &e.spec.spawn.bursts {
             let time = b.time as f64;
-            let first = (((e.age - time) / duration).floor() + 1.).max(0.) as u64;
-            let last = if end < time {
+            let first = (((age - time) / duration).floor() + 1.).max(0.) as u64;
+            let last = if local_end < time {
                 None
             } else {
-                Some(((end - time) / duration).floor() as u64)
+                Some(((local_end - time) / duration).floor() as u64)
             };
             if let Some(last) = last {
                 let repetitions = if e.spec.spawn.looping && e.spec.spawn.burst_looping {
@@ -1043,6 +1175,8 @@ fn spawn_count(e: &mut EmitterState, spec: &SystemSpec, dt: f64) -> Result<u32> 
             }
         }
     }
+    count = count.saturating_add(e.spec.emitted.saturating_sub(e.emitted_seen));
+    e.emitted_seen = e.spec.emitted;
     e.age = end;
     Ok(count.min(u64::from(u32::MAX)) as u32)
 }
@@ -1062,7 +1196,8 @@ fn initialize_system(
             continue;
         }
         e.initialized = true;
-        let enabled = emission_enabled(&input.spec, spec) && spec.spawn.auto_start;
+        // A delayed schedule fires its time-zero bursts when the delay ends.
+        let enabled = emission_enabled(&input.spec, spec) && spec.spawn.auto_start && spec.spawn.delay == 0.;
         let count = if enabled {
             spec.spawn
                 .bursts
@@ -1133,7 +1268,7 @@ fn tick_system(
     let mut spawned_events = std::mem::take(&mut state.pending_events);
     for spec in &input.spec.emitters {
         let e = state.emitters.get_mut(&spec.id).unwrap();
-        if spec.paused {
+        if spec.paused || spec.explicit.is_some() {
             continue;
         }
         e.tick += 1;
@@ -1230,7 +1365,8 @@ fn tick_system(
                     e.atlas_uvs[slot] = Some(uv);
                     (true, false)
                 } else {
-                    update_particle(&mut particle, &compiled, input.transform, dt, e.age as f32)?
+                    let size = e.birth_sizes.get(slot).copied();
+                    update_particle_with_birth(&mut particle, size, e.birth_colors.get(slot).copied(), &compiled, input.transform, dt, e.age as f32)?
                 };
                 if collision {
                     defer(
@@ -1500,6 +1636,10 @@ fn spawn_into(
         );
         if e.spec.overflow == OverflowPolicy::KillOldest {
             oldest.insert((particle.id, slot));
+        }
+        if let Some(color) = e.birth_colors.get_mut(slot) { *color = particle.color; }
+        if let Some(size) = e.birth_sizes.get_mut(slot) {
+            *size = particle.size;
         }
         e.slots[slot] = Some(particle);
         frame.stats.spawned += 1;

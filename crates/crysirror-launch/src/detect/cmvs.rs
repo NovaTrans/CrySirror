@@ -1,195 +1,234 @@
-//! CMVS install layout and explicit native ABI selection.
+// SPDX-License-Identifier: MPL-2.0
+//! CMVS/CVNS install layout detection using `crysirror-cmvs-native`'s built-in
+//! profile registry over scoped [`SourcePath`] (supporting local, NFS, and SMB).
 use super::*;
-use crysirror_core::path::{Mount, VfsPath};
-use std::io::{Read, Seek, SeekFrom};
+use crysirror_cmvs_native::{
+    host::{
+        filesystem::{File, HostFile, HostFs, Metadata, OpenOptions, resolve_under_with_fs},
+        settings::Configuration,
+    },
+    profile::Registry,
+};
+use std::{
+    ffi::OsString,
+    io::{self, Read, Seek, SeekFrom, Write},
+    path::{Component, Path, PathBuf},
+};
 
-pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<Option<Plan>> {
-    let (config_name, cvns) = if let Some(config) = find(names, "cmvs.cfg") {
-        (config, false)
-    } else if let Some(config) = find(names, "cvns.cfg") {
-        (config, true)
-    } else {
-        return Ok(None);
-    };
-    let executable = if cvns {
-        find(names, "cvns.exe")
-    } else {
-        find(names, "cmvs64.exe").or_else(|| find(names, "cmvs.exe"))
-    }
-        .context("Purple Software installation needs a supported executable")?;
-    let ps2 = !cvns && executable.eq_ignore_ascii_case("cmvs.exe");
-    let root = dir.canonicalize()?;
-    let mut config = scoped_open(&root, config_name)?;
-    let mut bytes = Vec::new();
-    config
-        .by_ref()
-        .take(256 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    ensure!(bytes.len() <= 256 * 1024, "CMVS configuration byte budget");
-    let (text, errors) = encoding_rs::SHIFT_JIS.decode_without_bom_handling(&bytes);
-    ensure!(!errors, "CMVS configuration encoding");
-    let mut section = "";
-    let mut script_dir = None;
-    let mut canvas = [None, None];
-    let mut cvns_size = 0;
-    let mut effects = true;
-    let mut master_volume = 256;
-    let mut effects_volume = 256;
-    let mut music = true;
-    let mut music_volume = 256;
-    let mut voices = true;
-    let mut voice_volume = 256;
-    let mut movie_volume = 256;
-    let mut visual_effects = true;
-    for line in text.lines().map(str::trim) {
-        if let Some(heading) = line
-            .strip_prefix('[')
-            .and_then(|line| line.strip_suffix(']'))
-        {
-            section = heading;
-        } else if let Some((key, value)) = line.split_once('=') {
-            match (section, key.trim()) {
-                ("CVNS_SYSTEM_MAIN", "SCRIPT_INIT_PATH") if cvns => {
-                    script_dir = Some(value.trim().replace('\\', "/"));
+const VIRTUAL_ROOT: &str = "/game";
+
+struct SourcePathHostFs {
+    root: SourcePath,
+}
+
+impl SourcePathHostFs {
+    fn resolve(&self, path: &Path) -> io::Result<SourcePath> {
+        let raw = path
+            .to_str()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path"))?;
+        let normalized = raw.replace('\\', "/");
+        let mut parts = Vec::new();
+        for component in Path::new(&normalized).components() {
+            match component {
+                Component::RootDir | Component::CurDir => {}
+                Component::Normal(part) => {
+                    parts.push(part.to_str().ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidInput, "non-UTF-8 path component")
+                    })?);
                 }
-                ("CVNS_SYSTEM_MAIN", "WINDOW_SIZE") if cvns => {
-                    cvns_size = value.trim().parse::<i32>()?
+                Component::ParentDir | Component::Prefix(_) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        "CMVS detection path escapes root",
+                    ));
                 }
-                ("CMVS_SYSTEM_MAIN", "SCRIPT_INIT_PATH") if !cvns => {
-                    script_dir = Some(value.trim().replace('\\', "/"))
-                }
-                ("RESOLVING_POWER_INFO", "WINDOW_WIDTH") => {
-                    canvas[0] = Some(value.trim().parse::<u32>()?)
-                }
-                ("RESOLVING_POWER_INFO", "WINDOW_HEIGHT") => {
-                    canvas[1] = Some(value.trim().parse::<u32>()?)
-                }
-                ("SOUND_INFO", "SE_USE") => effects = value.trim().parse::<i32>()? != 0,
-                ("SOUND_INFO", "MASTER_VOLUME") => master_volume = value.trim().parse::<u16>()?,
-                ("SOUND_INFO", "SE_VOLUME") => effects_volume = value.trim().parse::<u16>()?,
-                ("SOUND_INFO", "MUSIC_USE") => music = value.trim().parse::<i32>()? != 0,
-                ("SOUND_INFO", "MUSIC_VOLUME") => music_volume = value.trim().parse::<u16>()?,
-                ("SOUND_INFO", "VOICE_USE") => voices = value.trim().parse::<i32>()? != 0,
-                ("SOUND_INFO", "VOICE_VOLUME") => voice_volume = value.trim().parse::<u16>()?,
-                ("SOUND_INFO", "VIDEO_VOLUME") => movie_volume = value.trim().parse::<u16>()?,
-                ("SYSTEM_INFO", "EFFECT_USE") => visual_effects = value.trim().parse::<i32>()? != 0,
-                _ => {}
             }
         }
-    }
-    let script_dir = VfsPath::new(
-        Mount::Asset,
-        &script_dir.context("CMVS startup path missing")?,
-    )?;
-    let script = format!(
-        "{}/{}",
-        script_dir.relative(),
-        if cvns { "start.pss" } else if ps2 { "start.ps2" } else { "start.ps3" }
-    );
-    let mut signature = [0; 4];
-    scoped_open(&root, &script)?.read_exact(&mut signature)?;
-    ensure!(
-        &signature == if cvns { b"PSS0" } else { b"PS2A" },
-        "unsupported native startup signature"
-    );
-    let mut exe = scoped_open(&root, executable)?;
-    let mut dos = [0; 64];
-    exe.read_exact(&mut dos)?;
-    ensure!(&dos[..2] == b"MZ", "CMVS executable header");
-    let pe_offset = u32::from_le_bytes(dos[60..64].try_into()?);
-    ensure!(
-        pe_offset <= 1024 * 1024,
-        "CMVS executable header offset limit"
-    );
-    exe.seek(SeekFrom::Start(u64::from(pe_offset)))?;
-    let mut header = [0; 12];
-    exe.read_exact(&mut header)?;
-    ensure!(
-        &header[..4] == b"PE\0\0"
-            && u16::from_le_bytes(header[4..6].try_into()?) == if cvns || ps2 { 0x014c } else { 0x8664 },
-        "unsupported CMVS executable architecture"
-    );
-    let stamp = u32::from_le_bytes(header[8..12].try_into()?);
-    let profile = select_profile(cvns, ps2, stamp)?;
-    let archive_scheme = if let Some(name) = find(names, "cmvs.profile.json") {
-        let mut file = scoped_open(&root, &name)?;
-        let mut bytes = Vec::new();
-        file.by_ref().take(1024 * 1024 + 1).read_to_end(&mut bytes)?;
-        ensure!(bytes.len() <= 1024 * 1024, "CMVS profile byte budget");
-        let profile: serde_json::Value = serde_json::from_slice(&bytes)?;
-        Some(profile["scheme"].clone())
-    } else {
-        None
-    };
-    let canvas = if cvns {
-        match cvns_size {
-            1 => [800, 600],
-            2 => [1024, 768],
-            _ => [640, 480],
+        let Some((&"game", rest)) = parts.split_first() else {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "CMVS detection path outside virtual root",
+            ));
+        };
+        let mut out = self.root.clone();
+        for part in rest {
+            out = out.join(part);
         }
-    } else {
-        [
-            canvas[0].context("CMVS window width")?,
-            canvas[1].context("CMVS window height")?,
-        ]
-    };
+        Ok(out)
+    }
+
+    fn canonical_virtual(&self, path: &Path) -> io::Result<(SourcePath, PathBuf)> {
+        let joined = self.resolve(path)?;
+        let canonical = joined
+            .canonicalize()
+            .map_err(|e| io::Error::new(io::ErrorKind::NotFound, e.to_string()))?;
+        if !canonical.starts_with(&self.root) {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "CMVS detection path resolves outside root",
+            ));
+        }
+        let rel = canonical
+            .strip_prefix(&self.root)
+            .map_err(|e| io::Error::new(io::ErrorKind::PermissionDenied, e.to_string()))?;
+        let mut vpath = PathBuf::from(VIRTUAL_ROOT);
+        for c in rel.components() {
+            if let Component::Normal(part) = c {
+                vpath.push(part);
+            }
+        }
+        Ok((canonical, vpath))
+    }
+}
+
+struct ReadOnlySourceFile(crate::source_path::SourceFile);
+
+impl Read for ReadOnlySourceFile {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        self.0.read(buf)
+    }
+}
+
+impl Write for ReadOnlySourceFile {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Seek for ReadOnlySourceFile {
+    fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        self.0.seek(pos)
+    }
+}
+
+impl HostFile for ReadOnlySourceFile {
+    fn metadata(&self) -> io::Result<Metadata> {
+        let m = self.0.metadata()?;
+        Ok(Metadata {
+            len: m.len(),
+            is_file: m.is_file(),
+            is_dir: m.is_dir(),
+            is_symlink: false,
+        })
+    }
+
+    fn sync_all(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn try_lock(&self) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+}
+
+impl HostFs for SourcePathHostFs {
+    fn open(&self, path: &Path, options: &OpenOptions) -> io::Result<File> {
+        if options.write || options.create || options.create_new || options.truncate {
+            return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        }
+        let (canonical, _) = self.canonical_virtual(path)?;
+        let file = crate::source_path::SourceFile::open(canonical)?;
+        Ok(File::from_host(Box::new(ReadOnlySourceFile(file))))
+    }
+
+    fn metadata(&self, path: &Path) -> io::Result<Metadata> {
+        let (canonical, _) = self.canonical_virtual(path)?;
+        let m = canonical.metadata()?;
+        Ok(Metadata {
+            len: m.len(),
+            is_file: m.is_file(),
+            is_dir: m.is_dir(),
+            is_symlink: false,
+        })
+    }
+
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        self.metadata(path)
+    }
+
+    fn try_exists(&self, path: &Path) -> io::Result<bool> {
+        match self.metadata(path) {
+            Ok(_) => Ok(true),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(err),
+        }
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(self.canonical_virtual(path)?.1)
+    }
+
+    fn absolute(&self, path: &Path) -> io::Result<PathBuf> {
+        let _ = self.resolve(path)?;
+        Ok(path.to_path_buf())
+    }
+
+    fn create_dir_all(&self, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn remove_file(&self, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::Error::from(io::ErrorKind::PermissionDenied))
+    }
+
+    fn read_dir_names(&self, dir: &Path) -> io::Result<Option<Vec<OsString>>> {
+        let (canonical, _) = self.canonical_virtual(dir)?;
+        let mut names = Vec::new();
+        for entry in canonical.read_dir()? {
+            names.push(entry?.file_name());
+        }
+        Ok(Some(names))
+    }
+}
+
+pub(super) fn detect(dir: &SourcePath, names: &[String], name: &str) -> Result<Option<Plan>> {
+    let has_cfg = find(names, "cmvs.cfg").is_some() || find(names, "cvns.cfg").is_some();
+    if !has_cfg {
+        return Ok(None);
+    }
+    let root = dir.canonicalize()?;
+    let fs = SourcePathHostFs { root };
+    let vroot = Path::new(VIRTUAL_ROOT);
+    let game = Registry::builtin()
+        .identify_game_with_fs(&fs, vroot, None)
+        .map_err(|e| anyhow::anyhow!("CMVS/CVNS identification failed: {e}"))?;
+    let profile = game.selection.profile;
+
+    let cfg_name = profile.config_file_name();
+    let cfg_path = resolve_under_with_fs(&fs, vroot, cfg_name.as_bytes())
+        .map_err(|e| anyhow::anyhow!("CMVS configuration {cfg_name}: {e}"))?;
+    let cfg = Configuration::read_with_fs(&fs, &cfg_path)?
+        .context("CMVS configuration missing")?;
+    let screen = cfg
+        .screen_size_for_profile(profile)
+        .map_err(|e| anyhow::anyhow!("CMVS screen size: {e}"))?
+        .pixels();
     ensure!(
-        canvas.iter().all(|axis| (1..=8192).contains(axis)),
+        screen.iter().all(|axis| (1..=8192).contains(axis)),
         "CMVS native canvas size"
     );
+
     Ok(Some(Plan {
-        engine: if cvns { "CVNS" } else { "CMVS" },
+        engine: if profile.is_cvns() { "CVNS" } else { "CMVS" },
         project: project(
             name,
-            canvas,
+            screen,
             "cmvs",
-            json!({"profile":profile,"script":script,
-            "executable":executable,"canvas":canvas,"visual_effects":visual_effects,
-            "effects":{"enabled":effects,"master_volume":master_volume,"effects_volume":effects_volume},
-            "music":{"enabled":music,"master_volume":master_volume,"music_volume":music_volume},
-            "voices":{"enabled":voices,"master_volume":master_volume,"voice_volume":voice_volume},
-            "movie_volume": movie_volume,
-            "archive_scheme": archive_scheme}),
+            json!({
+                "profile": profile.id,
+                "screen": screen,
+            }),
         ),
         profiles: Default::default(),
         mounts: Vec::new(),
         evidence: Vec::new(),
     }))
-}
-
-fn scoped_open(root: &SourcePath, path: &str) -> Result<crate::source_path::SourceFile> {
-    let path = root.join(path).canonicalize()?;
-    ensure!(
-        path.starts_with(root),
-        "CMVS detection source escapes selected root"
-    );
-    Ok(crate::source_path::SourceFile::open(path)?)
-}
-
-fn select_profile(cvns: bool, ps2: bool, stamp: u32) -> Result<&'static str> {
-    Ok(match (cvns, ps2, stamp) {
-        (true, false, 0x40a51966) => "cvns-20040515-x86",
-        (false, true, 0x45b04545) => "pc-20070119-x86",
-        (false, false, 0x56aedd70) => "pc-20160201-x64",
-        (false, false, 0x615e1fde) => "pc-20211007-x64",
-        (false, false, 0x6365776c) => "pc-20221105-x64",
-        _ => bail!("unsupported CMVS Windows build timestamp 0x{stamp:08x}"),
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::select_profile;
-
-    #[test]
-    fn recognizes_each_registered_x64_build() {
-        assert_eq!(select_profile(false, false, 0x56aedd70).unwrap(), "pc-20160201-x64");
-        assert_eq!(select_profile(false, false, 0x615e1fde).unwrap(), "pc-20211007-x64");
-        assert_eq!(select_profile(false, false, 0x6365776c).unwrap(), "pc-20221105-x64");
-    }
-
-    #[test]
-    fn unknown_build_is_rejected() {
-        assert!(select_profile(false, false, 0x1234_5678).is_err());
-    }
 }

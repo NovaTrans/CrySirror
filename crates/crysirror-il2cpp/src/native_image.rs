@@ -3,10 +3,12 @@
 //! All image references are guest RVAs.
 mod amd64;
 mod class_access;
+mod class_cast;
+mod vector_access;
 pub(crate) use class_access::{ClassBinding, ClassRequest, FieldOwner};
 mod i386;
 use crate::code::Architecture;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Primitive {
@@ -85,6 +87,8 @@ struct Decoder<'a> {
     rip_argument: Option<u64>,
     pointers: [Option<class_access::Pointer>; 16],
     frame_saves: Vec<(i64, usize)>,
+    xmm_low: [Option<class_access::WideValue>; 6],
+    xmm_block: [Option<[Expression;4]>;6],
     barrier_store: Option<(class_access::Address, class_access::ReferenceValue)>,
     low: [Option<Expression>; 16],
 }
@@ -142,6 +146,34 @@ impl Decoder<'_> {
         let first = self.byte()?;
         if self.i386.is_none() && self.stack_move(first)? {
             return Ok(None);
+        }
+        if self.i386.is_none() {
+            let (rex,op)=if matches!(first,0x40..=0x47) {(first,self.input.get(self.pc).copied())}else{(0,Some(first))};
+            let next=self.pc+usize::from(rex!=0);
+            if op==Some(0x8d) && self.input.get(next).is_some_and(|m|m & 7 ==4 && m>>6<3) {
+                self.pc=next;
+                let mode=self.byte()?;
+                let sib=self.byte()?;
+                let base=usize::from(sib&7) + usize::from(rex&1)*8;
+                let index=usize::from((sib>>3)&7) + usize::from(rex&2)*4;
+                let dest=usize::from((mode>>3)&7)+usize::from(rex&4)*2;
+                let displacement=match mode>>6 {
+                    0 if sib&7==5=>self.imm32()?,
+                    0=>0,1=>i32::from(self.byte()? as i8),_=>self.imm32()?
+                };
+                let mut value=Expression::constant(displacement);
+                if mode>>6!=0 || sib&7!=5 {
+                    ensure!(self.pointers[base].is_none(),"scalar LEA requires integer base");
+                    value=value.binary(self.read(base)?,0x58)?;
+                }
+                if index!=4 {
+                    ensure!(self.pointers[index].is_none(),"scalar LEA requires integer index");
+                    let scaled=self.read(index)?.binary(Expression::constant(1 << (sib>>6)),0x5a)?;
+                    value=value.binary(scaled,0x58)?;
+                }
+                self.write(dest,value)?;
+                return Ok(None)
+            }
         }
         // REX.R / REX.B extend the ModRM register numbers. A 64-bit write
         // would require a wider value model and is rejected here.
@@ -382,7 +414,9 @@ pub struct ImageRuntime {
     vm: crate::clr::SharedRuntime,
     fields: HashMap<u32, u32>,
     metadata_actions: HashMap<u32, crate::clr::MethodHandle>,
+    literal_slots: HashSet<u32>,
     pub(crate) metadata: crate::RuntimeMetadata,
+    pub(crate) nonnull: Option<crate::clr::MethodHandle>,
 }
 
 impl ImageRuntime {
@@ -391,7 +425,9 @@ impl ImageRuntime {
             vm: crate::clr::Runtime::with_game_config(config).into_shared(),
             fields: HashMap::new(),
             metadata_actions: HashMap::new(),
+            literal_slots: HashSet::new(),
             metadata: Default::default(),
+            nonnull: None,
         }
     }
     pub fn shared_runtime(&self) -> crate::clr::SharedRuntime {
@@ -405,6 +441,15 @@ impl ImageRuntime {
         self.vm.lock()?.invoke(handle, args)
     }
 
+    pub(crate) fn guard_literal_slot(&mut self, slot: u32) -> Result<()> {
+        ensure!(
+            (slot..=slot + 7).all(|b| !self.fields.contains_key(&b)),
+            "literal slot aliases scalar storage"
+        );
+        self.literal_slots.try_reserve(1)?;
+        self.literal_slots.insert(slot);
+        Ok(())
+    }
     pub(crate) fn link_metadata(
         &mut self,
         types: &crate::types::RegisteredTypes,
@@ -439,6 +484,96 @@ impl ImageRuntime {
                 result: Primitive::Void,
             },
         })
+    }
+
+    pub(crate) fn metadata_once(
+        &mut self,
+        flag: u32,
+        methods: &[(crate::clr::MethodHandle, bool)],
+        pe: &crysirror_resource::pe::PeData<'_>,
+    ) -> Result<crate::clr::MethodHandle> {
+        let mut code = vec![0x7e, 0, 0, 0, 0, 0x16, 0x40, 0, 0, 0, 0];
+        for (method, returns) in methods {
+            code.push(0x28);
+            code.extend(method.token.to_le_bytes());
+            if *returns {
+                code.extend([0x13, 0]);
+            }
+        }
+        code.extend([0x17, 0x80]);
+        let write = code.len();
+        code.extend([0; 4]);
+        let jump = i32::try_from(code.len() - 11)?;
+        code[7..11].copy_from_slice(&jump.to_le_bytes());
+        code.push(0x2a);
+        self.install(
+            &StaticSignature {
+                result: Primitive::Void,
+                parameters: vec![],
+            },
+            Lifted {
+                locals: 1,
+                depth: 2,
+                code,
+                image_operands: vec![
+                    ImageOperand {
+                        offset: 1,
+                        rva: flag,
+                        write: false,
+                    },
+                    ImageOperand {
+                        offset: write,
+                        rva: flag,
+                        write: true,
+                    },
+                ],
+            },
+            |rva, write| crate::domain::module_byte(pe, rva, write),
+        )
+    }
+
+    pub(crate) fn guarded_class(
+        &mut self,
+        flag: u32,
+        metadata: crate::clr::MethodHandle,
+        check: crate::clr::MethodHandle,
+        init: crate::clr::MethodHandle,
+        pe: &crysirror_resource::pe::PeData<'_>,
+    ) -> Result<crate::clr::MethodHandle> {
+        let mut code = vec![0x7e, 0, 0, 0, 0, 0x16, 0x40, 11, 0, 0, 0, 0x28];
+        code.extend(metadata.token.to_le_bytes());
+        code.extend([0x17, 0x80]);
+        let write = code.len();
+        code.extend([0; 4]);
+        for method in [check, init] {
+            code.push(0x28);
+            code.extend(method.token.to_le_bytes());
+        }
+        code.push(0x2a);
+        self.install(
+            &StaticSignature {
+                result: Primitive::Void,
+                parameters: vec![],
+            },
+            Lifted {
+                locals: 0,
+                depth: 2,
+                code,
+                image_operands: vec![
+                    ImageOperand {
+                        offset: 1,
+                        rva: flag,
+                        write: false,
+                    },
+                    ImageOperand {
+                        offset: write,
+                        rva: flag,
+                        write: true,
+                    },
+                ],
+            },
+            |rva, write| crate::domain::module_byte(pe, rva, write),
+        )
     }
 
     /// Compile the original metadata initialization guard into the same image
@@ -478,7 +613,8 @@ impl ImageRuntime {
             .iter()
             .map(|op| {
                 ensure!(
-                    !self.metadata_actions.contains_key(&(op.rva & !7)),
+                    !self.metadata_actions.contains_key(&(op.rva & !7))
+                        && !self.literal_slots.contains(&(op.rva & !7)),
                     "scalar access aliases a typed metadata slot"
                 );
                 let byte = image_byte(op.rva, op.write)?;
@@ -511,19 +647,193 @@ pub(super) struct CallTarget {
     pub signature: StaticSignature,
 }
 
+pub(super) struct ManagedQwordCall {
+    pub run: crate::clr::MethodHandle,
+    pub read: [crate::clr::MethodHandle; 2],
+}
+
+#[derive(Copy, Clone)]
+pub(super) enum AllocationType {
+    Definition(u32),
+    Constructed(u32),
+}
+#[derive(Clone, Copy)]
+pub(super) enum InstanceArgument {
+    Descriptor(u32),
+    Scalar,
+    Class(u32),
+    Factory(u32),
+    Vector(u32),
+}
+
 pub(super) trait Resolver {
+    fn closed_static_clear(
+        &mut self,
+        _va: u64,
+        _slot: u32,
+    ) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn instance_method(
+        &mut self,
+        _va: u64,
+        _owner: u32,
+        _parameters: &[InstanceArgument],
+        _virtual_entry: bool,
+    ) -> Result<Option<(crate::clr::MethodHandle, Option<u32>)>> {
+        Ok(None)
+    }
+    fn assignable_to(&mut self,_owner:u32,_slot:u32)->Result<bool>{Ok(false)}
+    fn reference_comparison(&mut self,_va:u64)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn descriptor_equality(&mut self,_va:u64)->Result<bool>{Ok(false)}
+    fn descriptor_result(&mut self,_va:u64,_slot:u32,_tail:bool)->Result<Option<(crate::clr::MethodHandle,u32)>>{Ok(None)}
+    fn unbound_branch_call(&mut self,_site:u32,_target:u64)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn nonnull_helper(&mut self,_target:u64)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn ordinary_delegate(&mut self,_va:u64,_owner:u32,_slot:u32)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn virtual_delegate(&mut self, _va:u64,_delegate:u32,_owner:u32,_slot:usize)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn virtual_getter(&mut self, _owner: u32, _slot: usize) -> Result<(crate::clr::MethodHandle, u32)> {
+        bail!("virtual call requires a registered class")
+    }
+    fn scalar_field(
+        &mut self,
+        _owner: u32,
+        _offset: u32,
+        _width: u8,
+        _write:bool,
+    ) -> Result<crate::clr::MethodHandle> {
+        bail!("no instance field binding")
+    }
+    fn create_array_pool(
+        &mut self,
+        _va: u64,
+        _method: u32,
+    ) -> Result<Option<(crate::clr::MethodHandle, u32)>> {
+        Ok(None)
+    }
+    fn table_constructor(
+        &mut self,
+        _va: u64,
+        _class: u32,
+        _method: u32,
+    ) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn factory_constructor(
+        &mut self,
+        _va: u64,
+        _class: u32,
+        _method: u32,
+    ) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn delegate_constructor(
+        &mut self,
+        _va: u64,
+        _class: u32,
+        _ctor: u32,
+        _target: u32,
+    ) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn set_method(
+        &mut self,
+        _va: u64,
+        _class: u32,
+        _method: u32,
+        _has_item: bool,
+    ) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn cold_exception(&mut self,_rva:u32)->Result<Option<crate::clr::MethodHandle>>{Ok(None)}
+    fn null_throw_block(&mut self, _rva: u32) -> Result<Option<crate::clr::MethodHandle>> {
+        Ok(None)
+    }
+    fn empty_constructor(&mut self, _va: u64, _class_slot: u32, _method_slot: u32) -> Result<bool> {
+        Ok(false)
+    }
+
     fn call(&mut self, va: u64, argument: Option<u64>) -> Result<CallTarget>;
+    fn regex_instance(
+        &mut self,
+        _va: u64,
+        _owner: u32,
+    ) -> Result<Option<(crate::clr::MethodHandle, bool)>> {
+        Ok(None)
+    }
+    fn managed_qword_call(&mut self, _va: u64) -> Result<Option<ManagedQwordCall>> {
+        Ok(None)
+    }
+    fn constant_interval(
+        &mut self,
+        _va: u64,
+        _arg: u64,
+    ) -> Result<Option<(Vec<crate::clr::MethodHandle>, i64)>> {
+        Ok(None)
+    }
+    fn i64_to_f64_bits(&mut self, _va: u64) -> Result<bool> {
+        Ok(false)
+    }
+    fn immutable_dword(&self, _rva: u32) -> Result<u32> {
+        bail!("unsupported scalar float constant")
+    }
+    fn immutable_qword(&self, _rva: u32) -> Result<u64> {
+        bail!("no immutable guest data source")
+    }
     fn allocator(
+        &mut self,
+        _va: u64,
+        _slot: u32,
+    ) -> Result<Option<(crate::clr::MethodHandle, AllocationType)>> {
+        Ok(None)
+    }
+    fn vector_allocator(
         &mut self,
         _va: u64,
         _slot: u32,
     ) -> Result<Option<(crate::clr::MethodHandle, u32)>> {
         Ok(None)
     }
+    fn vector_method(
+        &mut self,
+        _element: u32,
+        _op: crate::managed_objects::VectorOp,
+    ) -> Result<crate::clr::MethodHandle> {
+        bail!("no IL2CPP vector linker")
+    }
+    fn linq_method(
+        &self,
+        _va: u64,
+        _slot: u32,
+    ) -> Result<Option<(crate::managed_objects::VectorOp, u32)>> {
+        Ok(None)
+    }
+    fn literal_initializer(
+        &mut self,
+        _va: u64,
+        _arg: u64,
+    ) -> Result<Option<(crate::clr::MethodHandle, u32)>> {
+        Ok(None)
+    }
+    fn vector_element_type(&self, _element: u32) -> Result<crate::UsageIdentity> {
+        bail!("no IL2CPP vector element type information")
+    }
+    fn vector_store(
+        &self,
+        _rva: u32,
+        _bytes: &[u8],
+        _array: usize,
+        _value: usize,
+        _null_guard: bool,
+    ) -> Result<crate::vector_code::StoreSequence> {
+        bail!("no native array store profile")
+    }
+    fn inline_static_barrier(&self, _rva: u32, _slot: u32) -> Result<Option<usize>> {
+        Ok(None)
+    }
     fn is_barrier(&self, _va: u64) -> bool {
         false
     }
-    fn empty_array(&mut self, _va: u64, _slot: u32) -> Result<crate::clr::MethodHandle> {
+    fn empty_array(&mut self, _va: u64, _slot: u32) -> Result<(crate::clr::MethodHandle, u32)> {
         bail!("no registered MethodInfo call resolver")
     }
     fn immediate_return(&mut self, _va: u64) -> Result<bool> {
@@ -543,6 +853,7 @@ impl Resolver for CallsOnly<'_> {
 }
 
 struct Emitter<'a> {
+    reference_result: Option<u32>,
     resolver: &'a mut dyn Resolver,
     body: Lifted,
     // Reject a branch into bytes already decoded as another instruction.
@@ -597,6 +908,295 @@ impl Emitter<'_> {
         } else {
             target
         };
+        if let Some(value)=d.pointers[1].and_then(class_access::Pointer::reference)
+            && let Some(check)=self.resolver.nonnull_helper(target)?
+        {
+            self.reference_value(value);
+            self.body.depth=self.body.depth.max(1);
+            self.emit_method(&check);
+            // The complete non-null path touches only RSP and flags.
+            ensure!(d.stack_bytes%16==8 && d.stack_bytes-d.saved.last().map_or(0,|s|s.0)>=32,"invalid null-check frame");
+            return self.instruction_span(start,d.pc)
+        }
+        if d.i386.is_none() && let Some(a)=d.pointers[1].and_then(class_access::Pointer::reference)
+            && let Some(b)=d.pointers[2].and_then(class_access::Pointer::reference)
+            && let Some(handle)=self.resolver.reference_comparison(target)?
+        {
+            self.reference_value(a);self.reference_value(b);
+            self.body.depth=self.body.depth.max(2);
+            self.vector_call_frame(d)?;
+            d.xmm_low.fill(None);
+            self.emit_method(&handle);
+            let local=self.spill_scalar()?;
+            d.low[0]=Some(Expression{il:vec![0x11,local],depth:1});
+            return self.instruction_span(start,d.pc)
+        }
+        if let Some(class_access::Pointer::TypeDescriptor(slot))=d.pointers[1] && d.pointers[2]==Some(class_access::Pointer::Null) {
+            if d.pointers[8]==Some(class_access::Pointer::Null) && self.resolver.descriptor_equality(target)? {
+                // A resolved Il2CppType pointer cannot equal IntPtr.Zero.
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                d.low[0]=Some(Expression::constant(0));
+                return self.instruction_span(start,d.pc)
+            }
+            if let Some((method,owner))=self.resolver.descriptor_result(target,slot,false)? {
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&method);
+                let local=self.spill_scalar()?;
+                d.tag_pointer(0,class_access::Pointer::Object{local,owner:Some(owner)})?;
+                return self.instruction_span(start,d.pc)
+            }
+        }
+        if d.i386.is_none()
+            && let Some(class_access::Pointer::Object {
+                local,
+                owner: Some(owner),
+            }) = d.pointers[1]
+            && let Some((method, is_match)) = self.resolver.regex_instance(target, owner)?
+        {
+            let text = d.pointers[2]
+                .and_then(class_access::Pointer::reference)
+                .context("missing managed Regex string argument")?;
+            let hidden = if is_match { 8 } else { 9 };
+            ensure!(
+                d.pointers[hidden] == Some(class_access::Pointer::Null),
+                "unexpected Regex MethodInfo argument"
+            );
+            self.body.code.extend([0x11, local]);
+            match text {
+                class_access::ReferenceValue::Null => self.body.code.push(0x16),
+                class_access::ReferenceValue::Local(local) => self.body.code.extend([0x11, local]),
+            }
+            self.body.depth = self.body.depth.max(2);
+            if !is_match {
+                let options = d.read(8)?;
+                self.body.depth = self.body.depth.max(2 + options.depth);
+                self.body.code.extend(options.il);
+            }
+            self.vector_call_frame(d)?;
+            d.xmm_low.fill(None);
+            self.emit_method(&method);
+            if is_match {
+                let local = self.spill_scalar()?;
+                d.write(
+                    0,
+                    Expression {
+                        il: vec![0x11, local],
+                        depth: 1,
+                    },
+                )?;
+            }
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::Object{local,owner:Some(delegate)})=d.pointers[1]
+            && let Some(class_access::Pointer::MethodInfo(slot))=d.pointers[8]
+            && let Some(receiver)=d.pointers[2].and_then(class_access::Pointer::reference)
+            && d.pointers[9]==Some(class_access::Pointer::Null)
+            && let Some(handle)=self.resolver.ordinary_delegate(target,delegate,slot)?
+        {
+            self.body.code.extend([0x11,local]);
+            self.reference_value(receiver); self.body.depth=self.body.depth.max(2);
+            self.vector_call_frame(d)?; d.xmm_low.fill(None);
+            self.emit_method(&handle);
+            return self.instruction_span(start,d.pc)
+        }
+        if let Some(class_access::Pointer::Object{local,owner:Some(delegate)})=d.pointers[1]
+            && let Some(class_access::Pointer::VirtualMethod{local:receiver,owner,slot})=d.pointers[8]
+            && d.pointers[2].and_then(class_access::Pointer::reference)==Some(class_access::ReferenceValue::Local(receiver))
+            && d.pointers[9]==Some(class_access::Pointer::Null)
+            && let Some(handle)=self.resolver.virtual_delegate(target,delegate,owner,slot)?
+        {
+            self.body.code.extend([0x11,local,0x11,receiver]);
+            self.body.depth=self.body.depth.max(2);
+            self.vector_call_frame(d)?;
+            d.xmm_low.fill(None);
+            self.emit_method(&handle);
+            return self.instruction_span(start,d.pc)
+        }
+        if let Some(arg) = d.rip_argument
+            && let Some((method, owner)) = self.resolver.literal_initializer(target, arg)?
+        {
+            self.emit_method(&method);
+            let local = self.spill_scalar()?;
+            self.body.depth = self.body.depth.max(1);
+            self.vector_call_frame(d)?;
+            d.tag_pointer(
+                0,
+                class_access::Pointer::Object {
+                    local,
+                    owner: Some(owner),
+                },
+            )?;
+            return self.instruction_span(start, d.pc);
+        }
+        if d.pointers[1] == Some(class_access::Pointer::Null)
+            && let Some(callee) = self.resolver.managed_qword_call(target)?
+        {
+            self.vector_call_frame(d)?;
+            self.emit_method(&callee.run);
+            let mut words = [0; 2];
+            for (local, get) in words.iter_mut().zip(&callee.read) {
+                self.emit_method(get);
+                *local = self.spill_scalar()?;
+            }
+            self.body.depth = self.body.depth.max(1);
+            d.tag_pointer(
+                0,
+                class_access::Pointer::Bits64(class_access::WideValue::Locals(words)),
+            )?;
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::WideValue::Constant(arg)) = d.xmm_low[0]
+            && d.pointers[2] == Some(class_access::Pointer::Null)
+            && let Some((actions, ticks)) = self.resolver.constant_interval(target, arg)?
+        {
+            self.vector_call_frame(d)?;
+            for method in actions {
+                self.emit_method(&method);
+            }
+            d.tag_pointer(
+                0,
+                class_access::Pointer::Bits64(class_access::WideValue::Constant(ticks as u64)),
+            )?;
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::Bits64(bits)) = d.pointers[1]
+            && self.resolver.i64_to_f64_bits(target)?
+        {
+            self.vector_call_frame(d)?;
+            d.xmm_low[0] = Some(bits);
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::MethodInfo(slot)) = d.pointers[8]
+            && let Some((method, _owner)) = self.resolver.create_array_pool(target, slot)?
+        {
+            let length = d.read(1)?;
+            let capacity = d.read(2)?;
+            self.body.depth = self.body.depth.max(length.depth).max(1 + capacity.depth);
+            self.body.code.extend(length.il);
+            self.body.code.extend(capacity.il);
+            self.vector_call_frame(d)?;
+            d.xmm_low.fill(None);
+            self.emit_method(&method);
+            let local = self.spill_scalar()?;
+            d.tag_pointer(
+                0,
+                class_access::Pointer::FactoryResult {
+                    local,
+                    method: slot,
+                },
+            )?;
+            return self.instruction_span(start, d.pc);
+        }
+        if self.linq_call(d, target)? {
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::Class(slot)) = d.pointers[1]
+            && let Some((method, element)) = self.resolver.vector_allocator(target, slot)?
+        {
+            let length = d.read(2)?;
+            self.body.depth = self.body.depth.max(length.depth);
+            self.body.code.extend(length.il);
+            self.vector_call(d, &method, element)?;
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::MethodInfo(slot)) = d.pointers[1] {
+            let (method, element) = self.resolver.empty_array(target, slot)?;
+            self.vector_call(d, &method, element)?;
+            return self.instruction_span(start, d.pc);
+        }
+        if let Some(class_access::Pointer::GenericObject { local, slot }) = d.pointers[1] {
+            if let Some(class_access::Pointer::MethodInfo(info)) = d.pointers[9]
+                && let Some(factor) = d.xmm_low[2]
+                && let Some(method) = self.resolver.table_constructor(target, slot, info)?
+            {
+                let capacity = d.read(2)?;
+                self.body.code.extend([0x11, local]);
+                self.body.depth = self.body.depth.max(1 + capacity.depth).max(3);
+                self.body.code.extend(capacity.il);
+                self.body.code.extend(factor.lane(0).il);
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&method);
+                return self.instruction_span(start, d.pc);
+            }
+            if let Some(receiver) = d.pointers[2].and_then(|p| p.reference())
+                && let Some(class_access::Pointer::MethodInfo(function)) = d.pointers[8]
+                && let Some(class_access::Pointer::MethodInfo(ctor)) = d.pointers[9]
+                && let Some(method) = self
+                    .resolver
+                    .delegate_constructor(target, slot, ctor, function)?
+            {
+                self.body.code.extend([0x11, local]);
+                self.reference_value(receiver);
+                self.body.depth = self.body.depth.max(2);
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&method);
+                return self.instruction_span(start, d.pc);
+            }
+            if let Some(factory) = d.pointers[2].and_then(|p| p.reference())
+                && let Some(class_access::Pointer::MethodInfo(info)) = d.pointers[8]
+                && let Some(method) = self.resolver.factory_constructor(target, slot, info)?
+            {
+                self.body.code.extend([0x11, local]);
+                self.reference_value(factory);
+                self.body.depth = self.body.depth.max(2);
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&method);
+                return self.instruction_span(start, d.pc);
+            }
+            let binding = match (d.pointers[2], d.pointers[8]) {
+                (Some(class_access::Pointer::MethodInfo(info)), _) => self
+                    .resolver
+                    .set_method(target, slot, info, false)?
+                    .map(|m| (m, None)),
+                (Some(item), Some(class_access::Pointer::MethodInfo(info)))
+                    if item.reference().is_some() =>
+                {
+                    self.resolver
+                        .set_method(target, slot, info, true)?
+                        .map(|m| (m, item.reference()))
+                }
+                _ => None,
+            };
+            if let Some((method, item)) = binding {
+                self.body.code.extend([0x11, local]);
+                self.body.depth = self.body.depth.max(if item.is_some() { 2 } else { 1 });
+                match item {
+                    Some(class_access::ReferenceValue::Null) => self.body.code.push(0x16),
+                    Some(class_access::ReferenceValue::Local(n)) => {
+                        self.body.code.extend([0x11, n])
+                    }
+                    None => (),
+                }
+                self.vector_call_frame(d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&method);
+                if item.is_some() {
+                    let n = self.spill_scalar()?;
+                    d.write(
+                        0,
+                        Expression {
+                            il: vec![0x11, n],
+                            depth: 1,
+                        },
+                    )?;
+                }
+                return self.instruction_span(start, d.pc);
+            }
+        }
+        if let Some(class_access::Pointer::GenericObject { slot, .. }) = d.pointers[1]
+            && let Some(class_access::Pointer::MethodInfo(method)) = d.pointers[2]
+            && self.resolver.empty_constructor(target, slot, method)?
+        {
+            // This receiver came directly from a successful allocation. The verified
+            // constructor tests it and tail-calls the registered empty Object ctor.
+            self.vector_call_frame(d)?;
+            return self.instruction_span(start, d.pc);
+        }
         let allocated = if let Some(class_access::Pointer::Class(slot)) = d.pointers[1] {
             self.resolver.allocator(target, slot)?
         } else {
@@ -613,6 +1213,76 @@ impl Emitter<'_> {
             );
             return self.instruction_span(start, d.pc);
         }
+        if let Some(class_access::Pointer::Object {
+            local,
+            owner: Some(owner),
+        }) = d.pointers[1]
+        {
+            use class_access::Pointer;
+            let mut parameters = Vec::new();
+            let mut operands = Vec::new();
+            for reg in [2, 8, 9] {
+                match d.pointers[reg] {
+                    Some(Pointer::Null) => break,
+                    Some(Pointer::Object {
+                        local,
+                        owner: Some(ty),
+                    }) => {
+                        operands.push(Expression {
+                            il: vec![0x11, local],
+                            depth: 1,
+                        });
+                        parameters.push(InstanceArgument::Class(ty));
+                    }
+                    Some(Pointer::Vector{local,element})=>{
+                        operands.push(Expression{il:vec![0x11,local],depth:1});
+                        parameters.push(InstanceArgument::Vector(element));
+                    }
+                    Some(Pointer::FactoryResult { local, method }) => {
+                        operands.push(Expression {
+                            il: vec![0x11, local],
+                            depth: 1,
+                        });
+                        parameters.push(InstanceArgument::Factory(method));
+                    }
+                    None if d.regs[reg].is_some() => {
+                        operands.push(d.read(reg)?);
+                        parameters.push(InstanceArgument::Scalar);
+                    }
+                    _ => break,
+                }
+            }
+            let mut hidden_null=parameters.len()<3 && d.pointers[[2,8,9][parameters.len()]]==Some(Pointer::Null);
+            if parameters.len()==3 {
+                for slot in 4..Architecture::MAX_SCALAR_ARGS {
+                    let at=8*slot as i64 - i64::from(d.stack_bytes);
+                    if d.win_stack.is_zero_qword(at) {hidden_null=true;break}
+                    let Ok(value)=d.win_stack.read(at) else{break};
+                    operands.push(value);
+                    parameters.push(InstanceArgument::Scalar);
+                }
+            }
+            if hidden_null
+                && let Some((method, result)) =
+                    self.resolver
+                        .instance_method(target, owner, &parameters, false)?
+            {
+                self.body.code.extend([0x11, local]);
+                self.body.depth = self.body.depth.max(1);
+                for (i, arg) in operands.into_iter().enumerate() {
+                    self.body.depth = self.body.depth.max(1 + (i as u16) + arg.depth);
+                    self.body.code.extend(arg.il);
+                }
+                self.vector_call_frame(d)?;
+                d.clobber_outgoing(parameters.len()+2);
+                self.emit_method(&method);
+                if let Some(owner) = result {
+                    let local = self.spill_scalar()?;
+                    d.tag_pointer(0, Pointer::Object {local, owner: Some(owner)})?;
+                }
+                return self.instruction_span(start, d.pc);
+            }
+        }
         if self.consume_barrier(d, target)? {
             ensure!(
                 d.stack_bytes % 16 == 8 && d.stack_bytes - d.saved.last().map_or(0, |s| s.0) >= 32,
@@ -628,15 +1298,8 @@ impl Emitter<'_> {
             return self.instruction_span(start, d.pc);
         }
         d.barrier_store = None;
-        let reference = if let Some((method, def)) = allocated {
-            Some((method, Some(def)))
-        } else if let Some(class_access::Pointer::MethodInfo(slot)) = d.pointers[1] {
-            Some((self.resolver.empty_array(target, slot)?, None))
-        } else {
-            None
-        };
-        let owner = reference.as_ref().map(|(_, ty)| *ty);
-        let linked = if let Some((method, _)) = reference {
+        let owner = allocated.as_ref().map(|(_, ty)| *ty);
+        let linked = if let Some((method, _)) = allocated {
             CallTarget {
                 method,
                 signature: StaticSignature {
@@ -675,14 +1338,8 @@ impl Emitter<'_> {
                                 >= index as u32 * 8 + 8,
                             "no AMD64 outgoing argument slot"
                         );
-                        let v = d
-                            .win_stack
-                            .read(8 * index as i64 - i64::from(d.stack_bytes))?;
-                        if *ty == Primitive::Bool {
-                            v.binary(Expression::constant(255), 0x5f)
-                        } else {
-                            Ok(v)
-                        }
+                        let at=8*index as i64-i64::from(d.stack_bytes);
+                        if *ty==Primitive::Bool {d.win_stack.read_byte(at)} else {d.win_stack.read(at)}
                     }
                 })
                 .collect::<Result<Vec<_>>>()?
@@ -720,7 +1377,18 @@ impl Emitter<'_> {
                 depth: 1,
             }; // ldloc.s
             if let Some(owner) = owner {
-                d.tag_pointer(0, class_access::Pointer::Object { local, owner })?;
+                d.tag_pointer(
+                    0,
+                    match owner {
+                        AllocationType::Definition(def) => class_access::Pointer::Object {
+                            local,
+                            owner: Some(def),
+                        },
+                        AllocationType::Constructed(slot) => {
+                            class_access::Pointer::GenericObject { local, slot }
+                        }
+                    },
+                )?;
             } else if linked.signature.result == Primitive::Bool {
                 d.low[0] = Some(value);
             } else {
@@ -742,6 +1410,11 @@ impl Emitter<'_> {
         loop {
             let start = d.pc;
             let bytes = d.input.get(start..).context("missing flags consumer")?;
+            if d.i386.is_none() && let Some(&first)=bytes.first() {
+                d.pc+=1;
+                if d.stack_move(first)? {self.instruction_span(start,d.pc)?;continue}
+                d.pc=start;
+            }
             let prefix = usize::from(
                 d.i386.is_none() && matches!(bytes.first(), Some(0x40 | 0x41 | 0x44 | 0x45)),
             );
@@ -750,9 +1423,11 @@ impl Emitter<'_> {
             {
                 d.instruction(result)?;
             } else if d.i386.is_none()
-                && matches!(bytes.first(), Some(0x48..=0x4f))
-                && matches!(bytes.get(1), Some(0x89 | 0x8b))
-                && bytes.get(2).is_some_and(|m| m >> 6 == 3)
+                && {
+                    let rex=usize::from(matches!(bytes.first(),Some(0x40..=0x4f)));
+                    matches!(bytes.get(rex), Some(0x89 | 0x8b))
+                        && bytes.get(rex+1).is_some_and(|m|m>>6==3)
+                }
             {
                 if !self.class_access(&mut d)? {
                     d.instruction(result)?;
@@ -809,6 +1484,15 @@ impl Emitter<'_> {
         self.path(d.clone(), result, branches + 1)?;
         let relative = i32::try_from(self.body.code.len() - (patch + 4))?;
         self.body.code[patch..patch + 4].copy_from_slice(&relative.to_le_bytes());
+        if d.i386.is_none() && let Some(check)=self.resolver.cold_exception(self.rva.checked_add(target as u32).context("exception block RVA")?)? {
+            self.body.code.push(0x16);
+            self.emit_method(&check);
+            self.body.depth=self.body.depth.max(1);
+            // The callback always raises on zero. Keep the exit well-typed.
+            if result!=Primitive::Void {self.body.code.push(0x16);}
+            self.body.code.push(0x2a);
+            return Ok(())
+        }
         d.pc = target;
         self.path(d, result, branches + 1)
     }
@@ -827,14 +1511,51 @@ impl Emitter<'_> {
                 .input
                 .get(start..)
                 .context("invalid native instruction offset")?;
+            if d.i386.is_none() && d.frame_value()? {
+                self.instruction_span(start,d.pc)?;
+                continue;
+            }
+            if d.i386.is_none() && self.assignable_cast(&mut d)? {
+                self.instruction_span(start,d.pc)?;
+                continue;
+            }
+            // v27 AMD64 VirtualInvokeData is a (method pointer, MethodInfo*)
+            // pair in the receiver class. Consume all three instructions together.
+            if d.i386.is_none() && bytes.starts_with(&[0x48,0x8b,0x01,0x48,0x8b,0x90])
+                && bytes.get(10..12) == Some(&[0xff,0x90])
+                && let Some(class_access::Pointer::Object {local, owner:Some(owner)})=d.pointers[1]
+            {
+                let info = u32::from_le_bytes(bytes[6..10].try_into()?);
+                let code = u32::from_le_bytes(bytes.get(12..16).context("truncated virtual call")?.try_into()?);
+                ensure!(code >= 0x138 && (code - 0x138) % 16 == 0 && code.checked_add(8)==Some(info), "invalid virtual invoke pair");
+                let (handle, returned) = self.resolver.virtual_getter(owner, ((code-0x138)/16) as usize)?;
+                self.body.code.extend([0x11,local]);
+                self.body.depth = self.body.depth.max(1);
+                self.vector_call_frame(&mut d)?;
+                d.xmm_low.fill(None);
+                self.emit_method(&handle);
+                let local = self.spill_scalar()?;
+                d.tag_pointer(0,class_access::Pointer::Object{local,owner:Some(returned)})?;
+                d.pc+=16;
+                self.instruction_span(start,d.pc)?;
+                continue;
+            }
+            if d.i386.is_none()
+                && self
+                    .vector_access(&mut d)
+                    .with_context(|| format!("array operation at RVA {location:#x}"))?
+            {
+                self.instruction_span(start, d.pc)?;
+                continue;
+            }
             if d.i386.is_none()
                 && self
                     .class_access(&mut d)
                     .with_context(|| format!("native image RVA {location:#x}, method+{start:#x}"))?
             {
                 self.instruction_span(start, d.pc)?;
-                if bytes.first() == Some(&0x80)
-                    || (matches!(bytes.first(), Some(0x40..=0x4f)) && bytes.get(1) == Some(&0x80))
+                if (bytes.first() == Some(&0x80) && !bytes.starts_with(&[0x80, 0x7c, 0x24]))
+                    || (matches!(bytes.first(), Some(0x40..=0x4f)) && matches!(bytes.get(1),Some(0x80 | 0x39)))
                 {
                     return self.conditional_paths(d, result, branches, true);
                 }
@@ -846,21 +1567,58 @@ impl Emitter<'_> {
                 let target = (d.native_entry + d.pc as u64)
                     .checked_add_signed(i64::from(disp))
                     .context("invalid native tail target")?;
+                if let Some(class_access::Pointer::TypeDescriptor(slot))=d.pointers[1]
+                    && self.reference_result.is_some() && d.stack_bytes==0 && d.saved.is_empty() && d.frame_saves.is_empty()
+                    && let Some((method,owner))=self.resolver.descriptor_result(target,slot,true)?
+                {
+                    ensure!(self.reference_result==Some(owner),"invalid type conversion result");
+                    self.emit_method(&method);
+                    self.body.depth=self.body.depth.max(1);
+                    self.body.code.push(0x2a);
+                    self.instruction_span(start,d.pc)?;
+                    return Ok(())
+                }
                 ensure!(
-                    self.consume_barrier(&mut d, target)?
-                        && result == Primitive::Void
+                    result == Primitive::Void
                         && d.stack_bytes == 0
+                        && d.saved.is_empty()
                         && d.frame_saves.is_empty(),
-                    "unsupported native tail call at {location:#x}"
+                    "invalid native tail call frame at {location:#x}"
                 );
+                if let Some(class_access::Pointer::MethodInfo(slot)) = d.pointers[1]
+                    && let Some(clear) = self.resolver.closed_static_clear(target, slot)?
+                {
+                    self.emit_method(&clear);
+                } else {
+                    if !self.consume_barrier(&mut d,target)? {
+                        ensure!(d.pointers[1]==Some(class_access::Pointer::Null),"unsupported native tail call at {location:#x}");
+                        let callee=self.resolver.call(target,None)?;
+                        ensure!(callee.signature.parameters.is_empty() && callee.signature.result==Primitive::Void,"incompatible tail signature");
+                        self.emit_method(&callee.method);
+                    }
+                }
                 self.instruction_span(start, d.pc)?;
                 self.body.code.push(0x2a);
                 return Ok(());
             }
             if bytes.first() == Some(&0xe8) {
-                self.direct_call(&mut d).with_context(|| {
-                    format!("native image RVA {location:#x}, method+{start:#x}")
-                })?;
+                if let Err(error)=self.direct_call(&mut d) {
+                    // Preserve side effects up to the exact instruction. An unbound
+                    // native dependency in a conditional arm faults if that arm runs.
+                    let target = d.native_entry.checked_add(start as u64+5)
+                        .and_then(|pc|pc.checked_add_signed(i64::from(i32::from_le_bytes(bytes.get(1..5)?.try_into().ok()?))));
+                    if branches>0 && let Some(crate::code::UnregisteredCallee(va))=error.downcast_ref()
+                        && Some(*va)==target
+                        && let Some(fault)=self.resolver.unbound_branch_call(location.try_into()?,*va)?
+                    {
+                        self.emit_method(&fault);
+                        if result!=Primitive::Void {self.body.code.push(0x16); self.body.depth=self.body.depth.max(1);}
+                        self.body.code.push(0x2a);
+                        self.instruction_span(start,start+5)?;
+                        return Ok(())
+                    }
+                    return Err(error).with_context(||format!("native image RVA {location:#x}, method+{start:#x}"));
+                }
                 continue;
             }
             if bytes.starts_with(&[0xc6, 0x05]) {
@@ -897,7 +1655,30 @@ impl Emitter<'_> {
                 let m = bytes[2];
                 let r = usize::from(m >> 3 & 7) + usize::from(bytes[0] & 4) * 2;
                 let b = usize::from(m & 7) + usize::from(bytes[0] & 1) * 8;
-                if let Some(class_access::Pointer::Object { local, .. }) = d.pointers[r] {
+                let null_branch = match bytes.get(3..) {
+                    Some([0x74, disp, ..]) => Some((5usize,i32::from(*disp as i8))),
+                    Some([0x0f,0x84, a,b,c,e,..]) => Some((9usize,i32::from_le_bytes([*a,*b,*c,*e]))),
+                    _=>None,
+                };
+                if let Some(class_access::ReferenceValue::Local(local)) =
+                    d.pointers[r].and_then(class_access::Pointer::reference)
+                    && r == b
+                    && let Some((length,disp))=null_branch
+                    && let Some(target) = u32::try_from(location)?.checked_add(length as u32).and_then(|pc|pc.checked_add_signed(disp))
+                    && let Some(check) = self.resolver.null_throw_block(target)?
+                {
+                    self.body.code.extend([0x11, local]);
+                    self.emit_method(&check);
+                    self.body.depth = self.body.depth.max(1);
+                    d.pc += length;
+                    self.instruction_span(start, d.pc)?;
+                    continue;
+                }
+                if let Some(
+                    class_access::Pointer::Object { local, .. }
+                    | class_access::Pointer::Vector { local, .. },
+                ) = d.pointers[r]
+                {
                     ensure!(r == b, "unsupported bit test of two object addresses");
                     self.body.code.extend([0x11, local, 0x16]);
                     self.body.depth = self.body.depth.max(2);
@@ -940,6 +1721,17 @@ impl Emitter<'_> {
                 self.body.code.extend(b.il);
                 self.instruction_span(start, d.pc)?;
                 return self.conditional_paths(d, result, branches, op == 0x85);
+            }
+            if let Some(expected) = self.reference_result
+                && matches!(bytes.first(), Some(0xc2 | 0xc3))
+            {
+                let expr = match d.pointers[0] {
+                    Some(class_access::Pointer::Object {local, owner:Some(owner)}) if owner == expected =>
+                        Expression { il: vec![0x11, local], depth:1 },
+                    Some(class_access::Pointer::Null) => Expression::constant(0),
+                    _ => bail!("unexpected managed reference return type at RVA {location:#x}"),
+                };
+                d.regs[0] = Some(expr);
             }
             let value = d
                 .instruction(result)
@@ -989,6 +1781,19 @@ pub(super) fn lift_with_classes(
     sig: &StaticSignature,
     resolver: &mut dyn Resolver,
 ) -> Result<Lifted> {
+    lift_typed(arch, code, image_base, rva, sig, resolver, &[], None)
+}
+
+pub(super) fn lift_typed(
+    arch: Architecture,
+    code: &[u8],
+    image_base: u64,
+    rva: u32,
+    sig: &StaticSignature,
+    resolver: &mut dyn Resolver,
+    reference_arguments: &[InstanceArgument],
+    reference_result: Option<u32>,
+) -> Result<Lifted> {
     ensure!(
         sig.parameters.len() <= Architecture::MAX_SCALAR_ARGS,
         "IL2CPP scalar argument budget exceeded"
@@ -1012,6 +1817,8 @@ pub(super) fn lift_with_classes(
         rip_argument: None,
         pointers: [None; 16],
         frame_saves: vec![],
+        xmm_low: [None; 6],
+        xmm_block:Default::default(),
         barrier_store: None,
     };
     if arch == Architecture::Amd64 {
@@ -1035,6 +1842,7 @@ pub(super) fn lift_with_classes(
         "native scalar body exceeds decode window"
     );
     let mut output = Emitter {
+        reference_result,
         resolver,
         body: Lifted {
             locals: 0,
@@ -1046,6 +1854,31 @@ pub(super) fn lift_with_classes(
         work: 0,
         rva,
     };
+    if !reference_arguments.is_empty() {
+        ensure!(
+            arch == Architecture::Amd64
+                && reference_arguments.len() == sig.parameters.len()
+                && reference_arguments.iter().skip(4).all(|arg|matches!(arg,InstanceArgument::Scalar)),
+            "unsupported reference call signature"
+        );
+        for (n, (&owner, reg)) in reference_arguments.iter().zip([1, 2, 8, 9]).enumerate() {
+            let local=output.body.locals;
+            let pointer=match owner{
+                InstanceArgument::Descriptor(slot)=>{d.tag_pointer(reg,class_access::Pointer::TypeDescriptor(slot))?;continue},
+                InstanceArgument::Scalar=>continue,
+                InstanceArgument::Class(owner)=>class_access::Pointer::Object{local,owner:Some(owner)},
+                InstanceArgument::Vector(element)=>class_access::Pointer::Vector{local,element},
+                InstanceArgument::Factory(method)=>class_access::Pointer::FactoryResult{local,method},
+            };
+            output.body.code.extend([0x02+n as u8,0x13,local]);
+            output.body.locals+=1;
+            output.body.depth=output.body.depth.max(1);
+            d.tag_pointer(reg,pointer)?;
+        }
+        if let Some(&hidden)=[1,2,8,9].get(reference_arguments.len()) {
+            d.tag_pointer(hidden,class_access::Pointer::Null)?;
+        }
+    }
     output.path(d, sig.result, 0)?;
     Ok(output.body)
 }
@@ -1068,6 +1901,20 @@ mod tests {
             handle,
             &args.iter().copied().map(Value::I32).collect::<Vec<_>>(),
         )?)
+    }
+
+    #[test]
+    fn address_arithmetic_on_zero_and_scalar_registers_wraps_without_a_memory_read() -> Result<()> {
+        // RoomGirl zeroes r9d and obtains the RegexOptions argument in r8d.
+        let original = [
+            0x45, 0x33, 0xc9, 0x45, 0x8d, 0x41, 8, 0x41, 0x8b, 0xc0, 0xc3,
+        ];
+        assert_eq!(call(&original, &[], Primitive::I32)?, Some(Value::I32(8)));
+        assert_eq!(
+            call(&[0x8d, 0x41, 0xff, 0xc3], &[i32::MIN], Primitive::I32)?,
+            Some(Value::I32(i32::MAX))
+        );
+        Ok(())
     }
 
     #[test]
