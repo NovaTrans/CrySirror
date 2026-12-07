@@ -68,6 +68,10 @@ pub fn lookup_profile(profile: NativeAbiProfile, group: u8, id: u16) -> Option<N
     }
 
     let common = match (group, id) {
+        // H2O 1.5x text splitters: 8C takes one value, 8A/8B/8D..8F take
+        // two. 1.622 exposes the same animation contracts at 90:94..=0x96.
+        (0x90, 0x8c) if profile == NativeAbiProfile::Tayutama => Some((1, 0)),
+        (0x90, 0x8a..=0x8f) if profile == NativeAbiProfile::Tayutama => Some((2, 0)),
         (0x90, 0xc1) => Some((3, 1)),
         (0x90, 0xcf) => Some((4, 0)),
         (0x92, 0x31) | (0x92, 0x3d) => Some((1, 1)),

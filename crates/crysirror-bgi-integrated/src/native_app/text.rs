@@ -2177,7 +2177,7 @@ impl RuntimeTraceApi {
                 key: MESSAGE_WINDOW_KEY.to_string(),
                 target_surface: None,
                 x: 0.0,
-                y: 720.0 - height,
+                y: self.screen_height.max(1) as f32 - height,
                 width,
                 height,
                 src_x: 0.0,
@@ -2202,7 +2202,7 @@ impl RuntimeTraceApi {
                     owner_id: MESSAGE_INPUT_OBJECT_ID,
                     payload: MESSAGE_INPUT_OBJECT_ID,
                     x: 0.0,
-                    y: 720.0 - height,
+                    y: self.screen_height.max(1) as f32 - height,
                     width,
                     height,
                     normal_resource: -1,
@@ -2214,7 +2214,7 @@ impl RuntimeTraceApi {
         }
         self.trace_graph(format!(
             "ensure message window layer #{MESSAGE_WINDOW_LAYER_ID} {MESSAGE_WINDOW_KEY} y={:.1}",
-            720.0 - height
+            self.screen_height.max(1) as f32 - height
         ));
     }
 
@@ -2953,6 +2953,26 @@ mod tests {
             font_size: 20.0,
             ..narrow_text_state()
         }
+    }
+
+    #[test]
+    fn message_window_sits_on_the_current_logical_canvas_bottom() {
+        let manager =
+            crate::native_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut api = super::RuntimeTraceApi::new(manager);
+        api.screen_width = 800;
+        api.screen_height = 600;
+        api.store_graph_image(
+            super::MESSAGE_WINDOW_KEY.to_string(),
+            crate::native_image::DecodedImage {
+                width: 800,
+                height: 100,
+                rgba: vec![255; 800 * 100 * 4],
+            },
+        );
+        api.ensure_message_window_layer();
+        let layer = &api.graph_layers[&super::MESSAGE_WINDOW_LAYER_ID];
+        assert_eq!((layer.y, layer.width, layer.height), (500.0, 800.0, 100.0));
     }
 
     #[test]

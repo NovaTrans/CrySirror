@@ -1430,8 +1430,8 @@ impl RuntimeTraceApi {
             // dword_507650 starts at -1: link glyphs keep the surrounding colour.
             system92_text_render_override: -1,
             window_mode: 0,
-            screen_width: 1280,
-            screen_height: 720,
+            screen_width: 800,
+            screen_height: 600,
             // dword_506B8C / dword_506BAC.
             display_mode_sizes: std::array::from_fn(|i| {
                 [
@@ -3086,13 +3086,15 @@ impl RuntimeTraceApi {
             opacity.unwrap_or_else(|| sprite_target_opacity(sprite_name, placement.class));
         let initial_opacity = if fade_frames > 0 { 0.0 } else { target_opacity };
         let viewport_sprite = scene::is_viewport_sprite_class(placement.class);
+        let screen_width = self.screen_width.max(1) as f32;
+        let screen_height = self.screen_height.max(1) as f32;
         let layer_width = if viewport_sprite {
-            1280.0_f32.min(width)
+            screen_width.min(width)
         } else {
             width
         };
         let layer_height = if viewport_sprite {
-            720.0_f32.min(height)
+            screen_height.min(height)
         } else {
             height
         };
@@ -3101,15 +3103,15 @@ impl RuntimeTraceApi {
         } else {
             placement
                 .x
-                .map(|offset| (1280.0 - width).max(0.0) * 0.5 + offset)
-                .unwrap_or_else(|| (1280.0 - width).max(0.0) * 0.5)
+                .map(|offset| (screen_width - width).max(0.0) * 0.5 + offset)
+                .unwrap_or_else(|| (screen_width - width).max(0.0) * 0.5)
         };
         let layer_y = if viewport_sprite {
             0.0
         } else {
             placement.y.unwrap_or_else(|| match placement.class {
                 scene::ScenarioSpriteClass::Character => 0.0,
-                _ => (720.0 - height).max(0.0) * 0.5,
+                _ => (screen_height - height).max(0.0) * 0.5,
             })
         };
         self.display_tree
@@ -18201,6 +18203,14 @@ mod input_tests {
     }
 
     #[test]
+    fn native_canvas_starts_at_the_800x600_display_mode() {
+        let manager =
+            crate::native_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let api = super::RuntimeTraceApi::new(manager);
+        assert_eq!((api.screen_width, api.screen_height), (800, 600));
+    }
+
+    #[test]
     fn window_resolution_changes_preserve_the_display_mode_canvas() {
         let manager =
             crate::native_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
@@ -27453,11 +27463,13 @@ impl crate::native_vm::GraphApi for RuntimeTraceApi {
                         record.isolated_group = value != 0;
                         true
                     });
-                // sub_47E950 -> sub_463070: unknown window fatal.
+                // 1.622's sub_47E950 -> sub_463070 makes an unknown window
+                // fatal. H2O 1.5x routes its older font/punch pair through
+                // 90:87, where the first value is not a window object. Keep
+                // that call non-fatal instead of aborting the script.
                 if !updated {
-                    return Err(crate::native_vm::VmError::Runtime(
-                        "無効なウィンドウハンドルが指定されました".into(),
-                    ));
+                    tracing::warn!(window, value, "Graph90_87 compatibility no-op");
+                    return Ok(crate::native_vm::Value::None);
                 }
                 tracing::info!(window, value, updated, "GraphSetWindowIsolatedComposition");
                 trace_graph!(
@@ -27542,6 +27554,24 @@ impl crate::native_vm::GraphApi for RuntimeTraceApi {
                 });
                 tracing::debug!(window, out_rect_ptr, ?region, "GraphGetWindowValidRegion");
                 return Ok(crate::native_vm::Value::Int(i32::from(region.is_some())));
+            }
+            (0x90, 0x8c) => {
+                // H2O 1.5x text split/animation defaults. 1.622 moved the
+                // same contracts to 90:94..=0x96; this build passes a window
+                // object plus the step/length value. Keep the call valid and
+                // let the message procedures use their current defaults.
+                let value = pop_int_value(stack).unwrap_or_default();
+                tracing::info!(value, "Graph90_SplitSingle");
+                return Ok(crate::native_vm::Value::None);
+            }
+            (0x90, 0x8a..=0x8f) => {
+                // H2O 1.5x text scroll/fade splitters (90:95/96 in 1.622).
+                // The first value is a window object and the second the
+                // step target; the native contract is windowless in 1.622.
+                let step_value = pop_int_value(stack).unwrap_or_default();
+                let target = pop_int_value(stack).unwrap_or_default();
+                tracing::info!(id = format_args!("0x{id:02X}"), target, step_value, "Graph90_Split");
+                return Ok(crate::native_vm::Value::None);
             }
             (0x90, 0x90) => {
                 let args = pop_args(stack, 6);
