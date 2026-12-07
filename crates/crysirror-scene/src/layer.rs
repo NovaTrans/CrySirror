@@ -276,7 +276,8 @@ pub enum Blend {
     /// Destination-reading stored-byte blend. Uses shared integer colour
     /// kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode
     /// defines coverage and output alpha: legacy modes retain destination
-    /// alpha; Scalar256 writes its effective source coverage. The flags may
+    /// alpha; Scalar256 writes its effective source coverage. AlphaOver255
+    /// uses normalized tint and accumulates source-over alpha. The flags may
     /// explicitly normalize an opaque source or an XRGB output target.
     StoredByte {
         mode: crysirror_image::rgb_lut::ConstantByteBlend,

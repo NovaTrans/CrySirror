@@ -132,6 +132,8 @@ pub fn pack_screen_emitter(
         "VFX screen projection requires finite affine transform"
     );
     let mut output = PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
         size: [options.canvas[0] as f32, options.canvas[1] as f32],
         textures: vec![texture.clone()],
         parts: Vec::with_capacity(frame.particles.len()),

@@ -20,6 +20,7 @@ mod coverage;
 mod pipeline;
 pub use pipeline::PreparationPending;
 mod puppet;
+mod puppet_backdrop;
 mod ray_geometry;
 mod raytrace;
 mod ray_lite;
@@ -924,8 +925,17 @@ impl Renderer {
     }
     pub fn profile_report(&mut self) -> Result<serde_json::Value> {
         self.gpu_timings.poll(&self.gpu)?;
+        let mut atlases = BTreeSet::new();
+        for primitive in &self.engine_frame {
+            if let Some(puppet) = &primitive.puppet {
+                atlases.extend(puppet.textures.iter().map(|asset| (primitive.owner, asset.as_str())));
+            }
+        }
+        let mut puppets = self.puppets.resource_counts();
+        puppets["referenced_sources"] = atlases.len().into();
+        puppets["output_textures"] = self.textures.keys().filter(|key| key.starts_with("puppet:")).count().into();
         Ok(
-            serde_json::json!({"timings":self.profiler.snapshot(),"cpu_trace":self.profiler.chrome_trace(),"gpu_timestamps_enabled":self.gpu_timings.enabled(),"gpu_samples_pending":self.gpu_timings.pending(),"gpu_samples_dropped":self.gpu_timings.dropped,"gpu_samples_failed":self.gpu_timings.failures,"snapshot_rasterizations":self.snapshot_rasterizations,"frame_history":self.histories.stats()}),
+            serde_json::json!({"timings":self.profiler.snapshot(),"cpu_trace":self.profiler.chrome_trace(),"gpu_timestamps_enabled":self.gpu_timings.enabled(),"gpu_samples_pending":self.gpu_timings.pending(),"gpu_samples_dropped":self.gpu_timings.dropped,"gpu_samples_failed":self.gpu_timings.failures,"snapshot_rasterizations":self.snapshot_rasterizations,"frame_history":self.histories.stats(),"puppets":puppets}),
         )
     }
     /// Explicit capture/shutdown completion; interactive frames use profile_report.

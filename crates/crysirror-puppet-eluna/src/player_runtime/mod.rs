@@ -133,8 +133,18 @@ impl EmoteRenderPacket {
 }
 
 #[derive(Debug, Clone)]
+struct PresentedPose {
+    scene: Arc<EmoteStaticScene>,
+    coord: [f32; 2],
+    scale: f32,
+    player_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone)]
 pub struct EmoteRuntime {
     runtime: player::Player,
+    presented: Option<PresentedPose>,
+    player_rgb: [u8; 3],
     decoded_textures: Arc<HashMap<u32, EmoteDecodedTexture>>,
     render_id: u64,
     version: u64,
@@ -169,6 +179,8 @@ impl EmoteRuntime {
 
         Ok(Self {
             runtime,
+            presented: None,
+            player_rgb: [128; 3],
             decoded_textures: Arc::new(decoded),
             render_id: next_render_id(),
             version: 1,
@@ -186,14 +198,25 @@ impl EmoteRuntime {
     }
 
     pub fn progress_ms(&mut self, ms: i32) -> Result<()> {
-        if ms <= 0 {
+        if ms < 0 {
             return Ok(());
         }
         // Original `EmoteUpdate`: player->Progress(ms * 60 / 1000). Do not use
         // Eluna's RAF-capped helper here; Siglus does not clamp this delta.
+        self.progress_and_publish(ms as f32 * 60.0 / 1000.0)
+    }
+
+    fn progress_and_publish(&mut self, ticks: f32) -> Result<()> {
         self.runtime
-            .progress_ticks(ms as f32 * 60.0 / 1000.0)
+            .progress_ticks(ticks)
             .context("Eluna Emote Progress failed")?;
+        let player = &self.runtime.inner;
+        self.presented = Some(PresentedPose {
+            scene: player.shared_scene(),
+            coord: player.coord(),
+            scale: player.scale(),
+            player_rgb: self.player_rgb,
+        });
         self.bump_version();
         Ok(())
     }
@@ -222,7 +245,7 @@ impl EmoteRuntime {
     pub fn stop_all_timelines(&mut self) -> Result<()> {
         self.runtime.inner.stop_timeline("");
         self.runtime
-            .rebuild_scene(0.0)
+            .progress_ticks(0.0)
             .context("Eluna StopTimeline() failed")?;
         self.bump_version();
         Ok(())
@@ -231,9 +254,18 @@ impl EmoteRuntime {
     pub fn stop_timeline(&mut self, name: &str) -> Result<()> {
         self.runtime.inner.stop_timeline(name);
         self.runtime
-            .rebuild_scene(0.0)
+            .progress_ticks(0.0)
             .with_context(|| format!("Eluna StopTimeline({name:?}) failed"))?;
         self.bump_version();
+        Ok(())
+    }
+
+    pub(super) fn crossfade_timelines(&mut self, previous: Option<&str>, next: &str, ticks: f32, easing: f32) -> Result<()> {
+        anyhow::ensure!(ticks.is_finite() && ticks >= 0. && easing.is_finite(), "invalid E-mote fade");
+        if let Some(previous) = previous {
+            self.runtime.inner.fade_out_timeline(previous, ticks, easing);
+        }
+        self.runtime.inner.fade_in_timeline(next, ticks, easing);
         Ok(())
     }
 
@@ -280,7 +312,7 @@ impl EmoteRuntime {
             rep_x: rep_x as f32,
             rep_y: rep_y as f32,
             alpha_readback,
-            scene: Arc::new(self.runtime.scene().clone()),
+            scene: self.runtime.inner.shared_scene(),
             textures: self.decoded_textures.clone(),
             hit_surface: self.hit_surface.clone(),
         })

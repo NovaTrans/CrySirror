@@ -43,6 +43,9 @@ pub enum ConstantByteBlend {
     /// partial masks use a=floor(mask*weight/256), b=255-a with one final floor.
     /// Full opacity uses MaskSeparate256 instead.
     MaskPiecewise256 { weight:u8 },
+    /// Straight source over the stored destination channels with normalized
+    /// 8-bit coverage. Alpha accumulates as Sa + Da * (1 - Sa).
+    AlphaOver255,
 }
 impl ConstantByteBlend {
     /// One stored-byte blend lane. Coverage is already modulated by the
@@ -57,6 +60,7 @@ impl ConstantByteBlend {
         let middle = 128 + (((color - 128) * half) >> 7);
         use ConstantByteBlend::*;
         let value = match self {
+            AlphaOver255 => (color * alpha + destination * (255 - alpha) + 127) / 255,
             Normal => destination + (((color - destination) * ((alpha + 1) >> 1)) >> 7),
             Scalar256 => destination + ((color - destination) * alpha).div_euclid(256),
             OpaqueScalar256 => {
@@ -118,6 +122,15 @@ impl ConstantByteBlend {
     /// belongs to the destination, except Scalar256 which stores its effective
     /// source coverage, including zero at opacity0.
     pub fn pixel(self, destination: [u8; 4], source: [u8; 4], opacity: u8) -> [u8; 4] {
+        if self == Self::AlphaOver255 {
+            let coverage = ((u32::from(source[3]) * u32::from(opacity) + 127) / 255) as u8;
+            return [
+                self.channel(destination[0], source[0], coverage),
+                self.channel(destination[1], source[1], coverage),
+                self.channel(destination[2], source[2], coverage),
+                self.channel(destination[3], 255, coverage),
+            ];
+        }
         if matches!(
             self,
             Self::OpaqueScalar256 | Self::OpaqueScreen255 | Self::OpaqueMultiply255
@@ -188,6 +201,16 @@ impl RgbLookup {
 #[cfg(test)]
 mod opaque_tests {
     use super::ConstantByteBlend as B;
+    #[test]
+    fn stored_alpha_over_modulates_source_and_accumulates_destination_coverage() {
+        let mode = B::AlphaOver255;
+        let dst = [90, 51, 16, 128];
+        let src = [114, 30, 54, 94];
+        assert_eq!(mode.pixel(dst, src, 255), [99, 43, 30, 175]);
+        assert_eq!(mode.pixel(dst, src, 128), [94, 47, 23, 151]);
+        assert_eq!(mode.pixel(dst, src, 0), dst);
+        assert_eq!(mode.pixel(dst, [14, 235, 79, 255], 255), [14, 235, 79, 255]);
+    }
     #[test]
     fn native_mask_blends_match_checked_bitmap_kernels_at_endpoints_and_partial_masks() {
         use crate::bitmap::{BitmapRect,BlitOptions,PixelMath,blit_rgba8};

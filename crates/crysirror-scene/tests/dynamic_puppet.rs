@@ -16,6 +16,8 @@ fn dynamic_mesh_publication_is_owned_derived_and_validated() {
         .apply_batch(client, &[LayerCommand::Put { layer: layer() }])
         .unwrap();
     let frame = Arc::new(PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
         size: [32., 16.],
         ..Default::default()
     });

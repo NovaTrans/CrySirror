@@ -20,6 +20,7 @@ struct Model {
     psb: PsbFile,
     schema: EmoteModelSchema,
     motion: Option<String>,
+    timeline_names: [Vec<String>; 2],
 }
 
 #[derive(Debug, Clone)]
@@ -64,10 +65,15 @@ impl Player {
             None => schema.build_static_scene(&psb)?,
         };
         // CreatePlayer does not autoplay; the script starts shared timelines.
+        let timelines = collect_emote_timelines(&psb);
+        let mut timeline_names: [Vec<String>; 2] = Default::default();
+        for timeline in &timelines {
+            timeline_names[usize::from(timeline.is_difference)].push(timeline.name.clone());
+        }
         let inner = ElunaPlayer::from_scene_variables_timelines_runtime(
             scene,
             variables,
-            collect_emote_timelines(&psb),
+            timelines,
             collect_emote_runtime_pipeline(&psb),
         );
         let mut player = Self {
@@ -76,6 +82,7 @@ impl Player {
                 psb,
                 schema,
                 motion,
+                timeline_names,
             }),
             inner,
         };
@@ -87,10 +94,19 @@ impl Player {
         &self.model.schema
     }
 
+    pub(super) fn pixel_marker(&self, label: &str) -> Option<f32> {
+        self.model.psb.root.field("metadata")?.field("charaProfile")?
+            .field("pixelMarker")?.field_f32(label).filter(|value| value.is_finite())
+    }
+
     pub(super) fn texture_bytes(&self, index: u32) -> Option<&[u8]> {
         self.model
             .psb
             .resource_bytes(&self.model.data, index as usize)
+    }
+
+    pub(super) fn indexed_timeline(&self, index: usize, difference: bool) -> Option<&str> {
+        self.model.timeline_names[usize::from(difference)].get(index).map(String::as_str)
     }
 
     pub(super) fn scene(&self) -> &EmoteStaticScene {
@@ -107,7 +123,7 @@ impl Player {
             bail!("missing Emote timeline {name:?}");
         }
         self.inner.play_timeline(name, mode);
-        self.rebuild_scene(0.0)
+        self.progress_ticks(0.0)
     }
 
     pub(super) fn rebuild_scene(&mut self, physics_ticks: f32) -> Result<()> {
@@ -115,25 +131,15 @@ impl Player {
         let Some(motion) = model.motion.as_deref() else {
             return Ok(());
         };
-        // Both passes must see the same previous frame, as in EmoteRuntime.
-        // Otherwise HOLD and nested-motion dt=2 advance twice during physics.
-        let build = |player: &ElunaPlayer, previous: &EmoteStaticScene| {
-            model
-                .schema
-                .build_motion_scene_at_with_resources_variables_and_previous_scene(
-                    &model.psb,
-                    &model.data,
-                    motion,
-                    player.elapsed_ticks(),
-                    &player.evaluated_variable_values(),
-                    previous,
-                )
-        };
-        let scene = build(&self.inner, self.inner.scene())?;
-        let previous = self.inner.swap_scene(scene);
+        let scene = model.schema.build_draw_pose(
+            &model.psb, &model.data, motion, self.inner.elapsed_ticks(),
+            &self.inner.drawable_variable_values(), self.inner.scene(), None,
+        )?;
+        self.inner.replace_scene(scene);
+        // The driver publishes this pose before solving from its new anchors.
+        // The new physics values can be queried now and drive the next pose.
         if physics_ticks > 0.0 && self.inner.is_physics_enabled() {
             self.inner.evaluate_physics_for_current_scene(physics_ticks);
-            self.inner.replace_scene(build(&self.inner, &previous)?);
         }
         Ok(())
     }

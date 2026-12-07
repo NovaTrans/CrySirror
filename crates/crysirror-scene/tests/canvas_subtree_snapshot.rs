@@ -162,6 +162,8 @@ fn hidden_dynamic_children_are_skipped_and_completed_meshes_freeze_immutably() {
             1,
             101,
             std::sync::Arc::new(crysirror_puppet::PuppetFrame {
+                stored_rgb: false,
+                coverage_masks: false,
                 size: [4., 4.],
                 ..Default::default()
             }),

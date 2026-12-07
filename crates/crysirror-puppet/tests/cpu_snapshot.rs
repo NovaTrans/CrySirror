@@ -20,11 +20,47 @@ fn quad(color: [f32; 4], blend: PartBlend) -> FramePart {
 }
 fn frame(parts: Vec<FramePart>) -> PuppetFrame {
     PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
         size: [4., 2.],
         parts,
         textures: vec!["authored".into()],
     }
 }
+#[test]
+fn stored_rgb_filters_texels_and_blends_translucent_layers_in_byte_space() {
+    let mut mesh = frame(vec![
+        quad([1.; 4], PartBlend::Normal),
+        quad([0., 0., 0., 0.5], PartBlend::Normal),
+    ]);
+    mesh.stored_rgb = true;
+    for part in &mut mesh.parts {
+        part.uvs.fill([0.5, 0.5]);
+    }
+    let texture = SnapshotTexture { size: [2, 1], rgba: Arc::from([0, 0, 0, 255, 255, 255, 255, 255]) };
+    let image = MeshSnapshot::new(mesh, vec![texture]).unwrap().render([4, 2], &|| Ok(())).unwrap();
+    assert!(image.rgba.chunks_exact(4).all(|pixel| pixel == [64, 64, 64, 255]));
+}
+
+#[test]
+fn stored_source_over_saturates_the_color_stage_before_opacity() {
+    let mut mesh = frame(vec![
+        quad([0., 0., 0., 1.], PartBlend::Normal),
+        quad([2., 1., 0., 0.5], PartBlend::Normal),
+    ]);
+    mesh.stored_rgb = true;
+    let tex = SnapshotTexture { size: [1, 1], rgba: Arc::from([255; 4]) };
+    for vertex_red in [2., 1.75] {
+        // Unequal vertex colours force the triangle path instead of the
+        // rectangular fast path. Both are saturated at every covered pixel.
+        mesh.parts[1].colors[0][0] = vertex_red;
+        let image = MeshSnapshot::new(mesh.clone(), vec![tex.clone()]).unwrap().render([4, 2], &|| Ok(())).unwrap();
+        for pixel in image.rgba.chunks_exact(4) {
+            assert_eq!(pixel, [128,128,0,255]);
+        }
+    }
+}
+
 #[test]
 fn bilinear_srgb_sampling_and_resource_replacement_do_not_change_old_captures() {
     let mut pixels: Arc<[u8]> = Arc::from([255, 0, 0, 255, 0, 255, 0, 255]);
@@ -63,6 +99,7 @@ fn hdr_blend_modes_keep_destination_coverage_and_use_premultiplied_linear_rgb() 
         (PartBlend::Subtract, [165, 137, 99]),
         (PartBlend::Multiply, [152, 165, 177]),
         (PartBlend::Screen, [198, 207, 216]),
+        (PartBlend::Darken, [165, 188, 188]),
     ] {
         let snapshot = MeshSnapshot::new(
             frame(vec![

@@ -378,7 +378,7 @@ impl Puppet {
         for (_, index, fp) in &mut out {
             fp.masks = self.rig.parts[*index].masks.iter().filter_map(|m| ids.get(m).copied()).collect();
         }
-        PuppetFrame { size: self.rig.size, parts: out.into_iter().map(|(_, _, p)| p).collect(), textures: self.rig.textures.clone() }
+        PuppetFrame { stored_rgb: self.rig.stored_rgb, coverage_masks: self.rig.coverage_masks, size: self.rig.size, parts: out.into_iter().map(|(_, _, p)| p).collect(), textures: self.rig.textures.clone() }
     }
 }
 
@@ -432,6 +432,8 @@ pub(crate) mod tests {
             format: FORMAT.into(),
             version: VERSION,
             size: [100., 100.],
+            stored_rgb: false,
+            coverage_masks: false,
             textures: vec!["face.png".into()],
             parameters: vec![
                 Parameter { id: "angle".into(), min: -30., max: 30., default: 0. },

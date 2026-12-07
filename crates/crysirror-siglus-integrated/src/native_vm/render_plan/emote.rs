@@ -238,8 +238,6 @@ fn mesh_sprite_vertices(
 ) -> Vec<EmoteVertex> {
     let division_x = mesh.division_x.max(1) as usize;
     let division_y = mesh.division_y.max(1) as usize;
-    let left = sprite.left();
-    let top = sprite.top();
     let corner_colors = [
         native_corner_color(sprite, sprite.corner_colors[0]),
         native_corner_color(sprite, sprite.corner_colors[1]),
@@ -249,12 +247,10 @@ fn mesh_sprite_vertices(
     let vertex_at = |ix: usize, iy: usize| {
         let u = ix as f32 / division_x as f32;
         let v = iy as f32 / division_y as f32;
-        let p = mesh.sample(u, v);
-        let position = [left + p[0] * sprite.width, top + p[1] * sprite.height];
         make_vertex(
             packet,
             sprite,
-            transform_sprite_point(sprite, position),
+            sprite.mesh_vertex(ix, iy),
             [
                 sprite.uv_left + (sprite.uv_right - sprite.uv_left) * u,
                 sprite.uv_top + (sprite.uv_bottom - sprite.uv_top) * v,

@@ -330,7 +330,7 @@ fn filtered(in: Out) -> vec4<f32> {
     if (u32(f.i.w)&1u)!=0u { sampled.a=1.0; }
     sampled.a=ordered_source_alpha(sampled.a,in,f);
     var color = sampled * tint;
-    if f.i.x>0.5 {
+    if f.i.x>0.5 && i32(f.i.x)!=21 {
         let source_bytes=vec4<i32>(round(clamp(sampled,vec4<f32>(0.0),vec4<f32>(1.0))*255.0));
         let tint_bytes=vec4<i32>(round(clamp(tint,vec4<f32>(0.0),vec4<f32>(1.0))*255.0));
         let weight=(tint_bytes>>vec4<u32>(1u))+(tint_bytes>>vec4<u32>(7u));
@@ -378,7 +378,7 @@ fn filtered(in: Out) -> vec4<f32> {
             let channel=u32(f.g.x)-1u;
             if f.g.z>0.5 || f.g.w>0.5 {
                 let alpha=ordered_source_alpha(source_mask_alpha(bounded_uv(in.uv,in.sample_bounds),channel,f),in,f);
-                if f.i.x>0.5 {
+                if f.i.x>0.5 && i32(f.i.x)!=21 {
                     let tint_byte=i32(round(tint.a*255.0));
                     color.a=f32((i32(round(alpha*255.0))*((tint_byte>>1u)+(tint_byte>>7u)))>>7u)/255.0;
                 }else{color.a=alpha*tint.a;}
@@ -471,6 +471,7 @@ fn stored_channel(d:i32,s:i32,a:i32,mode:i32,mask_weight:i32)->i32 {
                 value=(s*x+d*y)>>8u;
             }
         }
+        case 21: {value=(s*a+d*(255-a)+127)/255;}
         default: {}
     }
     return clamp(value,0,255);
@@ -488,6 +489,7 @@ fn stored_channel(d:i32,s:i32,a:i32,mode:i32,mask_weight:i32)->i32 {
     let mask_weight=i32(round(fract(f.i.x)*512.0));
     let rgb=vec3<f32>(f32(stored_channel(d.r,s.r,alpha,mode,mask_weight)),
         f32(stored_channel(d.g,s.g,alpha,mode,mask_weight)),f32(stored_channel(d.b,s.b,alpha,mode,mask_weight)))/255.0;
-    let output_alpha=select(destination.a,f32(alpha)/255.0,mode==15);
+    var output_alpha=select(destination.a,f32(alpha)/255.0,mode==15);
+    if mode==21 {output_alpha=source.a+destination.a*(1.0-source.a);}
     return vec4<f32>(to_linear(rgb),select(output_alpha,1.0,(u32(f.i.w)&2u)!=0u));
 }
