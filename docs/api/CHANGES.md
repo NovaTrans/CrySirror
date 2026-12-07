@@ -1,5 +1,19 @@
 # API change log
 
+## `e377125d7ec95bfd` (2026-12-07) — Puppet clipping and destination color
+
+Existing serialized rigs and frames default to linear-light composition and
+binary stencil clipping. Set `stored_rgb` for encoded-color filtering and
+composition or `coverage_masks` for fractional mask coverage. Rust callers
+constructing rigs or frames with struct literals must supply both fields.
+
+`PartBlend` adds `darken`, `color_dodge`, `overlay`, `hard_light` and
+`{"pixelate":{"columns":52}}`. Pixelation uses a positive target-wide column
+count. Destination reads preserve canvas alpha. The Scene stored-byte mode
+`alpha_over255` uses normalized tint and accumulates source-over alpha.
+Exhaustive Rust matches must cover the new blend variants. The previous
+upstream fingerprint was `9f3f1a7b875494e5`.
+
 ## `9f3f1a7b875494e5` (2026-12-06) — CPU particle lifetime curves
 
 Compared with `dce9d770e7b5d7d9`, the CPU emitter accepts age-dependent velocity, acceleration and billboard angular velocity, tint relative to birth color, and scale relative to birth size. The wire format accepts constant or keyed scalar tracks and a second track for per-particle random ranges. Existing module and field names retain their meaning. The GPU profile rejects the new modules at validation.
