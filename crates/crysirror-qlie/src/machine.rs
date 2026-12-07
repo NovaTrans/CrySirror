@@ -722,17 +722,34 @@ impl Machine {
         call: Option<Vec<Value>>,
         clear: bool,
     ) -> Result<()> {
-        let path = if let Some(file) = file.filter(|s| !s.is_empty() && *s != "self") {
-            self.resolve_file(file)?
+        // A `\sub`/`\jmp` second argument names the script that owns the
+        // label, but the corpus also routes option captions through it:
+        // `^select,a,b` expands to `\sub,@@!Avg_SelectExcute,a,b` where the
+        // captions occupy the file slot. The native reader only treats the
+        // argument as a file selector when that module is loaded; any other
+        // name leaves the current reader and the caller-chain label fallback
+        // in charge.
+        let resolved = file
+            .filter(|s| !s.is_empty() && *s != "self")
+            .and_then(|name| match self.resolve_file(name) {
+                Ok(path) => Some((name, path)),
+                Err(_) => {
+                    log::debug!(
+                        "QLIE jump file `{name}` is not a loaded script; using the current reader"
+                    );
+                    None
+                }
+            });
+        let path = if let Some((_, path)) = &resolved {
+            path.clone()
         } else if self.frame.inline && self.transient.contains(&self.frame.path) {
             self.frame.path.clone()
         } else {
             self.reader_path().to_owned()
         };
-        let reader_path = if file.is_some_and(|file| !file.is_empty() && file != "self") {
-            path.clone()
-        } else {
-            self.reader_path().to_owned()
+        let reader_path = match &resolved {
+            Some((_, path)) => path.clone(),
+            None => self.reader_path().to_owned(),
         };
         let label = if label.is_empty() { "@@top" } else { label };
         let mut seen = BTreeSet::new();
@@ -760,7 +777,7 @@ impl Machine {
         // Library routines imported by one script share that script's include
         // scope. A routine can call a sibling module without importing it again.
         // Explicit file-qualified calls remain confined to that selected file.
-        if found.is_none() && file.is_none_or(|s| s.is_empty() || s == "self") {
+        if found.is_none() && resolved.is_none() {
             for caller in self.stack.iter().rev() {
                 found = self.find_label(Self::frame_reader_path(caller), label, &mut seen)?;
                 if found.is_some() {
@@ -1190,15 +1207,27 @@ impl Machine {
             "sub" | "subp" | "subr" | "jmp" | "go" => {
                 ensure!(!a.is_empty(), "QLIE jump arguments");
                 let label = self.eval(&a[0])?.text();
-                let file = a
-                    .get(1)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| self.eval(s).map(|v| v.text()))
+                // The second slot is a file selector only when it is empty,
+                // "self" or a loaded script. `^select,a,b` expands to
+                // `\sub,@@!Avg_SelectExcute,a,b`: an unresolved name is the
+                // first call parameter, not a script (the native reader only
+                // qualifiers the label lookup for real modules).
+                let second = a.get(1).filter(|s| !s.is_empty());
+                let second_text = second
+                    .map(|s| self.call_parameter(s).map(|v| v.text()))
                     .transpose()?;
+                let selector = match &second_text {
+                    None => true,
+                    Some(name) => {
+                        name.eq_ignore_ascii_case("self") || self.resolve_file(name).is_ok()
+                    }
+                };
+                let file = selector.then_some(second_text).flatten();
+                let start = if selector { 2 } else { 1 };
                 let call = if ins.op == "subp" {
-                    Some(if a.len() > 2 {
+                    Some(if a.len() > start {
                         vec![self.call_parameter(
-                            &a.iter().skip(2).cloned().collect::<Vec<_>>().join(","),
+                            &a.iter().skip(start).cloned().collect::<Vec<_>>().join(","),
                         )?]
                     } else {
                         vec![]
@@ -1206,7 +1235,7 @@ impl Machine {
                 } else if matches!(ins.op.as_str(), "sub" | "subr") {
                     Some(
                         a.iter()
-                            .skip(2)
+                            .skip(start)
                             .map(|s| self.call_parameter(s))
                             .collect::<Result<_>>()?,
                     )
@@ -1381,4 +1410,34 @@ fn assignment_parts(source: &str) -> Option<(&str, &str)> {
 fn trace_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("QLIE_TRACE").is_some())
+}
+
+#[cfg(test)]
+mod sub_parameter_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    /// `^select,a,b` expands to `\sub,@@!Avg_SelectExcute,a,b`: the option
+    /// captions occupy the file slot of the jump instruction. Undefined
+    /// names are plain parameters there, and an unknown file falls back to
+    /// the current reader so the label lookup still resolves.
+    #[test]
+    fn sub_option_captions_do_not_need_a_script_file() {
+        let program = Program::parse_text(
+            "scenario/本編/01com_040.s",
+            "@@Top\n\t\\sub,@@!Avg_SelectExcute,脱がせる,やめておく\n\t\\ret\n@@!Avg_SelectExcute\n\t\\ret\n",
+        )
+        .unwrap();
+        let mut machine = Machine::new(
+            BTreeMap::from([(program.path.clone(), Arc::new(program))]),
+            "scenario/本編/01com_040.s",
+        )
+        .unwrap();
+        let ins = machine.current().unwrap().unwrap();
+        assert!(machine.control(&ins).unwrap());
+        assert_eq!(machine.frame.locals["paramstr[0]"].text(), "脱がせる");
+        assert_eq!(machine.frame.locals["paramstr[1]"].text(), "やめておく");
+        assert_eq!(machine.frame.locals["paramcount"].integer().unwrap(), 2);
+    }
 }
