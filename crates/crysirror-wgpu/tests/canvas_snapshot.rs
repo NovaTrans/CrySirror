@@ -972,9 +972,13 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         }
     }
     submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
-    capture(&mut rt, &mut renderer);
-    let removed = renderer.profile_report().unwrap()["puppets"].clone();
-    assert!(removed.as_object().unwrap().values().all(|n| n.as_u64() == Some(0)), "{removed}");
+    // The next frame traverses the same empty layer set. Retiring the last
+    // mask and destination copy must be idempotent across both submissions.
+    for _ in 0..2 {
+        capture(&mut rt, &mut renderer);
+        let removed = renderer.profile_report().unwrap()["puppets"].clone();
+        assert!(removed.as_object().unwrap().values().all(|n| n.as_u64() == Some(0)), "{removed}");
+    }
 }
 
 #[test]
