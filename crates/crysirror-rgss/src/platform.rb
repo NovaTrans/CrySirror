@@ -3,24 +3,17 @@
 # directory is resolved lazily in the installation's private save capability.
 module RGSSHost
   class Environment
-    def initialize
-      @values={}
-    end
     def [](name)
-      key=normalize(name)
-      return @values[key] && @values[key].dup.freeze if @values.key?(key)
-      return RGSSHost.call(:local_app_data).freeze if key=="LOCALAPPDATA"
-      nil
+      value=RGSSHost.call(:win32_environment,"ruby_read",normalize(name))
+      value && value.freeze
     end
     def []=(name,value)
       key=normalize(name)
-      if value.nil?
-        @values[key]=nil
-      else
+      unless value.nil?
         value=value.to_str
         raise ArgumentError,"environment value contains null" if value.include?("\0")
-        @values[key]=value.dup
       end
+      raise ArgumentError,"invalid environment entry" unless RGSSHost.call(:win32_environment,"ruby_write",key,value)
       value
     end
     def key?(name); !self[name].nil?; end
@@ -35,7 +28,7 @@ module RGSSHost
     def normalize(name)
       name=name.to_str
       raise ArgumentError,"invalid environment variable" if name.empty? || name.include?("=") || name.include?("\0")
-      name.upcase
+      name
     end
   end
 end
@@ -45,17 +38,47 @@ ENV=RGSSHost::Environment.new
 class Win32API
   def initialize(library,function,arguments,result)
     shape=arguments.is_a?(Array) ? arguments.join : arguments
-    @function=function
-    dll=library.downcase.sub(/\.dll$/,"")
-    signature=[dll,function,shape.downcase,result.downcase]
-    permitted=[["user32","keybd_event","llll",""],["user32","keybd_event","llll","v"],
-      ["user32","GetAsyncKeyState","i","i"],["user32","GetKeyState","i","i"],
-      ["user32","FindWindowA","pp","l"],["kernel32","GetPrivateProfileStringA","pppplp","l"],
-      ["screenshot","Screenshot","llllpll",""]]
-    raise NotImplementedError,"RGSS Win32API #{signature.inspect}" unless permitted.include?(signature)
+    @registry=["advapi32","advapi32.dll"].include?(library.downcase)
+    @result=result
+    @arity=shape.size
+    @function=RGSSHost.call(:win32_resolve,library,function,shape,result)
+    if !@function && ["screenshot","screenshot.dll"].include?(library.downcase) &&
+        function=="Screenshot" && shape.downcase=="llllpll" && result==""
+      @function=function
+    end
+    raise NotImplementedError,"RGSS Win32API #{[library,function,shape,result].inspect}" unless @function
   end
   def call(*args)
+    raise ArgumentError,"Win32API argument count" unless args.size==@arity
+    return RGSSHost.call(:win32_registry,@function,*args) if @registry
     case @function
+    when "FindFirstFileA","FindFirstFileW","FindNextFileA","FindNextFileW","FindClose",
+         "GetFileAttributesA","GetFileAttributesW",
+         "CreateDirectoryA","CreateDirectoryW","GetCurrentDirectoryA","GetCurrentDirectoryW",
+         "GetDriveTypeA","GetDriveTypeW","GetFullPathNameA","GetFullPathNameW",
+         "GetLogicalDrives","GetSystemDirectoryA","GetWindowsDirectoryA","RemoveDirectoryA",
+         "RemoveDirectoryW","SetCurrentDirectoryA","SetCurrentDirectoryW"
+      RGSSHost.call(:win32_directories,@function,@result,*args)
+    when "CreateEventA","SetEvent","ResetEvent","PulseEvent","WaitForSingleObject","WaitForMultipleObjects"
+      RGSSHost.call(:win32_events,@function,@result,*args)
+    when "_lopen","_lclose","_lread","_hread","_llseek","SetFilePointer","GetFileSize","GetFileType","SetEndOfFile",
+         "NtReadFile","CreateFileA","CreateFileW","ReadFile","WriteFile","CloseHandle","FlushFileBuffers"
+      RGSSHost.call(:win32_files,@function,@result,*args)
+    when "__p__environ","_initialize_narrow_environment","_get_initial_narrow_environment",
+         "GetEnvironmentStrings","GetEnvironmentStringsW","FreeEnvironmentStringsA","FreeEnvironmentStringsW",
+         "GetEnvironmentVariableA","GetEnvironmentVariableW","SetEnvironmentVariableA","SetEnvironmentVariableW"
+      RGSSHost.call(:win32_environment,@function,*args)
+    when "LocalAlloc","LocalFree","GlobalAlloc","GlobalFree","GlobalFlags","GlobalHandle","GlobalLock","GlobalUnlock","GlobalSize","GlobalReAlloc",
+         "GetProcessHeap","HeapCreate","HeapDestroy","HeapAlloc","HeapReAlloc","HeapSize","HeapFree","HeapValidate","HeapCompact","HeapWalk","malloc","calloc","free"
+      RGSSHost.call(:win32_heap,@function,*args)
+    when "lstrcpyA","lstrcpyW","lstrcpynA","lstrcatA"
+      value=RGSSHost.call(:win32_memory,@function,@result,*args)
+      raise ArgumentError,"NULL pointer given" if value.nil?
+      value
+    when "PathRemoveFileSpecA","IsBadReadPtr","IsBadWritePtr","IsBadCodePtr","VirtualAlloc","VirtualLock","VirtualUnlock","VirtualFree","VirtualProtect","VirtualQuery","memcmp","memcpy","memset","strlen"
+      RGSSHost.call(:win32_memory,@function,@result,*args)
+    when "GetLastError","InternetOpenA","InternetConnectA","InternetOpenUrlA","HttpQueryInfoA","InternetReadFile","InternetCloseHandle"
+      RGSSHost.call(:win32_internet,@function,*args)
     when "GetAsyncKeyState","GetKeyState"
       raise ArgumentError unless args.size==1
       RGSSHost.call(:vk,args[0],@function=="GetAsyncKeyState" ? 1 : 0)
@@ -66,14 +89,9 @@ class Win32API
       end
       RGSSHost.key_event(key,flags==0)
       0
-    when "GetPrivateProfileStringA"
-      section,key,fallback,buffer,capacity,path=args
-      raise ArgumentError unless path.tr("\\","/").sub(%r{^\./},"").downcase=="game.ini"
-      return 0 if capacity<=0
-      value=RGSSHost.ini_value(section,key,fallback).byteslice(0,capacity-1)
-      raise ArgumentError,"short INI buffer" if value.bytesize+1>buffer.bytesize
-      buffer[0,value.bytesize+1]=value+"\0"
-      value.bytesize
+    when "GetPrivateProfileStringA","GetPrivateProfileStringW","GetPrivateProfileIntA","GetPrivateProfileIntW",
+         "GetProfileStringW","GetProfileIntW","WritePrivateProfileStringA","WriteProfileStringW"
+      RGSSHost.call(:win32_profile,@function,@result,*args)
     when "FindWindowA"
       args==["RGSS Player",RGSSHost.ini_value("Game","Title","")] ? 1 : 0
     when "Screenshot"
@@ -86,6 +104,8 @@ class Win32API
         image.dispose
       end
       0
+    else
+      RGSSHost.call(:win32_system,@function,*args)
     end
   end
 end
@@ -275,5 +295,10 @@ module FileTest
 end
 class File
   def mtime;raise IOError,"closed stream" if closed?;File.mtime(@name);end
+  def self.directory?(name);FileTest.directory?(name);end
+  def <<(value)
+    write(value.to_s)
+    self
+  end
   def self.mtime(name);Time.at(RGSSHost.call(:mtime,name)/1000.0);end
 end

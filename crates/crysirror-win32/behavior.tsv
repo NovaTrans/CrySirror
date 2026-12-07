@@ -1,0 +1,156 @@
+dll	export	service	runtime_path	test_fixture	observable_contract
+advapi32.dll	RegCloseKey	registry::Registry::close	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Closes a handle, returns ERROR_INVALID_HANDLE on reuse, permits closing a predefined root.
+advapi32.dll	RegCreateKeyA	registry::Registry::open	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Creates a relative nonvolatile child and reports ERROR_CHILD_MUST_BE_VOLATILE beneath a volatile parent.
+advapi32.dll	RegCreateKeyExA	registry::Registry::open	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Returns the handle and disposition, creates a volatile key that disappears between player processes.
+advapi32.dll	RegCreateKeyExW	registry::Registry::open	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Opens the existing ANSI-created key by UTF-16 name with different case and returns disposition 2.
+advapi32.dll	RegOpenKeyA	registry::Registry::open	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Opens current-user and hardware-config aliases, reads combined class keys and reports missing shadowed children.
+advapi32.dll	RegOpenKeyExA	registry::Registry::open	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Opens a key across process restart with read access, which denies a subsequent value write.
+advapi32.dll	RegQueryValueExA	registry::Registry::query	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Reads default DWORD, binary bytes and Japanese string data, preserves the buffer tail and reports stored length.
+advapi32.dll	RegQueryValueExW	registry::Registry::query	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Returns UTF-16 byte size, ERROR_MORE_DATA on a short buffer and embedded NULs on retry.
+advapi32.dll	RegSetValueExA	registry::Registry::set	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Writes persistent binary, unnamed DWORD, CP932 strings and multi-strings, and routes class values to the user view.
+advapi32.dll	RegSetValueExW	registry::Registry::set	RGSS Win32API	win32_registry_probe.rb, win32_registry_guest_probe.rb	Overwrites the ANSI-created value using a UTF-16 name and retains the wide string's terminator.
+kernel32.dll	CloseHandle	files::Files::close / events::Events::close	RGSS Win32API (events and disk files)	win32_disk_io_probe.rb, win32_events_probe.rb	Releases independently opened disk and named-event handles and rejects reuse.
+kernel32.dll	CreateDirectoryA	files::Files::create_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Creates an exclusive directory under a visible parent in private storage and detects collisions.
+kernel32.dll	CreateDirectoryW	files::Files::create_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Creates a UTF-16-named child under an existing parent.
+kernel32.dll	CreateEventA	events::Events::create	RGSS Win32API (events)	win32_events_probe.rb	Reopens a named event with its existing reset mode and state; each open has an independent handle lifetime.
+kernel32.dll	CreateFileA	files::Files::create_file	RGSS Win32API (synchronous ordinary files)	win32_disk_io_probe.rb	Opens Japanese ANSI paths and checks access, sharing and all five creation dispositions against private storage.
+kernel32.dll	CreateFileW	files::Files::create_file	RGSS Win32API (synchronous ordinary files)	win32_disk_io_probe.rb	Creates a Japanese UTF-16 filename later reopened with its CP932 spelling and reports whether OPEN_ALWAYS found prior contents.
+kernel32.dll	FileTimeToDosDateTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Rounds to two-second resolution with midnight rollover and rejects out-of-range FAT timestamps.
+kernel32.dll	FileTimeToLocalFileTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Applies the host time zone’s current bias to a UTC timestamp.
+kernel32.dll	FileTimeToSystemTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Decodes the NT and Unix epochs and leap dates, rejects invalid high-bit inputs.
+kernel32.dll	FlushFileBuffers	files::Files::flush	RGSS Win32API (synchronous ordinary files)	win32_disk_io_probe.rb	Synchronizes a private disk file with the host provider and rejects read-only handles.
+kernel32.dll	FreeEnvironmentStringsA	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Releases the allocated OEM block and reports a repeated free.
+kernel32.dll	FreeEnvironmentStringsW	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Releases a UTF-16 snapshot while other snapshots remain readable.
+kernel32.dll	GetACP	nls::ANSI	RGSS Win32API	win32_nls_probe.rb	Returns code page 932 in the Japanese guest profile used by RGSS.
+kernel32.dll	GetCPInfo	nls::CodePage::fields	RGSS Win32API	win32_nls_probe.rb	Writes maximum byte width, substitution bytes and all lead ranges, preserves the two bytes of struct padding.
+kernel32.dll	GetCurrentDirectoryA	files::Files::current_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Returns the process CWD, CP932 byte length and capacity including the terminator on a size query.
+kernel32.dll	GetCurrentDirectoryW	files::Files::current_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Returns the directory established via the A/W setter, in UTF-16 units.
+kernel32.dll	GetDriveTypeA	files::Files::drive_type	RGSS Win32API	win32_directories_probe.rb, directories.c	Distinguishes valid scoped directories from absent paths and missing drives.
+kernel32.dll	GetDriveTypeW	files::Files::drive_type	RGSS Win32API	win32_directories_probe.rb, directories.c	Recognizes the virtual fixed drive from UTF-16 input.
+kernel32.dll	GetEnvironmentStrings	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Allocates a sorted OEM snapshot with a double-NUL terminator that survives later variable changes.
+kernel32.dll	GetEnvironmentStringsW	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Allocates an independent sorted UTF-16 block terminated by two zero code units.
+kernel32.dll	GetEnvironmentVariableA	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Reports Japanese byte counts, preserves undersized output and supplies best-fit bytes on retry.
+kernel32.dll	GetEnvironmentVariableW	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Reports UTF-16 unit counts, preserves unpaired code units and checks guest-page writability.
+kernel32.dll	GetFileSize	files::Files::size	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Returns the low size DWORD and optionally writes the high DWORD without disturbing following bytes.
+kernel32.dll	GetFileType	files::Files::disk_type	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Returns FILE_TYPE_DISK for an ordinary open file and zero with error 6 for a closed handle.
+kernel32.dll	GetFullPathNameA	files::Files::full_path	RGSS Win32API	win32_directories_probe.rb, directories.c	Resolves DOS paths and returns the guest filename address using CP932 byte offsets; short outputs preserve the pointer.
+kernel32.dll	GetFullPathNameW	files::Files::full_path	RGSS Win32API	win32_directories_probe.rb, directories.c	Normalizes UTF-16 paths including UNC and device syntax and writes guest filepart addresses; short outputs clear filepart.
+kernel32.dll	GetLastError	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb	Returns errors recorded by the worker after denied origin, short buffers and invalidated handles.
+kernel32.dll	GetLocalTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes a local calendar consistent with UTC and host offset.
+kernel32.dll	GetLogicalDrives	directories::invoke	RGSS Win32API	win32_directories_probe.rb, directories.c	Reports bit 2 for the one mounted fixed volume.
+kernel32.dll	GetOEMCP	nls::OEM	RGSS Win32API	win32_nls_probe.rb	Returns Japanese OEM code page 932, independent of the host locale.
+kernel32.dll	GetPrivateProfileIntA	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Reads trimmed signed decimal or prefixed integer from a named file or mapped registry value. Missing and empty values use the caller default.
+kernel32.dll	GetPrivateProfileIntW	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Reads UTF-16 names and paths; returns a 32-bit integer including overflow and negative values.
+kernel32.dll	GetPrivateProfileStringA	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Reads CP932, lists sections or keys in file order, removes paired quotes, and distinguishes scalar from double-NUL truncation.
+kernel32.dll	GetPrivateProfileStringW	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Reads file or mapped registry strings; accepts guest pointers and counts UTF-16 code units for Japanese values.
+kernel32.dll	GetProcessHeap	Heaps::process	RGSS Win32API	win32_heap_probe.rb	Stable shared heap identity used by the CRT and local/global imports.
+kernel32.dll	GetProfileIntW	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Parses the private Windows/win.ini integer and preserves signed results across player restarts.
+kernel32.dll	GetProfileStringW	profile::get	RGSS Win32API	win32_profile_probe.rb, profile.c	Reads a value from the same Windows/win.ini updated by WriteProfileStringW.
+kernel32.dll	GetSystemDirectoryA	directories::invoke	RGSS Win32API	win32_directories_probe.rb, directories.c	Returns the accessible System32 directory below the virtual Windows directory.
+kernel32.dll	GetSystemTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes a live UTC Gregorian calendar with weekday.
+kernel32.dll	GetSystemTimeAsFileTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes 100-ns ticks since 1601, compared with the host timestamp.
+kernel32.dll	GetTickCount	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Reports elapsed guest milliseconds on the same clock as timeGetTime.
+kernel32.dll	GetWindowsDirectoryA	directories::invoke	RGSS Win32API	win32_directories_probe.rb, directories.c	Reports the guest Windows path used by bare INI filenames.
+kernel32.dll	GlobalAlloc	GlobalMemory::alloc	RGSS Win32API	win32_heap_probe.rb	Allocate writable zeroed fixed bytes or an initially discarded movable DDE handle.
+kernel32.dll	GlobalFlags	GlobalMemory::flags	RGSS Win32API	win32_heap_probe.rb	Observe lock count, DDE, discardable and discarded bits and the invalid handle sentinel.
+kernel32.dll	GlobalFree	GlobalMemory::free	RGSS Win32API	win32_heap_probe.rb	Release fixed or movable allocation, return original handle and error on stale movable handle.
+kernel32.dll	GlobalHandle	GlobalMemory::handle	RGSS Win32API	win32_heap_probe.rb	Resolve current data pointer to owning handle, confirm fixed identity and reject null.
+kernel32.dll	GlobalLock	GlobalMemory::lock	RGSS Win32API	win32_heap_probe.rb	Obtain current data address, increment movable lock count, reject discarded data with error 157.
+kernel32.dll	GlobalReAlloc	GlobalMemory::realloc	RGSS Win32API	win32_heap_probe.rb	Convert fixed data, preserve identity and bytes on movement, discard and restore, refuse locked discard.
+kernel32.dll	GlobalSize	GlobalMemory::size	RGSS Win32API	win32_heap_probe.rb	Read fixed/movable object length, report zero after discard.
+kernel32.dll	GlobalUnlock	GlobalMemory::unlock	RGSS Win32API	win32_heap_probe.rb	Decrement nested locks, clear last error on final unlock and report error 158 if already unlocked.
+kernel32.dll	HeapAlloc	Heap::alloc	RGSS Win32API	win32_heap_probe.rb	Aligned guest bytes, zero initialization, capacity failure and live zero-byte allocation.
+kernel32.dll	HeapCompact	Heap::compact	RGSS Win32API	win32_heap_probe.rb	Report remaining free space and observe tail decommit through VirtualQuery.
+kernel32.dll	HeapCreate	Heaps::create	RGSS Win32API	win32_heap_probe.rb	Create a private fixed-capacity heap distinct from the process heap.
+kernel32.dll	HeapDestroy	Heaps::destroy	RGSS Win32API	win32_heap_probe.rb	Release private reservations, reject destruction of process heap.
+kernel32.dll	HeapFree	Heap::free	RGSS Win32API	win32_heap_probe.rb	Released and zero-sized allocations cease to validate.
+kernel32.dll	HeapReAlloc	Heap::realloc	RGSS Win32API	win32_heap_probe.rb	In-place rejection preserves original bytes and size; move preserves payload and clears requested growth.
+kernel32.dll	HeapSize	Heap::size	RGSS Win32API	win32_heap_probe.rb	Read the requested size before and after successful and failed resizes.
+kernel32.dll	HeapValidate	Heap::validate	RGSS Win32API	win32_heap_probe.rb	Distinguish foreign, interior and expired pointers and validate a whole heap.
+kernel32.dll	HeapWalk	Heap::walk	RGSS Win32API	win32_heap_probe.rb	Enumerate busy blocks and reservations, return error 259 at exhaustion and preserve trailing buffer bytes.
+kernel32.dll	InterlockedDecrement	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Decrements a 32-bit signed value in place with wraparound.
+kernel32.dll	InterlockedIncrement	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Increments a 32-bit signed value in place with wraparound.
+kernel32.dll	IsBadCodePtr	virtual_memory::AddressSpace::check	RGSS Win32API	win32_memory_probe.rb	Probes single-byte readability in the guest. The fixture checks null and an execute/read page.
+kernel32.dll	IsBadReadPtr	virtual_memory::AddressSpace::check	RGSS Win32API	win32_memory_probe.rb	Checks the whole span; zero-length and read-only ranges are readable and a guard trips once.
+kernel32.dll	IsBadWritePtr	virtual_memory::AddressSpace::check	RGSS Win32API	win32_memory_probe.rb	Rejects a span entering a reserved or read-only page; permits writable committed pages.
+kernel32.dll	IsDBCSLeadByte	nls::CodePage::lead_byte	RGSS Win32API	win32_nls_probe.rb	Checks the two CP932 lead ranges including inclusive endpoints and intervening gaps.
+kernel32.dll	IsDBCSLeadByteEx	nls::CodePage::lead_byte	RGSS Win32API	win32_nls_probe.rb	Uses Windows argument order UINT CodePage then BYTE TestChar. Tests the requested code page's ranges.
+kernel32.dll	IsValidCodePage	nls::CodePage::get	RGSS Win32API	win32_nls_probe.rb	Recognizes installed guest page numbers, rejects pseudo-identifiers and unknown numbers.
+kernel32.dll	LocalAlloc	GlobalMemory::alloc	RGSS Win32API	win32_heap_probe.rb	Local movable zeroed payload interoperates with global size and lock.
+kernel32.dll	LocalFileTimeToFileTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Undoes current-zone bias; checked by a UTC/local round trip.
+kernel32.dll	LocalFree	GlobalMemory::free	RGSS Win32API	win32_heap_probe.rb	Release local storage and interoperate with global allocations.
+kernel32.dll	MulDiv	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Multiplies with a wide intermediate, rounds half away from zero, reports divide-by-zero.
+kernel32.dll	PulseEvent	events::Events::pulse	RGSS Win32API (events)	win32_events_probe.rb	Releases eligible registered waiters then clears the event; no signal accumulates without a waiter.
+kernel32.dll	QueryPerformanceCounter	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes a monotonically increasing 64-bit counter.
+kernel32.dll	QueryPerformanceFrequency	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes 10000000 counts per second as 64 bits.
+kernel32.dll	ReadFile	files::Files::read_positioned	RGSS Win32API (synchronous ordinary files)	win32_disk_io_probe.rb	Transfers bytes at the current or explicit 64-bit offset and distinguishes synchronous EOF from positioned EOF.
+kernel32.dll	RemoveDirectoryA	files::Files::remove_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Rejects the current or a nonempty directory and removes empty private directories case-insensitively.
+kernel32.dll	RemoveDirectoryW	files::Files::remove_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Removes an empty private directory via a UTF-16 relative path.
+kernel32.dll	ResetEvent	events::Events::reset	RGSS Win32API (events)	win32_events_probe.rb	Clears the event for future waits; a waiter already released retains its completion.
+kernel32.dll	SetCurrentDirectoryA	files::Files::change_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Changes the mounted process directory, including relative parents; missing leaves and file targets report different errors.
+kernel32.dll	SetCurrentDirectoryW	files::Files::change_directory	RGSS Win32API	win32_directories_probe.rb, directories.c	Sets the process path used by CreateFile, Ruby file I/O and explicitly relative INI files.
+kernel32.dll	SetEndOfFile	files::Files::set_end	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Truncates or extends at the current cursor in private save storage; other open handles observe the changed bytes and retain their own positions.
+kernel32.dll	SetEnvironmentVariableA	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Sets, replaces and deletes case-insensitive guest variables readable from W imports and Ruby ENV.
+kernel32.dll	SetEnvironmentVariableW	environment::Environment	RGSS Win32API	win32_environment_probe.rb	Sets UTF-16 values including isolated surrogate units and retains special drive entries.
+kernel32.dll	SetEvent	events::Events::set	RGSS Win32API (events)	win32_events_probe.rb	Signals a manual event persistently or releases one eligible waiter for an auto-reset event.
+kernel32.dll	SetFilePointer	files::Files::seek	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Combines guest high/low words into a signed 64-bit displacement, updates both result words and clears last error for an ambiguous success.
+kernel32.dll	SetLastError	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Sets the worker error, readable through GetLastError.
+kernel32.dll	SystemTimeToFileTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Encodes valid Gregorian fields and leaves the output intact on invalid dates.
+kernel32.dll	TlsAlloc	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Allocates distinct indices and zero-initializes reused slots.
+kernel32.dll	TlsFree	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Invalidates a slot and returns error 87 on a second free.
+kernel32.dll	TlsGetValue	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Reads the guest thread’s slot and clears last error on a successful read.
+kernel32.dll	TlsSetValue	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Stores a DWORD in the addressed slot without changing a second slot.
+kernel32.dll	VirtualAlloc	virtual_memory::AddressSpace::alloc	RGSS Win32API	win32_memory_probe.rb	Reserves a 64-KiB-aligned range, commits both pages of a straddling request, rejects overlaps, and reuses released space.
+kernel32.dll	VirtualFree	virtual_memory::AddressSpace::free	RGSS Win32API	win32_memory_probe.rb	Decommits without releasing the address; recommit reads zero. Release requires the reservation base and size zero.
+kernel32.dll	VirtualLock	virtual_memory::AddressSpace::lock	RGSS Win32API (private pages)	win32_memory_probe.rb, virtual_memory.rs, page_locks.c	Wires both pages of a straddling range, preserves existing bytes and writes, consumes a guard once, and supports relocking without a count.
+kernel32.dll	VirtualProtect	virtual_memory::AddressSpace::protect	RGSS Win32API	win32_memory_probe.rb	Changes committed pages only and writes the first previous protection. A failed mixed-range request preserves protections.
+kernel32.dll	VirtualQuery	virtual_memory::AddressSpace::query	RGSS Win32API	win32_memory_probe.rb	Writes the seven x86 MEMORY_BASIC_INFORMATION DWORDs to Ruby or guest memory. Reports a split on a protection change.
+kernel32.dll	VirtualUnlock	virtual_memory::AddressSpace::unlock	RGSS Win32API (private pages)	win32_memory_probe.rb, virtual_memory.rs, page_locks.c	Unlocks a subset, preserves mutated bytes, and returns ERROR_NOT_LOCKED for mixed or already unlocked pages. Decommit and release discard locks.
+kernel32.dll	WaitForMultipleObjects	events::Events::wait	RGSS Win32API (events)	win32_events_probe.rb	Wait-any chooses the lowest ready index; wait-all consumes only once the whole set is signaled.
+kernel32.dll	WaitForSingleObject	events::Events::wait	RGSS Win32API (events)	win32_events_probe.rb	Observes signals, consumes an auto-reset event, times out or fails on a closed handle.
+kernel32.dll	WriteFile	files::Files::write_positioned	RGSS Win32API (synchronous ordinary files)	win32_disk_io_probe.rb	Patches a byte range, preserves its suffix, extends with a hole, appends and returns the actual count.
+kernel32.dll	WritePrivateProfileStringA	profile::write	RGSS Win32API	win32_profile_probe.rb, profile.c	Creates, updates and deletes keys/sections in the save overlay; preserves file encoding and supports named registry routes, including dual-write rollback.
+kernel32.dll	WriteProfileStringW	profile::write	RGSS Win32API	win32_profile_probe.rb, profile.c	Updates the private win.ini; settings survive restart and are visible through ordinary private-profile reads.
+kernel32.dll	_hread	files::Files::read	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Returns a signed byte count, including a short final read, zero at EOF and minus one for a write-only handle.
+kernel32.dll	_lclose	files::Files::close	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Releases the handle and sharing reservation and rejects double close.
+kernel32.dll	_llseek	files::Files::seek	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Supports start, current and end origins, backward seeks and unchanged position after a negative-result error.
+kernel32.dll	_lopen	files::Files::open_existing	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Opens existing ANSI-named disk files with independent cursors and symmetric access/share checks.
+kernel32.dll	_lread	files::Files::read	RGSS Win32API (ordinary disk files)	win32_files_probe.rb	Copies remaining disk bytes through a bounded stream into guest memory or writable Ruby strings and returns an unsigned count.
+kernel32.dll	lstrcatA	strings::copy_ansi	RGSS Win32API	win32_strings_probe.rb	Append after the destination terminator and preserve CP932 bytes, guest pointer and Ruby P result.
+kernel32.dll	lstrcpyA	strings::copy_ansi	RGSS Win32API	win32_strings_probe.rb	Preserve bytes and destination identity, including overlapping guest spans over a page; return NULL on invalid source.
+kernel32.dll	lstrcpyW	strings::copy_wide	RGSS Win32API	win32_strings_probe.rb	Copy unaligned UTF-16 code units, isolated surrogate and terminator; report inaccessible destination.
+kernel32.dll	lstrcpynA	strings::copy_bounded	RGSS Win32API	win32_strings_probe.rb	Bound source reads and destination writes by the byte count, including zero, one, truncated multibyte and unsigned counts.
+kernel32.dll	lstrlenA	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Counts bytes before the first NUL and returns zero for null input.
+kernel32.dll	lstrlenW	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Counts UTF-16 code units, including both halves of a surrogate pair.
+ntdll.dll	NtReadFile	files::Files::read_positioned	RGSS Win32API (synchronous ordinary files)	win32_events_probe.rb	Writes the x86 IO_STATUS_BLOCK on a successful read or EOF, signals the completion event and preserves Win32 last error. APC and lock-key requests return STATUS_NOT_SUPPORTED.
+shlwapi.dll	PathRemoveFileSpecA	strings::file_spec_offset	RGSS Win32API	win32_strings_probe.rb	In-place CP932 file-spec removal, root preservation, UNC and device path cases; change a single separator byte.
+ucrtbase.dll	__p__environ	environment::NarrowCrt	RGSS Win32API	win32_environment_probe.rb	Returns the stable, guest-writable address of the current char**; guest edits are visible to initialization.
+ucrtbase.dll	_get_initial_narrow_environment	environment::NarrowCrt	RGSS Win32API	win32_environment_probe.rb	Returns the DLL-attach snapshot, independent of later system changes and edits to the current pointer.
+ucrtbase.dll	_initialize_narrow_environment	environment::NarrowCrt	RGSS Win32API	win32_environment_probe.rb	Preserves a populated current pointer; rebuilds a cleared pointer from current process entries, skipping drive settings.
+ucrtbase.dll	calloc	Heap::alloc	RGSS Win32API	win32_heap_probe.rb	Multiply element count with overflow detection and clear previously dirty bytes.
+ucrtbase.dll	free	Heap::free	RGSS Win32API	win32_heap_probe.rb	Release CRT allocations, accept null and check former address through HeapValidate.
+ucrtbase.dll	malloc	Heap::alloc	RGSS Win32API	win32_heap_probe.rb	Address validates on process heap, including a live zero-byte allocation.
+ucrtbase.dll	memcpy	crt_memory::copy	RGSS Win32API	win32_memory_probe.rb	Copies cross-page binary data between guest pages and Ruby buffers, preserves buffer tails, and returns the guest destination address.
+ucrtbase.dll	memset	crt_memory::fill	RGSS Win32API	win32_memory_probe.rb	Fills guest memory and writable Ruby buffers with the low byte and returns the guest destination address.
+ucrtbase.dll	strlen	bridge/win32/memory.rs::length	RGSS Win32API	win32_memory_probe.rb	Counts bytes up to the first NUL across a guest page boundary or within a Ruby byte string.
+user32.dll	CopyRect	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Copies signed coordinates to the destination.
+user32.dll	FindWindowA	platform.rb	RGSS Win32API	wininet_probe.rb	Matches the RGSS Player class and game title, returns zero on mismatch.
+user32.dll	GetAsyncKeyState	keys.rs	RGSS Win32API	wininet_probe.rb	Reads the live key state for the player; fixture checks initial state.
+user32.dll	GetKeyState	keys.rs	RGSS Win32API	orchard.rb	Reads the key state sampled by the last Input.update.
+user32.dll	InflateRect	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Moves opposite edges by the supplied signed increments.
+user32.dll	IntersectRect	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Supports aliased destinations and clears the output on disjoint or touching inputs.
+user32.dll	IsRectEmpty	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Reports empty rectangles including null and zero-area input.
+user32.dll	PtInRect	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Includes left and top edges and excludes right and bottom edges.
+user32.dll	SetRect	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Writes four signed coordinates with the trailing caller buffer intact.
+user32.dll	SetRectEmpty	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Clears all four coordinates.
+user32.dll	keybd_event	platform.rb	RGSS Win32API	Legionwood Screen_Call	Maps the original Alt+Enter sequence to a player fullscreen toggle. Other synthetic key events are unsupported.
+vcruntime140.dll	memcmp	crt_memory::compare	RGSS Win32API	win32_memory_probe.rb	Reports unsigned-byte order and equality including embedded zero bytes and a zero-length comparison.
+vcruntime140.dll	memcpy	crt_memory::copy	RGSS Win32API	win32_memory_probe.rb	Copies cross-page binary data between guest pages and Ruby buffers, preserves buffer tails, and returns the guest destination address.
+vcruntime140.dll	memset	crt_memory::fill	RGSS Win32API	win32_memory_probe.rb	Fills guest memory and writable Ruby buffers with the low byte and returns the guest destination address.
+wininet.dll	HttpQueryInfoA	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Reports required size on a null-buffer query, copies Content-Length on retry and advances the index.
+wininet.dll	InternetCloseHandle	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Closes a request, rejects double close and cascades a session close to its children.
+wininet.dll	InternetConnectA	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Creates an HTTP child handle invalidated when its session closes.
+wininet.dll	InternetOpenA	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Opens a direct session with a guest user agent.
+wininet.dll	InternetOpenUrlA	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Makes a GET to an authorized origin with the caller-supplied headers, or fails with error 5.
+wininet.dll	InternetReadFile	bridge/win32.rs + wininet.rs	RGSS Win32API	wininet_probe.rb, wininet_guest_probe.rb	Returns binary data in partial reads and a zero byte count on EOF.
+winmm.dll	timeGetTime	bridge/win32/system.rs	RGSS Win32API	win32_system_probe.rb	Reports elapsed guest milliseconds on the same clock as GetTickCount.

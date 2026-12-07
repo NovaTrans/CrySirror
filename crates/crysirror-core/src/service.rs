@@ -1446,6 +1446,16 @@ pub trait ClientStorage: Send + Sync {
     fn acquire_lease(&self, _name: &str) -> Result<alloc::boxed::Box<dyn StorageLease>> {
         Err(crate::Error::Unsupported("storage lease"))
     }
+    /// Atomically create an empty regular file in an existing writable directory.
+    /// False means another entry already owns this name.
+    fn create_file_new(&self, _path: &VfsPath) -> Result<bool> {
+        Err(crate::Error::Unsupported("exclusive file creation"))
+    }
+    /// Flush the current regular file in a writable capability to its provider.
+    /// Providers without a durability operation must report that distinction.
+    fn flush_file(&self, _path: &VfsPath) -> Result<()> {
+        Err(crate::Error::Unsupported("storage file flush"))
+    }
     fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> Result<()>;
     fn remove(&self, path: &VfsPath) -> Result<()>;
     /// Move a file/directory atomically without replacing an existing target.

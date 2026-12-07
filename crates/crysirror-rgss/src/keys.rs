@@ -10,6 +10,8 @@ pub struct Keys {
     extra: u64,
     extra_pressed: u64,
     locks: KeyboardLockState,
+    /// `down`/`extra` when the current input frame was handed to the script.
+    synced: (u64, u64),
 }
 
 impl Keys {
@@ -27,9 +29,17 @@ impl Keys {
         self.extra = src.extended_keys;
     }
 
+    /// Records the state the script's next frame observes through GetKeyState: the buttons
+    /// of the frame handed to it, and the extended keys observed with it.
+    pub fn sync(&mut self, frame_down: u64) {
+        self.synced = (frame_down, self.extra);
+    }
+
     pub fn read(&mut self, vk: u32, asynchronous: bool) -> i64 {
+        // GetAsyncKeyState is the live state; GetKeyState the state of the current frame
+        let (live, extra) = if asynchronous { (self.down, self.extra) } else { self.synced };
         let (down, edges, bit) = if let Some(bit) = buttons::windows_virtual_key(vk) {
-            (self.down, &mut self.pressed, bit)
+            (live, &mut self.pressed, bit)
         } else {
             let bit = match vk {
                 0x47 => extended_keys::KEY_G,
@@ -43,7 +53,7 @@ impl Keys {
                 0xbb => extended_keys::PLUS,
                 _ => 0,
             };
-            (self.extra, &mut self.extra_pressed, bit)
+            (extra, &mut self.extra_pressed, bit)
         };
         let low = if asynchronous {
             let recent = *edges & bit != 0;
@@ -82,6 +92,7 @@ mod tests {
             ..Default::default()
         };
         keys.observe(sample.clone(), locks);
+        keys.sync(buttons::LEFT);
         assert_eq!(keys.read(0x25, false), -32768);
         assert_eq!(keys.read(0x25, true), -32767);
         keys.observe(sample, locks);
@@ -89,5 +100,21 @@ mod tests {
         assert_eq!(keys.read(0x50, true), -32767);
         assert_eq!(keys.read(0x14, false), 1);
         assert_eq!(keys.read(0x14, true), 0);
+    }
+
+    #[test]
+    fn key_state_follows_the_handed_frame_while_async_is_live() {
+        let mut keys = Keys::default();
+        let mut sources = InputSourcesFrame::default();
+        sources.keyboard_pointer.buttons_down = buttons::RIGHT;
+        let held = InputSourcesObservation { client: ClientId(1), revision: 1, time_ms: 10, sources };
+        keys.observe(held, KeyboardLockState::default());
+        keys.sync(buttons::RIGHT);
+        let released = InputSourcesObservation { client: ClientId(1), revision: 2, time_ms: 26, sources: InputSourcesFrame::default() };
+        keys.observe(released, KeyboardLockState::default());
+        assert_eq!(keys.read(0x27, false), -32768);
+        assert_eq!(keys.read(0x27, true) & -32768, 0);
+        keys.sync(0);
+        assert_eq!(keys.read(0x27, false), 0);
     }
 }

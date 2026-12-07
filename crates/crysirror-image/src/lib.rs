@@ -15,6 +15,7 @@ pub mod row_shift;
 pub mod streak_field;
 pub mod tile_compose;
 pub mod png_rows;
+pub mod palette_decode;
 pub mod pna;
 pub mod psd;
 pub mod pvr;

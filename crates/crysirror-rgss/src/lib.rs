@@ -4,7 +4,6 @@ mod display;
 mod movie;
 mod keys;
 mod ruby_host;
-mod ruby18;
 mod scripts;
 mod sound;
 mod wave;
@@ -17,7 +16,7 @@ use crysirror_core::{
     vm::{VmAdapter, VmYield},
 };
 use crysirror_resource::io::read_all;
-use sabiruby::{Step, Value, Vm};
+use crysirror_ruby::{Step, Value, Vm};
 use serde::Deserialize;
 use std::sync::{
     Arc,
@@ -70,6 +69,7 @@ impl Assets {
 
 enum Event {
     Ready,
+    Http(crysirror_core::service::HttpRequest, SyncSender<crysirror_core::Result<Box<dyn crysirror_core::service::HttpRequestJob>>>),
     WatchKeys(SyncSender<Arc<std::sync::Mutex<keys::Keys>>>),
     ToggleFullscreen,
     Resize([u32; 2]),
@@ -77,7 +77,7 @@ enum Event {
     AudioPosition(u32, SyncSender<i64>),
     Movie(VfsPath, [u32; 2]),
     MidiBank(SyncSender<Arc<dyn crysirror_core::service::MidiBankPreparation>>),
-    Frame(display::Frame),
+    Frame(display::Frame, Location),
     Sound(sound::Action),
     Snapshot(display::Frame, display::SnapshotReply),
     Slice,
@@ -129,7 +129,10 @@ fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
     let pack = bridge.assets.read(&scripts, scripts::MAX_PACK)?;
     let sections = scripts::unpack(&pack)?;
     let mut vm = Vm::with_mrblib()?;
+    vm.dialect = dialect(config.version);
+    vm.gc_stress = std::env::var_os("CRYSIRROR_RUBY_GC_STRESS").is_some();
     vm.set_host(Box::new(ruby_host::RubyHost(bridge.assets.clone(),config.version)));
+    crysirror_ruby::compat::install(&mut vm).map_err(|e| anyhow::anyhow!("RGSS Ruby library: {}", vm.describe_error(&e)))?;
     vm.output_sink = Some(|_| {});
     vm.global_set("$rgss_version", Value::Int(config.version.into()));
     bridge::install(&mut vm, bridge)?;
@@ -160,7 +163,8 @@ fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
         ("RGSS platform", include_bytes!("platform.rb").as_slice()),
         ("RGSS1 graphics", include_bytes!("xp.rb").as_slice()),
     ] {
-        run_section(&mut vm, name, source)?;
+        // The adapter's own library is written for the VM's native dialect.
+        run_section(&mut vm, name, source, crysirror_ruby::Dialect::Mruby)?;
     }
     bridge::state(&mut vm)?.exchange(Event::Ready)?;
     for index in 0..count {
@@ -184,24 +188,28 @@ fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
                 .0
                 .into_owned(),
         };
-        let source=ruby18::source(config.version,&source,&[])?;
-        run_section(&mut vm, &name, &source)?;
+        run_section(&mut vm, &name, &source, dialect(config.version))?;
     }
     vm.gc_unregister(root);
     Ok(())
 }
-fn run_section(vm: &mut Vm, name: &str, source: &[u8]) -> Result<()> {
+/// RGSS1 and RGSS2 embed Ruby 1.8.1; RGSS3 embeds Ruby 1.9.2.
+pub(crate) fn dialect(version: u8) -> crysirror_ruby::Dialect {
+    if version >= 3 {
+        crysirror_ruby::Dialect::Ruby19
+    } else {
+        crysirror_ruby::Dialect::Ruby18
+    }
+}
+
+fn run_section(vm: &mut Vm, name: &str, source: &[u8], dialect: crysirror_ruby::Dialect) -> Result<()> {
     bridge::state(vm)?.check_open()?;
     if source.is_empty() {
         return Ok(());
     }
-    let opts = sabiruby_compiler::Options {
-        filename: name.to_owned(),
-        debug_info: true,
-        ..Default::default()
-    };
-    let code = sabiruby_compiler::compile(source, &opts)
-        .with_context(|| format!("RGSS compile section {name:?}"))?;
+    let opts = crysirror_ruby::compile::Options { filename: name, dialect, ..Default::default() };
+    let code = crysirror_ruby::compile::compile(source, &opts)
+        .map_err(|e| anyhow::anyhow!("RGSS compile section {name:?}: {e}"))?;
     let entry = vm.load(&code)?;
     vm.start(entry);
     loop {
@@ -211,7 +219,7 @@ fn run_section(vm: &mut Vm, name: &str, source: &[u8]) -> Result<()> {
             Err(e) => {
                 let msg = vm.describe_error(&e);
                 let mut trace = Vec::new();
-                if let sabiruby::VmError::Raise(exc) = e {
+                if let crysirror_ruby::VmError::Raise(exc) = e {
                     let mid = vm.intern("backtrace");
                     if let Ok(lines) = vm.funcall(exc, mid, &[], Value::Nil)
                         && let Some(arr) = vm.ary(lines)
@@ -314,6 +322,11 @@ impl Adapter {
                 h.request_canvas_size(self.client, size)?;
                 Ok(VmYield::BudgetExhausted)
             }
+            Event::Http(request, reply) => {
+                reply.send(h.begin_http(self.client, request))
+                    .map_err(|_| anyhow::anyhow!("RGSS HTTP worker closed"))?;
+                Ok(VmYield::BudgetExhausted)
+            }
             Event::MidiBank(reply) => {
                 reply.send(h.midi_bank_preparation(self.client)?).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
                 Ok(VmYield::BudgetExhausted)
@@ -368,7 +381,7 @@ impl Adapter {
                 Ok(VmYield::BudgetExhausted)
             }
             Event::Slice => Ok(VmYield::BudgetExhausted),
-            Event::Frame(frame) => {
+            Event::Frame(frame, location) => {
                 if let Some(rule) = &frame.rule {
                     if rule.progress == 0. {
                         log::info!(
@@ -379,9 +392,9 @@ impl Adapter {
                     }
                     self.masked_frames += 1;
                 }
-                if self.location != frame.location {
-                    log::info!("RGSS frame {} {:?}", self.frames, frame.location);
-                    self.location = frame.location.clone();
+                if self.location != location {
+                    log::info!("RGSS frame {} {:?}", self.frames, location);
+                    self.location = location;
                 }
                 let rate = u64::from(frame.rate);
                 let freeze = frame.freeze;

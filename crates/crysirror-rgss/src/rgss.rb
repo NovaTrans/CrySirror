@@ -7,31 +7,8 @@ module RGSSHost
   end
 end
 
-if $rgss_version < 3
-  class String
-    alias rgss_character_slice []
-    def [](*args)
-      if args.size == 1 && args[0].is_a?(Integer)
-        getbyte(args[0])
-      elsif args[0].is_a?(Integer) || args[0].is_a?(Range)
-        byteslice(*args)
-      else
-        rgss_character_slice(*args)
-      end
-    end
-    alias rgss_string_append <<
-    def <<(other)
-      if other.is_a?(Integer)
-        raise TypeError,"cannot append non-byte integer" unless (0..255).include?(other)
-        return rgss_string_append([other].pack("C"))
-      end
-      rgss_string_append(other)
-    end
-    alias concat <<
-    alias length bytesize
-    alias size bytesize
-  end
-else
+# Ruby 1.8 strings, Ruby 1.9 encodings and Zlib come from crysirror-ruby's compat library.
+if $rgss_version == 3
   module Kernel
     def rgss_main
       begin
@@ -42,39 +19,6 @@ else
     end
   end
   class RGSSReset < Exception; end
-  class Encoding
-    attr_reader :name
-    def initialize(name); @name = name; end
-    def to_s; @name; end
-    UTF_8 = new("UTF-8")
-    ASCII_8BIT = new("ASCII-8BIT")
-    BINARY = ASCII_8BIT
-    US_ASCII = new("US-ASCII")
-    def self.find(name)
-      return name if name.is_a?(Encoding)
-      case name.to_s.upcase
-      when "UTF-8","UTF8"; UTF_8
-      when "ASCII-8BIT","BINARY"; BINARY
-      when "US-ASCII","ASCII"; US_ASCII
-      else; raise ArgumentError,"unsupported RGSS encoding #{name}"
-      end
-    end
-  end
-  class String
-    def encoding
-      return Encoding::US_ASCII if RGSSHost.call(:us_ascii,self)
-      RGSSHost.call(:binary, self) ? Encoding::BINARY : Encoding::UTF_8
-    end
-    def force_encoding(name)
-      enc=Encoding.find(name)
-      raise RuntimeError,"cannot modify frozen String" if frozen?
-      RGSSHost.call(:us_ascii,self,enc==Encoding::US_ASCII)
-      RGSSHost.call(:binary,self,enc!=Encoding::UTF_8)
-      self
-    end
-    def valid_encoding?; RGSSHost.call(:valid,self,encoding.name);end
-    def ascii_only?; RGSSHost.call(:ascii,self);end
-  end
 end
 
 class Rect

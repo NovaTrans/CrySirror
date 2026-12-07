@@ -1,0 +1,19 @@
+[package]
+name = "crysirror-rmmv"
+description = "RPG Maker MV and MZ: the game's own scripts on Boa over CrySirror browser and PIXI services"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+boa_engine = "=0.20.0"
+crysirror-core.workspace = true
+crysirror-image.workspace = true
+crysirror-text.workspace = true
+crysirror-runtime.workspace = true
+crysirror-resource.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log = "0.4"

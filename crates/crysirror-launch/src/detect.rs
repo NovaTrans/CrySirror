@@ -13,6 +13,8 @@ mod minori;
 mod exhibit;
 #[cfg(not(target_arch = "wasm32"))]
 mod rgss;
+mod rpg2k;
+mod rmmv;
 mod renpy;
 mod amanatsu;
 #[cfg(feature = "unity-player")]
@@ -248,6 +250,9 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = exhibit::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(plan) = rgss::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = rpg2k::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plan) = rmmv::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = amanatsu::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = naughty_dog::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = system4::detect(dir, &names, &name)? { return Ok(plan); }

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod win32;
+
 use super::{
     Assets, Event,
     display::{Draw, Frame},
@@ -17,7 +19,7 @@ use crysirror_image::{
     ImageSurface,
     bitmap::{BitmapRect, BlitOptions, PixelMath, Sampling, StretchOptions},
 };
-use sabiruby::{Value, Vm, VmError};
+use crysirror_ruby::{Value, Vm, VmError};
 use std::{
     collections::HashMap,
     sync::{
@@ -62,10 +64,23 @@ pub(super) struct Bridge {
     bitmaps: HashMap<u32, Bitmap>,
     next_bitmap: u32,
     pixel_bytes: usize,
+    registry: crysirror_win32::registry::Registry,
+    win32_events: crysirror_win32::events::Events,
+    win32_files: crysirror_win32::files::Files,
+    crt_environment: crysirror_win32::environment::NarrowCrt,
+    environment: crysirror_win32::environment::Environment<win32::EnvironmentSource>,
+    win32_global: crysirror_win32::global_memory::GlobalMemory,
+    win32_heaps: crysirror_win32::heap::Heaps,
+    win32_memory: crysirror_win32::virtual_memory::AddressSpace,
+    win32_clock: crysirror_win32::time::Clock,
+    tls: crysirror_win32::kernel::ThreadLocalStorage,
+    wininet: crysirror_win32::wininet::Internet,
     midi_bank: Option<Arc<dyn crysirror_core::service::MidiBankPreparation>>,
     draws: Vec<Draw>,
     has_wave: bool,
     keys: Option<Arc<Mutex<super::keys::Keys>>>,
+    /// Buttons of the frame the last Input.update consumed (what GetKeyState reports).
+    key_frame: u64,
     meta: Option<Arc<dyn ImageMetadata>>,
     measure: Option<Arc<dyn TextMeasurement>>,
     fonts: Option<Arc<dyn FontLibrary>>,
@@ -93,14 +108,35 @@ impl Bridge {
             bitmaps: HashMap::new(),
             next_bitmap: 1,
             pixel_bytes: 0,
+            registry: Default::default(),
+            win32_memory: Default::default(),
+            win32_heaps: Default::default(),
+            win32_global: Default::default(),
+            win32_events: Default::default(),
+            win32_files: Default::default(),
+            crt_environment: Default::default(),
+            environment: win32::initial_environment(),
+            win32_clock: Default::default(),
+            tls: Default::default(),
+            wininet: Default::default(),
             midi_bank: None,
             draws: Vec::new(),
             has_wave: false,
             keys: None,
+            key_frame: 0,
             meta,
             measure,
             fonts,
         }
+    }
+    fn ensure_local_app_data(&self)->Result<()> {
+        let path=VfsPath::new(Mount::Save,"LocalAppData")?;
+        let storage=&self.assets.storage;
+        match storage.metadata(Mount::Save,path.relative())? {
+            Some(info)=>ensure!(info.is_directory,"RGSS LocalAppData is a file"),
+            None=>storage.create_directory(&path)?,
+        }
+        Ok(())
     }
     pub(super) fn check_open(&self) -> Result<()> {
         ensure!(
@@ -328,6 +364,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
     let id = || -> Result<u32> { Ok(int(a, 0)?.try_into()?) };
     state(vm)?.collect()?;
     match op {
+        "win32_directories" | "win32_profile" | "win32_events" | "win32_files" | "win32_environment" | "win32_heap" | "win32_memory" | "win32_registry" | "win32_system" | "win32_resolve" | "win32_internet" => win32::invoke(vm, op, a),
         "class_name" => {
             let name = vm.class_name(vm.real_class_of(*a.first().context("class receiver")?));
             Ok(vm.str_new(name.as_bytes()))
@@ -388,7 +425,9 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             Ok(Value::Nil)
         }
         "entries" => {
-            let dir = string(vm, a, 0)?;
+            let requested = string(vm, a, 0)?;
+            let dir = state(vm)?.win32_files.relative_directory(if requested.is_empty() { "." } else { &requested })
+                .map_err(|code| anyhow::anyhow!("directory path error {code}"))?;
             let storage = state(vm)?.assets.storage.clone();
             let mut names = std::collections::BTreeSet::new();
             for mount in [Mount::Asset, Mount::Save] {
@@ -469,21 +508,15 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             Ok(Value::Nil)
         }
         "local_app_data" => {
-            let path = VfsPath::new(Mount::Save, "LocalAppData")?;
-            let storage = &state(vm)?.assets.storage;
-            match storage.metadata(Mount::Save, path.relative())? {
-                Some(info) => ensure!(info.is_directory, "RGSS LocalAppData is a file"),
-                None => storage.create_directory(&path)?,
-            }
-            Ok(vm.str_new(path.relative().as_bytes()))
+            state(vm)?.ensure_local_app_data()?;
+            Ok(vm.str_new(b"LocalAppData"))
         }
         "rename" | "mkdir" | "unlink" => {
-            let path = VfsPath::new(Mount::Save, &string(vm, a, 0)?.replace('\\', "/"))?;
+            let name = string(vm, a, 0)?;
+            let path = state(vm)?.win32_files.disk_name(&name).map_err(|code| anyhow::anyhow!("file path error {code}"))?;
             let dest = if op == "rename" {
-                Some(VfsPath::new(
-                    Mount::Save,
-                    &string(vm, a, 1)?.replace('\\', "/"),
-                )?)
+                let dest = string(vm, a, 1)?;
+                Some(state(vm)?.win32_files.disk_name(&dest).map_err(|code| anyhow::anyhow!("destination path error {code}"))?)
             } else {
                 None
             };
@@ -545,18 +578,20 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             ensure!(vk <= 255, "virtual-key code");
             let asynchronous = int(a, 1)? != 0;
             let b = state(vm)?;
+            let frame = b.key_frame;
             if b.keys.is_none() {
                 let (reply, result) = std::sync::mpsc::sync_channel(1);
                 b.exchange(Event::WatchKeys(reply))?;
                 b.keys = Some(result.recv()?);
             }
-            let state = b
+            let mut keys = b
                 .keys
                 .as_ref()
                 .context("RGSS keyboard observation")?
                 .lock()
-                .map_err(|_| anyhow::anyhow!("RGSS keyboard lock"))?
-                .read(vk, asynchronous);
+                .map_err(|_| anyhow::anyhow!("RGSS keyboard lock"))?;
+            keys.sync(frame);
+            let state = keys.read(vk, asynchronous);
             Ok(Value::Int(state))
         }
         "setup_midi" => {
@@ -583,27 +618,22 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             state(vm)?.exchange(Event::AudioPosition(id()?, reply))?;
             Ok(Value::Int(result.recv()?))
         }
-        "mtime" | "directory" => {
-            let name = string(vm, a, 0)?
-                .trim_end_matches(['/', '\\'])
-                .replace('\\', "/");
-            let assets = &state(vm)?.assets;
-            let mut metadata = None;
+        "directory" => {
+            let name = string(vm, a, 0)?;
+            let b = state(vm)?;
+            Ok(Value::bool(b.win32_files.is_directory(b.assets.storage.as_ref(), &name)))
+        }
+        "mtime" => {
+            let name = string(vm, a, 0)?;
+            let b = state(vm)?;
+            let relative = b.win32_files.relative_directory(&name)
+                .map_err(|code| anyhow::anyhow!("file path error {code}"))?;
             for mount in [Mount::Save, Mount::Asset] {
-                if let Some(info) = assets.storage.metadata(mount, &name)? {
-                    metadata = Some(info);
-                    break;
+                if let Some(info) = b.assets.storage.metadata(mount, &relative)? {
+                    return Ok(Value::Int(info.modified_ms.context("no RGSS file modification time")?));
                 }
             }
-            if op == "directory" {
-                Ok(Value::bool(metadata.is_some_and(|m| m.is_directory)))
-            } else {
-                Ok(Value::Int(
-                    metadata
-                        .and_then(|m| m.modified_ms)
-                        .context("no RGSS file modification time")?,
-                ))
-            }
+            bail!("no RGSS file modification time")
         }
         "radial_blur" => {
             let angle = int(a, 1)?.clamp(0, 360) as u16;
@@ -817,7 +847,6 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             }
             let f = Frame {
                 rule,
-                location,
                 size: [u32::try_from(int(a, 1)?)?, u32::try_from(int(a, 2)?)?],
                 freeze: op == "freeze",
                 frozen_alpha: u8::try_from(int(a, 3)?)?,
@@ -846,7 +875,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                 })?;
                 return Ok(ints(vm, &[id as i32, w as i32, h as i32]));
             }
-            b.exchange(Event::Frame(f))?;
+            b.exchange(Event::Frame(f, location))?;
             Ok(Value::Nil)
         }
         "input" => {
@@ -879,17 +908,27 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                     |v, (code, keys)| if raw & keys != 0 { v | 1 << code } else { v },
                 )
             };
-            let down = mask(input.buttons_down);
+            let raw_down = input.buttons_down;
+            let down = mask(raw_down);
             let edges = mask(std::mem::take(&mut input.buttons_pressed));
+            state(vm)?.key_frame = raw_down;
             Ok(ints(vm, &[down, edges]))
         }
         "read" | "exists" | "write" => {
             let name = string(vm, a, 0)?.replace('\\', "/");
-            let path = VfsPath::new(Mount::Save, &name)?;
-            let assets = &state(vm)?.assets;
+            let b = state(vm)?;
+            let path = match b.win32_files.disk_name(&name) {
+                Ok(path) => path,
+                Err(_) if op == "exists" => {
+                    return Ok(Value::bool(b.win32_files.is_directory(b.assets.storage.as_ref(), &name)));
+                }
+                Err(code) => bail!("file path error {code}"),
+            };
+            let assets = &b.assets;
             let is_save = assets.storage.exists(&path);
             if op == "exists" {
-                return Ok(Value::bool(is_save || assets.resolve(&name, &[]).is_ok()));
+                return Ok(Value::bool(is_save || assets.resolve(path.relative(), &[]).is_ok()
+                    || b.win32_files.is_directory(assets.storage.as_ref(), &name)));
             }
             if op == "write" {
                 let storage = assets.storage.clone();
@@ -903,7 +942,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             let path = if is_save {
                 path
             } else {
-                assets.resolve(&name, &[])?
+                assets.resolve(path.relative(), &[])?
             };
             let data = assets.read(&path, 32 << 20)?;
             let s = vm.str_new(&data);
