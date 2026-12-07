@@ -232,10 +232,10 @@ impl PuppetRenderer {
     /// Renders `frame` fitted (aspect preserved, centred) into `output`.
     /// `bind(i)` is the bind group of the frame's texture `i`.
     #[allow(clippy::too_many_arguments)]
-    pub fn render<'a>(
+    pub fn encode<'a>(
         &mut self,
         d: &wgpu::Device,
-        q: &wgpu::Queue,
+        enc: &mut wgpu::CommandEncoder,
         texture_layout: &wgpu::BindGroupLayout,
         sampler: &wgpu::Sampler,
         key: &str,
@@ -244,7 +244,6 @@ impl PuppetRenderer {
         bind: &dyn Fn(u32) -> Option<&'a wgpu::BindGroup>,
         output: &wgpu::TextureView,
     ) -> anyhow::Result<()> {
-        let mut enc = d.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("puppet") });
         let stored_channels = frame.is_some_and(|frame| frame.stored_rgb);
         let premul_format = self.premul;
         let target = match self.targets.get(key) {
@@ -386,7 +385,7 @@ impl PuppetRenderer {
             // backdrop must capture the clear performed by the initial pass.
             let captured = regions.peek().filter(|(_, (part, _))| !first && *part == next_part)
                 .map(|(slot, (_, region))| {
-                    self.backdrop.as_ref().unwrap().capture(&mut enc, target.premul.texture(), region);
+                    self.backdrop.as_ref().unwrap().capture(enc, target.premul.texture(), region);
                     *slot
                 });
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor { multiview_mask: None,
@@ -497,7 +496,6 @@ impl PuppetRenderer {
             pass.set_bind_group(0, &target.premul_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        q.submit(Some(enc.finish()));
         Ok(())
     }
 }

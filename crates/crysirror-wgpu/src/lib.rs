@@ -352,6 +352,7 @@ pub struct Renderer {
     profiler: crysirror_tasks::profile::Profiler,
     profile_frame: u64,
     gpu_timings: profile::GpuTimings,
+    profile_intermediate_stages: bool,
     pub gpu: Arc<Gpu>,
     pub format: wgpu::TextureFormat,
     compositor: Option<composite::Compositor>,
@@ -783,6 +784,7 @@ impl Renderer {
             blend_origin: [0.;2],
             histories: frame_history::Provider::new(gpu.clone()),
             gpu_timings: profile::GpuTimings::new(&gpu),
+            profile_intermediate_stages: false,
             profiler: Default::default(),
             profile_frame: 0,
             puppets,
@@ -923,6 +925,11 @@ impl Renderer {
             p.set_profiler(self.profiler.clone(), frame);
         }
     }
+    /// Also sample the GPU work that produces puppet layer textures before composition.
+    pub fn set_intermediate_gpu_profiling(&mut self, enabled: bool) {
+        self.profile_intermediate_stages = enabled;
+    }
+
     pub fn profile_report(&mut self) -> Result<serde_json::Value> {
         self.gpu_timings.poll(&self.gpu)?;
         let mut atlases = BTreeSet::new();
@@ -1728,9 +1735,17 @@ impl Renderer {
                     }
                     let textures = &self.textures;
                     if history_render.get(&(p.owner, p.id)) != Some(&false) {
-                        self.puppets.render(
+                        let mut encoder = self.gpu.device.create_command_encoder(
+                            &wgpu::CommandEncoderDescriptor { label: Some("puppet") },
+                        );
+                        let sample = if self.profile_intermediate_stages {
+                            self.gpu_timings.begin(&mut encoder, self.profiler.clone(), self.profile_frame, "puppet")
+                        } else {
+                            None
+                        };
+                        self.puppets.encode(
                             &self.gpu.device,
-                            &self.gpu.queue,
+                            &mut encoder,
                             &self.draw_pipelines.texture_layout,
                             &self.sampler,
                             &key,
@@ -1744,6 +1759,9 @@ impl Renderer {
                             },
                             &textures[&key].view,
                         )?;
+                        self.gpu_timings.end(&mut encoder, sample);
+                        self.gpu.queue.submit(Some(encoder.finish()));
+                        self.gpu_timings.submitted(&self.gpu, sample);
                         if let Some(mesh) = &p.puppet {
                             self.histories.complete(
                                 p.owner,
@@ -2015,7 +2033,7 @@ impl Renderer {
         }
         let gpu_sample =
             self.gpu_timings
-                .begin(&mut encoder, self.profiler.clone(), self.profile_frame);
+                .begin(&mut encoder, self.profiler.clone(), self.profile_frame, "frame");
         let pbr_active = !self.flushing_target_writes && self.pbr_active();
         // Compose into a retained frame; `transitions.finish` presents it.
         if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device, target.size); }

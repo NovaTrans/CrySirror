@@ -750,6 +750,7 @@ fn native_stored_grid_selects_the_adjacent_texel_at_a_normalized_boundary() {
 fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
     use crysirror_puppet::{FramePart, PartBlend, PuppetFrame};
     let (_root, mut rt, mut renderer) = fixture();
+    renderer.set_intermediate_gpu_profiling(true);
     let asset = "__crysirror/darken-white.png";
     rt.assets.register_generated(ClientId(1), asset, png([255; 4])).unwrap();
     submit(&mut rt, json!({"layers":[{"op":"put","layer":{
@@ -963,6 +964,39 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
                 "coverage_targets", "destination_copies"] {
         assert_eq!(active[key], 1, "{key}: {active}");
     }
+    let timing = renderer.profile_report_offline().unwrap();
+    if timing["gpu_timestamps_enabled"] == true {
+        let stages = timing["timings"]["stages"].as_array().unwrap();
+        for name in ["gpu:puppet", "gpu:frame"] {
+            assert!(stages.iter().any(|s| s["name"] == name && s["mean_us"].as_f64().unwrap_or(0.) > 0.), "{name}");
+        }
+    }
+    submit(&mut rt, json!({"layers":[{"op":"remove","id":1}]}));
+    capture(&mut rt, &mut renderer);
+    let removed = renderer.profile_report().unwrap()["puppets"].clone();
+    assert!(removed.as_object().unwrap().values().all(|n| n.as_u64() == Some(0)), "{removed}");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn completed_dynamic_mesh_freezes_geometry_and_uses_shared_renderer_after_source_removal() {
+    let (_root, mut rt, mut r)=fixture();
+    let asset="__crysirror/frozen-mesh-white.png";
+    rt.assets.register_generated(ClientId(1),asset,png([255;4])).unwrap();
+    submit(&mut rt,json!({"layers":[
+        {"op":"put","layer":{"id":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]}}},
+        {"op":"put","layer":{"id":2,"parent":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]},"order":[0,1]}}
+    ]}));
+    let frame=crysirror_puppet::PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
+        size:[16.,16.],textures:vec![asset.into()],parts:vec![crysirror_puppet::FramePart{
+            id:"quad".into(),texture:0,positions:vec![[2.,2.],[10.,2.],[10.,10.],[2.,10.]],
+            uvs:vec![[0.,0.],[1.,0.],[1.,1.],[0.,1.]],indices:vec![0,1,2,0,2,3],
+            colors:vec![[1.,0.,0.,1.];4],blend:crysirror_puppet::PartBlend::Normal,
+            masks:vec![],invert_mask:false,visible:true,
+        }],
+    };
     rt.host.engine.layers.set_dynamic_puppet(1,2,Arc::new(frame.clone())).unwrap();
     let before=capture(&mut rt,&mut r);
     assert!(before.get_pixel(5,5).0[0]>=250);
