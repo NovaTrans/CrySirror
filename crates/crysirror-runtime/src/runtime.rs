@@ -148,6 +148,9 @@ pub struct SharedHost {
     pub media: crate::media::MediaManager,
     pub fonts: crate::font_resources::FontResources,
     pub text: crysirror_text::TextSystem,
+    /// Host-mounted translation override; absent until the host installs one.
+    /// Never serialized from VM/project/save data.
+    pub translation: Option<crate::translation::Override>,
     decoders: crysirror_image::DecoderRegistry,
     image_dimensions: BTreeMap<(ClientId, String), ([u32; 2], bool)>,
     image_tasks: crysirror_tasks::TaskPool,
@@ -1867,6 +1870,13 @@ impl HostServices for SharedHost {
         if !self.clients.contains(&client) {
             return Err(Error::NotFound);
         }
+        // A mounted translation override replaces whole text runs before the
+        // batch reaches the scene; without one the batch is submitted as-is.
+        let translated = self
+            .translation
+            .as_mut()
+            .map(|translation| translation.apply(&self.text, client, commands));
+        let commands = translated.as_deref().unwrap_or(commands);
         self.scene
             .apply_batch(client, commands, Limits::default())?;
         if self.trace.len() == 256 {
@@ -2714,6 +2724,7 @@ impl Runtime {
                 media: Default::default(),
                 fonts,
                 text,
+                translation: None,
                 decoders: assets.decoders.clone(),
                 image_dimensions: BTreeMap::new(),
             },
@@ -2807,6 +2818,27 @@ impl Runtime {
         self.host
             .channel_audio
             .configure_preparation(self.assets.io_tasks(), enabled);
+    }
+    /// Mount a validated translation override. Whole-string replacement of
+    /// submitted text runs then happens at the shared submit convergence
+    /// point (ADR 0105 `SATD-crysirror-runtime-translation-override`).
+    pub fn mount_translation(&mut self, table: crate::translation::Table) {
+        self.host.translation = Some(crate::translation::Override::new(table));
+    }
+    /// Load and mount `pc2android-l10n.tsv`. A malformed table fails by name
+    /// before any VM starts; the caller must not fall back to the raw text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_translation_override(&mut self, path: &Path) -> Result<()> {
+        self.mount_translation(crate::translation::Table::load(path)?);
+        Ok(())
+    }
+    /// Override counters for the host `Status.translation`; `None` when no
+    /// table is mounted.
+    pub fn translation_status(&self) -> Option<crate::translation::Status> {
+        self.host
+            .translation
+            .as_ref()
+            .map(crate::translation::Override::status)
     }
     /// True while a standalone native/media audio frame awaits worker completion.
     pub fn audio_frame_pending(&self) -> bool {
