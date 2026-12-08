@@ -1,0 +1,5 @@
+LIBRARY dsound.dll
+EXPORTS
+  DirectSoundCreate@12
+  DirectSoundCreate8@12
+  DirectSoundCaptureCreate8@12

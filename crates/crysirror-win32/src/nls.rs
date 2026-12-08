@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Code-page metadata for the Japanese 32-bit guest. These are Windows code
 //! page identifiers; the host OS locale does not affect the guest profile.
+pub mod codepage;
+pub mod collate;
+pub mod convert;
+pub mod ctype;
+pub mod locale;
 pub mod cp932;
 
 /// One-to-one, ordinal uppercase of a guest WCHAR.

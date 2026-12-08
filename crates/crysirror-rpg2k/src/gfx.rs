@@ -192,7 +192,7 @@ impl Frame {
         };
         let uv = [s[0] as f32 / w as f32, s[1] as f32 / h as f32, (s[0] + s[2]) as f32 / w as f32, (s[1] + s[3]) as f32 / h as f32];
         let id = self.draws.len() as u32 + 1;
-        self.draws.push(Draw {
+        self.draws.push(Draw { extra: Vec::new(),
             id,
             bitmap,
             version,

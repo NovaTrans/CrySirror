@@ -26,6 +26,15 @@ pub struct Draw {
     pub order: [i32; 2],
     pub opacity: u8,
     pub style: Option<Value>,
+    /// Further images a projected mesh part program samples, published like
+    /// `bitmap` and named `$image:<bitmap>` in its program images.
+    pub extra: Vec<ExtraImage>,
+}
+#[derive(Clone)]
+pub struct ExtraImage {
+    pub bitmap: u32,
+    pub version: u64,
+    pub pixels: Arc<RgbaImage>,
 }
 pub struct RuleFrame {
     pub id: u32,
@@ -56,12 +65,48 @@ pub struct Presenter {
     rule: Option<(u32, String)>,
     images: BTreeMap<u32, (u64, String)>,
     layers: BTreeMap<u32, Value>,
+    /// Draws owning a render target (style key `render_target`: [w, h]).
+    targets: BTreeMap<u32, [u32; 2]>,
+    /// Draws routed into another draw's target (style key `output`: id).
+    outputs: BTreeMap<u32, u32>,
 }
-fn layer(d: &Draw, path: &str) -> Value {
+/// Removes the presenter routing keys of a layer: the render target it
+/// owns (`render_target`: [w, h]) and the draw it renders into (`output`).
+fn routing(layer: &mut Value) -> (Option<[u32; 2]>, Option<u32>) {
+    let fields = layer.as_object_mut().expect("layer object");
+    let target = fields.remove("render_target").and_then(|v| serde_json::from_value::<[u32; 2]>(v).ok());
+    let output = fields.remove("output").and_then(|v| v.as_u64()).map(|v| v as u32);
+    (target, output)
+}
+/// A draw's layer. A style `paint` replaces the image paint; a projected
+/// mesh part textured `$bitmap` samples the draw's own published image, and
+/// a part program image `$image:<bitmap>` one of its extra images.
+fn layer(d: &Draw, path: &str, published: &dyn Fn(u32) -> Option<String>) -> Value {
     let mut value = json!({"id":d.id,"rect":d.rect,"uv":d.uv,"order":d.order,"opacity":d.opacity,"paint":{"kind":"image","asset":path}});
     if let Some(fields) = d.style.as_ref().and_then(Value::as_object) {
         for (k, v) in fields {
             value[k] = v.clone();
+        }
+    }
+    if value["paint"]["kind"] == "projected_mesh"
+        && let Some(parts) = value["paint"]["frame"]["parts"].as_array_mut()
+    {
+        for part in parts {
+            if part["texture"] == "$bitmap" {
+                part["texture"] = json!(path);
+            }
+            if let Some(images) = part["program"]["images"].as_array_mut() {
+                for image in images {
+                    let Some(asset) = image["asset"].as_str() else { continue };
+                    if asset == "$bitmap" {
+                        image["asset"] = json!(path);
+                    } else if let Some(id) = asset.strip_prefix("$image:").and_then(|v| v.parse().ok())
+                        && let Some(p) = published(id)
+                    {
+                        image["asset"] = json!(p);
+                    }
+                }
+            }
         }
     }
     value
@@ -82,14 +127,27 @@ impl Presenter {
             let mut ops = vec![
                 json!({"op":"put","layer":{"id":0,"rect":[0,0,frame.size[0],frame.size[1]],"order":[i32::MIN,i32::MIN],"paint":{"kind":"solid","color":[0,0,0,255]}}}),
             ];
+            let (mut targets, mut routes) = (Vec::new(), Vec::new());
             for d in frame.draws {
-                if let std::collections::btree_map::Entry::Vacant(e) = paths.entry(d.bitmap) {
-                    let scratch = 0x8000_0000 | d.bitmap;
-                    let image = h.publish_image_resource(client, scratch, d.pixels.clone())?;
-                    e.insert(image.path.relative().to_owned());
+                for (bitmap, pixels) in std::iter::once((d.bitmap, &d.pixels)).chain(d.extra.iter().map(|e| (e.bitmap, &e.pixels))) {
+                    if let std::collections::btree_map::Entry::Vacant(e) = paths.entry(bitmap) {
+                        let scratch = 0x8000_0000 | bitmap;
+                        let image = h.publish_image_resource(client, scratch, pixels.clone())?;
+                        e.insert(image.path.relative().to_owned());
+                    }
                 }
-                ops.push(json!({"op":"put","layer":layer(&d, &paths[&d.bitmap])}));
+                let mut layer = layer(&d, &paths[&d.bitmap], &|id| paths.get(&id).cloned());
+                let (target, output) = routing(&mut layer);
+                ops.push(json!({"op":"put","layer":layer}));
+                if let Some(size) = target {
+                    targets.push(json!({"op":"create_render_target","id":d.id,"spec":{"size":size,"clear":[0,0,0,0]}}));
+                }
+                if let Some(o) = output {
+                    routes.push(json!({"op":"set_output","id":d.id,"target":o}));
+                }
             }
+            ops.extend(targets);
+            ops.extend(routes);
             if frame.brightness < 255 {
                 ops.push(json!({"op":"put","layer":{"id":u32::MAX,"rect":[0,0,frame.size[0],frame.size[1]],"order":[i32::MAX,0],"opacity":255-frame.brightness,"paint":{"kind":"solid","color":[0,0,0,255]}}}));
             }
@@ -167,26 +225,35 @@ impl Presenter {
         let mut retired = Vec::new();
         let mut current = BTreeMap::new();
         let mut ops = Vec::new();
+        let mut targets = BTreeMap::new();
+        let mut outputs = BTreeMap::new();
         for d in frame.draws {
-            keep.insert(d.bitmap);
-            if self
-                .images
-                .get(&d.bitmap)
-                .is_none_or(|(v, _)| *v != d.version)
-            {
-                let image = h.publish_image_resource(client, d.bitmap, d.pixels.clone())?;
-                let path = image.path.relative().to_owned();
-                if let Some((_, old)) = self.images.insert(d.bitmap, (d.version, path.clone()))
-                    && old != path
-                {
-                    retired.push(old);
+            for (bitmap, version, pixels) in std::iter::once((d.bitmap, d.version, &d.pixels)).chain(d.extra.iter().map(|e| (e.bitmap, e.version, &e.pixels))) {
+                keep.insert(bitmap);
+                if self.images.get(&bitmap).is_none_or(|(v, _)| *v != version) {
+                    let image = h.publish_image_resource(client, bitmap, pixels.clone())?;
+                    let path = image.path.relative().to_owned();
+                    if let Some((_, old)) = self.images.insert(bitmap, (version, path.clone()))
+                        && old != path
+                    {
+                        retired.push(old);
+                    }
                 }
             }
-            let layer = layer(&d, &self.images[&d.bitmap].1);
+            let images = &self.images;
+            let mut layer = layer(&d, &images[&d.bitmap].1, &|id| images.get(&id).map(|(_, p)| p.clone()));
+            // Routing keys are presenter state, not layer fields.
+            let (target, output) = routing(&mut layer);
             if self.layers.get(&d.id) != Some(&layer) {
                 ops.push(json!({"op":"put","layer":layer}));
             }
             current.insert(d.id, layer);
+            if let Some(size) = target {
+                targets.insert(d.id, size);
+            }
+            if let Some(o) = output {
+                outputs.insert(d.id, o);
+            }
         }
         let mut rule_filter = None;
         if let Some(rule) = frame.rule {
@@ -247,6 +314,27 @@ impl Presenter {
         for id in self.layers.keys().filter(|id| !current.contains_key(id)) {
             ops.push(json!({"op":"remove","id":id}));
         }
+        // Targets after their owners' puts, routes after both ends exist.
+        // A put keeps an owner's target (same paint) and a source's route;
+        // a removed layer drops both.
+        for (&id, size) in &targets {
+            if self.targets.get(&id) != Some(size) || !self.layers.contains_key(&id) {
+                ops.push(json!({"op":"create_render_target","id":id,"spec":{"size":size,"clear":[0,0,0,0]}}));
+            }
+        }
+        for (&id, &target) in &outputs {
+            let fresh = !self.layers.contains_key(&id) || !self.layers.contains_key(&target);
+            if self.outputs.get(&id) != Some(&target) || fresh {
+                ops.push(json!({"op":"set_output","id":id,"target":target}));
+            }
+        }
+        for id in self.outputs.keys() {
+            if !outputs.contains_key(id) && current.contains_key(id) && self.layers.contains_key(id) {
+                ops.push(json!({"op":"set_output","id":id,"target":null}));
+            }
+        }
+        self.targets = targets;
+        self.outputs = outputs;
         if !ops.is_empty() {
             // The layer system accepts at most 4096 commands per submission.
             for batch in ops.chunks(4000) {

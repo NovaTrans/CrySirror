@@ -1,5 +1,84 @@
 # API change log
 
+## `92a7e24ac30ec7f4` (2026-12-08) — Projected mesh programs and the opaque blend
+
+`projected_mesh::Part.program` (`MeshProgram { glsl, varyings, params,
+images }`) draws a part through a GLSL ES fragment program translated by
+`crysirror_shaders::glsl_filter::translate_mesh`: texture reads and output
+are straight gamma-encoded colour, the layer tint multiplies the result,
+and the program's own `discard` applies. `Vertex.varyings` carries one vec4
+per name in `MeshProgram::varyings` (at most ten), interpolated
+perspective-correctly and through clipping; `MeshImage { asset, linear,
+repeat }` gives each declared sampler (at most eight) its image (None:
+opaque white) and sampler state. Validation rejects a varying count that
+differs from the program's, a stored-byte blend on a program part, and
+mutable image dependencies. The wgpu renderer fails the frame for a
+program that does not translate; clients translate before submitting.
+Parts without a program keep their meaning. `Blend::Opaque` replaces the
+colour and keeps the larger alpha (Effekseer's Opacity mode on WebGL).
+Exhaustive Rust matches on `Blend` and struct literals of `Vertex` and
+`Part` need the new variant and fields. Layer programs (`LayerProgram`)
+now bind up to seven further images in group 3 (bindings 1..14); their
+contract is unchanged. Rust-only: `layer_presenter::Draw.extra` publishes
+further images that program images name as `$image:<bitmap>`. The console
+GXM and deko3d backends have no runtime program compilation. The prior
+fingerprint was `3b6e0a665128002f`.
+
+Addition under the same fingerprint: `Part.depth_test`/`depth_write`
+(default false) test a program part against the frame's layer depth
+buffer (`LessEqual` on the projected depth, cleared at the start of each
+frame, written only by tested parts); parts drawn into owned render targets
+are not tested. Validation rejects the flags on a part without a program.
+Struct literals of `Part` need the fields.
+
+## `3b6e0a665128002f` (2026-12-08) — Layer fragment programs and destination-out
+
+`LayerFilter.program` (`LayerProgram { glsl, params, images, nearest }`)
+draws a layer through a WebGL filter fragment shader translated by
+`crysirror_shaders::glsl_filter`: the layer image is the program's first
+sampler, `params` is its std140 parameter block as 32-bit words and
+`images` supplies up to three further samplers. A program replaces every
+other filter stage; validation rejects a program combined with them. The
+renderer fails the frame for a program that does not translate. The console
+GXM and deko3d backends have no runtime program compilation.
+`Blend::DestinationOut` keeps the destination outside the source alpha,
+D·(1 - Sa), for erasing shapes inside an isolated target. Existing filters
+and blends keep their meaning; exhaustive Rust matches on `Blend` and
+struct literals of `LayerFilter` need the new variant and field. The prior
+fingerprint was `ca0ab19f25b7d9e8`.
+
+Behaviour addition under the same fingerprint: `set_output` accepts
+`projected_mesh` layers, which the wgpu renderer rasterizes into the owned
+target with that target's canvas, mask viewport and blend origin (used by
+RPG Maker MZ's Effekseer animations inside filtered containers). Layers
+accepted before keep their routing.
+
+## `ca0ab19f25b7d9e8` (2026-12-08) — Writable PCM ring channels
+
+`AudioRequest::PlayPcmRing { channel, rate, frames, start_frame, parameters }`
+plays a ring of stereo frames from `start_frame` (wrapping when
+`parameters.looping`, else ending at the ring's end) through synchronous
+submission. `AudioRequest::PcmRingWrite { channel, offset, frames }`
+overwrites ring frames from `offset`, wrapping, while the voice plays; it
+fails for a channel without a ring, an offset outside the ring, more frames
+than the ring holds or non-finite samples. Stop removes the ring. Existing
+requests keep their meaning; exhaustive Rust matches on `AudioRequest` need
+the two new arms. The prior fingerprint was `43e0debf1064e004`.
+
+## `43e0debf1064e004` (2026-12-08) — Live MIDI audio channels
+
+`AudioRequest::PlayMidiStream { channel, parameters }` opens a live General
+MIDI synthesizer on a channel through worker preparation (`begin_audio`); it
+loads the client's GM SoundFont (`__midi/GeneralMidi.sf2`, desktop
+`CRYSIRROR_MIDI_SOUNDFONT`). `AudioRequest::MidiMessages { channel, messages }`
+queues raw MIDI messages (channel voice messages with running status,
+GM/GS/XG reset and universal master-volume system exclusive) that the voice
+applies before its next rendered block; messages sent while preparation is
+pending are kept. Synchronous `submit_audio` rejects `PlayMidiStream`, and
+`MidiMessages` without a live channel fails. Existing requests keep their
+meaning; exhaustive Rust matches on `AudioRequest` need the two new arms.
+The prior fingerprint was `9f3f1a7b875494e5`.
+
 ## `9f3f1a7b875494e5` (2026-12-06) — CPU particle lifetime curves
 
 Compared with `dce9d770e7b5d7d9`, the CPU emitter accepts age-dependent velocity, acceleration and billboard angular velocity, tint relative to birth color, and scale relative to birth size. The wire format accepts constant or keyed scalar tracks and a second track for per-particle random ranges. Existing module and field names retain their meaning. The GPU profile rejects the new modules at validation.

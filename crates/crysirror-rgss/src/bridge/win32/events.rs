@@ -7,13 +7,40 @@ use crysirror_win32::events::WaitStart;
 
 fn wait(vm: &mut Vm, handles: &[u32], all: bool, timeout: u32) -> Result<Result<u32, u32>> {
     let b = state(vm)?;
+    // The running process and thread are signaled only when they end.
+    if handles.iter().any(|&h| {
+        matches!(h, 0xffff_ffff | 0xffff_fffe) || b.kernel.process_handle_kind(h).is_some()
+    }) && (all || handles.iter().all(|&h| matches!(h, 0xffff_ffff | 0xffff_fffe) || b.kernel.process_handle_kind(h).is_some()))
+    {
+        if timeout == u32::MAX {
+            bail!("waiting on the running guest process or thread never returns");
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout.into());
+        loop {
+            super::guest::run_threads(vm)?;
+            let b = state(vm)?;
+            b.check_open()?;
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(std::time::Duration::from_millis(10)));
+        }
+        return Ok(Ok(crysirror_win32::events::TIMEOUT));
+    }
     let ticket = match b.win32_events.wait(handles, all, timeout) {
         Ok(WaitStart::Pending(ticket)) => ticket,
         Ok(WaitStart::Ready(n)) => return Ok(Ok(n)),
         Err(code) => return Ok(Err(code)),
     };
     loop {
-        b.exchange(Event::Slice)?;
+        state(vm)?.exchange(Event::Slice)?;
+        // Guest threads, multimedia timers and wave-out completions can
+        // signal the objects.
+        super::guest::run_threads(vm)?;
+        super::winmm::poll_waves(vm)?;
+        super::screen::present(vm, false)?;
+        let b = state(vm)?;
         match b.win32_events.poll(ticket) {
             Ok(Some(n)) => return Ok(Ok(n)),
             Ok(None) => {}

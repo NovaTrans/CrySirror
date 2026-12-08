@@ -98,8 +98,32 @@ fn each_object(vm: &mut Vm, _s: Value, a: &[Value], b: Value) -> VmResult<Value>
     Ok(Value::Int(count))
 }
 
+/// `ObjectSpace._id2ref`: the object an `object_id` names, or RangeError for an id of no live
+/// object (a freed slot, or a Float, whose id is its bits).
+fn id2ref(vm: &mut Vm, _s: Value, a: &[Value], _b: Value) -> VmResult<Value> {
+    let id = vm.expect_int(a[0], "id")?;
+    let found = match id {
+        8 => Some(Value::Nil),
+        20 => Some(Value::True),
+        0 => Some(Value::False),
+        i if i & 1 == 1 => Some(Value::Int((i - 1) / 2)),
+        i if i & 0xff == 0x0c => ((i >> 8) >= 0 && ((i >> 8) as usize) < vm.syms.len()).then(|| Value::Sym(crate::symbol::Sym((i >> 8) as u32))),
+        i if i > 0 && i % 8 == 0 => {
+            let o = ObjId((i / 8 - 1) as u32);
+            let ok = vm.heap.ids().any(|x| x == o) && !vm.heap.is_free(o) && o != vm.no_target
+                && !matches!(vm.heap.get(o).kind, ObjKind::Env(_) | ObjKind::Break { .. });
+            ok.then_some(Value::Obj(o))
+        }
+        _ => None,
+    };
+    match found {
+        Some(v) => Ok(v),
+        None => Err(vm.raise(vm.core.range_error, &format!("{id:#x} is not id value"))),
+    }
+}
+
 pub fn init(vm: &mut Vm) {
     let os = vm.define_module("ObjectSpace");
     let sc = vm.singleton_class(Value::Obj(os)).expect("ObjectSpace singleton");
-    vm.define_methods_args(sc, &[("count_objects", Aspec::opt(1), count_objects), ("each_object", Aspec::opt(1), each_object)]);
+    vm.define_methods_args(sc, &[("count_objects", Aspec::opt(1), count_objects), ("each_object", Aspec::opt(1), each_object), ("_id2ref", Aspec::req(1), id2ref)]);
 }

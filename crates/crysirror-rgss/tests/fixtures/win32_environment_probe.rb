@@ -2,7 +2,13 @@
 def api(n,args,result="l")
   Win32API.new("kernel32",n,args,result)
 end
+# Win32API integer results are signed; constants below are written as
+# unsigned DWORDs, so integers are compared modulo 2**32.
+def dword_of(v)
+  v.is_a?(Integer) && v>=-0x80000000 && v<=0xffffffff ? v & 0xffffffff : v
+end
 def equal(actual,expected,label)
+  actual=dword_of(actual); expected=dword_of(expected)
   raise "#{label}: #{actual.inspect} expected #{expected.inspect}" unless actual==expected
 end
 def wide_ascii(s); (s.unpack("C*")+[0]).pack("v*"); end

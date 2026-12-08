@@ -120,6 +120,7 @@ pub struct SharedHost {
     host_tasks: crysirror_tasks::TaskPool,
     //Owner-only capabilities: never serialized from VM/project/save data.
     http_origins: BTreeMap<ClientId, BTreeSet<String>>,
+    audio_capture: BTreeMap<ClientId, Arc<dyn crysirror_core::service::AudioCaptureSource>>,
     pub(crate) published_images: crate::published_images::PublishedImages,
     audio_loop_catalog: crysirror_audio::loop_catalog::AudioLoopCatalog,
     keyboard_locks: BTreeMap<ClientId, crysirror_core::service::KeyboardLockSnapshot>,
@@ -245,6 +246,13 @@ impl SharedHost {
         }
         #[cfg(target_arch="wasm32")]
         {let _=origin;Err(Error::Unsupported("authorized HTTP transport"))}
+    }
+    /// Grant a client an audio input. Only the presenting host owner can
+    /// call this; HostServices has no grant method.
+    pub fn grant_audio_capture(&mut self, client: ClientId, source: Arc<dyn crysirror_core::service::AudioCaptureSource>) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {return Err(Error::NotFound);}
+        self.audio_capture.insert(client, source);
+        Ok(())
     }
     /// Revoke admission of future HTTP jobs. Already admitted exclusive jobs
     /// retain their original deadline/cancellation ownership until dropped.
@@ -688,6 +696,17 @@ impl HostServices for SharedHost {
         }
         #[cfg(target_arch="wasm32")]
         {let _=origin;Ok(false)}
+    }
+    fn audio_capture_available(&self, client: ClientId) -> bool {
+        self.audio_capture.contains_key(&client)
+    }
+    fn open_audio_capture(&mut self, client: ClientId, rate: u32)
+        -> crysirror_core::Result<Box<dyn crysirror_core::service::AudioCaptureStream>> {
+        if !(8000..=192_000).contains(&rate) {return Err(Error::Invalid("capture sample rate"));}
+        match self.audio_capture.get(&client) {
+            Some(source) => source.open(rate),
+            None => Err(Error::Unsupported("audio capture is not granted")),
+        }
     }
     fn begin_http(&mut self,client:ClientId,request:crysirror_core::service::HttpRequest)
         ->crysirror_core::Result<Box<dyn crysirror_core::service::HttpRequestJob>> {
@@ -2623,6 +2642,7 @@ impl Runtime {
                 text_input: crate::text_input::TextInputBroker::default(),
                 host_tasks: assets.io_tasks(),
                 http_origins: BTreeMap::new(),
+                audio_capture: BTreeMap::new(),
                 published_images,
                 audio_loop_catalog: Default::default(),
                 keyboard_locks: Default::default(),

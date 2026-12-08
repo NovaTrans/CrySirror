@@ -6,6 +6,11 @@
     'use strict';
     var cs = __cs;
     global.window = global;
+    // Error stacks (games print e.stack): the engine records none, so the
+    // stack is the error's own description.
+    if (!('stack' in Error.prototype)) {
+        Object.defineProperty(Error.prototype, 'stack', { get: function () { return this.name + ': ' + this.message; }, set: function (v) { Object.defineProperty(this, 'stack', { value: v, writable: true, configurable: true }); }, configurable: true });
+    }
     global.self = global;
     global.top = global;
     global.parent = global;
@@ -48,7 +53,10 @@
     global.Event = Event;
     global.CustomEvent = function (type, init) { Event.call(this, type, init); this.detail = init && init.detail; };
     global.CustomEvent.prototype = Object.create(Event.prototype);
+    // The session ending unwinds the script stack; it is not a game error.
+    function closing(e) { return e && String(e.message || e).indexOf('session closed') >= 0; }
     global.__report = function (e, where) {
+        if (closing(e)) throw e;
         cs('log', 3, (where ? where + ': ' : '') + (e && e.stack ? e.message + '\n' + e.stack : String(e)));
     };
     EventTargetMixin(global);
@@ -157,8 +165,13 @@
             global.setTimeout(function () { el.dispatchEvent(new Event('error')); }, 0);
             return;
         }
-        if (__replaced(url)) { global.setTimeout(function () { el.dispatchEvent(new Event('load')); }, 0); return; }
+        if (__replaced(url)) { __replacement(url); global.setTimeout(function () { el.dispatchEvent(new Event('load')); }, 0); return; }
+        var prev = document.currentScript;
+        document.currentScript = el;
         try { (0, eval)(code + '\n//# sourceURL=' + url); } catch (e) { __report(e, url); }
+        document.currentScript = prev;
+        var base = String(url).split('/').pop().toLowerCase();
+        if (afterScript[base]) { try { afterScript[base](); } catch (e) { __report(e, 'after ' + base); } }
         global.setTimeout(function () { el.dispatchEvent(new Event('load')); }, 0);
     };
     global.__replaced = function (url) {
@@ -177,11 +190,22 @@
         el.attributes.src = src;
         body.children.push(el);
         el.parentNode = body;
+        document.currentScript = el;
+    };
+    // Overrides applied right after a named game script has run.
+    var afterScript = {};
+    global.__afterScript = afterScript;
+    // Native implementations installed in place of a replaced library.
+    var replacements = {};
+    global.__provide = function (name, install) { replacements[name] = install; };
+    global.__replacement = function (url) {
+        var n = String(url).split('/').pop().toLowerCase().replace('.min.js', '.js');
+        if (replacements[n] && !replacements[n].done) { replacements[n].done = true; replacements[n](); }
     };
     var body = new Element('body'), head = new Element('head'), html = new Element('html');
     html.appendChild(head); html.appendChild(body);
     var document = EventTargetMixin({
-        body: body, head: head, documentElement: html, readyState: 'complete', hidden: false, visibilityState: 'visible', title: '',
+        body: body, head: head, documentElement: html, readyState: 'complete', currentScript: null, hidden: false, visibilityState: 'visible', title: '',
         cookie: '', characterSet: 'UTF-8', fullscreenElement: null, fullscreenEnabled: true,
         createElement: function (tag) {
             tag = String(tag).toLowerCase();
@@ -208,6 +232,8 @@
     global.HTMLDocument = function () {};
 
     // ---- canvas ---------------------------------------------------------------
+    // The 2D context keeps its readable attributes here and sends the drawing
+    // state to the native context (shared canvas2d raster) before operations.
     function HTMLCanvasElement() {
         Element.call(this, 'canvas');
         this._w = 300; this._h = 150;
@@ -219,12 +245,17 @@
     Object.defineProperty(HTMLCanvasElement.prototype, 'height', { get: function () { return this._h; }, set: function (v) { v = Math.max(0, Math.floor(+v || 0)); this._h = v; cs('resize', this._csId, this._w, v); if (this._ctx) this._ctx._reset(); } });
     HTMLCanvasElement.prototype.getContext = function (type) {
         if (type === '2d') { if (!this._ctx) this._ctx = new CanvasRenderingContext2D(this); return this._ctx; }
+        if (type === 'webgl' || type === 'experimental-webgl' || type === 'webgl2') return global.__webglContext ? global.__webglContext(this, type) : null;
         return null;
     };
-    HTMLCanvasElement.prototype.toDataURL = function () { return 'data:image/png;base64,'; };
-    HTMLCanvasElement.prototype.toBlob = function (cb) { cb(new Blob([])); };
+    HTMLCanvasElement.prototype.toDataURL = function (type) {
+        var buf = cs('png', this._csId);
+        return 'data:image/png;base64,' + (buf ? __base64(new Uint8Array(buf)) : '');
+    };
+    HTMLCanvasElement.prototype.toBlob = function (cb, type) { var buf = cs('png', this._csId); var b = new Blob(buf ? [buf] : [], { type: 'image/png' }); global.setTimeout(function () { cb(b); }, 0); };
     HTMLCanvasElement.prototype.captureStream = function () { return {}; };
     global.HTMLCanvasElement = HTMLCanvasElement;
+    global.OffscreenCanvas = function (w, h) { var c = new HTMLCanvasElement(); c.width = w; c.height = h; return c; };
 
     function srcOf(img) {
         if (!img) return null;
@@ -232,156 +263,265 @@
         if (img._csImage) return [1, img._csImage, img.width, img.height];
         if (img.canvas && img.canvas._csId !== undefined) return [0, img.canvas._csId, img.canvas._w, img.canvas._h];
         if (img._csCanvas) return [0, img._csCanvas, img.width, img.height];
+        if (img._csFrame) return img._csFrame();
         return null;
     }
     global.__srcOf = srcOf;
 
+    // CSS font shorthand: [style] [variant] [weight] [stretch] size[/line-height] family.
     function parseFont(f) {
-        var m = /(italic\s+)?(bold\s+|\d00\s+)?(italic\s+)?([\d.]+)px\s+(.+)$/i.exec(String(f));
-        if (!m) return { size: 10, family: 'sans-serif', bold: false, italic: false };
-        return { size: parseFloat(m[4]), family: m[5], bold: !!m[2] && !/^[1-5]00/.test(m[2]), italic: !!(m[1] || m[3]) };
+        var m = /^\s*((?:(?:normal|italic|oblique|small-caps|bold|bolder|lighter|[1-9]00|(?:ultra-|extra-|semi-)?(?:condensed|expanded))\s+)*)([\d.]+)(px|pt|em|rem|%)?(?:\s*\/\s*[\d.]+\w*)?\s+(.+)$/i.exec(String(f));
+        if (!m) return null;
+        var size = parseFloat(m[2]), unit = (m[3] || 'px').toLowerCase();
+        if (unit === 'pt') size = size * 4 / 3; else if (unit === 'em' || unit === 'rem') size *= 16; else if (unit === '%') size = size * 16 / 100;
+        var pre = m[1].toLowerCase();
+        return { size: size, family: m[4].trim(), bold: /\bbold\b|\bbolder\b|\b[6-9]00\b/.test(pre), italic: /\bitalic\b|\boblique\b/.test(pre) };
     }
-    function CanvasGradient(x0, y0, x1, y1) { this.x0 = x0; this.y0 = y0; this.x1 = x1; this.y1 = y1; this.stops = []; }
-    CanvasGradient.prototype.addColorStop = function (t, c) { this.stops.push(t, String(c)); };
-    function CanvasPattern(img) { this.img = img; }
-    function CanvasRenderingContext2D(canvas) {
-        this.canvas = canvas;
-        this._reset();
+    function serializeColor(c) {
+        if (c[3] === 255) return '#' + ((1 << 24) | (c[0] << 16) | (c[1] << 8) | c[2]).toString(16).slice(1);
+        var a = c[3] / 255, t = a.toFixed(2);
+        if (Math.round(parseFloat(t) * 255) !== c[3]) t = a.toFixed(3);
+        return 'rgba(' + c[0] + ', ' + c[1] + ', ' + c[2] + ', ' + parseFloat(t) + ')';
     }
+    function CanvasGradient(kind, args) { this._k = kind; this._a = args; this._stops = []; }
+    CanvasGradient.prototype.addColorStop = function (t, c) {
+        t = +t;
+        if (!(t >= 0 && t <= 1)) throw new RangeError('IndexSizeError: offset ' + t);
+        var parsed = cs('color', String(c));
+        if (!parsed) throw new SyntaxError('SyntaxError: color ' + c);
+        this._stops.push(t, serializeColor(parsed));
+        this._ver = (this._ver || 0) + 1;
+    };
+    CanvasGradient.prototype._spec = function () { return [this._k].concat(this._a, [this._stops.slice()]); };
+    function CanvasPattern(img, rep) { this._src = srcOf(img); this._rep = rep || 'repeat'; this._m = [1, 0, 0, 1, 0, 0]; }
+    CanvasPattern.prototype.setTransform = function (m) { if (m) this._m = [m.a !== undefined ? m.a : 1, m.b || 0, m.c || 0, m.d !== undefined ? m.d : 1, m.e || 0, m.f || 0]; };
+    CanvasPattern.prototype._spec = function () { return this._src ? ['pattern', this._src[0], this._src[1], this._rep].concat(this._m) : 'transparent'; };
+    global.CanvasGradient = CanvasGradient;
+    global.CanvasPattern = CanvasPattern;
+
+    function Path2D(src) {
+        this._ops = [];
+        if (src instanceof Path2D) this._ops = src._ops.slice();
+        else if (typeof src === 'string') cs('log', 2, 'Path2D SVG path data is not supported');
+    }
+    ['moveTo', 'lineTo', 'quadraticCurveTo', 'bezierCurveTo', 'arc', 'arcTo', 'ellipse', 'rect', 'roundRect', 'closePath'].forEach(function (n) {
+        Path2D.prototype[n] = function () { this._ops.push([n, Array.prototype.slice.call(arguments)]); };
+    });
+    Path2D.prototype.addPath = function (p) { if (p && p._ops) this._ops.push.apply(this._ops, p._ops); };
+    global.Path2D = Path2D;
+
+    var COMPOSITES = ['source-over', 'source-in', 'source-out', 'source-atop', 'destination-over', 'destination-in', 'destination-out', 'destination-atop', 'lighter', 'copy', 'xor', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'color-dodge', 'color-burn', 'hard-light', 'soft-light', 'difference', 'exclusion', 'hue', 'saturation', 'color', 'luminosity'];
+    function defaults() {
+        return { fillStyle: '#000000', strokeStyle: '#000000', globalAlpha: 1, globalCompositeOperation: 'source-over', lineWidth: 1, lineCap: 'butt', lineJoin: 'miter', miterLimit: 10, lineDashOffset: 0, dash: [],
+            imageSmoothingEnabled: true, imageSmoothingQuality: 'low', shadowColor: 'rgba(0, 0, 0, 0)', shadowBlur: 0, shadowOffsetX: 0, shadowOffsetY: 0,
+            font: '10px sans-serif', textAlign: 'start', textBaseline: 'alphabetic', direction: 'inherit', filter: 'none', letterSpacing: '0px', m: [1, 0, 0, 1, 0, 0] };
+    }
+    function CanvasRenderingContext2D(canvas) { this.canvas = canvas; this._reset(); }
     var CRC = CanvasRenderingContext2D.prototype;
-    CRC._reset = function () {
-        this.fillStyle = '#000000'; this.strokeStyle = '#000000'; this.globalAlpha = 1; this.globalCompositeOperation = 'source-over';
-        this.font = '10px sans-serif'; this.textAlign = 'start'; this.textBaseline = 'alphabetic'; this.lineWidth = 1; this.lineJoin = 'miter'; this.lineCap = 'butt';
-        this.imageSmoothingEnabled = true; this.shadowColor = 'rgba(0,0,0,0)'; this.shadowBlur = 0; this.shadowOffsetX = 0; this.shadowOffsetY = 0;
-        this._stack = []; this._tx = [1, 0, 0, 1, 0, 0]; this._path = []; this._clip = null;
+    CRC._reset = function () { this._s = defaults(); this._stack = []; this._dirty = true; this._path = []; };
+    function num(v) { v = +v; return isFinite(v) ? v : null; }
+    function attr(name, check) {
+        Object.defineProperty(CRC, name, { get: function () { return this._s[name]; }, set: function (v) { var r = check.call(this, v); if (r !== undefined) { this._s[name] = r; this._dirty = true; } }, configurable: true });
+    }
+    function styleCheck(v) {
+        if (v instanceof CanvasGradient || v instanceof CanvasPattern) return v;
+        var c = cs('color', String(v));
+        return c ? serializeColor(c) : undefined;
+    }
+    attr('fillStyle', styleCheck);
+    attr('strokeStyle', styleCheck);
+    attr('globalAlpha', function (v) { v = num(v); return v !== null && v >= 0 && v <= 1 ? v : undefined; });
+    attr('globalCompositeOperation', function (v) { return COMPOSITES.indexOf(String(v)) >= 0 ? String(v) : undefined; });
+    attr('lineWidth', function (v) { v = num(v); return v !== null && v > 0 ? v : undefined; });
+    attr('lineCap', function (v) { return ['butt', 'round', 'square'].indexOf(v) >= 0 ? v : undefined; });
+    attr('lineJoin', function (v) { return ['miter', 'round', 'bevel'].indexOf(v) >= 0 ? v : undefined; });
+    attr('miterLimit', function (v) { v = num(v); return v !== null && v > 0 ? v : undefined; });
+    attr('lineDashOffset', function (v) { return num(v) === null ? undefined : +v; });
+    attr('imageSmoothingEnabled', function (v) { return !!v; });
+    attr('imageSmoothingQuality', function (v) { return ['low', 'medium', 'high'].indexOf(v) >= 0 ? v : undefined; });
+    attr('shadowColor', function (v) { var c = cs('color', String(v)); return c ? serializeColor(c) : undefined; });
+    attr('shadowBlur', function (v) { v = num(v); return v !== null && v >= 0 ? v : undefined; });
+    attr('shadowOffsetX', function (v) { return num(v) === null ? undefined : +v; });
+    attr('shadowOffsetY', function (v) { return num(v) === null ? undefined : +v; });
+    attr('font', function (v) { return parseFont(v) ? String(v) : undefined; });
+    attr('textAlign', function (v) { return ['start', 'end', 'left', 'right', 'center'].indexOf(v) >= 0 ? v : undefined; });
+    attr('textBaseline', function (v) { return ['top', 'hanging', 'middle', 'alphabetic', 'ideographic', 'bottom'].indexOf(v) >= 0 ? v : undefined; });
+    attr('direction', function (v) { return ['ltr', 'rtl', 'inherit'].indexOf(v) >= 0 ? v : undefined; });
+    attr('filter', function (v) { return String(v); });
+    attr('letterSpacing', function (v) { return String(v); });
+    // Vendor-prefixed smoothing flags alias the standard one.
+    ['webkitImageSmoothingEnabled', 'mozImageSmoothingEnabled', 'msImageSmoothingEnabled', 'oImageSmoothingEnabled'].forEach(function (n) {
+        Object.defineProperty(CRC, n, { get: function () { return this.imageSmoothingEnabled; }, set: function (v) { this.imageSmoothingEnabled = v; } });
+    });
+    function spec(v) { return v && v._spec ? v._spec() : v; }
+    CRC._sync = function () {
+        if (!this._dirty) return;
+        var s = this._s, m = s.m;
+        cs('ctx', 'state', this.canvas._csId, spec(s.fillStyle), spec(s.strokeStyle), s.globalAlpha, s.globalCompositeOperation, s.lineWidth, s.lineCap, s.lineJoin, s.miterLimit, s.dash, s.lineDashOffset,
+            s.imageSmoothingEnabled, s.shadowColor, s.shadowBlur, s.shadowOffsetX, s.shadowOffsetY, m[0], m[1], m[2], m[3], m[4], m[5]);
+        this._dirty = false;
+    };
+    CRC._op = function (op) {
+        this._sync();
+        var args = ['ctx', op, this.canvas._csId];
+        for (var i = 1; i < arguments.length; i++) args.push(arguments[i]);
+        return cs.apply(null, args);
     };
     CRC.save = function () {
-        this._stack.push([this.fillStyle, this.strokeStyle, this.globalAlpha, this.globalCompositeOperation, this.font, this.textAlign, this.textBaseline, this.lineWidth, this.lineJoin, this._tx.slice(), this._clip, this.imageSmoothingEnabled]);
+        if (this._stack.length >= 1024) return;
+        var copy = {}; for (var k in this._s) copy[k] = this._s[k];
+        copy.m = this._s.m.slice(); copy.dash = this._s.dash.slice();
+        this._stack.push(copy);
+        this._op('save');
     };
     CRC.restore = function () {
         var s = this._stack.pop();
         if (!s) return;
-        this.fillStyle = s[0]; this.strokeStyle = s[1]; this.globalAlpha = s[2]; this.globalCompositeOperation = s[3]; this.font = s[4]; this.textAlign = s[5]; this.textBaseline = s[6]; this.lineWidth = s[7]; this.lineJoin = s[8]; this._tx = s[9]; this._clip = s[10]; this.imageSmoothingEnabled = s[11];
+        this._s = s; this._dirty = true;
+        this._op('restore');
     };
-    CRC.setTransform = function (a, b, c, d, e, f) { this._tx = [a, b, c, d, e, f]; };
-    CRC.resetTransform = function () { this._tx = [1, 0, 0, 1, 0, 0]; };
-    CRC.transform = function (a, b, c, d, e, f) { var t = this._tx; this._tx = [t[0] * a + t[2] * b, t[1] * a + t[3] * b, t[0] * c + t[2] * d, t[1] * c + t[3] * d, t[0] * e + t[2] * f + t[4], t[1] * e + t[3] * f + t[5]]; };
-    CRC.translate = function (x, y) { this._tx[4] += this._tx[0] * x + this._tx[2] * y; this._tx[5] += this._tx[1] * x + this._tx[3] * y; };
-    CRC.scale = function (x, y) { this._tx[0] *= x; this._tx[1] *= x; this._tx[2] *= y; this._tx[3] *= y; };
-    CRC.rotate = function () {};
-    CRC._pt = function (x, y) { var t = this._tx; return [t[0] * x + t[2] * y + t[4], t[1] * x + t[3] * y + t[5]]; };
-    CRC._rect = function (x, y, w, h) { var p = this._pt(x, y); return [p[0], p[1], w * this._tx[0], h * this._tx[3]]; };
-    CRC._clipArgs = function () { return this._clip ? this._clip : []; };
-    CRC.fillRect = function (x, y, w, h) {
-        var r = this._rect(x, y, w, h), id = this.canvas._csId, f = this.fillStyle;
-        if (f instanceof CanvasGradient) {
-            var a = this._pt(f.x0, f.y0), b = this._pt(f.x1, f.y1);
-            cs('grad', id, r[0], r[1], r[2], r[3], a[0], a[1], b[0], b[1], f.stops, this.globalAlpha, this.globalCompositeOperation);
-        } else if (f instanceof CanvasPattern) {
-            var src = srcOf(f.img);
-            if (src) for (var yy = 0; yy < r[3]; yy += src[3]) for (var xx = 0; xx < r[2]; xx += src[2]) cs('draw', id, src[0], src[1], 0, 0, Math.min(src[2], r[2] - xx), Math.min(src[3], r[3] - yy), r[0] + xx, r[1] + yy, Math.min(src[2], r[2] - xx), Math.min(src[3], r[3] - yy), this.globalAlpha, this.globalCompositeOperation, false);
-        } else {
-            var args = ['fill', id, r[0], r[1], r[2], r[3], String(f), this.globalAlpha, this.globalCompositeOperation].concat(this._clipArgs());
-            cs.apply(null, args);
+    CRC.reset = function () { this._reset(); cs('resize', this.canvas._csId, this.canvas._w, this.canvas._h); };
+    // ---- transforms ----
+    CRC.setTransform = function (a, b, c, d, e, f) {
+        if (a && typeof a === 'object') { var o = a; a = o.a; b = o.b; c = o.c; d = o.d; e = o.e; f = o.f; }
+        else if (a === undefined) { a = 1; b = 0; c = 0; d = 1; e = 0; f = 0; }
+        var v = [a, b, c, d, e, f].map(Number);
+        if (v.every(isFinite)) { this._s.m = v; this._dirty = true; }
+    };
+    CRC.resetTransform = function () { this.setTransform(1, 0, 0, 1, 0, 0); };
+    CRC.getTransform = function () { var m = this._s.m; return new DOMMatrix([m[0], m[1], m[2], m[3], m[4], m[5]]); };
+    CRC.transform = function (a, b, c, d, e, f) {
+        var v = [a, b, c, d, e, f].map(Number);
+        if (!v.every(isFinite)) return;
+        var t = this._s.m;
+        this._s.m = [t[0] * a + t[2] * b, t[1] * a + t[3] * b, t[0] * c + t[2] * d, t[1] * c + t[3] * d, t[0] * e + t[2] * f + t[4], t[1] * e + t[3] * f + t[5]];
+        this._dirty = true;
+    };
+    CRC.translate = function (x, y) { this.transform(1, 0, 0, 1, x, y); };
+    CRC.scale = function (x, y) { this.transform(x, 0, 0, y, 0, 0); };
+    CRC.rotate = function (r) { var c = Math.cos(r), s = Math.sin(r); this.transform(c, s, -s, c, 0, 0); };
+    // ---- paths ----
+    CRC.beginPath = function () { this._op('begin'); };
+    CRC.closePath = function () { this._op('close'); };
+    CRC.moveTo = function (x, y) { this._op('move', +x, +y); };
+    CRC.lineTo = function (x, y) { this._op('line', +x, +y); };
+    CRC.quadraticCurveTo = function (cx, cy, x, y) { this._op('quad', +cx, +cy, +x, +y); };
+    CRC.bezierCurveTo = function (a, b, c, d, x, y) { this._op('cubic', +a, +b, +c, +d, +x, +y); };
+    CRC.arc = function (x, y, r, a0, a1, ccw) { if (+r < 0) throw new RangeError('IndexSizeError: radius'); this._op('arc', +x, +y, +r, +a0, +a1, !!ccw); };
+    CRC.arcTo = function (x1, y1, x2, y2, r) { if (+r < 0) throw new RangeError('IndexSizeError: radius'); this._op('arcTo', +x1, +y1, +x2, +y2, +r); };
+    CRC.ellipse = function (x, y, rx, ry, rot, a0, a1, ccw) { if (+rx < 0 || +ry < 0) throw new RangeError('IndexSizeError: radius'); this._op('ellipse', +x, +y, +rx, +ry, +rot, +a0, +a1, !!ccw); };
+    CRC.rect = function (x, y, w, h) { this._op('rect', +x, +y, +w, +h); };
+    CRC.roundRect = function (x, y, w, h, radii) {
+        var r = radii === undefined ? [0] : (Array.isArray(radii) ? radii : [radii]);
+        r = r.map(function (v) { return typeof v === 'object' ? +v.x || 0 : +v; });
+        var c = r.length === 1 ? [r[0], r[0], r[0], r[0]] : r.length === 2 ? [r[0], r[1], r[0], r[1]] : r.length === 3 ? [r[0], r[1], r[2], r[1]] : r;
+        this._op('roundRect', +x, +y, +w, +h, c[0], c[1], c[2], c[3]);
+    };
+    CRC._replay = function (p) {
+        var map = { moveTo: 'move', lineTo: 'line', quadraticCurveTo: 'quad', bezierCurveTo: 'cubic', arcTo: 'arcTo', closePath: 'close' };
+        this._op('begin');
+        for (var i = 0; i < p._ops.length; i++) {
+            var o = p._ops[i];
+            if (map[o[0]]) this._op.apply(this, [map[o[0]]].concat(o[1]));
+            else this[o[0]].apply(this, o[1]);
         }
     };
-    CRC.clearRect = function (x, y, w, h) { var r = this._rect(x, y, w, h); cs('clear', this.canvas._csId, r[0], r[1], r[2], r[3]); };
-    CRC.strokeRect = function (x, y, w, h) {
-        var l = this.lineWidth, s = this.fillStyle; this.fillStyle = this.strokeStyle;
-        this.fillRect(x - l / 2, y - l / 2, w + l, l); this.fillRect(x - l / 2, y + h - l / 2, w + l, l);
-        this.fillRect(x - l / 2, y + l / 2, l, h - l); this.fillRect(x + w - l / 2, y + l / 2, l, h - l);
-        this.fillStyle = s;
+    // Path2D arguments replace the default path for the call (the default path
+    // is not retained across such a call).
+    function rule(v) { return v === 'evenodd'; }
+    CRC.fill = function (a, b) { if (a instanceof Path2D) { this._replay(a); this._op('fill', rule(b)); this._op('begin'); } else this._op('fill', rule(a)); };
+    CRC.stroke = function (p) { if (p instanceof Path2D) { this._replay(p); this._op('stroke'); this._op('begin'); } else this._op('stroke'); };
+    CRC.clip = function (a, b) { if (a instanceof Path2D) { this._replay(a); this._op('clip', rule(b)); this._op('begin'); } else this._op('clip', rule(a)); };
+    CRC.isPointInPath = function (a, b, c, d) {
+        if (a instanceof Path2D) { this._replay(a); var r = this._op('inPath', +b, +c, rule(d)); this._op('begin'); return r; }
+        return this._op('inPath', +a, +b, rule(c));
     };
+    CRC.isPointInStroke = function () { return false; };
+    CRC.fillRect = function (x, y, w, h) { this._op('fillRect', +x, +y, +w, +h); };
+    CRC.strokeRect = function (x, y, w, h) { this._op('strokeRect', +x, +y, +w, +h); };
+    CRC.clearRect = function (x, y, w, h) { this._op('clearRect', +x, +y, +w, +h); };
+    CRC.setLineDash = function (d) {
+        d = Array.prototype.slice.call(d || []).map(Number);
+        if (!d.every(function (v) { return isFinite(v) && v >= 0; })) return;
+        this._s.dash = d.length % 2 ? d.concat(d) : d; this._dirty = true;
+    };
+    CRC.getLineDash = function () { return this._s.dash.slice(); };
+    CRC.createLinearGradient = function (x0, y0, x1, y1) { return new CanvasGradient('linear', [+x0, +y0, +x1, +y1]); };
+    CRC.createRadialGradient = function (x0, y0, r0, x1, y1, r1) { if (r0 < 0 || r1 < 0) throw new RangeError('IndexSizeError: radius'); return new CanvasGradient('radial', [+x0, +y0, +r0, +x1, +y1, +r1]); };
+    CRC.createConicGradient = function () { return new CanvasGradient('linear', [0, 0, 1, 0]); };
+    CRC.createPattern = function (img, rep) { var p = new CanvasPattern(img, rep === null || rep === '' ? 'repeat' : rep); return p._src ? p : null; };
     CRC.drawImage = function (img, a, b, c, d, e, f, g, h) {
         var src = srcOf(img);
         if (!src) return;
-        var sx, sy, sw, sh, dx, dy, dw, dh;
-        if (arguments.length <= 3) { sx = 0; sy = 0; sw = src[2]; sh = src[3]; dx = a; dy = b; dw = sw; dh = sh; }
-        else if (arguments.length <= 5) { sx = 0; sy = 0; sw = src[2]; sh = src[3]; dx = a; dy = b; dw = c; dh = d; }
+        var sx, sy, sw, sh, dx, dy, dw, dh, n = arguments.length;
+        if (n <= 3) { sx = 0; sy = 0; sw = src[2]; sh = src[3]; dx = a; dy = b; dw = sw; dh = sh; }
+        else if (n <= 5) { sx = 0; sy = 0; sw = src[2]; sh = src[3]; dx = a; dy = b; dw = c; dh = d; }
         else { sx = a; sy = b; sw = c; sh = d; dx = e; dy = f; dw = g; dh = h; }
-        var r = this._rect(dx, dy, dw, dh);
-        var args = ['draw', this.canvas._csId, src[0], src[1], sx, sy, sw, sh, r[0], r[1], r[2], r[3], this.globalAlpha, this.globalCompositeOperation, this.imageSmoothingEnabled].concat(this._clipArgs());
-        cs.apply(null, args);
+        this._op('drawImage', src[0], src[1], +sx, +sy, +sw, +sh, +dx, +dy, +dw, +dh);
     };
-    CRC.createLinearGradient = function (x0, y0, x1, y1) { return new CanvasGradient(x0, y0, x1, y1); };
-    CRC.createRadialGradient = function (x0, y0, r0, x1, y1, r1) { return new CanvasGradient(x0, y0 - r1, x1, y1 + r1); };
-    CRC.createPattern = function (img) { return new CanvasPattern(img); };
-    CRC.beginPath = function () { this._path = []; };
-    CRC.closePath = function () {};
-    CRC.moveTo = function (x, y) { this._path.push(['m', x, y]); };
-    CRC.lineTo = function (x, y) { this._path.push(['l', x, y]); };
-    CRC.rect = function (x, y, w, h) { this._path.push(['r', x, y, w, h]); };
-    CRC.arc = function (x, y, r) { this._path.push(['a', x, y, r]); };
-    CRC.arcTo = function () {};
-    CRC.quadraticCurveTo = function (cx, cy, x, y) { this._path.push(['l', x, y]); };
-    CRC.bezierCurveTo = function (a, b, c, d, x, y) { this._path.push(['l', x, y]); };
-    CRC.ellipse = function (x, y, rx, ry) { this._path.push(['a', x, y, Math.max(rx, ry)]); };
-    CRC.fill = function () {
-        for (var i = 0; i < this._path.length; i++) {
-            var p = this._path[i];
-            if (p[0] === 'r') this.fillRect(p[1], p[2], p[3], p[4]);
-            else if (p[0] === 'a') { var c = this._pt(p[1], p[2]); cs('circle', this.canvas._csId, c[0], c[1], p[3] * this._tx[0], String(this.fillStyle), this.globalAlpha); }
-        }
-        // Polygons: fill their bounding box when axis aligned (window frames, gauges).
-        var pts = this._path.filter(function (p) { return p[0] === 'm' || p[0] === 'l'; });
-        if (pts.length >= 3) {
-            var xs = pts.map(function (p) { return p[1]; }), ys = pts.map(function (p) { return p[2]; });
-            var x0 = Math.min.apply(null, xs), x1 = Math.max.apply(null, xs), y0 = Math.min.apply(null, ys), y1 = Math.max.apply(null, ys);
-            if (pts.length === 4 || pts.length === 5) this.fillRect(x0, y0, x1 - x0, y1 - y0);
-        }
-    };
-    CRC.stroke = function () {
-        var l = this.lineWidth, s = this.fillStyle; this.fillStyle = this.strokeStyle;
-        for (var i = 1; i < this._path.length; i++) {
-            var a = this._path[i - 1], b = this._path[i];
-            if (b[0] !== 'l') continue;
-            this.fillRect(Math.min(a[1], b[1]) - l / 2, Math.min(a[2], b[2]) - l / 2, Math.abs(b[1] - a[1]) + l, Math.abs(b[2] - a[2]) + l);
-        }
-        this.fillStyle = s;
-    };
-    CRC.clip = function () {
-        var r = this._path.filter(function (p) { return p[0] === 'r'; })[0];
-        if (r) { var q = this._rect(r[1], r[2], r[3], r[4]); this._clip = q; }
-    };
-    CRC.isPointInPath = function () { return false; };
+    // ---- text ----
     CRC._text = function (text, x, y, maxWidth, stroke) {
-        var f = parseFont(this.font);
-        var p = this._pt(x, y);
-        var color = stroke ? this.strokeStyle : this.fillStyle;
-        if (color instanceof CanvasGradient) color = color.stops[1] || '#ffffff';
-        cs('text', this.canvas._csId, String(text), p[0], p[1], __fontFamilies(f.family), Math.round(f.size * this._tx[3]), String(color), this.globalAlpha, this.textAlign, this.textBaseline, maxWidth || 0, stroke ? this.lineWidth : 0);
+        var f = parseFont(this._s.font) || { size: 10, family: 'sans-serif' };
+        var align = this._s.textAlign;
+        if (align === 'start') align = this._s.direction === 'rtl' ? 'right' : 'left';
+        else if (align === 'end') align = this._s.direction === 'rtl' ? 'left' : 'right';
+        if (maxWidth !== undefined && !(+maxWidth > 0)) return;
+        this._op('text', String(text).replace(/[\t\n\f\r]/g, ' '), +x, +y, __fontFamilies(f.family, f.bold, f.italic), Math.max(1, Math.round(f.size)), align, this._s.textBaseline, maxWidth === undefined ? 0 : +maxWidth, stroke);
     };
     CRC.fillText = function (t, x, y, w) { this._text(t, x, y, w, false); };
-    CRC.strokeText = function (t, x, y, w) { if (this.lineWidth > 0) this._text(t, x, y, w, true); };
+    CRC.strokeText = function (t, x, y, w) { this._text(t, x, y, w, true); };
     CRC.measureText = function (t) {
-        var f = parseFont(this.font);
-        var w = cs('measure', __fontFamilies(f.family), Math.round(f.size), String(t));
-        return { width: w, actualBoundingBoxAscent: f.size * 0.8, actualBoundingBoxDescent: f.size * 0.2, fontBoundingBoxAscent: f.size * 0.8, fontBoundingBoxDescent: f.size * 0.2 };
+        var f = parseFont(this._s.font) || { size: 10, family: 'sans-serif' };
+        var w = cs('measure', __fontFamilies(f.family, f.bold, f.italic), Math.max(1, Math.round(f.size)), String(t));
+        var asc = f.size * 0.8, desc = f.size * 0.2;
+        return { width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w, actualBoundingBoxAscent: asc, actualBoundingBoxDescent: desc, fontBoundingBoxAscent: asc, fontBoundingBoxDescent: desc, emHeightAscent: asc, emHeightDescent: desc, alphabeticBaseline: 0, hangingBaseline: asc, ideographicBaseline: -desc };
     };
+    // ---- pixels ----
     CRC.getImageData = function (x, y, w, h) {
-        var buf = cs('getPixels', this.canvas._csId, x, y, w, h);
+        x = Math.floor(+x); y = Math.floor(+y); w = Math.floor(+w); h = Math.floor(+h);
+        if (!w || !h) throw new RangeError('IndexSizeError: getImageData size');
+        if (w < 0) { x += w; w = -w; }
+        if (h < 0) { y += h; h = -h; }
+        var buf = this._op('getImageData', x, y, w, h);
         return new ImageData(new Uint8ClampedArray(buf), w, h);
     };
-    CRC.putImageData = function (img, x, y) {
-        var d = img.data;
-        cs('putPixels', this.canvas._csId, x, y, img.width, img.height, d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength));
+    CRC.putImageData = function (img, x, y, dx, dy, dw, dh) {
+        var d = img.data, buf = d.buffer.slice(d.byteOffset, d.byteOffset + d.byteLength);
+        if (arguments.length >= 7) this._op('putImageData', buf, img.width, img.height, Math.floor(+x), Math.floor(+y), Math.floor(+dx), Math.floor(+dy), Math.floor(+dw), Math.floor(+dh));
+        else this._op('putImageData', buf, img.width, img.height, Math.floor(+x), Math.floor(+y));
     };
-    CRC.createImageData = function (w, h) { return new ImageData(new Uint8ClampedArray(w * h * 4), w, h); };
-    CRC.setLineDash = function () {};
-    CRC.getLineDash = function () { return []; };
+    CRC.createImageData = function (w, h) { if (w && w.width !== undefined) { h = w.height; w = w.width; } return new ImageData(Math.abs(Math.floor(w)), Math.abs(Math.floor(h))); };
+    CRC.getContextAttributes = function () { return { alpha: true, desynchronized: false, colorSpace: 'srgb', willReadFrequently: false }; };
+    CRC.drawFocusIfNeeded = CRC.scrollPathIntoView = function () {};
     global.CanvasRenderingContext2D = CanvasRenderingContext2D;
-    global.CanvasGradient = CanvasGradient;
     global.ImageData = function (data, w, h) {
         if (typeof data === 'number') { h = w; w = data; data = new Uint8ClampedArray(w * h * 4); }
-        this.data = data; this.width = w; this.height = h;
+        else if (h === undefined) h = data.length / 4 / w;
+        this.data = data; this.width = w; this.height = h; this.colorSpace = 'srgb';
     };
+    function DOMMatrix(init) {
+        var m = Array.isArray(init) && init.length === 6 ? init : [1, 0, 0, 1, 0, 0];
+        this.a = m[0]; this.b = m[1]; this.c = m[2]; this.d = m[3]; this.e = m[4]; this.f = m[5];
+        this.is2D = true; this.isIdentity = this.a === 1 && this.b === 0 && this.c === 0 && this.d === 1 && this.e === 0 && this.f === 0;
+    }
+    DOMMatrix.prototype.multiply = function (o) { return new DOMMatrix([this.a * o.a + this.c * o.b, this.b * o.a + this.d * o.b, this.a * o.c + this.c * o.d, this.b * o.c + this.d * o.d, this.a * o.e + this.c * o.f + this.e, this.b * o.e + this.d * o.f + this.f]); };
+    DOMMatrix.prototype.inverse = function () { var det = this.a * this.d - this.b * this.c; return new DOMMatrix([this.d / det, -this.b / det, -this.c / det, this.a / det, (this.c * this.f - this.d * this.e) / det, (this.b * this.e - this.a * this.f) / det]); };
+    DOMMatrix.prototype.transformPoint = function (p) { return { x: this.a * p.x + this.c * p.y + this.e, y: this.b * p.x + this.d * p.y + this.f, z: 0, w: 1 }; };
+    global.DOMMatrix = global.DOMMatrixReadOnly = DOMMatrix;
+    global.__base64 = function (u8) { var s = ''; for (var i = 0; i < u8.length; i += 8192) s += String.fromCharCode.apply(null, u8.subarray(i, i + 8192)); return btoa(s); };
 
     // ---- fonts ------------------------------------------------------------------
     var fontFiles = {};
-    global.__fontFamilies = function (family) {
+    // Families in order with their @font-face files; bold/italic faces are
+    // tried first as "<family> Bold" style names.
+    global.__fontFamilies = function (family, bold, italic) {
         var names = String(family).split(',').map(function (s) { return s.trim().replace(/^['"]|['"]$/g, ''); });
-        var out = [];
-        names.forEach(function (n) { out.push(n); if (fontFiles[n]) out.push(fontFiles[n]); });
+        var out = [], suffix = (bold ? ' Bold' : '') + (italic ? ' Italic' : '');
+        names.forEach(function (n) {
+            if (suffix) out.push(n + suffix);
+            out.push(n);
+            if (fontFiles[n]) out.push(fontFiles[n]);
+        });
         return out.join(',');
     };
     global.FontFace = function (family, source) {
@@ -555,7 +695,23 @@
         get length() { return Object.keys(keys).length; }
     };
     global.sessionStorage = { getItem: function () { return null; }, setItem: function () {}, removeItem: function () {} };
-    global.indexedDB = undefined;
+    // IndexedDB is not provided: opening a database fails asynchronously,
+    // so storage libraries fall back to localStorage (desktop MV/MZ saves go
+    // through the NW.js file system instead).
+    function IDBRequest() { EventTargetMixin(this); this.result = null; this.error = null; this.readyState = 'pending'; }
+    global.indexedDB = {
+        open: function (name) {
+            var r = new IDBRequest();
+            global.setTimeout(function () {
+                r.readyState = 'done';
+                r.error = { name: 'NotSupportedError', message: 'IndexedDB is not available' };
+                r.dispatchEvent(new Event('error'));
+            }, 0);
+            return r;
+        },
+        deleteDatabase: function () { return global.indexedDB.open(); },
+        cmp: function (a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+    };
 
     // ---- environment ----------------------------------------------------------
     global.navigator = {
@@ -568,7 +724,18 @@
     global.history = { pushState: function () {}, replaceState: function () {} };
     global.screen = { width: 1920, height: 1080, availWidth: 1920, availHeight: 1080, orientation: { type: 'landscape-primary', angle: 0 } };
     global.devicePixelRatio = 1;
-    global.innerWidth = 816; global.innerHeight = 624; global.outerWidth = 816; global.outerHeight = 624;
+    // The window's client area is the project's screen size; moving or
+    // resizing the window changes only these values (the host owns the window).
+    var screenSize = cs('screenSize');
+    global.innerWidth = global.outerWidth = screenSize[0]; global.innerHeight = global.outerHeight = screenSize[1];
+    global.screenX = global.screenLeft = 0; global.screenY = global.screenTop = 0;
+    global.moveTo = function (x, y) { global.screenX = global.screenLeft = +x || 0; global.screenY = global.screenTop = +y || 0; };
+    global.moveBy = function (dx, dy) { global.moveTo(global.screenX + (+dx || 0), global.screenY + (+dy || 0)); };
+    global.resizeTo = function (w, h) {
+        global.innerWidth = global.outerWidth = Math.max(1, Math.floor(+w || 0)); global.innerHeight = global.outerHeight = Math.max(1, Math.floor(+h || 0));
+        global.dispatchEvent(new Event('resize'));
+    };
+    global.resizeBy = function (dw, dh) { global.resizeTo(global.innerWidth + (+dw || 0), global.innerHeight + (+dh || 0)); };
     global.scrollX = 0; global.scrollY = 0; global.pageXOffset = 0; global.pageYOffset = 0;
     global.getComputedStyle = function () { return { getPropertyValue: function () { return ''; } }; };
     global.matchMedia = function () { return { matches: false, addListener: function () {}, removeListener: function () {}, addEventListener: function () {} }; };
@@ -635,10 +802,16 @@
     // ---- main loop ------------------------------------------------------------
     var __closed = false;
     global.__crysirror_frame_presented = false;
+    // DOMContentLoaded now; load after the work already queued by the page
+    // scripts (script load events, local requests), as resources finish first.
     global.__crysirror_start = function () {
+        document.readyState = 'interactive';
         document.dispatchEvent(new Event('DOMContentLoaded'));
-        document.readyState = 'complete';
-        global.dispatchEvent(new Event('load'));
+        global.setTimeout(function () {
+            document.readyState = 'complete';
+            document.dispatchEvent(new Event('readystatechange'));
+            global.dispatchEvent(new Event('load'));
+        }, 0);
     };
     global.__crysirror_loop = function () {
         if (__closed) throw new Error('session closed');
@@ -647,13 +820,13 @@
         for (var i = 0; i < due.length; i++) {
             var t = due[i];
             if (t.every) t.at = frameTime + t.every; else global.clearTimeout(t.id);
-            try { if (typeof t.fn === 'function') t.fn.apply(null, t.args); else (0, eval)(String(t.fn)); } catch (e) { __report(e, 'timer'); }
+            try { if (typeof t.fn === 'function') t.fn.apply(null, t.args); else (0, eval)(String(t.fn)); } catch (e) { __report(e, 'timer ' + String(t.fn).slice(0, 160)); }
         }
         // Zero-delay timers queued by the callbacks above run in this frame too.
         for (var guard = 0; guard < 8; guard++) {
             var more = timers.filter(function (t) { return t.at <= frameTime && !t.every; });
             if (!more.length) break;
-            more.forEach(function (t) { global.clearTimeout(t.id); try { t.fn.apply(null, t.args); } catch (e) { __report(e, 'timer'); } });
+            more.forEach(function (t) { global.clearTimeout(t.id); try { t.fn.apply(null, t.args); } catch (e) { __report(e, 'timer ' + String(t.fn).slice(0, 160)); } });
         }
         var q = rafQueue; rafQueue = [];
         global.__crysirror_frame_presented = false;

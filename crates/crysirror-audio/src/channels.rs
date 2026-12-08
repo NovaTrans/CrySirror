@@ -322,6 +322,10 @@ pub(super) fn prepare(
 }
 pub struct ChannelAudio {
     pub(super) midi_banks: BTreeMap<u32, std::sync::Weak<crate::synth::midi::Bank>>,
+    /// Message queues of live MIDI channels (`PlayMidiStream`).
+    pub(super) live_midi: BTreeMap<(u32, u32), std::sync::Arc<crate::synth::midi::LiveMidiQueue>>,
+    /// Shared frames of writable PCM ring channels (`PlayPcmRing`).
+    pub(super) pcm_rings: BTreeMap<(u32, u32), std::sync::Arc<crate::pcm_ring::PcmRing>>,
     pub sequences: crate::sequence::Sequences,
     pub(super) releases: crate::release::Releases,
     pub mixer: Mixer,
@@ -339,6 +343,8 @@ impl Default for ChannelAudio {
     fn default() -> Self {
         Self {
             midi_banks: Default::default(),
+            live_midi: Default::default(),
+            pcm_rings: Default::default(),
             sequences: Default::default(),
             releases: Default::default(),
             mixer: Mixer::new(MixerConfig {
@@ -518,7 +524,8 @@ impl ChannelAudio {
         self.cancel_pending_control(client, &request)?;
         let controlled_channel = match &request {
             AudioRequest::ExchangeChannels { .. } => unreachable!("atomic exchange handled before single-channel controls"),
-            AudioRequest::SetMixGroup { .. } | AudioRequest::SetMixGroupGain { .. } | AudioRequest::Balance { .. } | AudioRequest::SetRate{..} | AudioRequest::SetEcho{..} | AudioRequest::SetStereoEffect { .. } => None,
+            AudioRequest::SetMixGroup { .. } | AudioRequest::SetMixGroupGain { .. } | AudioRequest::Balance { .. } | AudioRequest::SetRate{..} | AudioRequest::SetEcho{..} | AudioRequest::SetStereoEffect { .. } | AudioRequest::MidiMessages { .. } | AudioRequest::PcmRingWrite { .. } => None,
+            AudioRequest::PlayMidiStream { channel, .. } | AudioRequest::PlayPcmRing { channel, .. } => Some(*channel),
             AudioRequest::Play { channel, .. }
             | AudioRequest::PlayPlaylist {channel,..}
             | AudioRequest::PlayResident {channel,..}
@@ -577,7 +584,28 @@ impl ChannelAudio {
                 )?;
                 self.publish(client, channel, ready)?;
             }
-            AudioRequest::PlayPlaylist { .. } | AudioRequest::PlayAsset { .. } | AudioRequest::PlayResource { .. } | AudioRequest::PlayResident{..} => {
+            AudioRequest::PlayPcmRing { channel, rate, frames, start_frame, parameters: p } => {
+                let ring = crate::pcm_ring::PcmRing::new(frames)?;
+                let source = crate::pcm_ring::source(ring.clone(), rate, start_frame, p.looping)?;
+                // the ring wraps itself; the mixer must not loop it as a whole
+                let p = crysirror_core::service::AudioParameters { looping: false, ..p };
+                let ready = prepare(wrap_source(source, None, p.decode_gain)?, None, p)?;
+                self.publish(client, channel, ready)?;
+                self.pcm_rings.insert((client, channel), ring);
+            }
+            AudioRequest::PcmRingWrite { channel, offset, frames } => {
+                self.pcm_rings
+                    .get(&(client, channel))
+                    .context("ring writes need a PCM ring channel")?
+                    .write(offset, &frames)?;
+            }
+            AudioRequest::MidiMessages { channel, messages } => {
+                self.live_midi
+                    .get(&(client, channel))
+                    .context("MIDI messages need a live MIDI channel")?
+                    .push(messages)?;
+            }
+            AudioRequest::PlayPlaylist { .. } | AudioRequest::PlayAsset { .. } | AudioRequest::PlayResource { .. } | AudioRequest::PlayResident{..} | AudioRequest::PlayMidiStream { .. } => {
                 anyhow::bail!("asset channel playback requires begin preparation")
             }
             AudioRequest::Play {
@@ -592,6 +620,8 @@ impl ChannelAudio {
                 self.play(client, channel, encoded, intro, p)?;
             }
             AudioRequest::Stop { channel, fade_ms } => {
+                self.live_midi.remove(&(client, channel));
+                self.pcm_rings.remove(&(client, channel));
                 if let Some(&h) = self
                     .voices
                     .get(&(client, channel))

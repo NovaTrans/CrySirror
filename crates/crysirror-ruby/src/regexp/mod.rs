@@ -54,14 +54,21 @@ pub type CompileError = String;
 
 /// Bytes of the character at `i`, or one byte where the string is byte-read (`mrb_re_charlen`).
 pub fn charlen(b: &[u8], i: usize, binary: bool) -> usize {
-    crate::builtins::string::utf8len(b, i, !binary && cfg!(feature = "utf8"))
+    crate::builtins::string::utf8len(b, i, (!binary && cfg!(feature = "utf8")).into())
 }
 
 /// Compile a pattern string (`mrb_re_compile`). `binary` says the pattern's bytes spell no
 /// characters.
 pub fn compile(pattern: &[u8], flags: u32, binary: bool) -> Result<Pattern, CompileError> {
     let kcode = flags & FLAG_KCODE_U != 0;
-    let unicode = kcode || (!binary && cfg!(feature = "utf8"));
+    let units = crate::builtins::string::Chars::from(kcode || (!binary && cfg!(feature = "utf8")));
+    compile_in(pattern, flags, binary, units)
+}
+
+/// Compile a pattern whose source string reads with `units` (a legacy multibyte
+/// encoding such as Shift_JIS).
+pub(crate) fn compile_in(pattern: &[u8], flags: u32, binary: bool, units: crate::builtins::string::Chars) -> Result<Pattern, CompileError> {
+    let kcode = flags & FLAG_KCODE_U != 0;
     let mut eflags = 0;
     if flags & FLAG_IGNORECASE != 0 {
         eflags |= engine::I;
@@ -72,7 +79,7 @@ pub fn compile(pattern: &[u8], flags: u32, binary: bool) -> Result<Pattern, Comp
     if flags & FLAG_EXTENDED != 0 {
         eflags |= engine::X;
     }
-    let prog = engine::compile(pattern, eflags, unicode, kcode)?;
+    let prog = engine::compile(pattern, eflags, units, kcode)?;
     let num_captures = (prog.ngroups + 1) as u16;
     if num_captures as usize > MAX_CAPTURES {
         return Err(String::from("too many capture groups are specified"));
@@ -85,10 +92,15 @@ pub fn compile(pattern: &[u8], flags: u32, binary: bool) -> Result<Pattern, Comp
 /// that took no part (`mrb_re_exec`). `None` where the subject holds no match at or after
 /// `start`.
 pub fn exec(pat: &Pattern, hay: &[u8], start: usize, want_captures: bool) -> Option<Vec<i32>> {
+    exec_in(pat, hay, start, want_captures, None)
+}
+
+/// `exec` reading the subject with its own character rule.
+pub(crate) fn exec_in(pat: &Pattern, hay: &[u8], start: usize, want_captures: bool, subject: Option<crate::builtins::string::Chars>) -> Option<Vec<i32>> {
     if start > hay.len() {
         return None;
     }
-    let caps = engine::search(&pat.prog, hay, start)?;
+    let caps = engine::search(&pat.prog, hay, start, subject)?;
     if !want_captures {
         return Some(alloc::vec![caps[0], caps[1]]);
     }
@@ -98,16 +110,22 @@ pub fn exec(pat: &Pattern, hay: &[u8], start: usize, want_captures: bool) -> Opt
 /// The last match that starts at or before `limit`, which is what `rindex`, `byterindex` and
 /// `rpartition` ask for (`mrb_re_rexec`).
 pub fn rexec(pat: &Pattern, hay: &[u8], limit: usize, want_captures: bool) -> Option<Vec<i32>> {
+    rexec_in(pat, hay, limit, want_captures, None)
+}
+
+/// `rexec` reading the subject with its own character rule.
+pub(crate) fn rexec_in(pat: &Pattern, hay: &[u8], limit: usize, want_captures: bool, subject: Option<crate::builtins::string::Chars>) -> Option<Vec<i32>> {
     let limit = limit.min(hay.len());
     let mut best: Option<Vec<i32>> = None;
     let mut pos = 0usize;
     while pos <= limit {
-        let Some(caps) = exec(pat, hay, pos, want_captures) else { break };
+        let Some(caps) = exec_in(pat, hay, pos, want_captures, subject) else { break };
         let beg = caps[0] as usize;
         if beg > limit {
             break;
         }
-        pos = beg + 1;
+        // the next start is the next character, not a byte inside this one
+        pos = beg + subject.filter(|u| !matches!(u, crate::builtins::string::Chars::Bytes | crate::builtins::string::Chars::Utf8)).map_or(1, |u| crate::builtins::string::utf8len(hay, beg, u));
         best = Some(caps);
     }
     best

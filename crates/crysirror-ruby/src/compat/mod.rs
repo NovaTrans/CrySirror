@@ -15,6 +15,7 @@ mod zlib;
 const COMMON: &str = include_str!("common.rb");
 const RUBY18: &str = include_str!("ruby18.rb");
 const RUBY19: &str = include_str!("ruby19.rb");
+const THREAD: &str = include_str!("thread.rb");
 
 fn run(vm: &mut Vm, name: &str, src: &str) -> VmResult<()> {
     let opts = crate::compile::Options { filename: name, ..Default::default() };
@@ -103,8 +104,9 @@ pub fn install(vm: &mut Vm) -> VmResult<()> {
     });
     run(vm, "(compat)", COMMON)?;
     match vm.dialect {
-        Dialect::Ruby18 => run(vm, "(ruby18)", RUBY18),
-        Dialect::Ruby19 => run(vm, "(ruby19)", RUBY19),
-        Dialect::Mruby => Ok(()),
+        Dialect::Ruby18 => run(vm, "(ruby18)", RUBY18)?,
+        Dialect::Ruby19 => run(vm, "(ruby19)", RUBY19)?,
+        Dialect::Mruby => return Ok(()),
     }
+    run(vm, "(thread)", THREAD)
 }

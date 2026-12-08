@@ -230,7 +230,7 @@ fn information(storage: &dyn ClientStorage, relative: &str) -> Result<EntryData>
 }
 
 impl Search {
-    fn next(&mut self, storage: &dyn ClientStorage, wide: bool) -> Result<Vec<u8>> {
+    fn next(&mut self, storage: &dyn ClientStorage, wide: bool) -> Result<(Vec<u8>, String)> {
         while let Some(child) = self.children.front() {
             let info = match child.source {
                 Source::Dot => information(storage, &self.folder)?,
@@ -256,8 +256,8 @@ impl Search {
                 }
             };
             let record = info.record(&child.name, wide)?;
-            self.children.pop_front();
-            return Ok(record);
+            let name = self.children.pop_front().unwrap().name;
+            return Ok((record, name));
         }
         Err(18)
     }
@@ -271,8 +271,31 @@ pub(super) struct Searches {
 }
 
 impl Files {
-    pub fn file_attributes(&self, storage: &dyn ClientStorage, path: &str) -> Result<u32> {
-        information(storage, &self.relative_directory(path)?).map(|m| m.attributes)
+    pub fn file_attributes(&mut self, storage: &dyn ClientStorage, path: &str) -> Result<u32> {
+        let relative = self.relative_directory(path)?;
+        if super::ops::reserved(&relative) {
+            return Err(2);
+        }
+        let physical = information(storage, &relative)?.attributes;
+        Ok(self.effective_attributes(storage, &relative, physical))
+    }
+
+    /// Apply guest attribute and time overrides to a WIN32_FIND_DATA record.
+    fn patch(&mut self, storage: &dyn ClientStorage, folder: &str, (mut record, name): (Vec<u8>, String)) -> Vec<u8> {
+        if name == "." || name == ".." {
+            return record;
+        }
+        let relative = join(folder, &name);
+        let physical = u32::from_le_bytes(record[..4].try_into().unwrap());
+        let attributes = self.effective_attributes(storage, &relative, physical);
+        record[..4].copy_from_slice(&attributes.to_le_bytes());
+        let meta = self.overlay(storage, &relative);
+        for (i, t) in meta.times().into_iter().enumerate() {
+            if let Some(t) = t {
+                record[4 + i * 8..12 + i * 8].copy_from_slice(&t.to_le_bytes());
+            }
+        }
+        record
     }
 
     pub fn find_first(
@@ -379,6 +402,9 @@ impl Files {
                     continue;
                 };
                 for name in storage.list(mount, &dir).map_err(|_| 5u32)? {
+                    if folder.is_empty() && super::ops::reserved(&name) {
+                        continue;
+                    }
                     if name.is_empty()
                         || name.contains(['/', '\\', ':'])
                         || matches!(name.as_str(), "." | "..")
@@ -420,6 +446,7 @@ impl Files {
         let first = search
             .next(storage, wide)
             .map_err(|e| if e == 18 { 2 } else { e })?;
+        let first = self.patch(storage, &folder, first);
         search.charge = cost;
         self.searches.bytes += cost;
         self.searches.next = next;
@@ -434,11 +461,10 @@ impl Files {
         handle: u32,
         wide: bool,
     ) -> Result<Vec<u8>> {
-        self.searches
-            .open
-            .get_mut(&handle)
-            .ok_or(6u32)?
-            .next(storage, wide)
+        let search = self.searches.open.get_mut(&handle).ok_or(6u32)?;
+        let folder = search.folder.clone();
+        let next = search.next(storage, wide)?;
+        Ok(self.patch(storage, &folder, next))
     }
 
     pub fn find_close(&mut self, handle: u32) -> Result<()> {

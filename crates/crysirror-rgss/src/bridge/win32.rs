@@ -8,6 +8,34 @@ mod events;
 pub(super) use environment::{EnvironmentSource,initial_environment};
 mod heap;
 mod memory;
+mod nls;
+mod kernel;
+mod gdi;
+mod window;
+mod winmm;
+mod crt;
+mod guest;
+mod native;
+mod midi;
+mod eh;
+mod com;
+mod directx;
+mod dsound;
+mod dinput;
+mod screen;
+mod controls;
+mod user_ext;
+mod user_draw;
+mod region;
+mod dde;
+mod dialog;
+mod route;
+pub(super) use guest::GuestState;
+pub(super) use directx::DirectX;
+pub(super) use screen::{Screen, rgss_frame as screen_frame, sync_after_frame as screen_sync};
+pub(super) use crt::CrtState;
+pub(super) use window::UiState;
+pub(super) use kernel::KernelState;
 mod registry;
 mod profile;
 mod system;
@@ -16,6 +44,7 @@ use crate::Event;
 use anyhow::{Context, Result, bail, ensure};
 use crysirror_core::service::HttpRequestState;
 use crysirror_ruby::{Value, Vm, object::ObjKind};
+use crysirror_win32::process;
 use crysirror_win32::wininet::{INSUFFICIENT_BUFFER, INVALID_PARAMETER, NOT_SUPPORTED};
 
 fn null(v: Value) -> bool {
@@ -73,24 +102,61 @@ fn http_error(e: crysirror_core::Error) -> u32 {
     }
 }
 
+/// Per presented frame: multimedia devices (wave queues, MIDI streams,
+/// timers) advance on their own clock, and guest threads get a slice.
+pub(super) fn run_guest_threads(vm: &mut Vm) -> Result<()> {
+    winmm::poll_waves(vm)?;
+    guest::run_threads(vm)
+}
+
+/// CloseHandle over every kernel object table of the guest process.
+pub(super) fn close_handle(b: &mut super::Bridge, h: u32) -> std::result::Result<(), u32> {
+    if b.win32_events.handles(h) {
+        b.win32_events.close(h)
+    } else if b.kernel.handles(h) {
+        b.kernel.close(h)
+    } else {
+        b.win32_files.close(h)
+    }
+}
+
 pub(super) fn invoke(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
     if op == "win32_resolve" {
         ensure!(a.len() == 4, "Win32 binding arguments");
         let library = string(vm, a, 0)?;
-        let binding = crysirror_win32::dll::resolve(
-            &library,
-            &string(vm, a, 1)?,
-            &string(vm, a, 2)?,
-            &string(vm, a, 3)?,
-        );
-        if binding.is_some() && (library.eq_ignore_ascii_case("ucrtbase") || library.eq_ignore_ascii_case("ucrtbase.dll")) {
+        let (function, args, result) = (string(vm, a, 1)?, string(vm, a, 2)?, string(vm, a, 3)?);
+        // Visual C++ runtime and API-set names bind to the built-in CRT/kernel.
+        let targets = crysirror_win32::dll::import_targets(&library);
+        let binding = crysirror_win32::dll::resolve(&library, &function, &args, &result).or_else(|| {
+            targets.iter().find_map(|t| crysirror_win32::dll::resolve(t, crysirror_win32::dll::canonical_export(&function), &args, &result))
+        });
+        // A full CRT (not vcruntime) snapshots the environment on attach.
+        let full_crt = targets.first() == Some(&"ucrtbase.dll") && !library.to_ascii_lowercase().starts_with("vcruntime");
+        if binding.is_some() && full_crt {
             let b = state(vm)?;
             let attached = b.win32_heaps.process(&mut b.win32_memory).and_then(|h|
                 b.crt_environment.attach(&b.environment, b.win32_heaps.get(h)?, &mut b.win32_memory)
             );
             if let Err(code) = attached { bail!("guest UCRT process attach failed ({code})"); }
         }
-        return Ok(binding.map_or(Value::Nil, |s| vm.str_new(s.name.as_bytes())));
+        if let Some(s) = binding {
+            return Ok(vm.str_new(s.name.as_bytes()));
+        }
+        // A game DLL: the binding is its export address. A DLL Windows
+        // ships but this runtime lacks stays an unimplemented binding.
+        if process::Process::is_builtin(&library) || crysirror_win32::dll::is_system_dll(&library) {
+            return Ok(Value::Nil);
+        }
+        return match native::resolve(vm, &library, &function) {
+            Ok(address) => Ok(Value::Int(address.into())),
+            Err(message) => bail!("{message}"),
+        };
+    }
+    if op == "win32_call" && let Some(&Value::Int(address)) = a.first() {
+        // [address, result form, arguments...]: a game DLL export.
+        let void = vm.str_bytes(a[1]).is_some_and(|r| r.eq_ignore_ascii_case(b"v"));
+        let result = guest::call_from_ruby(vm, Value::Int(address), a.get(2..).unwrap_or(&[]))?;
+        return Ok(if void { Value::Nil } else { Value::Int(result.into()) });
     }
     let name = string(vm, a, 0)?;
     let args = a.get(1..).context("Win32 argument list")?;
@@ -109,6 +175,41 @@ pub(super) fn invoke(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
         return registry::invoke(vm, &name, args);
     }
     if op == "win32_system" {
+        return system::invoke(vm, &name, args);
+    }
+    if op == "win32_call" {
+        // [result form, arguments...] for the generic guest-call route.
+        let args = args.get(1..).context("Win32 result form")?;
+        if nls::EXPORTS.contains(&name.as_str()) {
+            return nls::invoke(vm, &name, args);
+        }
+        if kernel::EXPORTS.contains(&name.as_str()) {
+            return kernel::invoke(vm, &name, a[1], args);
+        }
+        if window::EXPORTS.contains(&name.as_str()) {
+            return window::invoke(vm, &name, a[1], args);
+        }
+        if gdi::EXPORTS.contains(&name.as_str()) {
+            return gdi::invoke(vm, &name, a[1], args);
+        }
+        if region::EXPORTS.contains(&name.as_str()) {
+            return region::invoke(vm, &name, a[1], args);
+        }
+        if dde::EXPORTS.contains(&name.as_str()) {
+            return dde::invoke(vm, &name, a[1], args);
+        }
+        if user_ext::is_export(&name) {
+            return user_ext::invoke(vm, &name, a[1], args);
+        }
+        if midi::EXPORTS.contains(&name.as_str()) {
+            return Ok(Value::Int(midi::invoke(vm, &name, args)?.into()));
+        }
+        if winmm::EXPORTS.contains(&name.as_str()) {
+            return winmm::invoke(vm, &name, a[1], args);
+        }
+        if crt::EXPORTS.contains(&name.as_str()) {
+            return crt::invoke(vm, &name, a[1], args);
+        }
         return system::invoke(vm, &name, args);
     }
     // The host seam is callable from Ruby as well as through Win32API#call.

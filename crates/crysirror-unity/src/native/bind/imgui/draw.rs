@@ -737,11 +737,11 @@ pub(crate) fn presented(e: &Engine, screen: Vec2) -> R<Vec<crate::native::render
     let g = gui(e)?;
     let mut out = Vec::with_capacity(g.presented.len());
     for d in &g.presented {
-        let mut part = Part { vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
         for poly in &d.polys {
             let start = part.vertices.len() as u32;
             for c in poly {
-                part.vertices.push(Vertex { position: [c.p.x, screen.y - c.p.y, 0.5, 1.0], uv: [c.uv.x, 1.0 - c.uv.y], color: c.color.to_array() });
+                part.vertices.push(Vertex { varyings: Vec::new(), position: [c.p.x, screen.y - c.p.y, 0.5, 1.0], uv: [c.uv.x, 1.0 - c.uv.y], color: c.color.to_array() });
             }
             for k in 1..poly.len() as u32 - 1 {
                 part.indices.extend([start, start + k, start + k + 1]);

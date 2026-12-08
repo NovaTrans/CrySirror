@@ -183,7 +183,7 @@ fn delete(vm: &mut Vm, s: Value, p: &[u8]) -> VmResult<bool> {
 fn is_ws(c: u8) -> bool { matches!(c, b' ' | b'\t' | b'\n' | b'\r' | 0x0c | 0x0b | 0) }
 
 /// `count` characters of `pad`, repeating it (`mrb_str_justify`).
-fn pad_string(vm: &mut Vm, pad: &[u8], count: usize, chars: bool) -> VmResult<Vec<u8>> {
+fn pad_string(vm: &mut Vm, pad: &[u8], count: usize, chars: super::string::Chars) -> VmResult<Vec<u8>> {
     if pad.is_empty() { return Err(vm.raise_arg("zero width padding")); }
     let cs = chars_of(pad, chars);
     let mut out = Vec::with_capacity(count.min(1 << 20));
@@ -257,7 +257,7 @@ fn concat(vm: &mut Vm, s: Value, v: Value) -> VmResult<()> {
 
 /// True when every byte is part of a character (`mrb_str_valid_encoding_p`); always true for a
 /// byte-read string, which claims no encoding.
-fn valid_utf8(b: &[u8], chars: bool) -> bool { super::string::valid_chars(b, chars) }
+fn valid_utf8(b: &[u8], chars: super::string::Chars) -> bool { super::string::valid_chars(b, chars) }
 
 /// The byte length of the maximal subpart at `i`, the longest prefix that could still have grown
 /// into a well-formed sequence. Unicode 3.9 gives one replacement to each of those rather than one
@@ -320,7 +320,7 @@ pub fn init(vm: &mut Vm) {
                     let needle = bytes(vm, a[0]);
                     // a needle whose bytes spell no character is found nowhere (`str_index_str`)
                     if !super::string::valid_chars(&needle, char_mode(vm, a[0])) { return Ok(Value::Nil); }
-                    match find(&b, &needle) { Some(pos) => { beg = super::string::byte_to_char(&b, pos, chars) as i64; len = char_len(&needle, chars) as i64; } None => return Ok(Value::Nil) }
+                    match super::string::char_find(&b, &needle, 0, chars) { Some(pos) => { beg = super::string::byte_to_char(&b, pos, chars) as i64; len = char_len(&needle, chars) as i64; } None => return Ok(Value::Nil) }
                 } else if super::range::is_range_obj(vm, a[0]) {
                     match super::ext_array::range_beg_len(vm, a[0], str_len, true)? { Some((bg, l)) => { beg = bg; len = l; } None => return Ok(Value::Nil) }
                 } else {
@@ -379,7 +379,7 @@ pub fn init(vm: &mut Vm) {
             let (x, y) = (bytes(vm, s), bytes(vm, a[0]));
             // only one side has to hold a character above ASCII for both to be folded; with
             // nothing above ASCII on either the two order by their bytes as they always have
-            if (cs && !x.iter().all(|c| *c < 0x80)) || (co && !y.iter().all(|c| *c < 0x80)) {
+            if (cs.on() && !x.iter().all(|c| *c < 0x80)) || (co.on() && !y.iter().all(|c| *c < 0x80)) {
                 let fx = super::string::fold_case(vm, &x, cs)?;
                 let fy = super::string::fold_case(vm, &y, co)?;
                 return Ok(Value::bool(fx == fy));

@@ -1457,8 +1457,10 @@ impl Vm {
     /// A new String read the way `like` is (`RSTR_ENC_COPY`).
     pub fn str_new_like(&mut self, bytes: &[u8], like: Value) -> Value {
         let binary = self.str_binary(like);
+        let enc = like.obj().map_or(0, |o| self.heap.get(o).enc);
         let v = self.str_new(bytes);
         self.str_set_binary(v, binary);
+        if let Some(o) = v.obj() { self.heap.get_mut(o).enc = enc; }
         v
     }
     pub fn str_bytes(&self, v: Value) -> Option<&[u8]> {

@@ -113,6 +113,21 @@ pub struct PcmAudioInfo {
     /// Resident sample bytes; excludes allocation and resource overhead.
     pub sample_bytes: usize,
 }
+/// Live audio input (a microphone or a host-chosen replay) opened through
+/// `HostServices::open_audio_capture`.
+pub trait AudioCaptureStream: Send {
+    fn sample_rate(&self) -> u32;
+    /// Move the stereo frames captured since the last call to `out`.
+    /// `now_ms` is the host clock (`HostServices::now_ms`): a device stream
+    /// runs in real time and ignores it; a replayed input follows it, so it
+    /// keeps pace with audio output when the host's clock is not wall time.
+    fn read(&mut self, now_ms: u64, out: &mut alloc::vec::Vec<[f32; 2]>) -> Result<()>;
+}
+/// An audio input the host owner grants a client; each open starts a stream.
+pub trait AudioCaptureSource: Send + Sync {
+    fn open(&self, rate: u32) -> Result<alloc::boxed::Box<dyn AudioCaptureStream>>;
+}
+
 /// Validated immutable PCM resource. Construction scans samples and allocates;
 /// realtime callers prepare it on workers. Clone/publication never decodes.
 /// Storage receipts and PCM are derived resources, never VM/project save data.
@@ -909,6 +924,39 @@ pub enum AudioRequest {
         channel: u32,
         resource: AudioResourceHandle,
         parameters: AudioParameters,
+    },
+    /// Open a live General MIDI synthesizer on a channel (a MIDI output
+    /// device). Worker preparation loads the client's GM SoundFont; messages
+    /// submitted before it is ready wait in the channel's queue.
+    PlayMidiStream {
+        channel: u32,
+        parameters: AudioParameters,
+    },
+    /// Raw MIDI messages for a live MIDI channel (channel voice messages with
+    /// running status, GM/GS/XG reset and master-volume system exclusive),
+    /// applied in order before the next rendered block.
+    MidiMessages {
+        channel: u32,
+        messages: Vec<Vec<u8>>,
+    },
+    /// Play a writable ring of PCM frames (a streaming sound buffer): the
+    /// voice starts at `start_frame` and, when `parameters.looping`, wraps at
+    /// the ring's end, else stops there. `PcmRingWrite` updates the ring while
+    /// it plays. The voice position counts frames from `start_frame`.
+    PlayPcmRing {
+        channel: u32,
+        rate: u32,
+        frames: Vec<[f32; 2]>,
+        start_frame: u32,
+        parameters: AudioParameters,
+    },
+    /// Overwrite ring frames from `offset` (wrapping at the ring's end) of a
+    /// channel playing a `PlayPcmRing` voice; the change is heard when the
+    /// mixer next reads that region.
+    PcmRingWrite {
+        channel: u32,
+        offset: u32,
+        frames: Vec<[f32; 2]>,
     },
     /// Publish a worker-prepared PCM resource without opening a codec.
     PlayPcm {
@@ -1863,6 +1911,18 @@ pub trait HostServices: FileSystem {
     fn begin_http(&mut self, _client: ClientId, _request: HttpRequest)
         -> Result<alloc::boxed::Box<dyn HttpRequestJob>> {
         Err(crate::Error::Unsupported("authorized HTTP transport"))
+    }
+
+    /// Whether the host owner granted this client an audio input (capture)
+    /// source. Without a grant there is no capture device.
+    fn audio_capture_available(&self, _client: ClientId) -> bool {
+        false
+    }
+    /// Open the granted audio input at `rate` frames per second. Frames
+    /// arrive in real time; the stream ends when dropped.
+    fn open_audio_capture(&mut self, _client: ClientId, _rate: u32)
+        -> Result<alloc::boxed::Box<dyn AudioCaptureStream>> {
+        Err(crate::Error::Unsupported("audio capture"))
     }
 
     /// Append to the canonical engine log at its exclusive owner boundary.

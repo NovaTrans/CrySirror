@@ -50,7 +50,7 @@ def tables(archive, pin):
 
 def verify_headers(rows, compiler):
     """Check x86 slot offsets against separate DirectX C interface declarations."""
-    source = ['#define DIRECTINPUT_VERSION 0x0700', '#include <windows.h>',
+    source = ['#define DIRECTINPUT_VERSION 0x0800', '#include <windows.h>',
               '#include <stddef.h>', '#include <ddraw.h>', '#include <dinput.h>',
               '#include <dsound.h>', '_Static_assert(sizeof(void *) == 4, "x86 required");']
     for _, interface, slot, method, _, _, _ in rows:

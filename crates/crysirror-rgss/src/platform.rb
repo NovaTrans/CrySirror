@@ -41,14 +41,26 @@ class Win32API
     @registry=["advapi32","advapi32.dll"].include?(library.downcase)
     @result=result
     @arity=shape.size
-    @function=RGSSHost.call(:win32_resolve,library,function,shape,result)
-    if !@function && ["screenshot","screenshot.dll"].include?(library.downcase) &&
+    # Scoped plug-in mappings take precedence over a game DLL of that name.
+    if ["screenshot","screenshot.dll"].include?(library.downcase) &&
         function=="Screenshot" && shape.downcase=="llllpll" && result==""
       @function=function
+    else
+      @function=RGSSHost.call(:win32_resolve,library,function,shape,result)
     end
     raise NotImplementedError,"RGSS Win32API #{[library,function,shape,result].inspect}" unless @function
   end
+  # Ruby's Win32API converts the 32-bit return register with INT2NUM (1.8)
+  # or a signed C long/int (1.9): integer results are signed.
   def call(*args)
+    value=call_raw(*args)
+    if value.is_a?(Integer) && value>=0x80000000 && value<=0xffffffff && "lLnNiI".include?(@result.to_s[0,1].to_s) && @result.to_s.size==1
+      value-0x100000000
+    else
+      value
+    end
+  end
+  def call_raw(*args)
     raise ArgumentError,"Win32API argument count" unless args.size==@arity
     return RGSSHost.call(:win32_registry,@function,*args) if @registry
     case @function
@@ -75,25 +87,16 @@ class Win32API
       value=RGSSHost.call(:win32_memory,@function,@result,*args)
       raise ArgumentError,"NULL pointer given" if value.nil?
       value
-    when "PathRemoveFileSpecA","IsBadReadPtr","IsBadWritePtr","IsBadCodePtr","VirtualAlloc","VirtualLock","VirtualUnlock","VirtualFree","VirtualProtect","VirtualQuery","memcmp","memcpy","memset","strlen"
+    when "PathRemoveFileSpecA","IsBadReadPtr","IsBadWritePtr","IsBadCodePtr","VirtualAlloc","VirtualLock","VirtualUnlock","VirtualFree","VirtualProtect","VirtualQuery","memcmp","memcpy","memset","strlen","RtlMoveMemory","RtlZeroMemory","RtlFillMemory","RtlCompareMemory"
       RGSSHost.call(:win32_memory,@function,@result,*args)
     when "GetLastError","InternetOpenA","InternetConnectA","InternetOpenUrlA","HttpQueryInfoA","InternetReadFile","InternetCloseHandle"
       RGSSHost.call(:win32_internet,@function,*args)
     when "GetAsyncKeyState","GetKeyState"
       raise ArgumentError unless args.size==1
       RGSSHost.call(:vk,args[0],@function=="GetAsyncKeyState" ? 1 : 0)
-    when "keybd_event"
-      key,scan,flags,extra=args
-      unless args.size==4 && [13,18].include?(key) && scan==0 && [0,2].include?(flags) && extra==0
-        raise NotImplementedError,"unsupported RGSS keybd_event #{args.inspect}"
-      end
-      RGSSHost.key_event(key,flags==0)
-      0
     when "GetPrivateProfileStringA","GetPrivateProfileStringW","GetPrivateProfileIntA","GetPrivateProfileIntW",
          "GetProfileStringW","GetProfileIntW","WritePrivateProfileStringA","WriteProfileStringW"
       RGSSHost.call(:win32_profile,@function,@result,*args)
-    when "FindWindowA"
-      args==["RGSS Player",RGSSHost.ini_value("Game","Title","")] ? 1 : 0
     when "Screenshot"
       x,y,width,height,name,handle,format=args
       raise ArgumentError,"invalid RGSS window" unless handle==1
@@ -105,7 +108,7 @@ class Win32API
       end
       0
     else
-      RGSSHost.call(:win32_system,@function,*args)
+      RGSSHost.call(:win32_call,@function,@result,*args)
     end
   end
 end
@@ -276,8 +279,13 @@ class Plane < Sprite
     return if viewport && (!viewport.visible || viewport.disposed? || viewport.rgss_flash_hidden?)
     clip=viewport ? viewport.rect.to_a : [0,0,Graphics.width,Graphics.height]
     return if clip[2]<=0 || clip[3]<=0
-    t=@tone || (viewport && viewport.rgss_tone)
-    RGSSHost.call(:plane,@rgss_id,bitmap.rgss_id,*clip,ox+(viewport ? viewport.ox : 0),oy+(viewport ? viewport.oy : 0),zoom_x,zoom_y,viewport ? viewport.z : z,viewport ? z : 0,opacity,blend_type,*(t ? t.to_a : [0,0,0,0]),*(@color ? @color.to_a : [0,0,0,0]))
+    t=@tone
+    vt=viewport && viewport.rgss_tone
+    # A viewport tone applies after the plane's own tone and color.
+    own=(t && t.to_a!=[0,0,0,0]) || (@color && @color.alpha>0)
+    vstage=vt && own ? vt.to_a : []
+    t=vt if vt && vstage.empty?
+    RGSSHost.call(:plane,@rgss_id,bitmap.rgss_id,*clip,ox+(viewport ? viewport.ox : 0),oy+(viewport ? viewport.oy : 0),zoom_x,zoom_y,viewport ? viewport.z : z,viewport ? z : 0,opacity,blend_type,*(t ? t.to_a : [0,0,0,0]),*(@color ? @color.to_a : [0,0,0,0]),*vstage)
   end
 end
 

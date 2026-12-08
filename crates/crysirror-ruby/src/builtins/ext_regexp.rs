@@ -190,7 +190,7 @@ fn exec_match(vm: &mut Vm, re: Value, str: Value, pos: usize, unread: bool, lite
     let binary = subject_binary(vm, str, unread)?;
     let pat = pattern_of(vm, re)?;
     let b = bytes(vm, str);
-    let caps = regexp::exec(&pat, &b, pos, true);
+    let caps = regexp::exec_in(&pat, &b, pos, true, Some(crate::builtins::string::char_mode(vm, str)));
     let _ = binary;
     match caps {
         None => { clear_match(vm); Ok(Value::Nil) }
@@ -212,7 +212,7 @@ fn re_byte_rsearch(vm: &mut Vm, re: Value, str: Value, limit: usize) -> VmResult
     let binary = subject_binary(vm, str, false)?;
     let pat = pattern_of(vm, re)?;
     let b = bytes(vm, str);
-    let caps = regexp::rexec(&pat, &b, limit, true);
+    let caps = regexp::rexec_in(&pat, &b, limit, true, Some(crate::builtins::string::char_mode(vm, str)));
     let _ = binary;
     match caps {
         None => { clear_match(vm); Ok(Value::Nil) }
@@ -228,7 +228,7 @@ fn exec_match_p(vm: &mut Vm, re: Value, str: Value, pos: i64) -> VmResult<Value>
     let binary = subject_binary(vm, str, false)?;
     let pat = pattern_of(vm, re)?;
     let b = bytes(vm, str);
-    let caps = regexp::exec(&pat, &b, pos, false);
+    let caps = regexp::exec_in(&pat, &b, pos, false, Some(crate::builtins::string::char_mode(vm, str)));
     let _ = binary;
     Ok(Value::bool(caps.is_some()))
 }
@@ -256,7 +256,14 @@ fn re_initialize(vm: &mut Vm, self_: Value, pattern: Value, flags: u32) -> VmRes
     let src = bytes(vm, pattern);
     let binary = pattern_binary(vm, pattern);
     let eflags = if vm.dialect == crate::vm::Dialect::Ruby18 { flags | regexp::FLAG_KCODE_U } else { flags };
-    let pat = match regexp::compile(&src, eflags, binary) {
+    // A source string in a legacy multibyte encoding reads by that encoding.
+    let mode = crate::builtins::string::char_mode(vm, pattern);
+    let compiled = if matches!(mode, crate::builtins::string::Chars::Bytes | crate::builtins::string::Chars::Utf8) {
+        regexp::compile(&src, eflags, binary)
+    } else {
+        regexp::compile_in(&src, eflags, binary, mode)
+    };
+    let pat = match compiled {
         Ok(p) => p,
         Err(e) => return Err(vm.raise(vm.core.regexp_error, &compile_error_message(&e, &src, flags))),
     };
@@ -555,7 +562,7 @@ fn gsub_str(vm: &mut Vm, re: Value, str: Value, replacement: Value) -> VmResult<
     let mut pos = 0usize;
     let mut last: Option<Vec<i32>> = None;
     while pos <= s.len() {
-        let caps = regexp::exec(&pat, &s, pos, true);
+        let caps = regexp::exec_in(&pat, &s, pos, true, Some(crate::builtins::string::char_mode(vm, str)));
         let Some(caps) = caps else { break };
         last = Some(caps.clone());
         if caps[0] as usize > pos { out.extend_from_slice(&s[pos..caps[0] as usize]); }
@@ -569,7 +576,7 @@ fn gsub_str(vm: &mut Vm, re: Value, str: Value, replacement: Value) -> VmResult<
         if caps[1] == caps[0] {
             let at = caps[1] as usize;
             if at < s.len() {
-                let clen = regexp::charlen(&s, at, binary);
+                let clen = crate::builtins::string::utf8len(&s, at, if binary { crate::builtins::string::Chars::Bytes } else { crate::builtins::string::char_mode(vm, str) });
                 out.extend_from_slice(&s[at..at + clen]);
                 pos = at + clen;
             } else {
@@ -639,7 +646,7 @@ fn gsub_walk(vm: &mut Vm, re: Value, str: Value, literal: bool, block: Value, ha
     // the result is read the way the bytes put into it are (`re_cat_bytes`)
     let mut out_binary = false;
     while pos <= slen {
-        let caps = regexp::exec(&pat, &s, pos, true);
+        let caps = regexp::exec_in(&pat, &s, pos, true, Some(crate::builtins::string::char_mode(vm, str)));
         let Some(caps) = caps else { break };
         let (beg, end) = (caps[0] as usize, caps[1] as usize);
         let matched = byte_substr(vm, str, caps[0], caps[1] - caps[0]);
@@ -662,7 +669,7 @@ fn gsub_walk(vm: &mut Vm, re: Value, str: Value, literal: bool, block: Value, ha
         // a zero-width match carries the character it stood before
         if beg == end {
             if end < slen {
-                let clen = regexp::charlen(&s, end, binary);
+                let clen = crate::builtins::string::utf8len(&s, end, if binary { crate::builtins::string::Chars::Bytes } else { crate::builtins::string::char_mode(vm, str) });
                 if binary && s[end..end + clen].iter().any(|c| *c >= 0x80) { out_binary = true; }
                 out.extend_from_slice(&s[end..end + clen]);
                 pos = end + clen;
@@ -701,7 +708,7 @@ fn scan_ary(vm: &mut Vm, re: Value, str: Value, literal: bool) -> VmResult<Value
     let mut pos = 0usize;
     let mut last: Option<Vec<i32>> = None;
     while pos <= s.len() {
-        let caps = regexp::exec(&pat, &s, pos, true);
+        let caps = regexp::exec_in(&pat, &s, pos, true, Some(crate::builtins::string::char_mode(vm, str)));
         let Some(caps) = caps else { break };
         last = Some(caps.clone());
         if ncap <= 1 {
@@ -1319,7 +1326,7 @@ fn gsub_lit(vm: &mut Vm, lit: Value, str: Value, replacement: Value, bang: bool)
         // character it stood before
         if p.is_empty() {
             if beg < s.len() {
-                let clen = regexp::charlen(&s, beg, binary);
+                let clen = crate::builtins::string::utf8len(&s, beg, if binary { crate::builtins::string::Chars::Bytes } else { crate::builtins::string::char_mode(vm, str) });
                 out.extend_from_slice(&s[beg..beg + clen]);
                 pos = beg + clen;
             } else {
@@ -1344,7 +1351,7 @@ fn sub_str(vm: &mut Vm, re: Value, str: Value, replacement: Value) -> VmResult<V
     let pat = pattern_of(vm, re)?;
     let s = bytes(vm, str);
     let rep = bytes(vm, replacement);
-    let caps = regexp::exec(&pat, &s, 0, true);
+    let caps = regexp::exec_in(&pat, &s, 0, true, Some(crate::builtins::string::char_mode(vm, str)));
     let Some(caps) = caps else {
         clear_match(vm);
         return Ok(vm.str_new_like(&s, str));

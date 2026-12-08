@@ -12,9 +12,25 @@ pub struct Keys {
     locks: KeyboardLockState,
     /// `down`/`extra` when the current input frame was handed to the script.
     synced: (u64, u64),
+    controllers: Vec<crysirror_core::service::ControllerInputSample>,
+    /// Keys held by synthesized input (keybd_event/SendInput).
+    injected: Vec<bool>,
 }
 
 impl Keys {
+    /// Synthesize a key transition for the guest's key-state queries.
+    pub fn inject(&mut self, vk: u32, down: bool) {
+        if self.injected.len() != 256 {
+            self.injected = vec![false; 256];
+        }
+        if let Some(k) = self.injected.get_mut(vk as usize & 0xff) {
+            *k = down;
+        }
+    }
+    /// Latest controller samples (Win32 joystick APIs).
+    pub fn controllers(&self) -> &[crysirror_core::service::ControllerInputSample] {
+        &self.controllers
+    }
     pub fn observe(&mut self, sample: InputSourcesObservation, locks: KeyboardLockState) {
         self.locks = locks;
         if self.revision == Some(sample.revision) {
@@ -27,6 +43,7 @@ impl Keys {
         self.extra_pressed |= src.extended_keys & !self.extra;
         self.down = src.keyboard_pointer.buttons_down;
         self.extra = src.extended_keys;
+        self.controllers = src.controllers;
     }
 
     /// Records the state the script's next frame observes through GetKeyState: the buttons
@@ -67,7 +84,8 @@ impl Keys {
                 _ => false,
             }
         };
-        (if down & bit != 0 { -32768 } else { 0 }) | i64::from(low)
+        let injected = self.injected.get(vk as usize & 0xff).copied().unwrap_or(false);
+        (if down & bit != 0 || injected { -32768 } else { 0 }) | i64::from(low)
     }
 }
 

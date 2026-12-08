@@ -2,7 +2,13 @@
 def api(n,a,r="l",lib="kernel32")
   Win32API.new(lib,n,a,r)
 end
+# Win32API integer results are signed; constants below are written as
+# unsigned DWORDs, so integers are compared modulo 2**32.
+def dword_of(v)
+  v.is_a?(Integer) && v>=-0x80000000 && v<=0xffffffff ? v & 0xffffffff : v
+end
 def eq(x,y,why)
+  x=dword_of(x); y=dword_of(y)
   raise "#{why}: #{x.inspect} expected #{y.inspect}" unless x==y
 end
 p=api("VirtualAlloc","llll").call(0,8192,0x3000,4)

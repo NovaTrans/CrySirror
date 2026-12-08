@@ -83,6 +83,17 @@ enum Node {
     NamedBackref(Vec<u8>, bool),
     Look { ahead: bool, neg: bool, node: Box<Node> },
     Atomic(Box<Node>),
+    /// `\g<name>` / `\g<n>`: the group's pattern as a subroutine (`\g<0>`: the whole pattern).
+    Call(Ref),
+    /// `(?(cond)yes|no)`: the branch by whether the group has matched.
+    Cond { cond: Ref, yes: Box<Node>, no: Box<Node> },
+}
+
+/// A group by number or name.
+#[derive(Clone, Debug)]
+enum Ref {
+    Num(usize),
+    Name(Vec<u8>),
 }
 
 #[derive(Clone, Debug)]
@@ -104,6 +115,11 @@ enum Inst {
     RepStart(usize),
     RepLoop { r: usize, min: u32, max: u32, greedy: bool, exit: usize },
     RepEnter(usize),
+    /// Subroutine call to the code of a group; returns with `Ret`.
+    Call(usize),
+    Ret,
+    /// Continue when any of the groups has matched, else jump.
+    Cond { groups: Vec<usize>, no: usize },
     Match,
 }
 
@@ -112,7 +128,9 @@ pub struct Program {
     pub ngroups: usize,
     pub names: Vec<(Vec<u8>, usize)>,
     nreps: usize,
-    unicode: bool,
+    /// The pattern's own character rule; ASCII-only patterns take the subject's.
+    units: Chars,
+    ascii: bool,
     kcode_word: bool,
     anchored_start: bool,
     first: Option<u32>,
@@ -138,20 +156,44 @@ fn utf8_unit(b: &[u8], i: usize) -> (u32, usize) {
     }
 }
 
+use crate::builtins::string::Chars;
+
+/// A unit of a legacy multibyte encoding: its code (the bytes as one number),
+/// a lone byte as itself when the encoding gives it a meaning, else raw.
+fn mb_unit(b: &[u8], i: usize, units: Chars) -> (u32, usize) {
+    let n = crate::builtins::string::utf8len(b, i, units);
+    if n > 1 {
+        return (units.code(b, i, n), n);
+    }
+    let c = b[i];
+    let single = c < 0x80 || units == Chars::Sjis && (0xa1..=0xdf).contains(&c);
+    (if single { c as u32 } else { RAW | c as u32 }, 1)
+}
+
 #[inline]
-fn unit_at(b: &[u8], i: usize, unicode: bool) -> Option<(u32, usize)> {
+fn unit_at(b: &[u8], i: usize, units: Chars) -> Option<(u32, usize)> {
     if i >= b.len() {
         return None;
     }
-    if unicode { Some(utf8_unit(b, i)) } else { Some((b[i] as u32, 1)) }
+    Some(match units {
+        Chars::Bytes => (b[i] as u32, 1),
+        Chars::Utf8 => utf8_unit(b, i),
+        _ => mb_unit(b, i, units),
+    })
 }
 
-fn unit_before(b: &[u8], i: usize, unicode: bool) -> Option<(u32, usize)> {
+fn unit_before(b: &[u8], i: usize, units: Chars) -> Option<(u32, usize)> {
     if i == 0 {
         return None;
     }
-    if !unicode {
+    if units == Chars::Bytes {
         return Some((b[i - 1] as u32, 1));
+    }
+    if units != Chars::Utf8 {
+        // Legacy encodings do not self-synchronize: find the head from the start.
+        let head = crate::builtins::string::char_head(b, i - 1, units);
+        let (c, n) = mb_unit(b, head, units);
+        return Some(if head + n == i { (c, n) } else { (RAW | b[i - 1] as u32, 1) });
     }
     let mut s = i - 1;
     while s > 0 && i - s < 4 && b[s] & 0xc0 == 0x80 {
@@ -235,7 +277,7 @@ struct Parser<'a> {
     p: &'a [u8],
     i: usize,
     flags: u32,
-    unicode: bool,
+    units: Chars,
     ngroups: usize,
     named_any: bool,
     names: Vec<(Vec<u8>, usize)>,
@@ -298,7 +340,7 @@ impl<'a> Parser<'a> {
         }
     }
     fn literal_unit(&mut self) -> u32 {
-        let (c, n) = if self.unicode { utf8_unit(self.p, self.i) } else { (self.p[self.i] as u32, 1) };
+        let (c, n) = unit_at(self.p, self.i, self.units).unwrap_or((0, 1));
         self.i += n;
         c
     }
@@ -495,6 +537,38 @@ impl<'a> Parser<'a> {
                     self.i += 1;
                     kind = 3;
                 }
+                Some(b'(') => {
+                    // (?(1)yes|no), (?(<name>)yes|no), (?('name')yes|no)
+                    self.i += 1;
+                    let s = self.i;
+                    while self.peek().is_some_and(|c| c != b')') {
+                        self.i += 1;
+                    }
+                    if self.peek() != Some(b')') || self.i == s {
+                        return Err("invalid conditional pattern".into());
+                    }
+                    let text = &self.p[s..self.i];
+                    self.i += 1;
+                    let cond = match text {
+                        [b'<', n @ .., b'>'] | [b'\'', n @ .., b'\''] if !n.is_empty() => Ref::Name(n.to_vec()),
+                        t if t.iter().all(u8::is_ascii_digit) => Ref::Num(core::str::from_utf8(t).unwrap().parse().map_err(|_| "invalid conditional pattern")?),
+                        _ => return Err("invalid conditional pattern".into()),
+                    };
+                    let body = self.alt(depth + 1)?;
+                    self.flags = saved;
+                    if !self.eat(b')') {
+                        return Err("end pattern with unmatched parenthesis".into());
+                    }
+                    let (yes, no) = match body {
+                        Node::Alt(mut v) if v.len() == 2 => {
+                            let no = v.pop().unwrap();
+                            (v.pop().unwrap(), no)
+                        }
+                        Node::Alt(_) => return Err("invalid conditional pattern".into()),
+                        other => (other, Node::Empty),
+                    };
+                    return Ok(Node::Cond { cond, yes: Box::new(yes), no: Box::new(no) });
+                }
                 Some(b'#') => {
                     while let Some(c) = self.peek() {
                         self.i += 1;
@@ -638,7 +712,7 @@ impl<'a> Parser<'a> {
                     let v = self.hex(2).ok_or("invalid hex escape")?;
                     // `\xNN` is a byte; in character mode the bytes of one UTF-8 sequence
                     // written as escapes are that character, a lone high byte its raw unit
-                    if self.unicode && v >= 0x80 { self.escaped_sequence(v as u8) } else { v }
+                    if self.units == Chars::Utf8 && v >= 0x80 { self.escaped_sequence(v as u8) } else { v }
                 }
             }
             b'u' => {
@@ -661,7 +735,7 @@ impl<'a> Parser<'a> {
                     self.i += 1;
                 }
                 let v = u32::from_str_radix(core::str::from_utf8(&self.p[s..self.i]).unwrap_or("0"), 8).unwrap_or(0);
-                if self.unicode && v >= 0x80 { RAW | v } else { v }
+                if self.units.on() && v >= 0x80 { RAW | v } else { v }
             }
             b'c' => {
                 let v = self.peek().ok_or("too short control escape")? & 0x1f;
@@ -678,7 +752,7 @@ impl<'a> Parser<'a> {
                 self.i += 1;
                 let v = self.peek().ok_or("too short meta escape")? | 0x80;
                 self.i += 1;
-                if self.unicode { RAW | v as u32 } else { v as u32 }
+                if self.units.on() { RAW | v as u32 } else { v as u32 }
             }
             _ if c >= 0x80 => {
                 self.i -= 1;
@@ -704,6 +778,29 @@ impl<'a> Parser<'a> {
         if let Some(a) = anchor {
             self.i += 1;
             return Ok(Node::Anchor(a));
+        }
+        if c == b'g' && matches!(self.p.get(self.i + 1), Some(b'<') | Some(b'\'')) {
+            let close = if self.p[self.i + 1] == b'<' { b'>' } else { b'\'' };
+            self.i += 2;
+            let s = self.i;
+            while self.peek().is_some_and(|c| c != close) {
+                self.i += 1;
+            }
+            if self.peek() != Some(close) || self.i == s {
+                return Err("invalid group name".into());
+            }
+            let name = self.p[s..self.i].to_vec();
+            self.i += 1;
+            let text = core::str::from_utf8(&name).unwrap_or("x");
+            if let Ok(n) = text.parse::<i64>() {
+                // -n counts back from the last group opened, +n forward from it
+                let g = if text.starts_with('-') || text.starts_with('+') { self.ngroups as i64 + n + i64::from(n < 0) } else { n };
+                if g < 0 || g as usize > self.total_groups {
+                    return Err(format!("undefined group <{text}> reference"));
+                }
+                return Ok(Node::Call(Ref::Num(g as usize)));
+            }
+            return Ok(Node::Call(Ref::Name(name)));
         }
         if c == b'k' && matches!(self.p.get(self.i + 1), Some(b'<') | Some(b'\'')) {
             let close = if self.p[self.i + 1] == b'<' { b'>' } else { b'\'' };
@@ -942,7 +1039,32 @@ fn width(n: &Node) -> (usize, Option<usize>) {
             let (a, b) = width(node);
             (a * *min as usize, b.zip(*max).map(|(b, m)| b * m as usize))
         }
-        Node::Backref(..) | Node::NamedBackref(..) => (0, None),
+        Node::Backref(..) | Node::NamedBackref(..) | Node::Call(_) => (0, None),
+        Node::Cond { yes, no, .. } => {
+            let (a, b) = (width(yes), width(no));
+            (a.0.min(b.0), a.1.zip(b.1).map(|(x, y)| x.max(y)))
+        }
+    }
+}
+
+/// The body of every capture group, by number.
+fn group_bodies<'n>(n: &'n Node, out: &mut Vec<Option<&'n Node>>) {
+    match n {
+        Node::Group(Some(g), body) => {
+            if out.len() <= *g {
+                out.resize(*g + 1, None);
+            }
+            out[*g] = Some(n);
+            group_bodies(body, out);
+        }
+        Node::Group(None, b) | Node::Atomic(b) => group_bodies(b, out),
+        Node::Cat(v) | Node::Alt(v) => v.iter().for_each(|x| group_bodies(x, out)),
+        Node::Repeat { node, .. } | Node::Look { node, .. } => group_bodies(node, out),
+        Node::Cond { yes, no, .. } => {
+            group_bodies(yes, out);
+            group_bodies(no, out);
+        }
+        _ => {}
     }
 }
 
@@ -954,9 +1076,24 @@ struct Compiler<'a> {
     insts: Vec<Inst>,
     nreps: usize,
     names: &'a [(Vec<u8>, usize)],
+    /// Call instructions to patch: (instruction, group).
+    calls: Vec<(usize, usize)>,
 }
 
 impl Compiler<'_> {
+    fn resolve(&self, r: &Ref) -> PResult<usize> {
+        match r {
+            Ref::Num(g) => Ok(*g),
+            Ref::Name(n) => {
+                let gs: Vec<usize> = self.names.iter().filter(|(m, _)| m == n).map(|(_, g)| *g).collect();
+                match gs.as_slice() {
+                    [g] => Ok(*g),
+                    [] => Err(format!("undefined name <{}> reference", String::from_utf8_lossy(n))),
+                    _ => Err(format!("multiplex definition name <{}> call", String::from_utf8_lossy(n))),
+                }
+            }
+        }
+    }
     fn emit(&mut self, i: Inst) -> usize {
         self.insts.push(i);
         self.insts.len() - 1
@@ -1038,6 +1175,28 @@ impl Compiler<'_> {
                 }
             }
             Node::Atomic(body) => self.atomic(body)?,
+            Node::Call(r) => {
+                let g = self.resolve(r)?;
+                let at = self.emit(Inst::Call(0));
+                self.calls.push((at, g));
+            }
+            Node::Cond { cond, yes, no } => {
+                let groups = match cond {
+                    Ref::Num(g) => vec![*g],
+                    Ref::Name(n) => self.names.iter().filter(|(m, _)| m == n).map(|(_, g)| *g).collect(),
+                };
+                if groups.is_empty() {
+                    return Err("invalid conditional pattern".into());
+                }
+                let at = self.emit(Inst::Cond { groups: groups.clone(), no: 0 });
+                self.node(yes)?;
+                let jmp = self.emit(Inst::Jmp(0));
+                let no_at = self.insts.len();
+                self.node(no)?;
+                let end = self.insts.len();
+                self.insts[at] = Inst::Cond { groups, no: no_at };
+                self.insts[jmp] = Inst::Jmp(end);
+            }
             Node::Repeat { node, min, max, greedy, possessive } => {
                 if *possessive {
                     let inner = Node::Repeat { node: node.clone(), min: *min, max: *max, greedy: true, possessive: false };
@@ -1103,19 +1262,45 @@ impl Compiler<'_> {
     }
 }
 
-pub fn compile(pattern: &[u8], flags: u32, unicode: bool, kcode_word: bool) -> Result<Program, String> {
+pub fn compile(pattern: &[u8], flags: u32, units: Chars, kcode_word: bool) -> Result<Program, String> {
     let (total, named_any) = count_groups(pattern);
-    let mut p = Parser { p: pattern, i: 0, flags, unicode, ngroups: 0, named_any, names: Vec::new(), total_groups: total };
+    let mut p = Parser { p: pattern, i: 0, flags, units, ngroups: 0, named_any, names: Vec::new(), total_groups: total };
     let node = p.alt(0)?;
     if p.i < pattern.len() {
         return Err("unmatched close parenthesis".into());
     }
     let names = core::mem::take(&mut p.names);
-    let mut c = Compiler { insts: Vec::new(), nreps: 0, names: &names };
+    let mut c = Compiler { insts: Vec::new(), nreps: 0, names: &names, calls: Vec::new() };
     c.emit(Inst::Save(0));
     c.node(&node)?;
     c.emit(Inst::Save(1));
     c.emit(Inst::Match);
+    // Called groups follow as subroutines (`\g<0>`: the whole pattern).
+    let mut bodies = Vec::new();
+    group_bodies(&node, &mut bodies);
+    let mut entries: Vec<Option<usize>> = vec![None; bodies.len().max(1)];
+    let mut done = 0;
+    while done < c.calls.len() {
+        let (at, g) = c.calls[done];
+        done += 1;
+        if entries.len() <= g {
+            entries.resize(g + 1, None);
+        }
+        let entry = match entries[g] {
+            Some(e) => e,
+            None => {
+                let e = c.insts.len();
+                entries[g] = Some(e);
+                match g {
+                    0 => c.node(&node)?,
+                    _ => c.node(bodies.get(g).copied().flatten().ok_or_else(|| format!("undefined group <{g}> reference"))?)?,
+                }
+                c.emit(Inst::Ret);
+                e
+            }
+        };
+        c.insts[at] = Inst::Call(entry);
+    }
     let anchored_start = matches!(&node, Node::Anchor(Anchor::BufBegin)) || matches!(&node, Node::Cat(v) if matches!(v.first(), Some(Node::Anchor(Anchor::BufBegin))));
     let first = match &node {
         Node::Unit(u, false) => Some(*u),
@@ -1130,7 +1315,8 @@ pub fn compile(pattern: &[u8], flags: u32, unicode: bool, kcode_word: bool) -> R
         _ => None,
     };
     let nreps = c.nreps;
-    Ok(Program { insts: c.insts, ngroups: p.ngroups, names, nreps, unicode, kcode_word, anchored_start, first })
+    let ascii = pattern.is_ascii();
+    Ok(Program { insts: c.insts, ngroups: p.ngroups, names, nreps, units, ascii, kcode_word, anchored_start, first })
 }
 
 // ---------------------------------------------------------------- matcher
@@ -1141,14 +1327,25 @@ enum Bt {
     Rep { r: usize, count: u32, start: usize },
     /// A sub-match base: the frame of a lookaround or atomic group.
     Barrier,
+    /// Undo a subroutine call (pop its frame).
+    Called,
+    /// Undo a return: the frame back and the callee's repeat counters.
+    Returned { frame: (usize, Vec<(u32, usize)>), inner: Vec<(u32, usize)> },
 }
+
+/// Nested subroutine calls before a match attempt fails (left recursion).
+const CALL_DEPTH: usize = 4096;
 
 struct Machine<'a> {
     prog: &'a Program,
+    /// The character rule this search reads the subject with.
+    units: Chars,
     hay: &'a [u8],
     caps: Vec<i32>,
     reps: Vec<(u32, usize)>,
     stack: Vec<Bt>,
+    /// Subroutine frames: return address and the caller's repeat counters.
+    calls: Vec<(usize, Vec<(u32, usize)>)>,
     search_start: usize,
     behind: Vec<usize>,
     steps: u64,
@@ -1157,24 +1354,28 @@ struct Machine<'a> {
 const STEP_BUDGET: u64 = 200_000_000;
 
 impl Machine<'_> {
+    /// Multibyte characters of legacy encodings are word characters (Onigmo).
+    fn kcode_word(&self) -> bool {
+        self.prog.kcode_word || !matches!(self.units, Chars::Bytes | Chars::Utf8)
+    }
     fn unit_match(&self, inst: &Inst, pos: usize) -> Option<usize> {
-        let (c, n) = unit_at(self.hay, pos, self.prog.unicode)?;
+        let (c, n) = unit_at(self.hay, pos, self.units)?;
         let ok = match inst {
             Inst::Unit(u) => c == *u,
             Inst::UnitI(u) => fold(c) == *u,
             Inst::Any => c != b'\n' as u32,
             Inst::AnyNl => true,
-            Inst::Set(s, icase) => s.contains(c, *icase, self.prog.kcode_word),
+            Inst::Set(s, icase) => s.contains(c, *icase, self.kcode_word()),
             _ => false,
         };
         if ok { Some(pos + n) } else { None }
     }
 
     fn word_at(&self, pos: usize) -> bool {
-        unit_at(self.hay, pos, self.prog.unicode).is_some_and(|(c, _)| is_word(c, self.prog.kcode_word))
+        unit_at(self.hay, pos, self.units).is_some_and(|(c, _)| is_word(c, self.kcode_word()))
     }
     fn word_before(&self, pos: usize) -> bool {
-        unit_before(self.hay, pos, self.prog.unicode).is_some_and(|(c, _)| is_word(c, self.prog.kcode_word))
+        unit_before(self.hay, pos, self.units).is_some_and(|(c, _)| is_word(c, self.kcode_word()))
     }
 
     fn anchor(&self, a: Anchor, pos: usize) -> bool {
@@ -1201,8 +1402,8 @@ impl Machine<'_> {
         }
         let (mut i, mut j) = (0, pos);
         while i < sub.len() {
-            let (a, n) = unit_at(sub, i, self.prog.unicode)?;
-            let (b, m) = unit_at(self.hay, j, self.prog.unicode)?;
+            let (a, n) = unit_at(sub, i, self.units)?;
+            let (b, m) = unit_at(self.hay, j, self.units)?;
             if fold(a) != fold(b) {
                 return None;
             }
@@ -1230,6 +1431,13 @@ impl Machine<'_> {
                 Bt::Choice { pc, pos } => return Some((pc, pos)),
                 Bt::Cap { slot, old } => self.caps[slot] = old,
                 Bt::Rep { r, count, start } => self.reps[r] = (count, start),
+                Bt::Called => {
+                    self.calls.pop();
+                }
+                Bt::Returned { frame, inner } => {
+                    self.reps = inner;
+                    self.calls.push(frame);
+                }
                 Bt::Barrier => {
                     self.stack.push(Bt::Barrier);
                     return None;
@@ -1251,6 +1459,13 @@ impl Machine<'_> {
             match b {
                 Bt::Cap { slot, old } => self.caps[slot] = old,
                 Bt::Rep { r, count, start } => self.reps[r] = (count, start),
+                Bt::Called => {
+                    self.calls.pop();
+                }
+                Bt::Returned { frame, inner } => {
+                    self.reps = inner;
+                    self.calls.push(frame);
+                }
                 Bt::Barrier => return,
                 Bt::Choice { .. } => {}
             }
@@ -1317,7 +1532,7 @@ impl Machine<'_> {
                             if k >= min {
                                 starts.push(at);
                             }
-                            match unit_before(self.hay, at, self.prog.unicode) {
+                            match unit_before(self.hay, at, self.units) {
                                 Some((_, n)) => at -= n,
                                 None => break,
                             }
@@ -1398,6 +1613,30 @@ impl Machine<'_> {
                     pc += 1;
                     true
                 }
+                Inst::Call(target) => {
+                    if self.calls.len() >= CALL_DEPTH {
+                        false
+                    } else {
+                        self.calls.push((pc + 1, self.reps.clone()));
+                        self.stack.push(Bt::Called);
+                        pc = *target;
+                        true
+                    }
+                }
+                Inst::Ret => match self.calls.pop() {
+                    Some(frame) => {
+                        let inner = core::mem::replace(&mut self.reps, frame.1.clone());
+                        pc = frame.0;
+                        self.stack.push(Bt::Returned { frame, inner });
+                        true
+                    }
+                    None => false,
+                },
+                Inst::Cond { groups, no } => {
+                    let matched = groups.iter().any(|g| self.caps.get(g * 2 + 1).is_some_and(|e| *e >= 0));
+                    pc = if matched { pc + 1 } else { *no };
+                    true
+                }
                 Inst::Match => return Some(pos),
             };
             if !ok {
@@ -1414,13 +1653,21 @@ impl Machine<'_> {
 }
 
 /// Searches from `start`; returns byte offsets of every group (`-1` where it took no part).
-pub fn search(prog: &Program, hay: &[u8], start: usize) -> Option<Vec<i32>> {
+/// `subject`: the subject string's character rule, used when the pattern is
+/// ASCII-only (Ruby adopts the string's encoding for such a regexp).
+pub fn search(prog: &Program, hay: &[u8], start: usize, subject: Option<Chars>) -> Option<Vec<i32>> {
+    let units = match subject {
+        Some(u) if prog.ascii => u,
+        _ => prog.units,
+    };
     let mut m = Machine {
         prog,
+        units,
         hay,
         caps: vec![-1; (prog.ngroups + 1) * 2],
         reps: vec![(0, usize::MAX); prog.nreps],
         stack: Vec::new(),
+        calls: Vec::new(),
         search_start: start,
         behind: Vec::new(),
         steps: 0,
@@ -1433,7 +1680,7 @@ pub fn search(prog: &Program, hay: &[u8], start: usize) -> Option<Vec<i32>> {
         if prog.anchored_start && pos > 0 {
             return None;
         }
-        if let Some(f) = prog.first {
+        if let Some(f) = prog.first.filter(|_| matches!(units, Chars::Bytes | Chars::Utf8)) {
             // skip to the next place the first literal can match
             if f < 0x80 {
                 match hay[pos..].iter().position(|b| *b as u32 == f) {
@@ -1452,7 +1699,7 @@ pub fn search(prog: &Program, hay: &[u8], start: usize) -> Option<Vec<i32>> {
         if m.steps > STEP_BUDGET {
             return None;
         }
-        match unit_at(hay, pos, prog.unicode) {
+        match unit_at(hay, pos, units) {
             Some((_, n)) => pos += n,
             None => return None,
         }

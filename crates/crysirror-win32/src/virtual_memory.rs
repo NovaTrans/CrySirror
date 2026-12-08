@@ -142,6 +142,27 @@ impl AddressSpace {
             ((addr - base) / PAGE_SIZE) as usize..((end - base) / PAGE_SIZE) as usize,
         ))
     }
+    /// Reserve an address range that is never placed or committed: guest
+    /// CPU trap addresses (DLL export thunks and return sentinels).
+    pub fn reserve_system(&mut self, base: u32, end: u32) -> Result<()> {
+        if base % GRANULARITY != 0 || end <= base || end > LIMIT {
+            return Err(INVALID);
+        }
+        if self.reservations.range(..end).next_back().is_some_and(|(_, r)| r.end > base) {
+            return Err(ADDRESS);
+        }
+        self.generation = self.generation.checked_add(1).ok_or(NO_MEMORY)?;
+        let count = ((end - base) / PAGE_SIZE) as usize;
+        self.reservations.insert(base, Reservation {
+            generation: self.generation,
+            end,
+            original_protect: 1,
+            protections: vec![0; count],
+            backing: BTreeMap::new(),
+        });
+        Ok(())
+    }
+
     pub fn alloc(&mut self, addr: u32, size: u32, flags: u32, protect: u32) -> Result<u32> {
         let access = protection(protect)?;
         if matches!(flags, RESET | RESET_UNDO) {

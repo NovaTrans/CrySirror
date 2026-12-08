@@ -1238,6 +1238,25 @@ pub fn init(vm: &mut Vm) {
         ("stat", Aspec::none(), task_stat),
         ("run", Aspec::none(), task_run),
         ("tick", Aspec::none(), task_tick_m),
+        // Root-side scheduling for the Thread library: one ready task's turn, and a wait
+        // for the next timed wakeup when nothing is ready.
+        ("__root_step", Aspec::none(), |vm, _s, _a, _b| {
+            if current_task(vm).is_some() || vm.task.loop_running { return Ok(Value::False); }
+            Ok(Value::bool(scheduler_step(vm).is_some()))
+        }),
+        ("__idle_wait", Aspec::req(1), |vm, _s, a, _b| {
+            // a[0]: the longest wait in microseconds (nil: until the next wakeup)
+            if vm.task.wakeup_tick == u32::MAX { return Ok(Value::False); }
+            let ticks = vm.task.wakeup_tick.wrapping_sub(vm.task.tick);
+            let due = if (ticks as i32) > 0 { u64::from(ticks) * u64::from(TICK_UNIT_MS) * 1000 } else { 0 };
+            let cap = match a[0] { Value::Int(i) if i >= 0 => i as u64, _ => u64::MAX };
+            let wait = due.min(cap);
+            if wait > 0 && let Some(f) = vm.sleep_hook { f(wait); }
+            let n = (wait.div_ceil(1000) as u32).div_ceil(TICK_UNIT_MS);
+            vm.task.tick = vm.task.tick.wrapping_add(if wait == due { ticks } else { n });
+            wake_sleepers(vm);
+            Ok(Value::True)
+        }),
     ]);
     vm.define_methods_args(task, &[
         ("status", Aspec::none(), |vm, s, _a, _b| { let o = live(vm, s)?; let st = td(vm, o).status; Ok(status_sym(vm, st)) }),

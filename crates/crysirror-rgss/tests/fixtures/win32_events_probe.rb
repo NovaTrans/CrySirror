@@ -1,6 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 def api(name,args); Win32API.new("kernel32",name,args,"l"); end
+# Win32API integer results are signed; constants below are written as
+# unsigned DWORDs, so integers are compared modulo 2**32.
+def dword_of(v)
+  v.is_a?(Integer) && v>=-0x80000000 && v<=0xffffffff ? v & 0xffffffff : v
+end
 def eq(got,want,why)
+  got=dword_of(got); want=dword_of(want)
   raise "#{why}: #{got.inspect} expected #{want.inspect}" unless got==want
 end
 create=api("CreateEventA","pllp")

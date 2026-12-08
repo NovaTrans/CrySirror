@@ -385,8 +385,12 @@ fn pack(vm: &mut Vm, s: Value, a: &[Value], _b: Value) -> VmResult<Value> {
     let mut out: Vec<u8> = Vec::new();
     let mut ridx: i64 = 0;
     let mut aidx = 0usize;
+    // pack.c `enc_info`: only U (UTF-8) and the m/M/u text encodings keep a
+    // character result; every other directive makes it ASCII-8BIT.
+    let mut binary = false;
     while t.idx < t.s.len() {
         let sp = read_tmpl(vm, &mut t)?;
+        binary |= !matches!(sp.dir, Dir::None | Dir::Utf8 | Dir::Base64 | Dir::Qenc | Dir::Uu);
         let mut count = sp.count;
         match sp.dir {
             Dir::None => break,
@@ -459,7 +463,9 @@ fn pack(vm: &mut Vm, s: Value, a: &[Value], _b: Value) -> VmResult<Value> {
         if ridx < 0 { return Err(vm.raise(vm.core.range_error, "negative (or overflowed) template size")); }
     }
     out.truncate(ridx as usize);
-    Ok(vm.str_new(&out))
+    let v = vm.str_new(&out);
+    vm.str_set_binary(v, binary);
+    Ok(v)
 }
 
 fn check_x(vm: &mut Vm, a: i64, count: i64, c: char) -> VmResult<()> {
@@ -479,7 +485,7 @@ fn get_int(src: &[u8], size: usize, le: bool) -> u64 {
 }
 
 fn unpack_str(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Value>) -> usize {
-    if src.is_empty() { let v = vm.str_new(&[]); out.push(v); return 0; }
+    if src.is_empty() { let v = vm.str_new(&[]); vm.str_set_binary(v, true); out.push(v); return 0; }
     let mut slen = src.len();
     if count != -1 && (count as usize) < slen { slen = count as usize; }
     let mut copylen = slen;
@@ -491,13 +497,13 @@ fn unpack_str(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Val
     } else if flags & F_A == 0 {
         while copylen > 0 && matches!(src[copylen - 1], 0 | b' ' | b'\t' | b'\n' | 0x0b | 0x0c | b'\r') { copylen -= 1; }
     }
-    let v = vm.str_new(&src[..copylen]);
+    let v = vm.str_new(&src[..copylen]); vm.str_set_binary(v, true);
     out.push(v);
     slen
 }
 
 fn unpack_hex(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Value>) -> usize {
-    if src.is_empty() { let v = vm.str_new(&[]); out.push(v); return 0; }
+    if src.is_empty() { let v = vm.str_new(&[]); vm.str_set_binary(v, true); out.push(v); return 0; }
     let (ashift, bshift) = if flags & F_LSB != 0 { (0, 4) } else { (4, 0) };
     let mut count = if count == -1 { (src.len() * 2) as i64 } else { count };
     const HEX: &[u8; 16] = b"0123456789abcdef";
@@ -515,13 +521,13 @@ fn unpack_hex(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Val
         s += 1;
         dst.push(HEX[((byte >> ashift) & 0x0f) as usize]);
     }
-    let v = vm.str_new(&dst);
+    let v = vm.str_new(&dst); vm.str_set_binary(v, true);
     out.push(v);
     s
 }
 
 fn unpack_bstr(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Value>) -> usize {
-    if src.is_empty() { let v = vm.str_new(&[]); out.push(v); return 0; }
+    if src.is_empty() { let v = vm.str_new(&[]); vm.str_set_binary(v, true); out.push(v); return 0; }
     let count = if count == -1 || count > (src.len() * 8) as i64 { (src.len() * 8) as usize } else { count as usize };
     let mut dst: Vec<u8> = Vec::with_capacity(count);
     for i in 0..count {
@@ -529,13 +535,13 @@ fn unpack_bstr(vm: &mut Vm, src: &[u8], count: i64, flags: u32, out: &mut Vec<Va
         let bit = if flags & F_LSB != 0 { (byte >> (i % 8)) & 1 } else { (byte >> (7 - i % 8)) & 1 };
         dst.push(b'0' + bit);
     }
-    let v = vm.str_new(&dst);
+    let v = vm.str_new(&dst); vm.str_set_binary(v, true);
     out.push(v);
     count.div_ceil(8)
 }
 
 fn unpack_base64(vm: &mut Vm, src: &[u8], out: &mut Vec<Value>) -> usize {
-    if src.is_empty() { let v = vm.str_new(&[]); out.push(v); return 0; }
+    if src.is_empty() { let v = vm.str_new(&[]); vm.str_set_binary(v, true); out.push(v); return 0; }
     let mut dst: Vec<u8> = Vec::new();
     let mut s = 0usize;
     let mut padding = 0;
@@ -557,7 +563,7 @@ fn unpack_base64(vm: &mut Vm, src: &[u8], out: &mut Vec<Value>) -> usize {
         if padding == 1 { break; }
         dst.push(l as u8);
     }
-    let v = vm.str_new(&dst);
+    let v = vm.str_new(&dst); vm.str_set_binary(v, true);
     out.push(v);
     s
 }
@@ -587,13 +593,13 @@ fn unpack_uu(vm: &mut Vm, src: &[u8], out: &mut Vec<Value>) -> usize {
         }
         while s < src.len() && src[s] != b'\n' && src[s] != b'\r' { s += 1; }
     }
-    let v = vm.str_new(&dst);
+    let v = vm.str_new(&dst); vm.str_set_binary(v, true);
     out.push(v);
     src.len()
 }
 
 fn unpack_qenc(vm: &mut Vm, src: &[u8], out: &mut Vec<Value>) -> usize {
-    if src.is_empty() { let v = vm.str_new(&[]); out.push(v); return 0; }
+    if src.is_empty() { let v = vm.str_new(&[]); vm.str_set_binary(v, true); out.push(v); return 0; }
     let mut dst: Vec<u8> = Vec::new();
     let mut s = 0usize;
     while s < src.len() {
@@ -611,7 +617,7 @@ fn unpack_qenc(vm: &mut Vm, src: &[u8], out: &mut Vec<Value>) -> usize {
         dst.push(((c1 << 4) | c2) as u8);
         s += 1;
     }
-    let v = vm.str_new(&dst);
+    let v = vm.str_new(&dst); vm.str_set_binary(v, true);
     out.push(v);
     src.len()
 }

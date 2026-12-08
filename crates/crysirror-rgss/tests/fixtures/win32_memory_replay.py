@@ -53,17 +53,76 @@ def reference_opens(path):
     return cases
 
 
+def resource_expectations(image):
+    """Independent PE resource parse for the resource probe."""
+    import struct
+    pe = struct.unpack_from("<I", image, 0x3c)[0]
+    count = struct.unpack_from("<H", image, pe + 6)[0]
+    opt, size = pe + 24, struct.unpack_from("<H", image, pe + 20)[0]
+    rva = struct.unpack_from("<I", image, opt + 96 + 16)[0]
+    sections = [struct.unpack_from("<IIII", image, opt + size + i * 40 + 8) for i in range(count)]
+    def offset(r):
+        return next(raw + r - va for vs, va, rs, raw in sections if va <= r < va + max(vs, rs))
+    base = offset(rva)
+    def entries(at):
+        named, ids = struct.unpack_from("<HH", image, base + at + 12)
+        return [struct.unpack_from("<II", image, base + at + 16 + i * 8) for i in range(named + ids)]
+    def leaf(kind, name):
+        _, names = next(e for e in entries(0) if e[0] == kind)
+        _, langs = next(e for e in entries(names & 0x7fffffff) if e[0] == name)
+        _, data = entries(langs & 0x7fffffff)[0]
+        r, n = struct.unpack_from("<II", image, base + data)
+        return image[offset(r):offset(r) + n]
+    version = leaf(16, 1)
+    def node(at):
+        length, vlen, kind = struct.unpack_from("<HHH", version, at)
+        end = version.index(b"\0\0", at + 6)
+        while (end - at - 6) % 2:
+            end = version.index(b"\0\0", end + 1)
+        key = version[at + 6:end].decode("utf-16le")
+        value = (end + 2 + 3) & ~3
+        vbytes = vlen * 2 if kind == 1 else vlen
+        children = (value + vbytes + 3) & ~3
+        return key, version[value:value + vbytes], children, at + length
+    _, fixed, child, end = node(0)
+    translation, file_version = None, None
+    while child < end:
+        key, _, sub, stop = node(child)
+        if key == "VarFileInfo":
+            _, value, _, _ = node(sub)
+            translation = list(struct.unpack_from("<HH", value))
+        if key == "StringFileInfo":
+            table, _, s, tend = node(sub)
+            while s < tend:
+                k, v, _, nxt = node(s)
+                if k == "FileVersion":
+                    text = v.decode("utf-16le").rstrip("\0")
+                    file_version = [table, text]
+                s = (nxt + 3) & ~3
+        child = (stop + 3) & ~3
+    fv = "nil" if file_version is None else "[%s,%s]" % (json.dumps(file_version[0]), json.dumps(file_version[1]))
+    return (f"VERSION_SIZE={len(version)}\nFIXED={list(struct.unpack_from('<13I', fixed))}\n"
+            f"TRANSLATION={translation}\nFILE_VERSION={fv}\nICON_GROUP_SIZE={len(leaf(14, 1))}\n")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("player", type=Path)
-    parser.add_argument("--probe", choices=("memory", "heap", "strings", "environment", "files", "disk_io", "events", "profile", "directories"), default="memory")
+    parser.add_argument("--probe", choices=("memory", "heap", "strings", "environment", "files", "disk_io", "events", "profile", "directories", "locale", "kernel", "resource", "user", "winmm", "crt", "guest", "native"), default="memory")
     parser.add_argument("--path-reference", type=Path, help="Wine 10 kernelbase/tests/path.c")
     parser.add_argument("--file-reference", type=Path, help="Wine 10 kernel32/tests/file.c")
     parser.add_argument("--profile-reference", type=Path, help="Wine 10 kernel32/tests/profile.c")
     parser.add_argument("--fullpath-reference", type=Path, help="Wine 10 ntdll/tests/path.c")
+    parser.add_argument("--game-exe", type=Path, help="a local RGSS Game.exe for --probe resource (copied, never distributed)")
     args = parser.parse_args()
     player = args.player.resolve()
     script = Path(__file__).with_name(f"win32_{args.probe}_probe.rb").read_text()
+    if args.probe == "guest":
+        script = script.replace("# GUEST_SNIPPETS", Path(__file__).with_name("guest").joinpath("snippets.rb").read_text())
+    if args.probe == "resource":
+        if not args.game_exe:
+            parser.error("--probe resource requires --game-exe")
+        script = script.replace("# RESOURCE_EXPECTATIONS", resource_expectations(args.game_exe.read_bytes()))
     if args.fullpath_reference:
         if args.probe != "directories":
             parser.error("--fullpath-reference requires --probe directories")
@@ -119,6 +178,13 @@ def main():
         for name, library, ext in [("XP", "RGSS104E.dll", "rxdata"),
                                    ("VX", "RGSS202E.dll", "rvdata"),
                                    ("Ace", r"System\RGSS301.dll", "rvdata2")]:
+            if args.probe == "resource":
+                Path(root, name).mkdir()
+                Path(root, name, "Game.exe").write_bytes(args.game_exe.read_bytes())
+            if args.probe == "native":
+                Path(root, name).mkdir()
+                for dll in ("testdll.dll", "dep.dll", "res.dll"):
+                    Path(root, name, dll).write_bytes(Path(__file__).with_name("native").joinpath(dll).read_bytes())
             run_project(player, Path(root, name), library, ext, "", False, script)
             if args.probe == "directories":
                 game = Path(root, name)

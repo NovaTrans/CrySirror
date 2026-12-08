@@ -500,7 +500,7 @@ pub fn evaluate_world(
             }
             let mut vertices = Vec::with_capacity(polygon.len());
             for corner in polygon {
-                vertices.push(Vertex {
+                vertices.push(Vertex { varyings: Vec::new(),
                     position: [corner.position.x, corner.position.y, corner.position.z, 1.],
                     uv: corner.uv,
                     color: corner.color,
@@ -509,7 +509,7 @@ pub fn evaluate_world(
             let indices = (1..vertices.len() as u32 - 1)
                 .flat_map(|i| [0, i, i + 1])
                 .collect();
-            let part = Part {
+            let part = Part { program: None, depth_test: false, depth_write: false,
                 vertices,
                 indices,
                 texture: if face.material >= 0 {
@@ -655,7 +655,7 @@ impl WorldFrame {
                         frame.size,
                     )
                     .context("legacy mesh projection after depth clipping")?;
-                    vertices.push(Vertex {
+                    vertices.push(Vertex { varyings: Vec::new(),
                         position: [p.x, p.y, p.depth, p.clip_w],
                         uv: corner.uv,
                         color: corner.color,
@@ -664,7 +664,7 @@ impl WorldFrame {
                 indices.extend((1..count - 1).flat_map(|i| [base, base + i, base + i + 1]));
             }
             if !vertices.is_empty() {
-                frame.parts.push(Part {
+                frame.parts.push(Part { program: None, depth_test: false, depth_write: false,
                     vertices,
                     indices,
                     texture: source.texture,

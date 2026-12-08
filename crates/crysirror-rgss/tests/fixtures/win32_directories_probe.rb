@@ -2,11 +2,21 @@
 def api(name, args)
   Win32API.new("kernel32",name,args,"l")
 end
+# Win32API integer results are signed; constants below are written as
+# unsigned DWORDs, so integers are compared modulo 2**32.
+def dword_of(v)
+  v.is_a?(Integer) && v>=-0x80000000 && v<=0xffffffff ? v & 0xffffffff : v
+end
 def eq(got,want,label)
+  got=dword_of(got); want=dword_of(want)
   raise "#{label}: #{got.inspect} expected #{want.inspect}" unless got==want
 end
 def w(s)
   (s.unpack("C*")+[0]).pack("v*")
+end
+# Byte ranges in every Ruby edition (1.9 String#[] indexes characters).
+def bytes_at(s,i,n)
+  s.respond_to?(:byteslice) ? s.byteslice(i,n) : s[i,n]
 end
 last=api("GetLastError","")
 get=api("GetCurrentDirectoryA","lp")
@@ -79,7 +89,7 @@ eq(api("WritePrivateProfileStringA","pppp").call("a","b","41","global.ini"),1,"b
 eq(api("GetPrivateProfileIntA","pplp").call("a","b",0,"C:\\Windows\\global.ini"),41,"system-relative INI")
 open=api("CreateFileA","pllplll")
 handle=open.call("state.ini",0x80000000,3,0,3,0,0)
-raise "relative CreateFile #{last.call}" if handle==0xffffffff
+raise "relative CreateFile #{last.call}" if handle==-1
 eq(api("CloseHandle","l").call(handle),1,"close")
 data=File.open("state.ini","rb"){|f| f.read}
 eq(data.include?("b=17"),true,"Ruby reads Win32 relative file")
@@ -91,6 +101,50 @@ eq(File.directory?("."),true,"Ruby directory predicate")
 eq(File.directory?("state.ini"),false,"Ruby distinguishes the file")
 eq(File.exist?("no*match"),false,"Ruby invalid filename predicate")
 eq(File.mtime("state.ini").to_i,File.mtime("C:/outer/child/state.ini").to_i,"Ruby timestamp follows cwd")
+attr=api("GetFileAttributesA","p")
+eq(attr.call("state.ini")&0x30,0x20,"file attributes")
+eq(api("GetFileAttributesW","p").call(w("C:\\outer")),0x10,"directory attributes W")
+eq(attr.call("absent.ini"),0xffffffff,"missing attributes")
+eq(last.call,2,"missing attributes error")
+eq(attr.call("absent/x.ini"),0xffffffff,"missing parent attributes")
+eq(last.call,3,"missing parent attributes error")
+File.open("second.ini","wb"){|f| f.write("x"*5)}
+first=api("FindFirstFileA","pp")
+nxt=api("FindNextFileA","lp")
+close=api("FindClose","l")
+rec="\0"*320
+h=first.call("*.INI",rec)
+raise "FindFirstFileA #{last.call}" if h==-1
+names=[]
+sizes={}
+loop do
+  n=bytes_at(rec,44,260).unpack("Z*")[0]
+  names << n
+  sizes[n]=bytes_at(rec,32,4).unpack("V")[0]
+  eq(bytes_at(rec,0,4).unpack("V")[0]&0x10,0,"file entry #{n}")
+  break if nxt.call(h,rec)==0
+end
+eq(last.call,18,"no more files")
+eq(names.sort,["second.ini","state.ini"],"ANSI enumeration")
+eq(sizes["second.ini"],5,"low size")
+eq(close.call(h),1,"close search")
+eq(close.call(h),0,"stale search")
+eq(last.call,6,"invalid search handle")
+recw="\0"*592
+hw=api("FindFirstFileW","pp").call(w("C:\\outer\\*"),recw)
+raise "FindFirstFileW #{last.call}" if hw==-1
+wide=[]
+loop do
+  wide << bytes_at(recw,44,520).unpack("v*").take_while{|c| c!=0}.pack("U*")
+  break if api("FindNextFileW","lp").call(hw,recw)==0
+end
+eq(wide,[".","..","child"],"wide enumeration with dot entries")
+eq(close.call(hw),1,"close wide search")
+eq(first.call("nothing*.zzz",rec),0xffffffff,"empty match")
+eq(last.call,2,"empty match error")
+eq(first.call("absent\\*",rec),0xffffffff,"missing folder")
+eq(last.call,3,"missing folder error")
+File.delete("second.ini")
 eq(set.call(".."),1,"parent")
 eq(File.directory?("child"),true,"Ruby sees directory in new cwd")
 eq(del.call("child"),0,"nonempty")

@@ -45,13 +45,20 @@ pub fn str_dump(b: &[u8]) -> Vec<u8> {
     out
 }
 
-pub fn str_inspect(b: &[u8], chars: bool) -> Vec<u8> {
+pub fn str_inspect(b: &[u8], chars: Chars) -> Vec<u8> {
     let mut out = vec![b'"'];
     let mut i = 0;
     while i < b.len() {
         // a character of more than one byte is written as itself (the reference escapes
         // it byte by byte only in a byte-string build)
         let n = utf8len(b, i, chars);
+        // A character of a non-Unicode multibyte encoding is written as its code
+        // (`\x{82A0}`), since the result reads in the default external encoding.
+        if n > 1 && chars != Chars::Utf8 {
+            out.extend_from_slice(format!("\\x{{{:X}}}", chars.code(b, i, n)).as_bytes());
+            i += n;
+            continue;
+        }
         if n > 1 { out.extend_from_slice(&b[i..i + n]); i += n; continue; }
         let c = b[i];
         let iter_peek = &b[i + 1..];
@@ -77,9 +84,115 @@ pub fn str_inspect(b: &[u8], chars: bool) -> Vec<u8> {
 
 // ------------------------------------------------------------------ characters
 
-/// Whether the string `v` reads as characters: a build with the feature `utf8`, except for one
-/// `String#b` has made byte-read, which has a position per byte (`RSTR_SINGLE_BYTE_P`).
-pub(crate) fn char_mode(vm: &Vm, v: Value) -> bool { UTF8 && !vm.str_binary(v) }
+/// How a string's bytes group into characters: its encoding's rule.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Chars {
+    /// Byte-read: binary and single-byte encodings.
+    Bytes,
+    Utf8,
+    /// Shift_JIS and Windows-31J (CP932).
+    Sjis,
+    EucJp,
+    Gbk,
+    Big5,
+    EucKr,
+    Utf16Le,
+    Utf16Be,
+    Utf32Le,
+}
+impl From<bool> for Chars {
+    fn from(chars: bool) -> Self {
+        if chars { Chars::Utf8 } else { Chars::Bytes }
+    }
+}
+/// `!mode` is true for byte-read strings, as the former boolean was false.
+impl core::ops::Not for Chars {
+    type Output = bool;
+    fn not(self) -> bool {
+        self == Chars::Bytes
+    }
+}
+impl Chars {
+    /// Whether bytes group into characters (not byte-read).
+    pub(crate) fn on(self) -> bool {
+        self != Chars::Bytes
+    }
+    /// Character rule of an `Encoding::LIST` position + 1 (the string's
+    /// recorded encoding; 0 means UTF-8 or binary by the binary flag).
+    fn of_encoding(enc: u8) -> Option<Chars> {
+        Some(match enc {
+            4 | 5 => Chars::Sjis,
+            6 => Chars::EucJp,
+            8 => Chars::Utf16Le,
+            9 => Chars::Utf16Be,
+            10 => Chars::Utf32Le,
+            13 => Chars::Gbk,
+            14 => Chars::Big5,
+            15 => Chars::EucKr,
+            3 | 7 | 11 | 12 => Chars::Bytes,
+            _ => return None,
+        })
+    }
+    /// Bytes of the character at `i` in a multibyte legacy or UTF-16/32 encoding;
+    /// a byte that starts no valid character stands alone.
+    fn width(self, b: &[u8], i: usize) -> usize {
+        let at = |k: usize| b.get(i + k).copied();
+        let Some(c) = at(0) else { return 1 };
+        let two = |lead: bool, trail: fn(u8) -> bool| if lead && at(1).is_some_and(trail) { 2 } else { 1 };
+        match self {
+            Chars::Sjis => two(matches!(c, 0x81..=0x9f | 0xe0..=0xfc), |t| matches!(t, 0x40..=0x7e | 0x80..=0xfc)),
+            Chars::EucJp => match c {
+                0x8e => two(true, |t| matches!(t, 0xa1..=0xdf)),
+                0x8f if at(1).is_some_and(|t| (0xa1..=0xfe).contains(&t)) && at(2).is_some_and(|t| (0xa1..=0xfe).contains(&t)) => 3,
+                0xa1..=0xfe => two(true, |t| matches!(t, 0xa1..=0xfe)),
+                _ => 1,
+            },
+            Chars::Gbk => two(matches!(c, 0x81..=0xfe), |t| matches!(t, 0x40..=0x7e | 0x80..=0xfe)),
+            Chars::Big5 => two(matches!(c, 0x81..=0xfe), |t| matches!(t, 0x40..=0x7e | 0xa1..=0xfe)),
+            Chars::EucKr => two(matches!(c, 0xa1..=0xfe), |t| matches!(t, 0xa1..=0xfe)),
+            Chars::Utf16Le | Chars::Utf16Be => {
+                if i + 2 > b.len() {
+                    return b.len() - i;
+                }
+                let unit = |k: usize| if self == Chars::Utf16Le { u16::from_le_bytes([b[k], b[k + 1]]) } else { u16::from_be_bytes([b[k], b[k + 1]]) };
+                let u = unit(i);
+                if (0xd800..0xdc00).contains(&u) && i + 4 <= b.len() && (0xdc00..0xe000).contains(&unit(i + 2)) { 4 } else { 2 }
+            }
+            Chars::Utf32Le => 4.min(b.len() - i),
+            Chars::Bytes | Chars::Utf8 => 1,
+        }
+    }
+    /// The character code at `i` (multibyte: the bytes as one big-endian
+    /// number, as Onigmo's `mbc_to_code`; UTF-16/32: the code point).
+    pub(crate) fn code(self, b: &[u8], i: usize, n: usize) -> u32 {
+        match self {
+            Chars::Utf16Le | Chars::Utf16Be | Chars::Utf32Le => {
+                let s = &b[i..i + n];
+                match (self, n) {
+                    (Chars::Utf32Le, 4) => u32::from_le_bytes(s.try_into().unwrap()),
+                    (_, 2) | (_, 4) => {
+                        let unit = |k: usize| u32::from(if self == Chars::Utf16Le { u16::from_le_bytes([s[k], s[k + 1]]) } else { u16::from_be_bytes([s[k], s[k + 1]]) });
+                        if n == 4 { 0x10000 + ((unit(0) - 0xd800) << 10) + (unit(2) - 0xdc00) } else { unit(0) }
+                    }
+                    _ => u32::from(s[0]),
+                }
+            }
+            _ => b[i..i + n].iter().fold(0u32, |a, &c| a << 8 | u32::from(c)),
+        }
+    }
+}
+
+/// How the string `v` reads: by its recorded multibyte encoding, else as characters in a build
+/// with the feature `utf8`, except for one `String#b` has made byte-read, which has a position
+/// per byte (`RSTR_SINGLE_BYTE_P`).
+pub(crate) fn char_mode(vm: &Vm, v: Value) -> Chars {
+    if let Some(o) = v.obj()
+        && let Some(m) = Chars::of_encoding(vm.heap.get(o).enc)
+    {
+        return m;
+    }
+    Chars::from(UTF8 && !vm.str_binary(v))
+}
 
 /// Text with no string object behind it (a symbol's name, a format) reads as the build does.
 pub(crate) const UTF8: bool = cfg!(feature = "utf8");
@@ -87,8 +200,9 @@ pub(crate) const UTF8: bool = cfg!(feature = "utf8");
 /// Bytes of the character that starts at `i` (mruby's `mrb_utf8len`: a byte that starts no
 /// valid sequence is a character of its own, so no string is ever refused). A byte-read string
 /// has a character per byte.
-pub(crate) fn utf8len(b: &[u8], i: usize, chars: bool) -> usize {
+pub(crate) fn utf8len(b: &[u8], i: usize, chars: Chars) -> usize {
     if !chars { return 1; }
+    if chars != Chars::Utf8 { return chars.width(b, i); }
     let c = match b.get(i) { Some(c) => *c, None => return 1 };
     // the byte length a lead byte claims (`mrb_utf8len_table`, indexed by the top 5 bits)
     let len = match c >> 3 {
@@ -118,31 +232,32 @@ pub(crate) fn utf8len(b: &[u8], i: usize, chars: bool) -> usize {
 }
 
 /// Characters in the string (`RSTRING_CHAR_LEN`).
-pub(crate) fn char_len(b: &[u8], chars: bool) -> usize {
+pub(crate) fn char_len(b: &[u8], chars: Chars) -> usize {
     if !chars { return b.len(); }
+    let ascii_compatible = !matches!(chars, Chars::Utf16Le | Chars::Utf16Be | Chars::Utf32Le);
     // Every byte below 0x80 stands for itself, so an ASCII string has as many characters as
     // bytes. `is_ascii` reads a machine word at a time where the `utf8len` walk reads a byte
     // at a time and carries a table lookup with it, and the strings a program indexes in a
     // loop are usually ASCII. A string that is not pays one extra pass.
-    if b.is_ascii() { return b.len(); }
+    if ascii_compatible && b.is_ascii() { return b.len(); }
     let (mut i, mut n) = (0, 0);
     while i < b.len() { i += utf8len(b, i, chars); n += 1; }
     n
 }
 
 /// Byte offset of character `ci` (the end of the string when it is past the last one).
-pub(crate) fn char_to_byte(b: &[u8], ci: usize, chars: bool) -> usize {
+pub(crate) fn char_to_byte(b: &[u8], ci: usize, chars: Chars) -> usize {
     if !chars { return ci.min(b.len()); }
     // the same shortcut, over the prefix this has to walk anyway
     let head = ci.min(b.len());
-    if b[..head].is_ascii() { return head; }
+    if !matches!(chars, Chars::Utf16Le | Chars::Utf16Be | Chars::Utf32Le) && b[..head].is_ascii() { return head; }
     let (mut i, mut n) = (0, 0);
     while i < b.len() && n < ci { i += utf8len(b, i, chars); n += 1; }
     i
 }
 
 /// Character index of byte offset `bi`.
-pub(crate) fn byte_to_char(b: &[u8], bi: usize, chars: bool) -> usize {
+pub(crate) fn byte_to_char(b: &[u8], bi: usize, chars: Chars) -> usize {
     if !chars { return bi; }
     let (mut i, mut n) = (0, 0);
     while i < b.len() && i < bi { i += utf8len(b, i, chars); n += 1; }
@@ -150,14 +265,14 @@ pub(crate) fn byte_to_char(b: &[u8], bi: usize, chars: bool) -> usize {
 }
 
 /// The byte range of `n` characters from character `ci`.
-pub(crate) fn char_span(b: &[u8], ci: usize, n: usize, chars: bool) -> (usize, usize) {
+pub(crate) fn char_span(b: &[u8], ci: usize, n: usize, chars: Chars) -> (usize, usize) {
     let start = char_to_byte(b, ci, chars);
     let end = char_to_byte(b, ci + n, chars);
     (start, end - start)
 }
 
 /// The characters, as byte slices.
-pub(crate) fn chars_of(b: &[u8], chars: bool) -> Vec<&[u8]> {
+pub(crate) fn chars_of(b: &[u8], chars: Chars) -> Vec<&[u8]> {
     let mut out = Vec::new();
     let mut i = 0;
     while i < b.len() {
@@ -170,8 +285,9 @@ pub(crate) fn chars_of(b: &[u8], chars: bool) -> Vec<&[u8]> {
 
 /// The code point of the character at `i`, or the byte itself when it starts no valid
 /// sequence (`mrb_utf8_len`/`mrb_str_ord`).
-pub(crate) fn code_point(b: &[u8], i: usize, chars: bool) -> u32 {
+pub(crate) fn code_point(b: &[u8], i: usize, chars: Chars) -> u32 {
     let n = utf8len(b, i, chars);
+    if !matches!(chars, Chars::Utf8 | Chars::Bytes) { return chars.code(b, i, n); }
     if n == 1 { return b[i] as u32; }
     let mut cp = (b[i] as u32) & (0x7f >> n);
     for j in 1..n { cp = (cp << 6) | (b[i + j] as u32 & 0x3f); }
@@ -208,7 +324,7 @@ pub(crate) fn from_code_point(cp: u32) -> Vec<u8> {
 /// ASCII's lower case where it does not, which a string of nothing but ASCII and a byte-read one
 /// both are (`str_casecmp_p`). Bytes that spell no character have no folding, and the walk says so
 /// (`mrb_str_case_convert_unicode`).
-pub(crate) fn fold_case(vm: &mut Vm, b: &[u8], chars: bool) -> VmResult<Vec<u8>> {
+pub(crate) fn fold_case(vm: &mut Vm, b: &[u8], chars: Chars) -> VmResult<Vec<u8>> {
     if !chars || b.iter().all(|c| *c < 0x80) { return Ok(b.to_ascii_lowercase()); }
     map_case_checked(vm, b, Case::Fold, chars)
 }
@@ -355,7 +471,7 @@ pub(crate) fn str_plus(vm: &mut Vm, s: Value, o: Value) -> Value {
 }
 
 /// The characters in reverse order (`mrb_str_reverse`).
-fn str_reverse(b: &[u8], chars: bool) -> Vec<u8> {
+fn str_reverse(b: &[u8], chars: Chars) -> Vec<u8> {
     let mut out = Vec::with_capacity(b.len());
     for c in chars_of(b, chars).into_iter().rev() { out.extend_from_slice(c); }
     out
@@ -416,7 +532,7 @@ fn swapcase(c: char, out: &mut String) {
 /// without it, ASCII only, byte by byte.
 /// `map_case` with the reference's refusal: a run of bytes that spells no character has no
 /// case, and the conversion says so rather than inventing one.
-fn map_case_checked(vm: &mut Vm, b: &[u8], how: Case, chars: bool) -> VmResult<Vec<u8>> {
+fn map_case_checked(vm: &mut Vm, b: &[u8], how: Case, chars: Chars) -> VmResult<Vec<u8>> {
     if !valid_chars(b, chars) { return Err(vm.raise_arg("input string invalid")); }
     Ok(map_case(b, how, chars))
 }
@@ -424,11 +540,11 @@ fn map_case_checked(vm: &mut Vm, b: &[u8], how: Case, chars: bool) -> VmResult<V
 /// A string of nothing but ASCII holds no character the Unicode tables speak about, and one read
 /// as bytes holds no characters at all: both convert their bytes where they stand
 /// (`mrb_str_case_convert_unicode`).
-fn map_case(b: &[u8], how: Case, chars: bool) -> Vec<u8> {
+fn map_case(b: &[u8], how: Case, chars: Chars) -> Vec<u8> {
     #[cfg(not(feature = "utf8"))]
     let _ = chars;
     #[cfg(feature = "utf8")]
-    if chars {
+    if chars.on() {
         if let Ok(text) = core::str::from_utf8(b) {
             let mut out = String::with_capacity(text.len());
             for (i, c) in text.chars().enumerate() {
@@ -459,7 +575,7 @@ fn map_case(b: &[u8], how: Case, chars: bool) -> Vec<u8> {
 
 /// True when every byte of `b` belongs to a character (`mrb_str_valid_encoding_p`). A byte-read
 /// string claims no encoding, so its bytes are whatever they are.
-pub(crate) fn valid_chars(b: &[u8], chars: bool) -> bool {
+pub(crate) fn valid_chars(b: &[u8], chars: Chars) -> bool {
     if !chars { return true; }
     let mut i = 0;
     while i < b.len() {
@@ -471,7 +587,7 @@ pub(crate) fn valid_chars(b: &[u8], chars: bool) -> bool {
 }
 
 /// True when byte `i` starts a character (or is the end of the string).
-pub(crate) fn is_char_boundary(b: &[u8], i: usize, chars: bool) -> bool {
+pub(crate) fn is_char_boundary(b: &[u8], i: usize, chars: Chars) -> bool {
     if !chars { return true; }
     if i >= b.len() { return i == b.len(); }
     char_to_byte(b, byte_to_char(b, i, chars), chars) == i
@@ -479,7 +595,7 @@ pub(crate) fn is_char_boundary(b: &[u8], i: usize, chars: bool) -> bool {
 
 /// The byte the character covering `i` starts at, or `i` itself when `i` already starts one
 /// (`mrb_utf8_char_head`).
-pub(crate) fn char_head(b: &[u8], i: usize, chars: bool) -> usize {
+pub(crate) fn char_head(b: &[u8], i: usize, chars: Chars) -> usize {
     if !chars || i >= b.len() { return i.min(b.len()); }
     let mut p = 0;
     while p < b.len() {
@@ -492,7 +608,7 @@ pub(crate) fn char_head(b: &[u8], i: usize, chars: bool) -> usize {
 
 /// `mrb_str_check_byte_pos`: a byte offset that lands inside a character names no position
 /// the string has, so a byte search refuses it rather than starting from the middle of one.
-pub(crate) fn check_byte_pos(vm: &mut Vm, b: &[u8], pos: usize, chars: bool) -> VmResult<()> {
+pub(crate) fn check_byte_pos(vm: &mut Vm, b: &[u8], pos: usize, chars: Chars) -> VmResult<()> {
     if !is_char_boundary(b, pos, chars) {
         return Err(vm.raise(vm.core.index_error, &format!("offset {pos} does not land on character boundary")));
     }
@@ -515,7 +631,19 @@ fn rfind(hay: &[u8], needle: &[u8], pos: usize) -> Option<usize> {
 
 /// Backward search stepping over characters, so a match that would start inside a
 /// multi-byte character is passed over rather than reported (`str_char_rindex`).
-fn char_rfind(hay: &[u8], needle: &[u8], pos: usize, chars: bool) -> Option<usize> {
+/// Forward search for an occurrence that starts a character: in a legacy multibyte
+/// encoding a byte of the needle can also be a trail byte (Shift_JIS 0x5C).
+pub(crate) fn char_find(hay: &[u8], needle: &[u8], from: usize, chars: Chars) -> Option<usize> {
+    if matches!(chars, Chars::Bytes | Chars::Utf8) { return find(hay, needle, from); }
+    let mut at = from;
+    loop {
+        let i = find(hay, needle, at)?;
+        if is_char_boundary(hay, i, chars) { return Some(i); }
+        at = i + 1;
+    }
+}
+
+fn char_rfind(hay: &[u8], needle: &[u8], pos: usize, chars: Chars) -> Option<usize> {
     if !chars { return rfind(hay, needle, pos); }
     if hay.len() < needle.len() { return None; }
     let mut pos = pos.min(hay.len() - needle.len());
@@ -644,7 +772,7 @@ pub fn init(vm: &mut Vm) {
             // a needle whose bytes spell no character is found nowhere (`mrb_str_valid_encoding_p`)
             if !valid_chars(&n, char_mode(vm, a[0])) { return Ok(Value::Nil); }
             let from = char_to_byte(&b, from, chars);
-            Ok(find(&b, &n, from).map(|i| Value::Int(byte_to_char(&b, i, chars) as i64)).unwrap_or(Value::Nil))
+            Ok(char_find(&b, &n, from, chars).map(|i| Value::Int(byte_to_char(&b, i, chars) as i64)).unwrap_or(Value::Nil))
         }),
         ("rindex", Aspec::any(), |vm, s, a, _b| {
             argc!(vm, a, 1, 2);
@@ -694,7 +822,7 @@ pub fn post_mrblib(vm: &mut Vm) {
 
 /// Length after `chomp(rs)`: no separator = one trailing newline (`\r\n`, `\n` or `\r`);
 /// empty separator = all trailing newlines; otherwise the separator once.
-fn chomp_bytes(b: &[u8], rs: Option<&[u8]>, chars: bool) -> usize {
+fn chomp_bytes(b: &[u8], rs: Option<&[u8]>, chars: Chars) -> usize {
     match rs {
         None => { if b.ends_with(b"\r\n") { b.len() - 2 } else if b.ends_with(b"\n") || b.ends_with(b"\r") { b.len() - 1 } else { b.len() } }
         Some(rs) if rs.is_empty() => { let mut n = b.len(); while n > 0 && b[n - 1] == b'\n' { n -= 1; if n > 0 && b[n - 1] == b'\r' { n -= 1; } } n }
@@ -707,7 +835,7 @@ fn chomp_bytes(b: &[u8], rs: Option<&[u8]>, chars: bool) -> usize {
 
 /// The bytes `chop` leaves: the last character goes, and `"\r\n"` counts as one
 /// (`mrb_str_chop`).
-fn chop_len(b: &[u8], chars: bool) -> usize {
+fn chop_len(b: &[u8], chars: Chars) -> usize {
     if b.ends_with(b"\r\n") { return b.len() - 2; }
     if b.is_empty() { return 0; }
     char_to_byte(b, char_len(b, chars) - 1, chars)
@@ -716,8 +844,8 @@ fn chop_len(b: &[u8], chars: bool) -> usize {
 /// The code point of the character at `i`, refusing a run of bytes that spells none: mruby's
 /// `mrb_utf8_decode` hands such a sequence back as its lead byte, and String says so rather than
 /// answering with a character the string does not hold (`utf8code`).
-pub(crate) fn char_code(vm: &mut Vm, b: &[u8], i: usize, chars: bool) -> VmResult<i64> {
-    if chars && utf8len(b, i, chars) == 1 && b[i] >= 0x80 {
+pub(crate) fn char_code(vm: &mut Vm, b: &[u8], i: usize, chars: Chars) -> VmResult<i64> {
+    if chars.on() && utf8len(b, i, chars) == 1 && b[i] >= 0x80 {
         return Err(vm.raise_arg("invalid UTF-8 byte sequence"));
     }
     Ok(code_point(b, i, chars) as i64)
@@ -957,12 +1085,12 @@ enum Succ {
 /// nor a digit into a letter across such a gap ("1.9" is "2.0" and "a-z" is "b-a", while "1-z"
 /// is "1-aa"). A string with no alphanumeric steps its last character instead.
 pub fn str_succ(b: &[u8]) -> Vec<u8> {
-    str_succ_mode(b, cfg!(feature = "utf8"))
+    str_succ_mode(b, Chars::from(cfg!(feature = "utf8")))
 }
 
 /// `chars` steps by characters (a string read as UTF-8) rather than by bytes (a byte-read one,
 /// and every string of a build without the feature `utf8`).
-pub fn str_succ_mode(b: &[u8], chars: bool) -> Vec<u8> {
+pub fn str_succ_mode(b: &[u8], chars: Chars) -> Vec<u8> {
     if b.is_empty() { return Vec::new(); }
     let mut v = b.to_vec();
     let mut carry: Vec<u8> = vec![1];
@@ -1017,13 +1145,13 @@ pub fn str_succ_mode(b: &[u8], chars: bool) -> Vec<u8> {
 }
 
 /// Where the character before `p` starts, in the reading the string has (`succ_prev_char`).
-fn prev_char(v: &[u8], p: usize, chars: bool) -> usize {
-    if chars { char_head(v, p - 1, chars) } else { p - 1 }
+fn prev_char(v: &[u8], p: usize, chars: Chars) -> usize {
+    if chars.on() { char_head(v, p - 1, chars) } else { p - 1 }
 }
 
 /// How many bytes the character at `p` covers; 0 for a run of bytes that spells none, which the
 /// walks step over without touching (`succ_char_len`).
-fn succ_char_len(v: &[u8], p: usize, chars: bool) -> usize {
+fn succ_char_len(v: &[u8], p: usize, chars: Chars) -> usize {
     if !chars { return 1; }
     let len = utf8len(v, p, chars);
     if len == 1 && v[p] >= 0x80 { 0 } else { len }
@@ -1066,7 +1194,7 @@ fn succ_alnum(v: &mut [u8], p: usize, len: usize, carry: &mut Vec<u8>) -> Succ {
     }
     #[cfg(feature = "utf8")]
     {
-        let cp = code_point(v, p, true);
+        let cp = code_point(v, p, Chars::Utf8);
         let (kind, start) = super::str_alnum::run_of(cp);
         if kind == 0 { return Succ::NotChar; }
         // the step over one code point that is not of the kind is CRuby's too: it is what takes
@@ -1091,10 +1219,10 @@ fn succ_alnum(v: &mut [u8], p: usize, len: usize, carry: &mut Vec<u8>) -> Succ {
 /// Steps the character at `p` as a character, which is what `String#succ` falls back to when the
 /// string holds no alphanumeric: the next one that spells a character of the same byte length
 /// (`succ_char`).
-fn succ_char(v: &mut [u8], p: usize, len: usize, chars: bool) -> Succ {
+fn succ_char(v: &mut [u8], p: usize, len: usize, chars: Chars) -> Succ {
     #[cfg(feature = "utf8")]
-    if chars {
-        let cp = code_point(v, p, true);
+    if chars.on() {
+        let cp = code_point(v, p, Chars::Utf8);
         if succ_write(v, p, len, next_cp(cp)) { return Succ::Found; }
         succ_write(v, p, len, first_of_len(len));
         return Succ::Wrapped;

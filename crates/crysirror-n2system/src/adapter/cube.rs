@@ -243,11 +243,11 @@ impl N2SystemVm {
             let parts = positions
                 .into_iter()
                 .zip(paths)
-                .map(|(face, path)| Part {
+                .map(|(face, path)| Part { program: None, depth_test: false, depth_write: false,
                     vertices: face
                         .into_iter()
                         .zip(uv)
-                        .map(|(v, uv)| Vertex {
+                        .map(|(v, uv)| Vertex { varyings: Vec::new(),
                             position: [v[0], v[1], v[2], 1.],
                             uv,
                             color: [1.; 4],

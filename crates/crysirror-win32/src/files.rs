@@ -9,7 +9,9 @@ use crysirror_resource::{capability_lookup::resolve_ascii_case_insensitive, io::
 use std::{collections::BTreeMap, sync::Arc};
 
 pub mod find;
+pub mod ops;
 mod paths;
+pub mod pipes;
 pub use paths::FullPath;
 
 type Result<T> = std::result::Result<T, u32>;
@@ -29,6 +31,8 @@ struct File {
 }
 #[derive(Default)]
 pub struct Files {
+    meta: ops::Metadata,
+    locks: Vec<ops::Lock>,
     searches: find::Searches,
     cwd: String,
     next: u32,
@@ -394,7 +398,11 @@ impl Files {
         self.file(h).map(|_| 1)
     }
     pub fn close(&mut self, h: u32) -> Result<()> {
+        self.release_locks(h);
         self.open.remove(&h).map(|_| ()).ok_or(6)
+    }
+    pub fn handles(&self, h: u32) -> bool {
+        self.open.contains_key(&h)
     }
 
     pub fn seek(&mut self, h: u32, delta: i64, origin: u32) -> Result<u64> {
@@ -429,6 +437,10 @@ impl Files {
         mut sink: impl FnMut(u32, &[u8]) -> Result<()>,
     ) -> Result<u32> {
         let length = self.available(h, count)?;
+        let cursor = self.file(h)?.cursor;
+        if length > 0 && self.locked_by_other(h, cursor, length as u64) {
+            return Err(33);
+        }
         let f = self.open.get_mut(&h).ok_or(6u32)?;
         let mut bytes = [0; 8192];
         let mut done = 0;
@@ -509,6 +521,9 @@ impl Files {
             return Ok(0);
         }
         let end = f.cursor.checked_add(u64::from(count)).ok_or(112u32)?;
+        if self.locked_by_other(h, f.cursor, u64::from(count)) {
+            return Err(33);
+        }
         let old = self.size(h)?;
         let size = old.max(end);
         if size > MAX_SAVE as u64 {

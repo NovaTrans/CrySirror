@@ -20,6 +20,43 @@
     PIXI.dontSayHello = true;
     PIXI.glCore = { VertexArrayObject: { FORCE_NATIVE: false } };
 
+    // ---- WebGL context ------------------------------------------------------------
+    // Rendering goes through the layer renderer below; the context object
+    // exists for capability checks and code that holds a reference (Effekseer
+    // contexts, plugins). Its calls are not executed (reported once).
+    var GL_CONSTANTS = { DEPTH_BUFFER_BIT: 256, STENCIL_BUFFER_BIT: 1024, COLOR_BUFFER_BIT: 16384, POINTS: 0, LINES: 1, LINE_LOOP: 2, LINE_STRIP: 3, TRIANGLES: 4, TRIANGLE_STRIP: 5, TRIANGLE_FAN: 6,
+        ZERO: 0, ONE: 1, SRC_COLOR: 768, ONE_MINUS_SRC_COLOR: 769, SRC_ALPHA: 770, ONE_MINUS_SRC_ALPHA: 771, DST_ALPHA: 772, ONE_MINUS_DST_ALPHA: 773, DST_COLOR: 774, ONE_MINUS_DST_COLOR: 775,
+        FUNC_ADD: 32774, BLEND: 3042, DEPTH_TEST: 2929, STENCIL_TEST: 2960, SCISSOR_TEST: 3089, CULL_FACE: 2884, NEVER: 512, LESS: 513, EQUAL: 514, LEQUAL: 515, GREATER: 516, NOTEQUAL: 517, GEQUAL: 518, ALWAYS: 519,
+        KEEP: 7680, REPLACE: 7681, INCR: 7682, DECR: 7683, TEXTURE_2D: 3553, TEXTURE0: 33984, RGBA: 6408, RGB: 6407, UNSIGNED_BYTE: 5121, FLOAT: 5126, UNSIGNED_SHORT: 5123,
+        ARRAY_BUFFER: 34962, ELEMENT_ARRAY_BUFFER: 34963, STATIC_DRAW: 35044, DYNAMIC_DRAW: 35048, FRAGMENT_SHADER: 35632, VERTEX_SHADER: 35633, COMPILE_STATUS: 35713, LINK_STATUS: 35714,
+        TEXTURE_MAG_FILTER: 10240, TEXTURE_MIN_FILTER: 10241, TEXTURE_WRAP_S: 10242, TEXTURE_WRAP_T: 10243, NEAREST: 9728, LINEAR: 9729, CLAMP_TO_EDGE: 33071, REPEAT: 10497,
+        FRAMEBUFFER: 36160, RENDERBUFFER: 36161, COLOR_ATTACHMENT0: 36064, DEPTH_ATTACHMENT: 36096, STENCIL_ATTACHMENT: 36128, DEPTH_STENCIL_ATTACHMENT: 33306, FRAMEBUFFER_COMPLETE: 36053,
+        UNPACK_FLIP_Y_WEBGL: 37440, UNPACK_PREMULTIPLY_ALPHA_WEBGL: 37441, MAX_TEXTURE_SIZE: 3379, MAX_TEXTURE_IMAGE_UNITS: 34930, MAX_VERTEX_ATTRIBS: 34921, VIEWPORT: 2978, NO_ERROR: 0 };
+    var glReported = false;
+    global.__webglContext = function (canvas, type) {
+        if (canvas._csGL) return canvas._csGL;
+        var target = { canvas: canvas, drawingBufferWidth: canvas._w, drawingBufferHeight: canvas._h };
+        for (var k in GL_CONSTANTS) target[k] = GL_CONSTANTS[k];
+        // The viewport is recorded: Effekseer draws address it (MZ).
+        target._csViewport = null;
+        target.viewport = function (x, y, w, h) { target._csViewport = [x, y, w, h]; };
+        target.getParameter = function (p) { return p === 3379 ? 8192 : p === 34930 ? 16 : p === 34921 ? 16 : p === 2978 ? (target._csViewport || [0, 0, canvas._w, canvas._h]).slice() : null; };
+        target.getExtension = function () { return {}; };
+        target.getSupportedExtensions = function () { return []; };
+        target.getContextAttributes = function () { return { alpha: true, antialias: false, depth: true, stencil: true, premultipliedAlpha: true, preserveDrawingBuffer: false }; };
+        target.isContextLost = function () { return false; };
+        target.getShaderParameter = target.getProgramParameter = function () { return true; };
+        target.getError = function () { return 0; };
+        target.checkFramebufferStatus = function () { return 36053; };
+        canvas._csGL = new Proxy(target, { get: function (t, k) {
+            if (k in t) return t[k];
+            if (typeof k !== 'string') return undefined;
+            return function () { if (!glReported) { glReported = true; cs('log', 2, 'direct WebGL calls are not executed (first: ' + k + ')'); } return null; };
+        } });
+        return canvas._csGL;
+    };
+    global.WebGLRenderingContext = global.WebGL2RenderingContext = function () {};
+
     // ---- utils ------------------------------------------------------------------
     var uid = 0;
     function EventEmitter() { this._events = {}; }
@@ -228,12 +265,14 @@
     };
     C.renderWebGL = function (renderer) {
         if (!this.visible || this.worldAlpha <= 0 || !this.renderable) return;
-        var pushed = renderer._pushFilters(this);
+        if (renderer._filtered(this)) return;
+        this._renderContents(renderer);
+    };
+    C._renderContents = function (renderer) {
         var masked = renderer._pushMask(this);
         this._renderWebGL(renderer);
         for (var i = 0, n = this.children.length; i < n; i++) this.children[i].renderWebGL(renderer);
         if (masked) renderer._popMask();
-        if (pushed) renderer._popFilters();
     };
     C.renderCanvas = C.renderWebGL;
     C._renderWebGL = C._renderCanvas = function () {};
@@ -371,6 +410,7 @@
     Sprite.from = function (s) { return new Sprite(Texture.from(s)); };
     Sprite.fromImage = function (url) { return new Sprite(Texture.fromImage(url)); };
     Sprite.fromFrame = function (id) { return new Sprite(Texture.fromFrame(id)); };
+    S._csOwnBounds = function () { return this.getLocalBounds(); };
     PIXI.Sprite = Sprite;
 
     function TilingSprite(texture, w, h) {
@@ -395,29 +435,131 @@
     PIXI.extras = { TilingSprite: TilingSprite };
     PIXI.TilingSprite = TilingSprite;
 
+    // Graphics record shapes with their fill and line style; rectangle-only
+    // fills draw as solid layers, anything else is rasterized by the shared
+    // Canvas 2D into an image when it changes.
     function Graphics() {
         Container.call(this);
-        this.fillAlpha = 1; this.lineWidth = 0; this.lineColor = 0; this.tint = 0xffffff; this.blendMode = 0;
-        this._fill = null; this.graphicsData = []; this.boundsPadding = 0; this.isMask = false;
+        this.fillAlpha = 1; this.lineWidth = 0; this.lineColor = 0; this.lineAlpha = 1; this.tint = 0xffffff; this.blendMode = 0;
+        this._fill = null; this.graphicsData = []; this.boundsPadding = 0; this.isMask = false; this._path = null; this._csDirty = 1;
     }
     var G = Graphics.prototype = Object.create(C);
     G.constructor = Graphics;
-    G.beginFill = function (color, alpha) { this._fill = { color: color || 0, alpha: alpha === undefined ? 1 : alpha }; return this; };
-    G.endFill = function () { this._fill = null; return this; };
-    G.lineStyle = function (w, color, alpha) { this.lineWidth = w || 0; this.lineColor = color || 0; this.lineAlpha = alpha === undefined ? 1 : alpha; return this; };
-    G.drawRect = function (x, y, w, h) { this.graphicsData.push({ shape: new Rectangle(x, y, w, h), fill: this._fill, line: this.lineWidth > 0 ? { w: this.lineWidth, color: this.lineColor, alpha: this.lineAlpha } : null }); return this; };
-    G.drawRoundedRect = function (x, y, w, h) { return this.drawRect(x, y, w, h); };
-    G.drawCircle = function (x, y, r) { this.graphicsData.push({ shape: new PIXI.Circle(x, y, r), fill: this._fill }); return this; };
-    G.drawEllipse = function (x, y, w, h) { this.graphicsData.push({ shape: new PIXI.Circle(x, y, Math.max(w, h)), fill: this._fill }); return this; };
-    G.drawPolygon = function (pts) { pts = pts.points || pts; var xs = [], ys = []; for (var i = 0; i < pts.length; i += 2) { xs.push(pts[i].x !== undefined ? pts[i].x : pts[i]); ys.push(pts[i].y !== undefined ? pts[i].y : pts[i + 1]); } var x0 = Math.min.apply(null, xs), y0 = Math.min.apply(null, ys); return this.drawRect(x0, y0, Math.max.apply(null, xs) - x0, Math.max.apply(null, ys) - y0); };
-    G.drawShape = function (s) { return s.radius !== undefined && s.width === undefined ? this.drawCircle(s.x, s.y, s.radius) : this.drawRect(s.x, s.y, s.width, s.height); };
-    G.moveTo = G.lineTo = G.quadraticCurveTo = G.bezierCurveTo = G.arc = G.arcTo = function () { return this; };
-    G.clear = function () { this.graphicsData = []; this._fill = null; return this; };
-    G.getLocalBounds = function () { var r = null; this.graphicsData.forEach(function (g) { var s = g.shape; var b = s.radius !== undefined && s.width === undefined ? new Rectangle(s.x - s.radius, s.y - s.radius, s.radius * 2, s.radius * 2) : new Rectangle(s.x, s.y, s.width, s.height); if (r) r.enlarge(b); else r = b; }); return r || new Rectangle(); };
+    function lineOf(g) { return g.lineWidth > 0 && g.lineAlpha > 0 ? { w: g.lineWidth, color: g.lineColor, alpha: g.lineAlpha } : null; }
+    G._add = function (shape) { this._path = null; this.graphicsData.push({ shape: shape, fill: this._fill, line: lineOf(this) }); this._csDirty++; return this; };
+    G.beginFill = function (color, alpha) { this._path = null; this._fill = { color: color || 0, alpha: alpha === undefined ? 1 : alpha }; this.fillAlpha = this._fill.alpha; return this; };
+    G.beginTextureFill = function (o) { return this.beginFill(o && o.color !== undefined ? o.color : 0xffffff, o && o.alpha !== undefined ? o.alpha : 1); };
+    G.endFill = function () { this._path = null; this._fill = null; return this; };
+    G.lineStyle = function (w, color, alpha) {
+        if (w && typeof w === 'object') { var o = w; w = o.width; color = o.color; alpha = o.alpha; }
+        this._path = null; this.lineWidth = w || 0; this.lineColor = color || 0; this.lineAlpha = alpha === undefined ? 1 : alpha; return this;
+    };
+    G.lineTextureStyle = G.lineStyle;
+    G.drawRect = function (x, y, w, h) { return this._add({ type: 'rect', x: x, y: y, w: w, h: h }); };
+    G.drawRoundedRect = function (x, y, w, h, r) { return this._add({ type: 'rrect', x: x, y: y, w: w, h: h, r: Math.max(0, Math.min(r || 0, Math.min(Math.abs(w), Math.abs(h)) / 2)) }); };
+    G.drawCircle = function (x, y, r) { return this._add({ type: 'ellipse', x: x, y: y, rx: r, ry: r }); };
+    G.drawEllipse = function (x, y, w, h) { return this._add({ type: 'ellipse', x: x, y: y, rx: w, ry: h }); };
+    G.drawPolygon = function (pts) {
+        pts = pts && pts.points ? pts.points : Array.isArray(pts) ? pts : Array.prototype.slice.call(arguments);
+        var flat = [];
+        for (var i = 0; i < pts.length; i++) { if (pts[i] && pts[i].x !== undefined) flat.push(pts[i].x, pts[i].y); else flat.push(pts[i]); }
+        var ops = [];
+        for (var k = 0; k + 1 < flat.length; k += 2) ops.push([k ? 'l' : 'm', flat[k], flat[k + 1]]);
+        ops.push(['z']);
+        return this._add({ type: 'path', ops: ops });
+    };
+    G.drawStar = function (x, y, points, radius, inner, rotation) {
+        inner = inner === undefined ? radius / 2 : inner; rotation = rotation || 0;
+        var flat = [], n = points * 2, start = -Math.PI / 2 + rotation;
+        for (var i = 0; i < n; i++) { var r = i % 2 ? inner : radius, a = start + i * Math.PI / points; flat.push(x + r * Math.cos(a), y + r * Math.sin(a)); }
+        return this.drawPolygon(flat);
+    };
+    G.drawShape = function (s) {
+        switch (s.type) {
+            case 4: return this.drawRoundedRect(s.x, s.y, s.width, s.height, s.radius);
+            case 2: return this.drawCircle(s.x, s.y, s.radius);
+            case 3: return this.drawEllipse(s.x, s.y, s.width, s.height);
+            case 0: return this.drawPolygon(s.points);
+            default: return this.drawRect(s.x, s.y, s.width, s.height);
+        }
+    };
+    // Path commands accumulate into the current path shape.
+    G._op = function (op) {
+        if (!this._path) { this._path = { type: 'path', ops: [] }; this.graphicsData.push({ shape: this._path, fill: this._fill, line: lineOf(this) }); }
+        this._path.ops.push(op); this._csDirty++; return this;
+    };
+    G.moveTo = function (x, y) { this._path = null; return this._op(['m', x, y]); };
+    G.lineTo = function (x, y) { return this._op(['l', x, y]); };
+    G.quadraticCurveTo = function (cx, cy, x, y) { return this._op(['q', cx, cy, x, y]); };
+    G.bezierCurveTo = function (a, b, c, d, x, y) { return this._op(['b', a, b, c, d, x, y]); };
+    G.arc = function (cx, cy, r, a0, a1, ccw) { return this._op(['a', cx, cy, r, a0, a1, !!ccw]); };
+    G.arcTo = function (x1, y1, x2, y2, r) { return this._op(['t', x1, y1, x2, y2, r]); };
+    G.closePath = function () { if (this._path) this._op(['z']); return this; };
+    G.beginHole = G.endHole = function () { return this; };
+    G.clear = function () { this.graphicsData = []; this._fill = null; this._path = null; this._csDirty++; return this; };
+    G.isFastRect = function () { return this.graphicsData.length === 1 && this.graphicsData[0].shape.type === 'rect' && !this.graphicsData[0].line; };
+    function shapeBounds(s) {
+        if (s.type === 'rect' || s.type === 'rrect') return [Math.min(s.x, s.x + s.w), Math.min(s.y, s.y + s.h), Math.max(s.x, s.x + s.w), Math.max(s.y, s.y + s.h)];
+        if (s.type === 'ellipse') return [s.x - Math.abs(s.rx), s.y - Math.abs(s.ry), s.x + Math.abs(s.rx), s.y + Math.abs(s.ry)];
+        var b = [Infinity, Infinity, -Infinity, -Infinity];
+        function pt(x, y) { b[0] = Math.min(b[0], x); b[1] = Math.min(b[1], y); b[2] = Math.max(b[2], x); b[3] = Math.max(b[3], y); }
+        s.ops.forEach(function (o) {
+            if (o[0] === 'a') { pt(o[1] - o[3], o[2] - o[3]); pt(o[1] + o[3], o[2] + o[3]); }
+            else for (var i = 1; i + 1 < o.length; i += 2) if (typeof o[i] === 'number' && typeof o[i + 1] === 'number') pt(o[i], o[i + 1]);
+        });
+        return b[0] === Infinity ? null : b;
+    }
+    G.getLocalBounds = function () {
+        var r = null;
+        this.graphicsData.forEach(function (g) {
+            var b = shapeBounds(g.shape);
+            if (!b) return;
+            var pad = g.line ? g.line.w / 2 : 0, q = new Rectangle(b[0] - pad, b[1] - pad, b[2] - b[0] + pad * 2, b[3] - b[1] + pad * 2);
+            if (r) r.enlarge(q); else r = q;
+        });
+        return r || new Rectangle();
+    };
     G.containsPoint = function (p) { var t = this.worldTransform.applyInverse(p); return this.getLocalBounds().contains(t.x, t.y); };
     G._renderWebGL = function (renderer) { if (!this.isMask) renderer.plugins.graphics.render(this); };
     G._renderCanvas = G._renderWebGL;
-    G.generateCanvasTexture = function () { return Texture.WHITE; };
+    G._csOwnBounds = function () { return this.getLocalBounds(); };
+    function rgba(color, alpha) { return 'rgba(' + ((color >> 16) & 255) + ',' + ((color >> 8) & 255) + ',' + (color & 255) + ',' + alpha + ')'; }
+    // Rasterizes the shapes into this graphics' canvas; returns the canvas
+    // origin in local coordinates.
+    G._csRaster = function () {
+        if (this._csRastered === this._csDirty) return this._csOrigin;
+        var b = this.getLocalBounds(), pad = 1;
+        var x0 = Math.floor(b.x) - pad, y0 = Math.floor(b.y) - pad, w = Math.ceil(b.x + b.width) + pad - x0, h = Math.ceil(b.y + b.height) + pad - y0;
+        if (!this._csCanvas) this._csCanvas = document.createElement('canvas');
+        var c = this._csCanvas;
+        c.width = Math.max(1, Math.min(8192, w)); c.height = Math.max(1, Math.min(8192, h));
+        var ctx = c.getContext('2d');
+        ctx.setTransform(1, 0, 0, 1, -x0, -y0);
+        for (var i = 0; i < this.graphicsData.length; i++) {
+            var d = this.graphicsData[i], s = d.shape;
+            ctx.beginPath();
+            if (s.type === 'rect') ctx.rect(s.x, s.y, s.w, s.h);
+            else if (s.type === 'rrect') ctx.roundRect(s.x, s.y, s.w, s.h, s.r);
+            else if (s.type === 'ellipse') ctx.ellipse(s.x, s.y, Math.abs(s.rx), Math.abs(s.ry), 0, 0, Math.PI * 2);
+            else s.ops.forEach(function (o) {
+                switch (o[0]) {
+                    case 'm': ctx.moveTo(o[1], o[2]); break;
+                    case 'l': ctx.lineTo(o[1], o[2]); break;
+                    case 'q': ctx.quadraticCurveTo(o[1], o[2], o[3], o[4]); break;
+                    case 'b': ctx.bezierCurveTo(o[1], o[2], o[3], o[4], o[5], o[6]); break;
+                    case 'a': ctx.arc(o[1], o[2], o[3], o[4], o[5], o[6]); break;
+                    case 't': ctx.arcTo(o[1], o[2], o[3], o[4], o[5]); break;
+                    case 'z': ctx.closePath(); break;
+                }
+            });
+            if (d.fill && d.fill.alpha > 0) { ctx.fillStyle = rgba(d.fill.color, d.fill.alpha); ctx.fill(); }
+            if (d.line) { ctx.lineWidth = d.line.w; ctx.strokeStyle = rgba(d.line.color, d.line.alpha); ctx.stroke(); }
+        }
+        this._csRastered = this._csDirty;
+        this._csOrigin = [x0, y0, c.width, c.height];
+        return this._csOrigin;
+    };
+    G.generateCanvasTexture = function () { this._csRaster(); return Texture.fromCanvas(this._csCanvas); };
     PIXI.Graphics = Graphics;
 
     // Text rendered through a canvas (plugins).
@@ -467,56 +609,201 @@
     PIXI.extras.BitmapText = Text;
 
     // ---- filters --------------------------------------------------------------------
-    function Filter(vertex, fragment, uniforms) { this.vertexSrc = vertex; this.fragmentSrc = fragment; this.uniforms = uniforms || {}; this.enabled = true; this.padding = 0; this.resolution = 1; this.blendMode = 0; this.autoFit = true; }
+    // A filter runs as a layer program (GLSL ES fragment shader translated by
+    // the native renderer) over its container rendered into a render target
+    // of the filter area. Built-in filters follow pixi.js 4.x/5.x (MIT,
+    // Mathew Groves, Chad Engler and contributors) in parameters and
+    // results; blur and noise are fragment-only formulations.
+    var PASS = 'varying vec2 vTextureCoord;uniform sampler2D uSampler;void main(void){gl_FragColor=texture2D(uSampler,vTextureCoord);}';
+    function Filter(vertex, fragment, uniforms) {
+        this.vertexSrc = vertex || null; this.fragmentSrc = fragment || PASS;
+        this.uniforms = {};
+        if (uniforms) for (var k in uniforms) { var u = uniforms[k]; this.uniforms[k] = u && typeof u === 'object' && 'value' in u && 'type' in u ? u.value : u; }
+        this.enabled = true; this.padding = 0; this.resolution = 1; this.blendMode = 0; this.autoFit = true; this.legacy = false; this.state = {};
+    }
     Filter.prototype.apply = function (fm, input, output, clear) { fm.applyFilter(this, input, output, clear); };
-    Filter.defaultVertexSrc = ''; Filter.defaultFragmentSrc = '';
+    // Passes of this filter: [[fragment source, uniforms], ...].
+    Filter.prototype._csPasses = function () { return [[this.fragmentSrc, this.uniforms]]; };
+    Object.defineProperty(Filter.prototype, 'program', { get: function () { return { fragmentSrc: this.fragmentSrc, vertexSrc: this.vertexSrc }; } });
+    Filter.defaultVertexSrc = 'attribute vec2 aVertexPosition;uniform mat3 projectionMatrix;varying vec2 vTextureCoord;uniform vec4 inputSize;uniform vec4 outputFrame;void main(void){gl_Position=vec4((projectionMatrix*vec3(aVertexPosition*max(outputFrame.zw,vec2(0.))+outputFrame.xy,1.0)).xy,0.0,1.0);vTextureCoord=aVertexPosition*(outputFrame.zw*inputSize.zw);}';
+    Filter.defaultFragmentSrc = PASS;
+    Filter.SOURCE_KEY_MAP = {};
     PIXI.Filter = Filter;
-    function ColorMatrixFilter() { Filter.call(this); this.uniforms.m = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]; this.alpha = 1; }
-    var CM = ColorMatrixFilter.prototype = Object.create(Filter.prototype);
-    CM.constructor = ColorMatrixFilter;
-    CM._loadMatrix = function (m, multiply) {
-        if (multiply) {
-            var a = this.uniforms.m, r = new Array(20);
-            for (var row = 0; row < 4; row++) for (var col = 0; col < 5; col++) {
-                var v = 0; for (var k = 0; k < 4; k++) v += a[row * 5 + k] * m[k * 5 + col];
-                if (col === 4) v += a[row * 5 + 4];
-                r[row * 5 + col] = v;
-            }
-            m = r;
-        }
+    function subFilter(F) { F.prototype = Object.create(Filter.prototype); F.prototype.constructor = F; return F; }
+
+    var CM_SRC = 'varying vec2 vTextureCoord;uniform sampler2D uSampler;uniform float m[20];uniform float uAlpha;void main(void){vec4 c=texture2D(uSampler,vTextureCoord);if(uAlpha==0.0){gl_FragColor=c;return;}if(c.a>0.0){c.rgb/=c.a;}vec4 r;' +
+        'r.r=m[0]*c.r+m[1]*c.g+m[2]*c.b+m[3]*c.a+m[4];r.g=m[5]*c.r+m[6]*c.g+m[7]*c.b+m[8]*c.a+m[9];r.b=m[10]*c.r+m[11]*c.g+m[12]*c.b+m[13]*c.a+m[14];r.a=m[15]*c.r+m[16]*c.g+m[17]*c.b+m[18]*c.a+m[19];' +
+        'vec3 rgb=mix(c.rgb,r.rgb,uAlpha);rgb*=r.a;gl_FragColor=vec4(rgb,r.a);}';
+    var ColorMatrixFilter = subFilter(function ColorMatrixFilter() { Filter.call(this, null, CM_SRC); this.uniforms.m = [1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0]; this.uniforms.uAlpha = 1; });
+    var CM = ColorMatrixFilter.prototype;
+    CM._loadMatrix = function (matrix, multiply) {
+        var m = matrix;
+        if (multiply) { this._multiply(m, this.uniforms.m, matrix); m = this._colorMatrix(m); }
         this.uniforms.m = m;
     };
-    CM.reset = function () { this._loadMatrix([1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], false); };
-    CM.brightness = function (b, mult) { this._loadMatrix([b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0], mult); };
-    CM.greyscale = CM.grayscale = function (s, mult) { this._loadMatrix([s, s, s, 0, 0, s, s, s, 0, 0, s, s, s, 0, 0, 0, 0, 0, 1, 0], mult); };
-    CM.desaturate = function () { this.saturate(-1); };
-    CM.saturate = function (amount, mult) { var x = (amount || 0) * 2 / 3 + 1, y = (x - 1) * -0.5; this._loadMatrix([x, y, y, 0, 0, y, x, y, 0, 0, y, y, x, 0, 0, 0, 0, 0, 1, 0], mult); };
-    CM.tint = function (c, mult) { var r = (c >> 16) & 255, g = (c >> 8) & 255, b = c & 255; this._loadMatrix([r / 255, 0, 0, 0, 0, 0, g / 255, 0, 0, 0, 0, 0, b / 255, 0, 0, 0, 0, 0, 1, 0], mult); };
-    CM.hue = function () {};
-    CM.contrast = function () {};
-    CM.negative = function (mult) { this._loadMatrix([-1, 0, 0, 1, 0, 0, -1, 0, 1, 0, 0, 0, -1, 1, 0, 0, 0, 0, 1, 0], mult); };
-    CM.night = CM.predator = CM.lsd = CM.sepia = CM.technicolor = CM.polaroid = CM.toBGR = CM.kodachrome = CM.browni = CM.vintage = CM.colorTone = function () {};
-    Object.defineProperty(CM, 'matrix', { get: function () { return this.uniforms.m; }, set: function (v) { this.uniforms.m = v; } });
-    PIXI.filters = {
-        ColorMatrixFilter: ColorMatrixFilter,
-        VoidFilter: function () { Filter.call(this); },
-        AlphaFilter: function (a) { Filter.call(this); this.alpha = a === undefined ? 1 : a; },
-        BlurFilter: function (s) { Filter.call(this); this.blur = s || 8; this.blurX = this.blurY = this.blur; this.quality = 1; },
-        BlurXFilter: function () { Filter.call(this); }, BlurYFilter: function () { Filter.call(this); },
-        DisplacementFilter: function () { Filter.call(this); this.scale = new Point(); },
-        NoiseFilter: function () { Filter.call(this); }, FXAAFilter: function () { Filter.call(this); }
+    CM._multiply = function (out, a, b) {
+        var r = new Array(20);
+        for (var row = 0; row < 4; row++) for (var col = 0; col < 5; col++) {
+            var v = 0; for (var k = 0; k < 4; k++) v += a[row * 5 + k] * b[k * 5 + col];
+            r[row * 5 + col] = col === 4 ? v + a[row * 5 + 4] : v;
+        }
+        for (var i = 0; i < 20; i++) out[i] = r[i];
+        return out;
     };
-    ['VoidFilter', 'AlphaFilter', 'BlurFilter', 'BlurXFilter', 'BlurYFilter', 'DisplacementFilter', 'NoiseFilter', 'FXAAFilter'].forEach(function (n) { PIXI.filters[n].prototype = Object.create(Filter.prototype); PIXI.filters[n].prototype.constructor = PIXI.filters[n]; });
-    PIXI.SpriteMaskFilter = function () { Filter.call(this); };
+    CM._colorMatrix = function (matrix) { var m = new Float32Array(matrix); m[4] /= 255; m[9] /= 255; m[14] /= 255; m[19] /= 255; return m; };
+    CM.brightness = function (b, mul) { this._loadMatrix([b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, b, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.greyscale = CM.grayscale = function (s, mul) { this._loadMatrix([s, s, s, 0, 0, s, s, s, 0, 0, s, s, s, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.blackAndWhite = function (mul) { this._loadMatrix([0.3, 0.6, 0.1, 0, 0, 0.3, 0.6, 0.1, 0, 0, 0.3, 0.6, 0.1, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.hue = function (rotation, mul) {
+        rotation = (rotation || 0) / 180 * Math.PI;
+        var c = Math.cos(rotation), s = Math.sin(rotation), w = 1 / 3, q = Math.sqrt(w);
+        var a00 = c + (1 - c) * w, a01 = w * (1 - c) - q * s, a02 = w * (1 - c) + q * s;
+        var a10 = w * (1 - c) + q * s, a11 = c + w * (1 - c), a12 = w * (1 - c) - q * s;
+        var a20 = w * (1 - c) - q * s, a21 = w * (1 - c) + q * s, a22 = c + w * (1 - c);
+        this._loadMatrix([a00, a01, a02, 0, 0, a10, a11, a12, 0, 0, a20, a21, a22, 0, 0, 0, 0, 0, 1, 0], mul);
+    };
+    CM.contrast = function (amount, mul) { var v = (amount || 0) + 1, o = -0.5 * (v - 1); this._loadMatrix([v, 0, 0, 0, o, 0, v, 0, 0, o, 0, 0, v, 0, o, 0, 0, 0, 1, 0], mul); };
+    CM.saturate = function (amount, mul) { var x = (amount || 0) * 2 / 3 + 1, y = (x - 1) * -0.5; this._loadMatrix([x, y, y, 0, 0, y, x, y, 0, 0, y, y, x, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.desaturate = function () { this.saturate(-1); };
+    CM.negative = function (mul) { this._loadMatrix([0, 1, 1, 0, 0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.sepia = function (mul) { this._loadMatrix([0.393, 0.7689999, 0.18899999, 0, 0, 0.349, 0.6859999, 0.16799999, 0, 0, 0.272, 0.5339999, 0.13099999, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.technicolor = function (mul) { this._loadMatrix([1.9125277891456083, -0.8545344976951645, -0.09155508482755585, 0, 11.793603434377337, -0.3087833385928097, 1.7658908555458428, -0.10601743074722245, 0, -70.35205161461398, -0.231103377548616, -0.7501899197440212, 1.847597816108189, 0, 30.950940869491138, 0, 0, 0, 1, 0], mul); };
+    CM.polaroid = function (mul) { this._loadMatrix([1.438, -0.062, -0.062, 0, 0, -0.122, 1.378, -0.122, 0, 0, -0.016, -0.016, 1.483, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.toBGR = function (mul) { this._loadMatrix([0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.kodachrome = function (mul) { this._loadMatrix([1.1285582396593525, -0.3967382283601348, -0.03992559172921793, 0, 63.72958762196502, -0.16404339962244616, 1.0835251566291304, -0.05498805115633132, 0, 24.732407896706203, -0.16786010706155763, -0.5603416277695248, 1.6014850761964943, 0, 35.62982807460946, 0, 0, 0, 1, 0], mul); };
+    CM.browni = function (mul) { this._loadMatrix([0.5997023498159715, 0.34553243048391263, -0.2708298674538042, 0, 47.43192855600873, -0.037703249837783157, 0.8609577587992641, 0.15059552388459913, 0, -36.96841498319127, 0.24113635128153335, -0.07441037908422492, 0.44972182064877153, 0, -7.562075277591283, 0, 0, 0, 1, 0], mul); };
+    CM.vintage = function (mul) { this._loadMatrix([0.6279345635605994, 0.3202183420819367, -0.03965408211312453, 0, 9.651285835294123, 0.02578397704808868, 0.6441188644374771, 0.03259127616149294, 0, 7.462829176470591, 0.0466055556782719, -0.0851232987247891, 0.5241648018700465, 0, 5.159190588235296, 0, 0, 0, 1, 0], mul); };
+    CM.colorTone = function (desat, toned, light, dark, mul) {
+        desat = desat || 0.2; toned = toned || 0.15; light = light || 0xFFE580; dark = dark || 0x338000;
+        var lR = (light >> 16 & 255) / 255, lG = (light >> 8 & 255) / 255, lB = (light & 255) / 255, dR = (dark >> 16 & 255) / 255, dG = (dark >> 8 & 255) / 255, dB = (dark & 255) / 255;
+        this._loadMatrix([0.3, 0.59, 0.11, 0, 0, lR, lG, lB, desat, 0, dR, dG, dB, toned, 0, lR - dR, lG - dG, lB - dB, 0, 0], mul);
+    };
+    CM.night = function (i, mul) { i = i || 0.1; this._loadMatrix([i * -2.0, -i, 0, 0, 0, -i, 0, i, 0, 0, 0, i, i * 2.0, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.predator = function (a, mul) { this._loadMatrix([11.224130630493164 * a, -4.794486999511719 * a, -2.8746118545532227 * a, 0, 0.40342438220977783 * a, -3.6330697536468506 * a, 9.193157196044922 * a, -2.951810836791992 * a, 0, -1.316135048866272 * a, -3.2184197902679443 * a, -4.2375030517578125 * a, 7.476448059082031 * a, 0, 0.8044459223747253 * a, 0, 0, 0, 1, 0], mul); };
+    CM.lsd = function (mul) { this._loadMatrix([2, -0.4, 0.5, 0, 0, -0.5, 2, -0.4, 0, 0, -0.4, -0.5, 3, 0, 0, 0, 0, 0, 1, 0], mul); };
+    CM.reset = function () { this._loadMatrix([1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0], false); };
+    Object.defineProperty(CM, 'matrix', { get: function () { return this.uniforms.m; }, set: function (v) { this.uniforms.m = v; } });
+    Object.defineProperty(CM, 'alpha', { get: function () { return this.uniforms.uAlpha; }, set: function (v) { this.uniforms.uAlpha = v; } });
 
-    // Colour matrix -> multiply/add/mono approximation for the layer filter.
-    function filterRecord(m, alpha) {
-        // Saturation from the off-diagonal mixing, scale and offset per channel.
-        var mono = 0;
-        var off = Math.abs(m[1]) + Math.abs(m[2]) + Math.abs(m[5]) + Math.abs(m[7]) + Math.abs(m[10]) + Math.abs(m[11]);
-        if (off > 0.001) { var x = m[0], y = m[1]; var sat = x - y; mono = Math.max(0, Math.min(1, 1 - sat)); }
-        var mr = m[0] + m[1] + m[2], mg = m[5] + m[6] + m[7], mb = m[10] + m[11] + m[12];
-        return [mr, mg, mb, m[4] / (m[4] > 1 || m[4] < -1 ? 255 : 1), m[9] / (m[9] > 1 || m[9] < -1 ? 255 : 1), m[14] / (m[14] > 1 || m[14] < -1 ? 255 : 1), mono, alpha];
+    var ALPHA_SRC = 'varying vec2 vTextureCoord;uniform sampler2D uSampler;uniform float uAlpha;void main(void){gl_FragColor=texture2D(uSampler,vTextureCoord)*uAlpha;}';
+    var AlphaFilter = subFilter(function AlphaFilter(a) { Filter.call(this, null, ALPHA_SRC); this.uniforms.uAlpha = a === undefined ? 1 : a; });
+    Object.defineProperty(AlphaFilter.prototype, 'alpha', { get: function () { return this.uniforms.uAlpha; }, set: function (v) { this.uniforms.uAlpha = v; } });
+    var VoidFilter = subFilter(function VoidFilter() { Filter.call(this, null, PASS); });
+
+    // Gaussian blur in one direction: pixi's kernels (5, 7, 9, 11, 13, 15
+    // taps by quality) with the per-pass strength split of BlurFilterPass.
+    var KERNELS = { 5: [0.153388, 0.221461, 0.250301], 7: [0.071303, 0.131514, 0.189879, 0.214607], 9: [0.028532, 0.067234, 0.124009, 0.179044, 0.20236], 11: [0.0093, 0.028002, 0.065984, 0.121703, 0.175713, 0.198596], 13: [0.002406, 0.009255, 0.027867, 0.065666, 0.121117, 0.174868, 0.197641], 15: [0.000489, 0.002403, 0.009246, 0.02784, 0.065602, 0.120999, 0.174697, 0.197448] };
+    function blurSource(size) {
+        var k = KERNELS[size], half = Math.ceil(size / 2), lines = '';
+        for (var i = 0; i < size; i++) {
+            var w = k[i < half ? i : size - 1 - i], off = i - (half - 1);
+            lines += 'c+=texture2D(uSampler,clamp(vTextureCoord+dir*' + off.toFixed(1) + ',inputClamp.xy,inputClamp.zw))*' + w + ';';
+        }
+        return 'varying vec2 vTextureCoord;uniform sampler2D uSampler;uniform vec2 dir;uniform vec4 inputClamp;void main(void){vec4 c=vec4(0.0);' + lines + 'gl_FragColor=c;}';
+    }
+    function BlurPass(horizontal, strength, quality, kernelSize) {
+        Filter.call(this, null, blurSource(kernelSize || 5));
+        this.horizontal = horizontal; this.strength = strength === undefined ? 8 : strength; this.passes = quality || 4; this._kernel = kernelSize || 5;
+    }
+    subFilter(BlurPass);
+    Object.defineProperty(BlurPass.prototype, 'blur', { get: function () { return this.strength; }, set: function (v) { this.padding = 1 + Math.abs(v) * 2; this.strength = v; } });
+    Object.defineProperty(BlurPass.prototype, 'quality', { get: function () { return this.passes; }, set: function (v) { this.passes = v; } });
+    BlurPass.prototype._csPasses = function (area) {
+        var out = [], src = this.fragmentSrc;
+        var strength = this.strength / this.passes;
+        for (var i = 0; i < this.passes; i++) {
+            var px = strength / (this.horizontal ? area.width : area.height);
+            out.push([src, { dir: this.horizontal ? [px, 0] : [0, px] }]);
+            strength = this.strength / this.passes;
+        }
+        return out;
+    };
+    var BlurXFilter = subFilter(function BlurXFilter(s, q, r, k) { BlurPass.call(this, true, s, q, k); });
+    BlurXFilter.prototype = Object.create(BlurPass.prototype); BlurXFilter.prototype.constructor = BlurXFilter;
+    var BlurYFilter = subFilter(function BlurYFilter(s, q, r, k) { BlurPass.call(this, false, s, q, k); });
+    BlurYFilter.prototype = Object.create(BlurPass.prototype); BlurYFilter.prototype.constructor = BlurYFilter;
+    var BlurFilter = subFilter(function BlurFilter(strength, quality, resolution, kernelSize) {
+        Filter.call(this, null, PASS);
+        this.blurXFilter = new BlurXFilter(strength, quality, resolution, kernelSize);
+        this.blurYFilter = new BlurYFilter(strength, quality, resolution, kernelSize);
+        this.blur = strength === undefined ? 8 : strength;
+        this.quality = quality || 4;
+    });
+    Object.defineProperty(BlurFilter.prototype, 'blur', { get: function () { return this.blurXFilter.blur; }, set: function (v) { this.blurXFilter.blur = this.blurYFilter.blur = v; this.padding = Math.max(Math.abs(this.blurXFilter.strength), Math.abs(this.blurYFilter.strength)) * 2; } });
+    Object.defineProperty(BlurFilter.prototype, 'blurX', { get: function () { return this.blurXFilter.blur; }, set: function (v) { this.blurXFilter.blur = v; } });
+    Object.defineProperty(BlurFilter.prototype, 'blurY', { get: function () { return this.blurYFilter.blur; }, set: function (v) { this.blurYFilter.blur = v; } });
+    Object.defineProperty(BlurFilter.prototype, 'quality', { get: function () { return this.blurXFilter.quality; }, set: function (v) { this.blurXFilter.quality = this.blurYFilter.quality = v; } });
+    Object.defineProperty(BlurFilter.prototype, 'repeatEdgePixels', { get: function () { return false; }, set: function () {} });
+    BlurFilter.prototype._csPasses = function (area) {
+        var x = this.blurXFilter.strength ? this.blurXFilter._csPasses(area) : [], y = this.blurYFilter.strength ? this.blurYFilter._csPasses(area) : [];
+        var all = x.concat(y);
+        return all.length ? all : [[PASS, {}]];
+    };
+
+    // pixi's noise: uniform random offset per pixel; the seed varies the
+    // pattern (texture-coordinate hash in place of gl_FragCoord).
+    var NOISE_SRC = 'varying vec2 vTextureCoord;uniform sampler2D uSampler;uniform float uNoise;uniform float uSeed;uniform vec4 inputSize;' +
+        'float rand(vec2 co){return fract(sin(dot(co,vec2(12.9898,78.233)))*43758.5453);}' +
+        'void main(){vec4 color=texture2D(uSampler,vTextureCoord);float randomValue=rand(floor(vTextureCoord*inputSize.xy)*uSeed);float diff=(randomValue-0.5)*uNoise;' +
+        'if(color.a>0.0){color.rgb/=color.a;}color.r+=diff;color.g+=diff;color.b+=diff;color.rgb*=color.a;gl_FragColor=color;}';
+    var NoiseFilter = subFilter(function NoiseFilter(noise, seed) { Filter.call(this, null, NOISE_SRC); this.uniforms.uNoise = noise === undefined ? 0.5 : noise; this.uniforms.uSeed = seed === undefined ? Math.random() : seed; });
+    Object.defineProperty(NoiseFilter.prototype, 'noise', { get: function () { return this.uniforms.uNoise; }, set: function (v) { this.uniforms.uNoise = v; } });
+    Object.defineProperty(NoiseFilter.prototype, 'seed', { get: function () { return this.uniforms.uSeed; }, set: function (v) { this.uniforms.uSeed = v; } });
+
+    // Filters needing a second texture input are not available yet; they
+    // render their container unfiltered and report it once.
+    function Unsupported(name) { var F = subFilter(function () { Filter.call(this, null, PASS); this._csUnsupported = name; }); return F; }
+    var DisplacementFilter = Unsupported('DisplacementFilter');
+    var FXAAFilter = Unsupported('FXAAFilter');
+    PIXI.filters = { ColorMatrixFilter: ColorMatrixFilter, AlphaFilter: AlphaFilter, VoidFilter: VoidFilter, BlurFilter: BlurFilter, BlurXFilter: BlurXFilter, BlurYFilter: BlurYFilter, NoiseFilter: NoiseFilter, DisplacementFilter: DisplacementFilter, FXAAFilter: FXAAFilter };
+    PIXI.SpriteMaskFilter = Unsupported('SpriteMaskFilter');
+
+    // std140 packing of a program's uniforms (layout from the native translator).
+    var layouts = {}, reported = {};
+    function layoutOf(src) {
+        if (!(src in layouts)) {
+            var r = cs('program', src);
+            if (typeof r === 'string') { cs('log', 3, 'filter program rejected: ' + r); layouts[src] = null; }
+            else layouts[src] = r;
+        }
+        return layouts[src];
+    }
+    function flatten(v, out) {
+        if (v === null || v === undefined) return out;
+        if (typeof v === 'number' || typeof v === 'boolean') { out.push(+v); return out; }
+        if (v instanceof Matrix) { out.push(v.a, v.b, 0, v.c, v.d, 0, v.tx, v.ty, 1); return out; }
+        if (v.x !== undefined && v.y !== undefined && v.length === undefined) { out.push(v.x, v.y); return out; }
+        for (var i = 0; i < v.length; i++) flatten(v[i], out);
+        return out;
+    }
+    function pack(layout, values) {
+        var size = layout[0], buf = new ArrayBuffer(size), dv = new DataView(buf);
+        var list = layout[2];
+        for (var i = 0; i < list.length; i++) {
+            var u = list[i], name = u[0], isInt = u[1] === 1, comps = u[2], cols = u[3], count = u[4], off = u[5], stride = u[6];
+            var flat = flatten(values[name], []);
+            var per = cols ? comps / cols : comps;
+            for (var e = 0; e < count; e++) for (var c = 0; c < (cols || 1); c++) for (var k = 0; k < per; k++) {
+                var idx = e * comps + c * per + k;
+                if (idx >= flat.length) continue;
+                var at = off + e * stride + c * 16 + k * 4;
+                if (at + 4 > size) continue;
+                if (isInt) dv.setInt32(at, flat[idx] | 0, true); else dv.setFloat32(at, flat[idx], true);
+            }
+        }
+        return Array.prototype.slice.call(new Uint32Array(buf));
+    }
+    // Program records for the frame: [glsl, params...].
+    function programFor(src, uniforms, area) {
+        var layout = layoutOf(src);
+        if (!layout) return null;
+        if (layout[1].length > 1) { if (!reported[src]) { reported[src] = 1; cs('log', 2, 'filter with ' + layout[1].length + ' textures is not supported yet'); } return null; }
+        var w = area.width, h = area.height, values = {};
+        for (var k in uniforms) values[k] = uniforms[k];
+        var auto = { inputSize: [w, h, 1 / w, 1 / h], inputPixel: [w, h, 1 / w, 1 / h], inputClamp: [0.5 / w, 0.5 / h, 1 - 0.5 / w, 1 - 0.5 / h], filterClamp: [0.5 / w, 0.5 / h, 1 - 0.5 / w, 1 - 0.5 / h],
+            outputFrame: [area.x, area.y, w, h], filterArea: [w, h, area.x, area.y], resolution: 1, dimensions: [w, h] };
+        for (var a in auto) if (values[a] === undefined) values[a] = auto[a];
+        return [src, pack(layout, values)];
     }
 
     // ---- renderer -----------------------------------------------------------------
@@ -533,19 +820,20 @@
         this.transparent = !!options.transparent; this.autoResize = false; this.blendModes = {}; this.preserveDrawingBuffer = false; this.clearBeforeRender = true; this.roundPixels = false;
         this._backgroundColor = 0;
         var self = this;
-        var fakeGL = new Proxy({}, { get: function (t, k) { if (k in t) return t[k]; return typeof k === 'string' && /^[A-Z_0-9]+$/.test(k) ? 0 : function () { return null; }; } });
-        this.gl = fakeGL;
+        // The view's WebGL context: constants, the recorded viewport and
+        // unexecuted calls (MZ's Effekseer drawing sets the viewport).
+        this.gl = global.__webglContext(this.view, 'webgl');
         this.state = { setBlendMode: function () {}, push: function () {}, pop: function () {}, resetToDefault: function () {}, setState: function () {} };
         this.filterManager = { pushFilter: function () {}, popFilter: function () {}, applyFilter: function () {}, getRenderTarget: function () { return {}; }, returnRenderTarget: function () {}, calculateScreenSpaceMatrix: function (m) { return m; }, calculateNormalizedScreenSpaceMatrix: function (m) { return m; }, calculateSpriteMatrix: function (m) { return m; } };
         this.textureManager = { updateTexture: function () {}, destroyTexture: function () {} };
         this.textureGC = { run: function () {}, mode: 0 };
         this.extract = {
-            canvas: function (rt) { var c = document.createElement('canvas'); var id = rt && rt.baseTexture && rt.baseTexture._csCanvas; if (id) { c.width = rt.baseTexture.width; c.height = rt.baseTexture.height; cs('draw', c._csId, 0, id, 0, 0, c.width, c.height, 0, 0, c.width, c.height, 1, 'copy', false); } return c; },
+            canvas: function (rt) { var c = document.createElement('canvas'); var id = rt && rt.baseTexture && rt.baseTexture._csCanvas; if (id) { c.width = rt.baseTexture.width; c.height = rt.baseTexture.height; cs('ctx', 'drawImage', c._csId, 0, id, 0, 0, c.width, c.height, 0, 0, c.width, c.height); } return c; },
             pixels: function (rt) { var c = self.extract.canvas(rt); return c.getContext('2d').getImageData(0, 0, c.width, c.height).data; },
             image: function (rt) { var img = new Image(); return img; },
             base64: function () { return ''; }
         };
-        this._recs = []; this._filters = []; this._filterStack = []; this._clipStack = [];
+        this._recs = []; this._programs = []; this._clipStack = []; this._targets = []; this._ids = new Map(); this._free = []; this._nextId = 0; this._used = new Set(); this._serial = 0;
         var sprite = { render: function (s) { self._sprite(s); }, flush: function () {}, start: function () {}, stop: function () {} };
         this.plugins = {
             sprite: sprite, picture: sprite,
@@ -564,22 +852,139 @@
     R.setObjectRenderer = R.flush = R.reset = R.clear = R.bindRenderTexture = R.bindRenderTarget = R.bindShader = R.bindTexture = R.unbindTexture = R.setTransform = R.bindVao = function () { return this; };
     R.destroy = function () {};
     Object.defineProperty(R, 'backgroundColor', { get: function () { return this._backgroundColor; }, set: function (v) { this._backgroundColor = v; } });
-    R._pushFilters = function (obj) {
-        var f = obj._filters;
-        if (!f || !f.length) return false;
-        var rec = null;
-        for (var i = 0; i < f.length; i++) {
-            var x = f[i];
-            if (!x || x.enabled === false) continue;
-            if (x.uniforms && x.uniforms.m && x.uniforms.m.length === 20) rec = filterRecord(x.uniforms.m, 1);
-            else if (x.alpha !== undefined && !(x instanceof ColorMatrixFilter)) rec = rec || [1, 1, 1, 0, 0, 0, 0, x.alpha];
+    // A container with active filters renders into a render target covering
+    // its filter area; each filter pass then presents the previous target
+    // through its program into the next target, the last into the current
+    // destination. Returns false when the container renders directly.
+    R._filtered = function (obj) {
+        var list = obj._filters;
+        if (!list || !list.length) return false;
+        // Render textures are composed detached, without render targets:
+        // their filters are not applied (reported once).
+        if (this._detached) { if (!reportedFilter.detached) { reportedFilter.detached = 1; cs('log', 2, 'filters inside render textures are drawn unfiltered'); } return false; }
+        var passes = [], pad = 0, blend = 0;
+        for (var i = 0; i < list.length; i++) {
+            var f = list[i];
+            if (!f || f.enabled === false) continue;
+            if (f._csUnsupported) {
+                if (!reportedFilter[f._csUnsupported]) { reportedFilter[f._csUnsupported] = 1; cs('log', 2, f._csUnsupported + ' is not supported yet; content is drawn unfiltered'); }
+                continue;
+            }
+            passes.push(f); pad = Math.max(pad, f.padding || 0); blend = f.blendMode || 0;
         }
-        if (!rec) return false;
-        this._filters.push(rec);
-        this._filterStack.push(this._filters.length - 1);
+        if (!passes.length) return false;
+        // The area in the current destination's coordinates.
+        var o = this._origin(), area;
+        if (obj.filterArea) {
+            var fa = obj.filterArea;
+            area = new Rectangle(fa.x - o[0], fa.y - o[1], fa.width, fa.height);
+        } else {
+            var b = this._worldBounds(obj);
+            area = new Rectangle(b.x - pad - o[0], b.y - pad - o[1], b.width + pad * 2, b.height + pad * 2);
+        }
+        var top = this._targets[this._targets.length - 1];
+        var limit = top ? [0, 0, top.w, top.h] : [0, 0, this.width, this.height];
+        var x0 = Math.max(Math.floor(area.x), limit[0]), y0 = Math.max(Math.floor(area.y), limit[1]);
+        var x1 = Math.min(Math.ceil(area.x + area.width), limit[2]), y1 = Math.min(Math.ceil(area.y + area.height), limit[3]);
+        if (x1 <= x0 || y1 <= y0) return true;
+        area = new Rectangle(x0, y0, x1 - x0, y1 - y0);
+        var absArea = new Rectangle(area.x + o[0], area.y + o[1], area.width, area.height);
+        // Programs of every pass, in order.
+        var programs = [];
+        for (var p = 0; p < passes.length; p++) {
+            var ps = passes[p]._csPasses(absArea);
+            for (var q = 0; q < ps.length; q++) {
+                var prog = programFor(ps[q][0], ps[q][1], absArea);
+                if (prog) programs.push(prog);
+            }
+        }
+        if (!programs.length) return false;
+        // Contents into the first target, clipped by the target itself.
+        var t = this._beginTarget(obj, 0, area);
+        var clip = this._clipStack;
+        this._clipStack = [];
+        obj._renderContents(this);
+        this._clipStack = clip;
+        this._targets.pop();
+        for (var k = 0; k < programs.length; k++) {
+            var last = k === programs.length - 1;
+            var next = null, m;
+            if (last) {
+                m = new Matrix(1, 0, 0, 1, area.x, area.y);
+            } else {
+                next = this._beginTarget(obj, k + 1, area);
+                m = new Matrix();
+            }
+            this._emitOwner(t, m, last ? blend : 0, this._programs.length);
+            this._programs.push(programs[k]);
+            if (next) this._targets.pop();
+            t = next;
+        }
         return true;
     };
-    R._popFilters = function () { this._filterStack.pop(); };
+    var reportedFilter = {};
+    // World-space bounds of a display object's subtree.
+    R._worldBounds = function (obj) {
+        var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        (function walk(o) {
+            if (!o.visible || !o.renderable) return;
+            var lb = o._csOwnBounds ? o._csOwnBounds() : null;
+            if (lb && lb.width > 0 && lb.height > 0) {
+                var w = o.worldTransform, xs = [lb.x, lb.x + lb.width], ys = [lb.y, lb.y + lb.height];
+                for (var i = 0; i < 2; i++) for (var j = 0; j < 2; j++) {
+                    var x = w.a * xs[i] + w.c * ys[j] + w.tx, y = w.b * xs[i] + w.d * ys[j] + w.ty;
+                    minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y);
+                }
+            }
+            if (o.children) for (var k = 0; k < o.children.length; k++) walk(o.children[k]);
+        })(obj);
+        return minX === Infinity ? new Rectangle(0, 0, 0, 0) : new Rectangle(minX, minY, maxX - minX, maxY - minY);
+    };
+    // Absolute world position of the current destination's origin.
+    R._origin = function () { var t = this._targets[this._targets.length - 1]; return t ? [t.ox, t.oy] : [0, 0]; };
+    // Pushes a new target for `area` (in the current destination) and its
+    // clearing record; the caller pops it.
+    R._beginTarget = function (obj, n, area) {
+        var o = this._origin();
+        var t = { key: this._key(obj, 'target' + n), w: area.width, h: area.height, ox: o[0] + area.x, oy: o[1] + area.y };
+        this._targets.push(t);
+        this._recs.push(4, 0, 0, 0, 1, 1, area.width, 0, 0, area.height, 0, 0, 1, 0, 0xffffff, -1, 0, 0, -1, -1, 0, this._key(obj, 'clear' + n), t.key, -1, 0);
+        return t;
+    };
+    // The presenting record of target `t`, drawn into the current destination.
+    R._emitOwner = function (t, m, blend, program) {
+        var dest = this._targets[this._targets.length - 1];
+        this._recs.push(3, 0, 0, 0, t.w, t.h, m.a, m.b, m.c, m.d, m.tx, m.ty, 1, BLEND[blend] || 0, 0xffffff, -1, 0, 0, -1, -1, 0, t.key, dest ? dest.key : -1, program, 0);
+    };
+    // Stable layer ids per display object and record role, released when
+    // unused for a frame.
+    R._key = function (obj, role) {
+        var uid = obj._csKey || (obj._csKey = ++keySerial);
+        var k = uid + ':' + role, id = this._ids.get(k);
+        if (id === undefined) { id = this._free.length ? this._free.pop() : ++this._nextId; this._ids.set(k, id); }
+        this._used.add(k);
+        return id;
+    };
+    var keySerial = 0;
+    // A window layer: windows bottom to top into one target of `area` (in
+    // the current destination), each first erasing its rectangle (`rectOf`,
+    // world space) so later windows replace earlier ones there; then the
+    // target over the destination.
+    R._windowLayer = function (layer, windows, area, rectOf, draw) {
+        if (!windows.length) return;
+        if (this._detached) { for (var d = 0; d < windows.length; d++) draw(windows[d]); return; }
+        var t = this._beginTarget(layer, 0, area);
+        var clip = this._clipStack;
+        this._clipStack = [];
+        for (var i = 0; i < windows.length; i++) {
+            var r = rectOf(windows[i]);
+            if (r[2] > 0 && r[3] > 0) this._emit(2, 0, 0, 0, 1, 1, new Matrix(r[2], 0, 0, r[3], r[0], r[1]), 0, 0, 1, 'dstout', 0xffffff, false, layer, 'erase' + i);
+            draw(windows[i]);
+        }
+        this._clipStack = clip;
+        this._targets.pop();
+        this._emitOwner(t, new Matrix(1, 0, 0, 1, area.x, area.y), 0, -1);
+    };
     R._pushMask = function (obj) {
         var m = obj._mask;
         if (!m) return false;
@@ -595,15 +1000,21 @@
     R._popMask = function () { this._clipStack.pop(); };
     R.pushClip = function (r) { this._clipStack.push(r); };
     R.popClip = function () { this._clipStack.pop(); };
-    R._emit = function (kind, id, sx, sy, sw, sh, m, ox, oy, alpha, blend, tint, repeat) {
+    // One record: kind (0 canvas, 1 image, 2 white, 3 target presenter,
+    // 4 target clear), source id and rectangle, transform, alpha, blend,
+    // tint, unused, clip, repeat, layer key, destination key, program.
+    R._emit = function (kind, id, sx, sy, sw, sh, m, ox, oy, alpha, blend, tint, repeat, obj, role) {
         var a = m.a, b = m.b, c = m.c, d = m.d;
         var tx = m.tx + a * ox + c * oy, ty = m.ty + b * ox + d * oy;
-        var f = this._filterStack.length ? this._filterStack[this._filterStack.length - 1] : -1;
+        var t = this._targets[this._targets.length - 1];
+        if (t) { tx -= t.ox; ty -= t.oy; }
         var clip = this._clipStack.length ? this._clipStack[this._clipStack.length - 1] : null;
-        this._recs.push(kind, id, sx, sy, sw, sh, a, b, c, d, tx, ty, alpha, BLEND[blend] || 0, tint === undefined ? 0xffffff : tint, f,
-            clip ? clip[0] : 0, clip ? clip[1] : 0, clip ? clip[2] : -1, clip ? clip[3] : -1, repeat ? 1 : 0);
+        var key = this._key(obj || this, role === undefined ? 'r' + (this._serial++) : role);
+        this._recs.push(kind, id, sx, sy, sw, sh, a, b, c, d, tx, ty, alpha, BLEND[blend] || 0, tint === undefined ? 0xffffff : tint, -1,
+            clip ? clip[0] - (t ? t.ox : 0) : 0, clip ? clip[1] - (t ? t.oy : 0) : 0, clip ? clip[2] : -1, clip ? clip[3] : -1, repeat ? 1 : 0, key, t ? t.key : -1, -1, 0);
     };
-    var BLEND = { 0: 0, 1: 1, 2: 2, 3: 3, 28: 4 };
+    // 5 destination-out (window erasing).
+    var BLEND = { 0: 0, 1: 1, 2: 2, 3: 3, 28: 4, dstout: 5 };
     function sourceOf(bt) {
         if (!bt) return null;
         if (bt._csCanvas) return [0, bt._csCanvas];
@@ -618,7 +1029,7 @@
         var f = t._frame, o = t.orig, tr = t.trim;
         if (!f || f.width <= 0 || f.height <= 0) return;
         var ox = -s._anchor._x * o.width + (tr ? tr.x : 0), oy = -s._anchor._y * o.height + (tr ? tr.y : 0);
-        this._emit(src[0], src[1], f.x, f.y, f.width, f.height, s.worldTransform, ox, oy, s.worldAlpha, s.blendMode, s._tint);
+        this._emit(src[0], src[1], f.x, f.y, f.width, f.height, s.worldTransform, ox, oy, s.worldAlpha, s.blendMode, s._tint, false, s, 's');
     };
     R._tiling = function (s) {
         var t = s._texture;
@@ -641,7 +1052,7 @@
         if (f.x === 0 && f.y === 0 && f.width >= bt.width && f.height >= bt.height) {
             // Whole-image texture: one layer with repeating texture coordinates.
             var u0 = ((-px / sx) % f.width + f.width) % f.width + f.width, v0 = ((-py / sy) % f.height + f.height) % f.height + f.height;
-            this._emit(src[0], src[1], u0 - f.width, v0 - f.height, W / sx, H / sy, m, ax / sx, ay / sy, s.worldAlpha, s.blendMode, s._tint, true);
+            this._emit(src[0], src[1], u0 - f.width, v0 - f.height, W / sx, H / sy, m, ax / sx, ay / sy, s.worldAlpha, s.blendMode, s._tint, true, s, 's');
             this._clipStack.pop();
             return;
         }
@@ -649,7 +1060,7 @@
         for (var y = py - th; y < H; y += th) {
             for (var x = px - tw; x < W; x += tw) {
                 if (++count > 4096) break;
-                this._emit(src[0], src[1], f.x, f.y, f.width, f.height, m, (ax + x) / sx, (ay + y) / sy, s.worldAlpha, s.blendMode, s._tint);
+                this._emit(src[0], src[1], f.x, f.y, f.width, f.height, m, (ax + x) / sx, (ay + y) / sy, s.worldAlpha, s.blendMode, s._tint, false, s, 't' + count);
             }
         }
         this._clipStack.pop();
@@ -661,23 +1072,37 @@
         return [nx, ny, Math.max(0, Math.min(top[0] + top[2], r[0] + r[2]) - nx), Math.max(0, Math.min(top[1] + top[3], r[1] + r[3]) - ny)];
     };
     R._graphics = function (g) {
-        for (var i = 0; i < g.graphicsData.length; i++) {
-            var d = g.graphicsData[i], s = d.shape;
-            if (d.fill && s.width !== undefined) {
-                var w = g.worldTransform;
-                var m = new Matrix(w.a * s.width, w.b * s.width, w.c * s.height, w.d * s.height, w.tx + w.a * s.x + w.c * s.y, w.ty + w.b * s.x + w.d * s.y);
-                this._emit(2, 0, 0, 0, 1, 1, m, 0, 0, g.worldAlpha * d.fill.alpha, g.blendMode, d.fill.color);
+        if (!g.graphicsData.length) return;
+        var w = g.worldTransform;
+        var rects = g.graphicsData.every(function (d) { return d.shape.type === 'rect' && !d.line; });
+        if (rects) {
+            for (var i = 0; i < g.graphicsData.length; i++) {
+                var d = g.graphicsData[i], s = d.shape;
+                if (!d.fill || d.fill.alpha <= 0) continue;
+                var m = new Matrix(w.a * s.w, w.b * s.w, w.c * s.h, w.d * s.h, w.tx + w.a * s.x + w.c * s.y, w.ty + w.b * s.x + w.d * s.y);
+                this._emit(2, 0, 0, 0, 1, 1, m, 0, 0, g.worldAlpha * d.fill.alpha, g.blendMode, multiplyTint(d.fill.color, g.tint), false, g, 'g' + i);
             }
+            return;
         }
+        var o = g._csRaster();
+        this._emit(0, g._csCanvas._csId, 0, 0, o[2], o[3], w, o[0], o[1], g.worldAlpha, g.blendMode, g.tint, false, g, 'raster');
     };
-    R._tile = function (layer, tex, u, v, x, y, w, h, alpha) {
+    function multiplyTint(a, b) {
+        if (b === undefined || b === 0xffffff) return a;
+        return (((a >> 16 & 255) * (b >> 16 & 255) / 255) << 16) | (((a >> 8 & 255) * (b >> 8 & 255) / 255) << 8) | ((a & 255) * (b & 255) / 255);
+    }
+    R._tile = function (layer, tex, u, v, x, y, w, h, alpha, n) {
         var src = sourceOf(tex.baseTexture);
         if (!src) return;
-        this._emit(src[0], src[1], u, v, w, h, layer.worldTransform, x, y, alpha, 0, 0xffffff);
+        this._emit(src[0], src[1], u, v, w, h, layer.worldTransform, x, y, alpha, 0, 0xffffff, false, layer, 'tile' + n);
     };
     R.render = function (stage, renderTexture, clear, transform, skipUpdateTransform) {
         if (!stage) return;
-        this._recs = []; this._filters = []; this._filterStack = []; this._clipStack = [];
+        this._recs = []; this._programs = []; this._clipStack = []; this._targets = []; this._serial = 0; this._used = new Set();
+        this._detached = !!renderTexture;
+        // Render-texture passes use their own layer ids.
+        var ids = this._ids, free = this._free, next = this._nextId;
+        if (this._detached) { this._ids = new Map(); this._free = []; this._nextId = 0; }
         if (!skipUpdateTransform) {
             var cacheParent = stage.parent;
             stage.parent = null;
@@ -685,15 +1110,16 @@
             stage.parent = cacheParent;
         }
         stage.renderWebGL(this);
-        var flat = [];
-        for (var i = 0; i < this._filters.length; i++) flat.push.apply(flat, this._filters[i]);
+        var self = this;
+        if (this._detached) { this._ids = ids; this._free = free; this._nextId = next; this._detached = false; }
+        else this._ids.forEach(function (id, k) { if (!self._used.has(k)) { self._ids.delete(k); self._free.push(id); } });
         if (renderTexture) {
             var bt = renderTexture.baseTexture;
             if (bt._csCanvas) cs('free', 0, bt._csCanvas);
-            bt._csCanvas = cs('snapshot', this._recs, flat, bt.width, bt.height);
+            bt._csCanvas = cs('snapshot', this._recs, this._programs, bt.width, bt.height);
             return;
         }
-        cs('frame', this._recs, flat, this.width, this.height);
+        cs('frame', this._recs, this._programs, this.width, this.height);
         global.__crysirror_frame_presented = true;
     };
     PIXI.WebGLRenderer = PIXI.CanvasRenderer = PIXI.SystemRenderer = Renderer;
@@ -762,7 +1188,14 @@
             cs('tiles', this._canvas, this._w, this._h, flat);
             this._composed = key;
         }
-        renderer._emit(0, this._canvas, 0, 0, this._w, this._h, this.worldTransform, this._ox, this._oy, this.worldAlpha, 0, 0xffffff);
+        renderer._emit(0, this._canvas, 0, 0, this._w, this._h, this.worldTransform, this._ox, this._oy, this.worldAlpha, 0, 0xffffff, false, this, 'tiles');
+    };
+    RT._csOwnBounds = function () {
+        var p = this.pointsBuf;
+        if (!p.length) return null;
+        var minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+        for (var i = 0; i < p.length; i += 9) { minX = Math.min(minX, p[i + 3]); minY = Math.min(minY, p[i + 4]); maxX = Math.max(maxX, p[i + 3] + p[i + 5]); maxY = Math.max(maxY, p[i + 4] + p[i + 6]); }
+        return new Rectangle(minX, minY, maxX - minX, maxY - minY);
     };
     RT._renderPerTile = function (renderer) {
         var p = this.pointsBuf, anim = renderer.plugins.tilemap.tileAnim;
@@ -773,12 +1206,12 @@
                 var w = this.worldTransform;
                 var m = new Matrix(w.a * p[i + 5], w.b * p[i + 5], w.c * p[i + 6], w.d * p[i + 6], w.tx + w.a * p[i + 3] + w.c * p[i + 4], w.ty + w.b * p[i + 3] + w.d * p[i + 4]);
                 var sc = this.parent && this.parent.shadowColor;
-                renderer._emit(2, 0, 0, 0, 1, 1, m, 0, 0, this.worldAlpha * (sc ? sc[3] : 0.5), 0, 0x000000);
+                renderer._emit(2, 0, 0, 0, 1, 1, m, 0, 0, this.worldAlpha * (sc ? sc[3] : 0.5), 0, 0x000000, false, this, 'shadow' + i);
                 continue;
             }
             var tex = this.textures[tid];
             if (!tex) continue;
-            renderer._tile(this, tex, p[i + 1] + p[i + 7] * anim[0], p[i + 2] + p[i + 8] * anim[1], p[i + 3], p[i + 4], p[i + 5], p[i + 6], this.worldAlpha);
+            renderer._tile(this, tex, p[i + 1] + p[i + 7] * anim[0], p[i + 2] + p[i + 8] * anim[1], p[i + 3], p[i + 4], p[i + 5], p[i + 6], this.worldAlpha, i);
         }
     };
     function CompositeRectTileLayer(zIndex, bitmaps, useSquare, texPerChild) {

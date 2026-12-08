@@ -10,7 +10,7 @@ use crate::vm::Vm;
 
 fn sym_len(vm: &mut Vm, s: Value, _a: &[Value], _b: Value) -> VmResult<Value> {
     // characters, as `String#length` counts them (bytes without the feature `utf8`)
-    Ok(Value::Int(match s { Value::Sym(x) => super::string::char_len(vm.syms.name(x), super::string::UTF8) as i64, _ => 0 }))
+    Ok(Value::Int(match s { Value::Sym(x) => super::string::char_len(vm.syms.name(x), super::string::UTF8.into()) as i64, _ => 0 }))
 }
 
 /// `mrb_sym_slice`: the name (read from the symbol, not through `to_s`) is handed to

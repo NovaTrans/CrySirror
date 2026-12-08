@@ -22,7 +22,7 @@ windowing, storage and exact-origin HTTP grants.
 
 ## Current surface
 
-The registry has 155 exports. Against retrowin32’s 663 non-test shims, 149 have a matching local registration and six entries are local extensions. The [inventory](exports.tsv) records upstream wrapper names, raw PE symbols and ordinals, RVAs, x86 return stack cleanup, argument offsets and local binding signatures. Its registration column tracks names; behavior evidence is kept separately. Previously supported USER32 calls
+The registry has 1572 exports. Every one of retrowin32’s 663 non-test shims is classified: 584 are registered exports, 75 are COM interface methods (`com-method`: vtable slots that Windows does not export by name, see [com-vtables.tsv](com-vtables.tsv)) and 4 are retrowin32's own thread entry points (`upstream-internal`). The other registered exports are local: USER32 is registered in full (every export of the MinGW import library), plus the DirectSound, DirectDraw and DirectInput creation exports and companions such as ReleaseMutex. The [inventory](exports.tsv) records upstream wrapper names, raw PE symbols and ordinals, RVAs, x86 return stack cleanup, argument offsets and local binding signatures. Its registration column tracks names; behavior evidence is kept separately. Previously supported USER32 calls
 continue to use RGSS's existing host services. Six synchronous ANSI WinINet
 functions and `GetLastError` are available through the RGSS bridge.
 `InternetOpenA` accepts direct and default access without explicit proxies.
@@ -118,6 +118,277 @@ teardown. The desktop host wires it into physical RAM. The per-worker limit is
 can reduce the available count. Repeated locks preserve one lock per page.
 Hosts without anonymous page wiring return ERROR_NOT_SUPPORTED.
 
+## Generic guest-call route
+
+Exports added from 2026-12-07 are listed in `dll.rs`'s `EXTENDED` table and
+reach RGSS through one `win32_call` bridge operation. Win32API only marshals
+words, so every export (in both tables) accepts any spelling of the right
+arity: `i`, `l`, `n` and `p` are interchangeable, because a pointer argument
+may be a Ruby buffer or a guest address. Integer, void and pointer result
+forms are accepted; a `p` result returns text only for exports that return a
+string pointer (`GetCommandLineA/W`, `lstrcpy*`).
+
+Visual C++ runtime names (`crtdll`, `msvcrt`, `msvcr70`..`msvcr120`, `vcruntime*`,
+`ucrtbase`, `api-ms-win-crt-*`) bind to the one built-in CRT, and
+`kernelbase`/`api-ms-win-core-*` to KERNEL32/NTDLL (`dll::import_targets`).
+Decorated C++ operators and `__CxxFrameHandler3` map to their built-in
+exports (`dll::canonical_export`).
+
+## Code pages, locales and collation
+
+`nls/codepages.bin` packs the 67 non-CP932 code pages of the guest into shared
+256-entry UTF-16 pages (1.1 MB). `tools/codepage_tables.py` generates it from
+Wine 10.0's `nls/c_*.nls` files, which Wine builds from the Unicode
+Consortium's Microsoft vendor and WindowsBestFit mappings; `--check` verifies
+the shipped file. CP932 keeps its own tables. UTF-7, UTF-8 and the symbol
+page are algorithmic. Default-character, best-fit and invalid-character
+decisions follow Wine 10.0 `kernelbase/locale.c`, read as a reference.
+
+The installed locales are ja-JP (user, system, thread and UI default), en-US
+and the invariant locale. `nls/collate.rs` implements a multi-level order
+(primary, diacritic, lowercase-first case, kana type and width, then the
+word-sort weights of hyphen and apostrophe) and sort keys whose byte order
+matches it. It follows the documented flag contracts; it is not a copy of the
+Windows sort tables, and exact orders between symbol classes can differ.
+Character types derive from Unicode general categories and bidi classes.
+
+## Process, modules, synchronization and messages
+
+The guest process is `C:\Game.exe` at 0x400000, with stable process and
+thread identifiers. Built-in DLLs have image handles and reference counts;
+`GetProcAddress` returns a trap address in the module region (0x10000000,
+1 MiB per DLL). The embedding runtime runs guest code on `crysirror-x86` and
+dispatches a call to a trap address to the same implementation a Win32API
+call reaches. Guest threads, callbacks, window procedures, SEH and C++
+exception frames, and COM vtable methods run there (RGSS: see the RGSS
+README). Host processes are not created. Unhandled guest exceptions and
+`ExitProcess` end the script.
+
+Critical sections, SRW locks, INIT_ONCE and SLIST headers are guest-memory
+records with Vista+ field encodings. Mutexes and semaphores share the named
+object namespace and wait table with events. Guest threads are scheduled
+cooperatively; a main-thread wait that can never be satisfied ends the
+script instead of hanging the worker.
+
+## Game DLLs
+
+`loader.rs` maps a PE32 i386 image as data: section layout, base relocations
+(HIGHLOW, HIGH, LOW), import descriptors, exports with forwarders, and
+implicit TLS (template, index slot, callbacks). It never executes anything.
+`Process` records mapped game DLLs (`NativeModule`: guest path, refcount,
+entry point, exports, TLS, dependencies, load order), so GetModuleHandle,
+GetProcAddress (names, ordinals and forwarders), GetModuleFileName and
+GetModuleHandleEx(FROM_ADDRESS) cover them.
+
+Search order: built-in system DLLs (standing for System32 and KnownDLLs),
+then the game folder. Imports of a system DLL bind per symbol to the
+built-in implementations; a symbol none provides binds to a trap in the last
+module slot (`unresolved_thunk`) that reads as zero data and fails visibly,
+naming the DLL and symbol, when called. A missing game DLL or game DLL export
+fails the load with 126/127 as on Windows. An image without
+IMAGE_FILE_RELOCS_STRIPPED and without a relocation directory loads at any
+base. `LoadLibraryEx` flags: DONT_RESOLVE_DLL_REFERENCES (0x1) maps the image
+without imports, DllMain or TLS; LOAD_LIBRARY_AS_DATAFILE (0x2) and
+AS_DATAFILE_EXCLUSIVE (0x40) map it as data and return the handle with bit 0
+set; AS_IMAGE_RESOURCE (0x20) returns it with bit 1 set. Resource functions
+accept these handles; GetProcAddress does not. FreeLibrary counts references,
+runs DllMain(PROCESS_DETACH) and unmaps dependencies; ExitProcess detaches the
+loaded DLLs in reverse order and TerminateProcess does not.
+DisableThreadLibraryCalls stops THREAD_ATTACH/DETACH for a module. CRT and
+API-set names bind to the built-in libraries (`dll::import_targets`): crtdll,
+msvcrt, msvcr*, vcruntime* and ucrtbase/api-ms-win-crt-* to ucrtbase and
+vcruntime140; kernelbase and api-ms-win-core-* to kernel32 and ntdll.
+
+FormatMessage expands inserts, printf formats, escapes and width control. The
+system message table holds US English text for the codes this crate reports;
+the guest has no Japanese message resources. `pe.rs` reads resource
+directories, message tables and VS_VERSIONINFO from Game.exe and guest files
+as bounded data.
+
+## Name-level file operations
+
+Only private (saved) entries can be deleted or renamed; original game files
+report access denied. Attribute and time overrides persist in the save
+capability under `Win32Files-v1`, which is hidden from guest listings, as is
+the registry's `Win32Registry-v1`. Byte-range locks are enforced against other
+handles' transfers. Anonymous pipes work through ReadFile, WriteFile and
+CloseHandle; file-mapping objects have no views in this profile.
+
+## USER32 and GDI32
+
+`user32.rs` keeps classes, windows, the thread message queue, timers, menus
+and focus. HWND 1 is the RGSS Player window: its client size and origin follow
+the host window, and title, size, position, visibility, minimize, decoration,
+cursor and pointer changes are sent as shared UI commands. MessageBox uses the
+shared modal dialog and blocks the game thread until a button is chosen.
+Guest window, dialog, hook and timer procedures run on the guest CPU
+(`crysirror-x86`). Windows keep a z-order: a new or activated window goes to
+the top of its siblings, owned windows stay above their owner, WS_EX_TOPMOST
+windows above the rest, and SetWindowPos places a window after
+HWND_TOP/BOTTOM/TOPMOST/NOTOPMOST or a sibling. GetWindow, GetTopWindow,
+EnumWindows, EnumChildWindows, EnumThreadWindows, WindowFromPoint,
+ChildWindowFromPoint(Ex), IsChild and GetAncestor follow it, and moving a
+window moves its children. Keyboard and mouse
+messages are generated from frame-synchronized host input with KBDJPN scan
+codes. System metrics and colors are Windows 10 defaults at 96 DPI.
+
+Every USER32 export is bound. Beyond windows and messages (`user_ext.rs`,
+`user_draw.rs`, `controls.rs`, `dde.rs` in the RGSS bridge, state in
+`user32/extra.rs`):
+
+- Window properties, words, regions (SetWindowRgn: hit testing and the
+  presented shape follow the region) and layered windows (color key,
+  constant alpha, UpdateLayeredWindow per-pixel alpha; a layered window shows
+  nothing until one of them is set). Deferred positioning, cascade/tile,
+  placement, flashing and display affinity are recorded and applied.
+- The standard controls have their window procedures: Button (check states,
+  BM_CLICK), Edit (selection, replace, undo, lines, limits, margins,
+  cut/copy/paste through the clipboard; positions in UTF-16 units for Unicode
+  windows and CP932 bytes for ANSI ones), Static images, ListBox (sorted,
+  multiple selection, item data, LB_DIR), ComboBox (with the edit text),
+  ScrollBar and MDIClient (WM_MDI* creation, activation, maximize, tiling;
+  DefFrameProc/DefMDIChildProc).
+- Dialogs: modeless CreateDialog[Indirect]Param shown through the shared UI,
+  IsDialogMessage keyboard navigation, DefDlgProc, DWLP_DLGPROC, dialog
+  units, tab and group order, DlgDirList over the save scope.
+- Scroll bars (SCROLLINFO, visibility, arrows, SCROLLBARINFO), the caret,
+  menus (MENUITEMINFO, insert/modify/remove, default and radio items, menu
+  info and bar geometry; TrackPopupMenu as a shared chooser), accelerator
+  tables, hot keys (WM_HOTKEY), WinEvent hooks, raw input (WM_INPUT with
+  RAWKEYBOARD/RAWMOUSE), keyboard translation both ways (ToUnicode,
+  VkKeyScan) and the mouse as pointer 1 (EnableMouseInPointer).
+- The guest's own clipboard: formats, synthesized text conversions, delayed
+  rendering, viewers and listeners. The host clipboard is not shared.
+- Display: modes up to the host display at 8/16/32 bpp; ChangeDisplaySettings
+  changes what the guest measures and posts WM_DISPLAYCHANGE without resizing
+  the host window. One adapter, monitor and display path; one 96-DPI monitor
+  for every DPI interface.
+- WinSta0\Default is the interactive desktop; further desktops and window
+  stations can be created and enumerated but not shown.
+- DDEML runs between instances of the guest process (initiation filtering,
+  CBF_ filters, request/poke/execute/advise transactions, data and string
+  handles). There is no other DDE application.
+- Drawing: classic 3-D edges, frame controls (glyphs as vector marks, since
+  the system's glyph bitmaps are not shipped), captions, DrawState/GrayString,
+  tabbed text, DrawTextEx, ScrollDC/ScrollWindowEx; icons and cursors as RGBA
+  images from bitmaps, resources and files. System icons are not shipped and
+  draw nothing.
+
+Interfaces only the Windows session processes may call (CSRSS, winlogon, DWM,
+the shell, RIM and magnification) fail with ERROR_ACCESS_DENIED; obsolete
+Windows 3.1 IME calls and loader-internal entry points fail with
+ERROR_CALL_NOT_IMPLEMENTED; touch hit-testing and touch/pen/HID injection fail
+with ERROR_NOT_SUPPORTED. Shutdown and restart need a privilege the process
+does not hold; logoff ends the game; LockWorkStation fails with
+ERROR_NOT_SUPPORTED. Layered-window translucency is blended by the shared
+renderer, which blends in linear light; Windows blends layered windows in
+gamma space, so mid-alpha colors differ (for example 50% blue over
+(10, 200, 30) gives (5, 146, 189) here and about (5, 100, 143) on Windows).
+
+`gdi.rs` provides typed GDI handles, device contexts, palettes, pens, brushes,
+fonts, bitmaps and regions. Regions (`gdi/region.rs`) are Y-X banded
+rectangle lists as RGNDATA exposes them: rectangles, ellipses, round
+rectangles and ALTERNATE/WINDING polygons, CombineRgn, offsets, hit tests and
+RGNDATA round trips. A DC's clip region (SelectClipRgn, ExtSelectClipRgn,
+IntersectClipRect, ExcludeClipRect, OffsetClipRgn) limits every drawing call
+on it. DIB-section bits live in guest memory, so scripts can read
+and write them directly. Raster operations evaluate the full ROP3/ROP2 tables
+over 24-bit RGB, including monochrome conversions. Text resolves LOGFONT faces
+through the host font library and composes anti-aliased coverage. Window and
+screen DCs draw into per-window surfaces. In the RGSS adapter the pixels an
+operation changes on a visible window or the screen are shown over the game
+window until the next RGSS frame covers them, and after each RGSS frame the
+main window's and the screen's surfaces hold that frame, so reading the
+screen returns what is shown.
+
+## WINMM, CRT, BASS and DirectX
+
+`winmm.rs` implements the MCI command-string language and device table,
+wave-out queues, multimedia timers, joystick records and one mixer. Playback
+uses host audio channels: game files stream from the asset mount and files the
+guest wrote are played from memory. Wave-out buffers play in order and become
+WHDR_DONE with window, event, thread or CALLBACK_FUNCTION notifications.
+MIDI output is one internal General MIDI synthesizer device
+(`midiOutGetNumDevs` = 1, also MIDI_MAPPER) over the shared live-MIDI audio
+channel: midiOutShortMsg, midiOutLongMsg (system exclusive), volume, reset
+(all notes off and controllers reset per channel) and MOM_OPEN/DONE/CLOSE
+notifications. midiStream devices schedule MIDIEVENT buffers in PPQN or SMPTE
+time division with tempo events, MEVT_F_CALLBACK and position queries
+(TIME_MS, TIME_TICKS, TIME_MIDI); WINMM advances them every frame and inside
+Sleep and waits. There are no MIDI input devices (`midiInGetNumDevs` = 0).
+Without a configured SoundFont the device opens, but its audio channel's
+preparation fails visibly (the channel reports Failed) and nothing plays. Joysticks
+read host controller samples.
+
+The CRT exports provide argc/argv, the narrow environment, the x87 control
+word, the MSVC `rand` generator, `time` and a CRT `sprintf` (a double takes two
+argument slots). A GUI process has no stdout. Exit handlers and initializer
+tables run as guest code. `_except_handler3`, `__CxxFrameHandler`,
+`_CxxThrowException`, `RtlUnwind` and `_EH_prolog` are native handlers of
+guest frames; called from a script they end it. Math functions return their
+x87 result in ST0 to guest callers (a Win32API caller receives 0).
+BASS reports initialization state and has no tracker-module decoder. The
+DirectX creation exports build guest COM objects whose vtable methods trap
+to host implementations (DirectDraw surfaces, DirectSound buffers,
+DirectInput devices); unimplemented DirectDraw methods return DDERR_UNSUPPORTED.
+DirectInput 3 to 8 (`dinput.rs`; DirectInputCreateA/W/Ex, DirectInput8Create,
+the dinput8 class factory and CoCreateInstance of CLSID_DirectInput[8])
+provides the system keyboard and mouse and the host controllers as devices
+in ANSI and Unicode interfaces (IDirectInput/2/7/8, IDirectInputDevice/2/7/8;
+vtables in `com-local.tsv`, checked against the MinGW headers). SetDataFormat
+matches DIDATAFORMAT entries to device objects by GUID, type and instance
+(unmatched optional entries read as zero, POVs as centered);
+GetDeviceState, buffered GetDeviceData (DI_BUFFEROVERFLOW, DIGDD_PEEK, 20-byte
+DirectInput 8 records with uAppData), Poll, event notification, axis ranges,
+dead zones, saturation and axis mode, object and device enumeration, and
+DirectInput 8 action maps (DIKEYBOARD_*, DIMOUSE_* and genre or "any" axes,
+buttons and POVs mapped to controller objects; SetActionMap data formats;
+EnumDevicesBySemantics). Version checks return DIERR_OLDDIRECTINPUTVERSION or
+DIERR_BETADIRECTINPUTVERSION. State is sampled when the guest reads it, so
+several changes between two reads are one buffered event. The host has no
+force-feedback output or wheel delta: devices have no DIDC_FORCEFEEDBACK,
+CreateEffect returns DIERR_UNSUPPORTED, the mouse Z axis stays 0, and the
+control panel and ConfigureDevices are unavailable (DIERR_UNSUPPORTED).
+DirectDraw primary surfaces are presented: in windowed mode the primary is the
+desktop, holding the RGSS frame under the game window after each frame, and
+the pixels Blt, BltFast, Lock/Unlock and GetDC/ReleaseDC change there are
+shown over the game window (under other windows when its clipper is the game
+window, above every window without a clipper); in exclusive full-screen mode
+the whole primary is shown scaled to the window, and an 8-bit primary follows
+its palette, so SetEntries animates it. Surfaces take the requested pixel
+format: palette, RGB masks (555, 565, 24/32-bit) or the YUY2/UYVY FourCC
+codes, which Blt converts to RGB (BT.601). Overlays (DDSCAPS_OVERLAY) are
+shown with UpdateOverlay above the display, scaled to their destination
+rectangle, with destination (DDCKEY_DESTOVERLAY) and source color keys,
+SetOverlayPosition and overlay z-order, and stay up across RGSS frames.
+DirectDrawEnumerate[Ex]A/W report the primary display driver. Flip and WaitForVerticalBlank present a frame,
+as do Sleep and message waits with unshown changes, so a DLL running its own
+loop is displayed without returning to the script. DirectSound (`dsound.rs`) provides IDirectSound/IDirectSound8,
+IDirectSoundBuffer/8, IDirectSound3DBuffer, IDirectSound3DListener,
+IDirectSoundNotify, IDirectSoundCapture, IDirectSoundCaptureBuffer/8 and
+IDirectSoundFullDuplex; their vtables beyond the pinned upstream are in
+`com-local.tsv`, checked against the MinGW headers. Secondary buffers play as
+writable PCM rings: bytes written through Lock/Unlock while a buffer plays
+reach its voice, Stop keeps the play cursor, SetCurrentPosition, frequency,
+volume and pan apply to the playing voice, and the write cursor runs 441
+frames ahead of the play cursor. Set* calls need the matching DSBCAPS_CTRL*
+flag (DSERR_CONTROLUNAVAIL otherwise). 3D buffers render to stereo with the
+listener's distance, rolloff, cone and Doppler laws (the
+DS3DALG_NO_VIRTUALIZATION model) with immediate and deferred settings;
+DirectSound 8 3D buffers must be mono and cannot pan. Notification events fire
+as the play or capture cursor passes their offsets, and DSBPN_OFFSETSTOP on
+stop. Effects (DSBCAPS_CTRLFX, capture FX) report DSERR_FXUNAVAILABLE.
+Capture uses the audio input the host owner granted (desktop:
+`--allow-audio-capture` for the default input device, `--audio-capture-file`
+for a file); without a grant there is no capture device (DSERR_NODRIVER, no
+enumerated capture drivers). GetDeviceID maps the DSDEVID_* defaults to the
+single playback and capture devices.
+
+Integer results are signed for every result form, as Ruby's Win32API returns
+them (Ruby 1.8 converts the return register with `INT2NUM`; 1.9 maps `L`, `N`
+and `I` to signed C types): INVALID_HANDLE_VALUE is -1. The RGSS `Win32API`
+class applies this once for all families.
+
 ## Reproduce
 
 ```sh
@@ -128,12 +399,24 @@ python3 -B crates/crysirror-rgss/tests/fixtures/win32_system_replay.py target/re
 python3 -B crates/crysirror-rgss/tests/fixtures/win32_registry_replay.py target/release/crysirror
 python3 -B crates/crysirror-rgss/tests/fixtures/win32_nls_replay.py target/release/crysirror
 python3 -B crates/crysirror-rgss/tests/fixtures/win32_memory_replay.py target/release/crysirror
+for p in locale kernel user winmm crt guest native; do python3 -B crates/crysirror-rgss/tests/fixtures/win32_memory_replay.py target/release/crysirror --probe $p; done
+python3 -B crates/crysirror-rgss/tests/fixtures/win32_memory_replay.py target/release/crysirror --probe resource --game-exe /path/to/local/Game.exe
+python3 -B crates/crysirror-rgss/tests/fixtures/dx_replay.py target/release/crysirror
+python3 -B crates/crysirror-rgss/tests/fixtures/ui_replay.py target/release/crysirror
+python3 -B crates/crysirror-win32/tools/codepage_tables.py --check /path/to/wine-10.0/nls
 python3 crates/crysirror-win32/tools/inventory.py --check target/win32-validation/retrowin32-source.tar.gz
+python3 crates/crysirror-win32/tools/inventory.py target/win32-validation/retrowin32-source.tar.gz --check --verify-i686-cc i686-w64-mingw32-gcc
 ```
 
 The replay generates XP, VX and Ace projects, launches each with and without a
 grant, checks guest buffers and error codes, and verifies which requests reached
 a loopback server.
+
+`CRYSIRROR_GUEST_TRACE=1` (with `RUST_LOG=crysirror_rgss::guest=info`) logs
+each guest import call and guest fault with the CPU registers.
+`crates/crysirror-rgss/tests/fixtures/native/build.sh` regenerates the
+fixture DLLs used by `--probe native`, `tests/loader.rs`, `dx_replay.py` and
+`ui_replay.py` (clang, lld-link and the LLVM tools; no SDK).
 
 ## Guest heaps and movable handles
 

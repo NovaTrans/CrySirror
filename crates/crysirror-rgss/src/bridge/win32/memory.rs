@@ -336,6 +336,22 @@ pub(super) fn invoke(vm: &mut Vm, name: &str, args: &[Value]) -> Result<Value> {
             ));
         }
         ("strlen", [p]) => Ok(length(vm, *p, false)?),
+        // KERNEL32/NTDLL byte operations (VOID results; RtlMoveMemory overlaps).
+        ("RtlMoveMemory", [dst, src, len]) => {
+            crt(crt_memory::move_bytes(&mut Arguments(vm), *dst, *src, number(*len)?))?;
+            Ok(0)
+        }
+        ("RtlZeroMemory", [dst, len]) => {
+            crt(crt_memory::fill(&mut Arguments(vm), *dst, 0, number(*len)?))?;
+            Ok(0)
+        }
+        ("RtlFillMemory", [dst, len, fill]) => {
+            crt(crt_memory::fill(&mut Arguments(vm), *dst, number(*fill)? as u8, number(*len)?))?;
+            Ok(0)
+        }
+        ("RtlCompareMemory", [a, b, len]) => {
+            return Ok(Value::Int(crt(crt_memory::matching(&mut Arguments(vm), *a, *b, number(*len)?))?.into()));
+        }
         ("memcpy" | "memset", [dst, arg, len]) => {
             // Returning an integer address is meaningful only for a guest allocation.
             // Ruby-owned output buffers can use the discard-return spelling.

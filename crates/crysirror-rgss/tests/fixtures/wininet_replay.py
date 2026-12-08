@@ -11,7 +11,7 @@ import threading
 
 def run_project(player, game, library, extension, origin, allowed, probe):
     data = game / "Data"
-    data.mkdir(parents=True)
+    data.mkdir(parents=True, exist_ok=True)
     name = f"Scripts.{extension}"
     ini = f"[Game]\nLibrary={library}\nScripts=Data\\{name}\nTitle=WinINet probe\n"
     (game / "Game.ini").write_text(ini)

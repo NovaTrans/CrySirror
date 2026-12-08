@@ -20,7 +20,7 @@ pub fn sym_inspect(name: &[u8]) -> Vec<u8> {
         else { ident(&s) }
     };
     if simple { let mut v = b":".to_vec(); v.extend_from_slice(name); v }
-    else { let mut v = b":".to_vec(); v.extend(super::string::str_inspect(name, super::string::UTF8)); v }
+    else { let mut v = b":".to_vec(); v.extend(super::string::str_inspect(name, super::string::UTF8.into())); v }
 }
 
 pub fn init(vm: &mut Vm) {

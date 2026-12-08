@@ -29,6 +29,23 @@ pub fn copy<B: Buffers>(
     }
     Ok(())
 }
+/// memmove/RtlMoveMemory: overlapping ranges copy as if through a buffer.
+pub fn move_bytes<B: Buffers>(b: &mut B, dst: B::Pointer, src: B::Pointer, len: u32) -> Result<(), B::Error> {
+    b.check(src, len, false)?;
+    b.check(dst, len, true)?;
+    let mut bytes = vec![0; len as usize];
+    b.read(src, 0, &mut bytes)?;
+    b.write(dst, 0, &bytes)
+}
+/// RtlCompareMemory: the number of leading bytes that match.
+pub fn matching<B: Buffers>(b: &mut B, a: B::Pointer, other: B::Pointer, len: u32) -> Result<u32, B::Error> {
+    b.check(a, len, false)?;
+    b.check(other, len, false)?;
+    let (mut l, mut r) = (vec![0; len as usize], vec![0; len as usize]);
+    b.read(a, 0, &mut l)?;
+    b.read(other, 0, &mut r)?;
+    Ok(l.iter().zip(&r).take_while(|(x, y)| x == y).count() as u32)
+}
 pub fn fill<B: Buffers>(b: &mut B, dst: B::Pointer, val: u8, len: u32) -> Result<(), B::Error> {
     b.check(dst, len, true)?;
     let bytes = [val; PAGE_SIZE as usize];

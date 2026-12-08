@@ -64,9 +64,11 @@ members = [
     "crates/crysirror-exhibit",
     "crates/crysirror-rgss",
     "crates/crysirror-win32",
+    "crates/crysirror-x86",
     "crates/crysirror-ruby",
     "crates/crysirror-rpg2k",
     "crates/crysirror-rmmv",
+    "crates/crysirror-effekseer",
     "crates/crysirror-amanatsu",
     "crates/crysirror-unity",
     "crates/crysirror-dotnet",
@@ -158,6 +160,7 @@ crysirror-text-legacy = { path = "crates/crysirror-text-legacy" }
 crysirror-audio = { path = "crates/crysirror-audio" }
 crysirror-acoustics = { path = "crates/crysirror-acoustics" }
 crysirror-scene = { path = "crates/crysirror-scene" }
+crysirror-shaders = { path = "crates/crysirror-shaders" }
 crysirror-console = { path = "crates/crysirror-console" }
 crysirror-capfs = { path = "crates/crysirror-capfs" }
 crysirror-launch = { path = "crates/crysirror-launch" }
@@ -193,10 +196,12 @@ crysirror-kag = { path = "crates/crysirror-kag" }
 crysirror-cm3d2 = { path = "crates/crysirror-cm3d2" }
 crysirror-exhibit = { path = "crates/crysirror-exhibit" }
 crysirror-win32 = { path = "crates/crysirror-win32" }
+crysirror-x86 = { path = "crates/crysirror-x86" }
 crysirror-rgss = { path = "crates/crysirror-rgss" }
 crysirror-ruby = { path = "crates/crysirror-ruby" }
 crysirror-rpg2k = { path = "crates/crysirror-rpg2k" }
 crysirror-rmmv = { path = "crates/crysirror-rmmv" }
+crysirror-effekseer = { path = "crates/crysirror-effekseer" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
 crysirror-unity = { path = "crates/crysirror-unity" }

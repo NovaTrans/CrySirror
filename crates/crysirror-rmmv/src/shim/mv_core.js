@@ -5,25 +5,19 @@
     'use strict';
     var cs = __cs;
     if (typeof WindowLayer !== 'undefined') {
-        // The original punches each window into a stencil; here each window is
-        // clipped to its opened height and drawn in order.
+        // The original draws the windows into a filter target, erasing each
+        // window's opened rectangle (scissor clear) before drawing it.
         WindowLayer.prototype.renderWebGL = function (renderer) {
-            if (!this.visible || !this.renderable) return;
-            var i, child, w = this.worldTransform;
-            for (i = 0; i < this.children.length; i++) {
-                child = this.children[i];
-                if (child._isWindow && child.visible && child.openness > 0) {
-                    var o = child._openness / 255;
-                    var x = w.tx + child.x, y = w.ty + child.y + child.height / 2 * (1 - o);
-                    renderer.pushClip(renderer._intersect([x, y, child.width, child.height * o]));
-                    child.renderWebGL(renderer);
-                    renderer.popClip();
-                }
-            }
-            for (i = 0; i < this.children.length; i++) {
-                child = this.children[i];
-                if (!child._isWindow) child.renderWebGL(renderer);
-            }
+            if (!this.visible || !this.renderable || !this.children.length) return;
+            var self = this, w = this.worldTransform;
+            var wins = this.children.filter(function (c) { return c._isWindow && c.visible && c.openness > 0; });
+            var o = renderer._origin();
+            var area = new PIXI.Rectangle(Math.floor(w.tx - o[0]), Math.floor(w.ty - o[1]), Math.ceil(this.width), Math.ceil(this.height));
+            renderer._windowLayer(this, wins, area, function (win) {
+                var h = win.height * win._openness / 255;
+                return [w.tx + win.x, w.ty + win.y + win.height / 2 * (1 - win._openness / 255), win.width, h];
+            }, function (win) { win.renderWebGL(renderer); });
+            for (var j = 0; j < this.children.length; j++) if (!this.children[j]._isWindow) this.children[j].renderWebGL(renderer);
         };
         WindowLayer.prototype.renderCanvas = WindowLayer.prototype.renderWebGL;
     }

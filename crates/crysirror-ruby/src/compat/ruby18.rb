@@ -137,5 +137,9 @@ class Module
   end
 end
 
-# 1.8 has no fibers.
-Object.send(:remove_const, :Fiber) if Object.const_defined?(:Fiber)
+# 1.8 has no fibers. Enumerator's external iteration (zip over enumerables,
+# next/peek) runs on them, so that class keeps its own reference.
+if Object.const_defined?(:Fiber)
+  Enumerator.const_set(:Fiber, Fiber) if defined?(Enumerator)
+  Object.send(:remove_const, :Fiber)
+end

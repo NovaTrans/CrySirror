@@ -61,10 +61,10 @@ set_tls=api(k,"TlsSetValue","ll")
 free=api(k,"TlsFree","l")
 slot=alloc.call
 other=alloc.call
-demand(slot!=other && slot!=4294967295,"TLS indices")
+demand(slot!=other && slot!=-1,"TLS indices")
 api(k,"SetLastError","l","v").call(999)
 demand(get_tls.call(slot)==0 && last.call==0,"initial slot clears last error")
-demand(set_tls.call(slot,0xfedcba98)==1 && get_tls.call(slot)==0xfedcba98 && get_tls.call(other)==0,"slot isolation")
+demand(set_tls.call(slot,0xfedcba98)==1 && (get_tls.call(slot) & 0xffffffff)==0xfedcba98 && get_tls.call(other)==0,"slot isolation")
 demand(free.call(slot)==1 && free.call(slot)==0 && last.call==87,"free twice")
 demand(get_tls.call(4294967295)==0 && last.call==87,"invalid index")
 demand(get_tls.call(alloc.call)==0,"reused value cleared")

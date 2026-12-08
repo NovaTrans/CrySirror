@@ -132,6 +132,45 @@ fn transfer(
     Ok(result.map(|_| 1))
 }
 
+/// ReadFile/WriteFile on an anonymous pipe end.
+fn pipe_transfer(vm: &mut Vm, write: bool, h: u32, buf: Value, n: u32, actual: Value, ov: Value) -> Result<Result<u32, u32>> {
+    if !null(ov) {
+        return Ok(Err(87));
+    }
+    if !null(actual) && !memory::store(vm, actual, &0u32.to_le_bytes()) {
+        return Ok(Err(998));
+    }
+    let done = if write {
+        let bytes = match memory::read_bytes(vm, buf, n as usize) {
+            Ok(b) => b,
+            Err(e) => return Ok(Err(e)),
+        };
+        state(vm)?.kernel.pipes.write(h, &bytes)
+    } else {
+        if !memory::can_write(vm, buf, n) {
+            return Ok(Err(998));
+        }
+        state(vm)?.kernel.pipes.read(h, n as usize).and_then(|bytes| {
+            if !bytes.is_empty() && !memory::store(vm, buf, &bytes) {
+                return Err(998);
+            }
+            Ok(bytes.len() as u32)
+        })
+    };
+    match done {
+        Ok(count) => {
+            if !null(actual) {
+                memory::store(vm, actual, &count.to_le_bytes());
+            }
+            Ok(Ok(1))
+        }
+        Err(crysirror_win32::files::pipes::DEADLOCK) => {
+            bail!("pipe {} would wait forever on the only guest thread", if write { "write" } else { "read" })
+        }
+        Err(e) => Ok(Err(e)),
+    }
+}
+
 pub(super) fn invoke(vm: &mut Vm, name: &str, args: &[Value]) -> Result<Value> {
     let (ret, args) = args.split_first().context("file result form")?;
     let signed = vm
@@ -160,6 +199,9 @@ pub(super) fn invoke(vm: &mut Vm, name: &str, args: &[Value]) -> Result<Value> {
         u32::MAX
     };
     let result = match (name, args) {
+        ("ReadFile" | "WriteFile", [h, buf, n, actual, ov]) if state(vm)?.kernel.pipes.handles(word(*h)?) => {
+            pipe_transfer(vm, name == "WriteFile", word(*h)?, *buf, word(*n)?, *actual, *ov)?
+        }
         ("ReadFile" | "WriteFile", [h, buf, n, actual, ov]) => transfer(
             vm,
             name == "WriteFile",
@@ -171,13 +213,7 @@ pub(super) fn invoke(vm: &mut Vm, name: &str, args: &[Value]) -> Result<Value> {
         )?,
         ("CloseHandle", [h]) => {
             let h = word(*h)?;
-            let b = state(vm)?;
-            if b.win32_events.handles(h) {
-                b.win32_events.close(h)
-            } else {
-                b.win32_files.close(h)
-            }
-            .map(|()| 1)
+            super::close_handle(state(vm)?, h).map(|()| 1)
         }
         ("FlushFileBuffers", [h]) => {
             let b = state(vm)?;

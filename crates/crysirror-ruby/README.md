@@ -61,9 +61,18 @@ directory.
 
 ## Known gaps
 
-- Encodings other than UTF-8 and binary are tracked by name only; their strings index by
-  byte.
-- Lookbehind needs a bounded width, as in Onigmo. Subexpression calls (`\g<name>`) and
-  conditionals are not implemented.
-- `ObjectSpace`, `Thread`, native extensions and the MRI standard library beyond the pieces
-  above are not provided.
+- Character indexing, `each_char`, `inspect` and regexp matching follow the string's
+  encoding for UTF-8, Shift_JIS/Windows-31J, EUC-JP, GBK, Big5, EUC-KR and UTF-16/32;
+  other named single-byte encodings index by byte.
+- Lookbehind needs a bounded width, as in Onigmo. Subexpression calls (`\g<name>`,
+  `\g<n>`, relative calls, recursion up to depth 4096) and conditionals (`(?(n)..|..)`,
+  `(?(<name>)..)`) are implemented.
+- The 1.8/1.9 dialects provide `Thread`, `ThreadGroup`, `Mutex`, `ConditionVariable`,
+  `Queue` and `SizedQueue` on mruby-task (`compat/thread.rb`), and `ObjectSpace._id2ref`
+  and finalizers. Threads are preempted at task timeslices, but not while a native frame
+  (a C-implemented method calling back into Ruby) is on their stack; `Thread#raise` on
+  another thread is delivered when that thread next blocks or passes. A host gives
+  threads time at its own points (RGSS: after every frame). Ruby 1.8 has no `Fiber`;
+  Enumerator keeps a private reference for external iteration (`zip`, `next`).
+- Native extensions and the MRI standard library beyond the pieces above are not
+  provided.

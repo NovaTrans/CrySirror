@@ -50,7 +50,7 @@ fn load_file(vm: &mut Vm, _s: Value, a: &[Value], _b: Value) -> VmResult<Value> 
         Some(bytes) => {
             let v = vm.str_new(&bytes);
             // what a file holds is bytes; only a program that reads them as characters says so
-            if !crate::builtins::string::valid_chars(&bytes, cfg!(feature = "utf8")) {
+            if !crate::builtins::string::valid_chars(&bytes, cfg!(feature = "utf8").into()) {
                 vm.str_set_binary(v, true);
             }
             Ok(v)

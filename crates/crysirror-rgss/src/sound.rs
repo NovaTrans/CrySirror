@@ -16,6 +16,16 @@ pub enum Action {
         channel: u32,
         fade_ms: f32,
     },
+    /// An in-memory encoded source (Win32 PlaySound/waveOut buffers).
+    PlayEncoded {
+        channel: u32,
+        bytes: std::sync::Arc<[u8]>,
+        params: AudioParameters,
+    },
+    /// A synchronous control request on a Win32 multimedia channel.
+    Request(AudioRequest),
+    /// A request that needs worker preparation (a live MIDI channel).
+    Begin(AudioRequest),
 }
 #[derive(Default)]
 pub struct Audio {
@@ -155,6 +165,19 @@ impl Audio {
             Action::Stop { channel, fade_ms } => {
                 h.submit_audio(c, AudioRequest::Stop { channel, fade_ms })?
             }
+            Action::PlayEncoded { channel, bytes, params } => {
+                self.ticket = Some(h.begin_audio(
+                    c,
+                    AudioRequest::Play {
+                        channel,
+                        source: crysirror_core::service::EncodedAudio { bytes, frame_limit: None },
+                        intro: None,
+                        parameters: params,
+                    },
+                )?);
+            }
+            Action::Request(request) => h.submit_audio(c, request)?,
+            Action::Begin(request) => self.ticket = Some(h.begin_audio(c, request)?),
         }
         Ok(())
     }

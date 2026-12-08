@@ -2,11 +2,11 @@
 //! Worker side: the Boa context running the game's scripts and the native
 //! `__cs(op, ...)` entry the browser layer (`shim/*.js`) calls for files,
 //! images, canvas raster, text, storage, audio and frame submission.
-use crate::canvas::{Canvas, Composite, parse_color};
+use crysirror_image::canvas2d::{Canvas2d, Source};
 use crate::{Event, Profile};
 use anyhow::{Context as _, Result, anyhow, bail};
 use boa_engine::object::builtins::{JsArray, JsArrayBuffer};
-use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source, js_string};
+use boa_engine::{Context, JsError, JsNativeError, JsObject, JsResult, JsValue, NativeFunction, Source as JsSource, js_string};
 use crysirror_core::{
     image_processing::{GlyphImageSpec, ImageProcessState, ImageResource},
     path::{Mount, VfsPath},
@@ -34,17 +34,34 @@ pub struct DrawRec {
     pub alpha: f32,
     pub blend: u8,
     pub tint: u32,
-    pub filter: i32,
     pub clip: Option<[f32; 4]>,
     /// The source rectangle repeats the whole image (tiling sprites).
     pub repeat: bool,
+    /// Stable layer key of this record.
+    pub key: u32,
+    /// Key of the record owning the destination target, if not the screen.
+    pub output: Option<u32>,
+    /// Index of this frame's program presenting a target (kind 3).
+    pub program: Option<usize>,
 }
-pub const REC: usize = 21;
+pub const REC: usize = 25;
+/// A filter program of the frame: GLSL source and std140 parameter words.
+pub struct ProgramRec {
+    pub glsl: String,
+    pub params: Vec<u32>,
+}
 
 pub struct Input {
     pub down: u64,
     pub pressed: u64,
     pub pointer: [i32; 2],
+}
+
+/// A decoded image: straight pixels for presentation and the premultiplied
+/// draw source.
+pub struct Img {
+    pub surface: Arc<ImageSurface>,
+    pub source: Source,
 }
 
 pub struct Bridge {
@@ -57,8 +74,8 @@ pub struct Bridge {
     pub input: Receiver<Input>,
     pub cancelled: Arc<AtomicBool>,
     pub root: String,
-    pub canvases: HashMap<u32, Canvas>,
-    pub images: HashMap<u32, Arc<ImageSurface>>,
+    pub canvases: HashMap<u32, Canvas2d>,
+    pub images: HashMap<u32, Img>,
     pub audio: HashMap<u32, Arc<[u8]>>,
     pub next_id: u32,
     pub frame: u64,
@@ -66,12 +83,17 @@ pub struct Bridge {
     pub glyph_cache: HashMap<(String, u32, char), Arc<(Vec<u8>, usize, usize, f32, f32)>>,
     pub font_alias: HashMap<String, String>,
     pub profile: Profile,
+    pub fs: crate::fs::Overlay,
+    /// The project's screen size in pixels.
+    pub screen: [u32; 2],
+    /// MZ's Effekseer context.
+    pub efk: crate::effects::Effects,
 }
 
 thread_local! {
     static BRIDGE: RefCell<Option<Bridge>> = const { RefCell::new(None) };
 }
-pub fn with<R>(f: impl FnOnce(&mut Bridge) -> Result<R>) -> Result<R> {
+pub(crate) fn with<R>(f: impl FnOnce(&mut Bridge) -> Result<R>) -> Result<R> {
     BRIDGE.with(|b| {
         let mut slot = b.borrow_mut();
         let br = slot.as_mut().ok_or_else(|| anyhow!("browser bridge not installed"))?;
@@ -83,6 +105,9 @@ impl Bridge {
     fn alloc(&mut self) -> u32 {
         self.next_id += 1;
         self.next_id
+    }
+    pub(crate) fn alloc_id(&mut self) -> u32 {
+        self.alloc()
     }
     fn path(&self, url: &str) -> Result<VfsPath> {
         let mut u = url.split(['?', '#']).next().unwrap_or("").replace('\\', "/");
@@ -125,7 +150,7 @@ impl Bridge {
         alias
     }
     /// Coverage of one character: (alpha, w, h, left, advance) at `size` px.
-    fn glyph(&mut self, family: &str, size: u32, c: char) -> Result<Arc<(Vec<u8>, usize, usize, f32, f32)>> {
+    pub(crate) fn glyph(&mut self, family: &str, size: u32, c: char) -> Result<Arc<(Vec<u8>, usize, usize, f32, f32)>> {
         let alias = self.alias(family);
         let key = (alias.clone(), size, c);
         if let Some(g) = self.glyph_cache.get(&key) {
@@ -185,71 +210,25 @@ fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn num(a: &[JsValue], i: usize) -> f64 {
+pub(crate) fn num(a: &[JsValue], i: usize) -> f64 {
     a.get(i).and_then(|v| v.as_number()).unwrap_or(0.)
 }
-fn s(a: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String> {
+pub(crate) fn s(a: &[JsValue], i: usize, ctx: &mut Context) -> JsResult<String> {
     match a.get(i) {
         Some(v) if !v.is_undefined() && !v.is_null() => Ok(v.to_string(ctx)?.to_std_string_escaped()),
         _ => Ok(String::new()),
     }
 }
-fn bytes_arg(a: &[JsValue], i: usize) -> Option<Vec<u8>> {
+pub(crate) fn bytes_arg(a: &[JsValue], i: usize) -> Option<Vec<u8>> {
     let obj = a.get(i)?.as_object()?.clone();
     let buf = JsArrayBuffer::from_object(obj).ok()?;
     buf.data().map(|d| d.to_vec())
 }
-fn err(e: anyhow::Error) -> JsError {
+pub(crate) fn err(e: anyhow::Error) -> JsError {
     JsNativeError::error().with_message(format!("{e:#}")).into()
 }
-fn clip_arg(a: &[JsValue], i: usize) -> Option<[f64; 4]> {
-    let w = num(a, i + 2);
-    (a.len() > i + 3 && w >= 0. && a.get(i).is_some_and(|v| v.is_number())).then(|| [num(a, i), num(a, i + 1), w, num(a, i + 3)])
-}
 
-fn image_surface(b: &Bridge, kind: f64, id: u32) -> Option<ImageSurface> {
-    if kind == 0. { b.canvases.get(&id).map(|c| c.surface.clone()) } else { b.images.get(&id).map(|i| (**i).clone()) }
-}
 
-/// Text with fill or outline at the alphabetic baseline.
-#[allow(clippy::too_many_arguments)]
-fn draw_text(b: &mut Bridge, id: u32, text: &str, x: f64, y: f64, family: &str, size: u32, color: [u8; 4], alpha: f64, align: &str, baseline: &str, max_width: f64, stroke: f64) -> Result<()> {
-    let mut width = 0f32;
-    let mut glyphs = Vec::new();
-    for c in text.chars() {
-        let g = b.glyph(family, size, c)?;
-        width += g.4;
-        glyphs.push(g);
-    }
-    let scale = if max_width > 0. && f64::from(width) > max_width { (max_width / f64::from(width)) as f32 } else { 1. };
-    let total = width * scale;
-    let mut pen = match align {
-        "center" => x as f32 - total / 2.,
-        "right" | "end" => x as f32 - total,
-        _ => x as f32,
-    };
-    let base_y = match baseline {
-        "top" | "hanging" => y as f32 + size as f32 * 0.8,
-        "middle" => y as f32 + size as f32 * 0.35,
-        "bottom" | "ideographic" => y as f32 - size as f32 * 0.2,
-        _ => y as f32,
-    };
-    let Some(canvas) = b.canvases.get_mut(&id) else { return Ok(()) };
-    for g in glyphs {
-        let (mask, w, h, left, adv) = (&g.0, g.1, g.2, g.3, g.4);
-        let gx = (pen + left).round() as i32;
-        let gy = (base_y - size as f32 - 2.).round() as i32;
-        if stroke > 0. {
-            let r = (stroke / 2.).ceil().clamp(1., 32.) as usize;
-            let outline = crysirror_text::glyph_coverage::disk_outline(mask, w, h, r as u8)?;
-            canvas.blend_mask(&outline.pixels, outline.size[0], outline.size[1], gx - r as i32, gy - r as i32, color, alpha, None);
-        } else {
-            canvas.blend_mask(mask, w, h, gx, gy, color, alpha, None);
-        }
-        pen += adv * scale;
-    }
-    Ok(())
-}
 
 fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let id = |i: usize| num(a, i) as u32;
@@ -289,9 +268,10 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             let Some(bytes) = bytes else { return Ok(JsValue::null()) };
             let Ok(surface) = crysirror_image::decode_standard(&bytes) else { return Ok(JsValue::null()) };
             let (w, h) = (surface.width, surface.height);
+            let Ok(source) = Source::from_surface(&surface) else { return Ok(JsValue::null()) };
             let i = with(|b| {
                 let i = b.alloc();
-                b.images.insert(i, Arc::new(surface));
+                b.images.insert(i, Img { surface: Arc::new(surface), source });
                 Ok(i)
             })
             .map_err(err)?;
@@ -313,20 +293,20 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             Ok(JsValue::undefined())
         }
         "canvas" => {
-            let (w, h) = (num(a, 0).clamp(0., 8192.) as u32, num(a, 1).clamp(0., 8192.) as u32);
+            let (w, h) = (num(a, 0).clamp(0., 16384.) as u32, num(a, 1).clamp(0., 16384.) as u32);
             let i = with(|b| {
                 let i = b.alloc();
-                b.canvases.insert(i, Canvas::new(w, h));
+                b.canvases.insert(i, Canvas2d::new(w, h)?);
                 Ok(i)
             })
             .map_err(err)?;
             Ok(i.into())
         }
         "resize" => {
-            let (i, w, h) = (id(0), num(a, 1).clamp(0., 8192.) as u32, num(a, 2).clamp(0., 8192.) as u32);
+            let (i, w, h) = (id(0), num(a, 1).clamp(0., 16384.) as u32, num(a, 2).clamp(0., 16384.) as u32);
             with(|b| {
                 if let Some(c) = b.canvases.get_mut(&i) {
-                    c.resize(w, h);
+                    c.resize(w, h)?;
                 }
                 Ok(())
             })
@@ -334,98 +314,41 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             Ok(JsValue::undefined())
         }
         "version" => Ok(with(|b| Ok(b.canvases.get(&id(0)).map_or(0., |c| c.version as f64))).map_err(err)?.into()),
-        "clear" => {
-            let i = id(0);
-            with(|b| {
-                if let Some(c) = b.canvases.get_mut(&i) {
-                    c.clear(num(a, 1), num(a, 2), num(a, 3), num(a, 4));
+        "ctx" => crate::ctx::op(a, ctx),
+        "program" => {
+            // A filter program's layout: [block size, [samplers], [[name,
+            // int?, components, columns, count, offset, stride], ...]], or
+            // the translation error.
+            let src = s(a, 0, ctx)?;
+            match crysirror_shaders::glsl_filter::translate(&src) {
+                Ok(p) => {
+                    let samplers = JsArray::from_iter(p.samplers.iter().map(|n| JsValue::from(js_string!(n.as_str()))), ctx);
+                    let mut uniforms = Vec::new();
+                    for u in &p.uniforms {
+                        let int = u.ty == crysirror_shaders::glsl_filter::Scalar::Int;
+                        uniforms.push(JsValue::from(JsArray::from_iter([JsValue::from(js_string!(u.name.as_str())), JsValue::from(u32::from(int)), JsValue::from(u.components), JsValue::from(u.columns), JsValue::from(u.count), JsValue::from(u.offset), JsValue::from(u.stride)], ctx)));
+                    }
+                    let uniforms = JsArray::from_iter(uniforms, ctx);
+                    Ok(JsArray::from_iter([JsValue::from(p.block_size), samplers.into(), uniforms.into()], ctx).into())
                 }
-                Ok(())
-            })
-            .map_err(err)?;
-            Ok(JsValue::undefined())
-        }
-        "fill" => {
-            // (id, x, y, w, h, color, alpha, op, [clip...])
-            let i = id(0);
-            let color = parse_color(&s(a, 5, ctx)?);
-            let op = Composite::parse(&s(a, 7, ctx)?);
-            let clip = clip_arg(a, 8);
-            with(|b| {
-                if let Some(c) = b.canvases.get_mut(&i) {
-                    c.fill_rect(num(a, 1), num(a, 2), num(a, 3), num(a, 4), color, None, num(a, 6), op, clip);
-                }
-                Ok(())
-            })
-            .map_err(err)?;
-            Ok(JsValue::undefined())
-        }
-        "grad" => {
-            // (id, x, y, w, h, x0, y0, x1, y1, [t, color, ...], alpha, op)
-            let i = id(0);
-            let stops_obj = a.get(9).and_then(|v| v.as_object()).cloned();
-            let mut stops = Vec::new();
-            if let Some(o) = stops_obj {
-                let arr = JsArray::from_object(o)?;
-                let n = arr.length(ctx)?;
-                let mut k = 0;
-                while k + 1 < n {
-                    let t = arr.get(k, ctx)?.to_number(ctx)?;
-                    let c = arr.get(k + 1, ctx)?.to_string(ctx)?.to_std_string_escaped();
-                    stops.push((t, parse_color(&c)));
-                    k += 2;
-                }
+                Err(e) => Ok(js_string!(format!("{e:#}").as_str()).into()),
             }
-            let g = (num(a, 5), num(a, 6), num(a, 7), num(a, 8), stops);
-            let op = Composite::parse(&s(a, 11, ctx)?);
-            with(|b| {
-                if let Some(c) = b.canvases.get_mut(&i) {
-                    c.fill_rect(num(a, 1), num(a, 2), num(a, 3), num(a, 4), [0; 4], Some(&g), num(a, 10), op, None);
-                }
-                Ok(())
-            })
-            .map_err(err)?;
-            Ok(JsValue::undefined())
         }
-        "circle" => {
+        "fs" => crate::fs::op(a, ctx),
+        "png" => {
             let i = id(0);
-            let color = parse_color(&s(a, 4, ctx)?);
-            with(|b| {
-                if let Some(c) = b.canvases.get_mut(&i) {
-                    c.fill_circle(num(a, 1), num(a, 2), num(a, 3), color, num(a, 5));
+            let png = with(|b| {
+                let Some(c) = b.canvases.get(&i) else { return Ok(None) };
+                if c.width() == 0 || c.height() == 0 {
+                    return Ok(None);
                 }
-                Ok(())
+                Ok(Some(crysirror_image::encode_png(&ImageSurface { width: c.width(), height: c.height(), rgba: c.to_rgba() })?))
             })
             .map_err(err)?;
-            Ok(JsValue::undefined())
-        }
-        "draw" => {
-            // (dst, srcKind, srcId, sx, sy, sw, sh, dx, dy, dw, dh, alpha, op, smooth, [clip])
-            let dst = id(0);
-            let op = Composite::parse(&s(a, 12, ctx)?);
-            let smooth = a.get(13).is_some_and(|v| v.to_boolean());
-            let clip = clip_arg(a, 14);
-            with(|b| {
-                let Some(src) = image_surface(b, num(a, 1), id(2)) else { return Ok(()) };
-                if let Some(c) = b.canvases.get_mut(&dst) {
-                    c.draw_image(&src, [num(a, 3), num(a, 4), num(a, 5), num(a, 6)], [num(a, 7), num(a, 8), num(a, 9), num(a, 10)], num(a, 11), op, clip, smooth);
-                }
-                Ok(())
+            Ok(match png {
+                Some(p) => JsArrayBuffer::from_byte_block(p, ctx)?.into(),
+                None => JsValue::null(),
             })
-            .map_err(err)?;
-            Ok(JsValue::undefined())
-        }
-        "text" => {
-            // (id, text, x, y, family, size, color, alpha, align, baseline, maxWidth, strokeWidth)
-            let i = id(0);
-            let text = s(a, 1, ctx)?;
-            let family = s(a, 4, ctx)?;
-            let color = parse_color(&s(a, 6, ctx)?);
-            let align = s(a, 8, ctx)?;
-            let baseline = s(a, 9, ctx)?;
-            let size = num(a, 5).clamp(1., 512.) as u32;
-            with(|b| draw_text(b, i, &text, num(a, 2), num(a, 3), &family, size, color, num(a, 7), &align, &baseline, num(a, 10), num(a, 11))).map_err(err)?;
-            Ok(JsValue::undefined())
         }
         "measure" => {
             let family = s(a, 0, ctx)?;
@@ -434,29 +357,16 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             let w = with(|b| b.measure_text(&family, size, &text)).unwrap_or(text.chars().count() as f32 * size as f32 * 0.6);
             Ok(f64::from(w).into())
         }
-        "getPixels" => {
-            let i = id(0);
-            let (x, y, w, h) = (num(a, 1) as i32, num(a, 2) as i32, num(a, 3).clamp(0., 8192.) as u32, num(a, 4).clamp(0., 8192.) as u32);
-            let data = with(|b| Ok(b.canvases.get(&i).map(|c| c.get_pixels(x, y, w, h)).unwrap_or_else(|| vec![0; (w * h * 4) as usize]))).map_err(err)?;
-            Ok(JsArrayBuffer::from_byte_block(data, ctx)?.into())
-        }
-        "putPixels" => {
-            let i = id(0);
-            let data = bytes_arg(a, 5).unwrap_or_default();
-            with(|b| {
-                if let Some(c) = b.canvases.get_mut(&i) {
-                    c.put_pixels(num(a, 1) as i32, num(a, 2) as i32, num(a, 3) as u32, num(a, 4) as u32, &data);
-                }
-                Ok(())
-            })
-            .map_err(err)?;
-            Ok(JsValue::undefined())
+        "color" => {
+            // A CSS colour as [r, g, b, a] or null.
+            let c = crysirror_image::css_color::parse(&s(a, 0, ctx)?);
+            Ok(c.map_or(JsValue::null(), |c| JsArray::from_iter(c.map(JsValue::from), ctx).into()))
         }
         "tiles" => {
             // (dst, w, h, [kind, id, u, v, x, y, w, h, alpha(0..1), ...]): a tile layer
-            // composed into one canvas.
+            // composed into one canvas; kind 2 is a shadow rectangle.
             let dst = id(0);
-            let (w, h) = (num(a, 1).clamp(1., 8192.) as u32, num(a, 2).clamp(1., 8192.) as u32);
+            let (w, h) = (num(a, 1).clamp(1., 16384.) as u32, num(a, 2).clamp(1., 16384.) as u32);
             let Some(obj) = a.get(3).and_then(|v| v.as_object()).cloned() else { return Ok(JsValue::undefined()) };
             let arr = JsArray::from_object(obj)?;
             let n = arr.length(ctx)? as usize;
@@ -465,30 +375,32 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 v.push(arr.get(k as u64, ctx)?.to_number(ctx)?);
             }
             with(|b| {
-                let mut srcs: HashMap<(u8, u32), ImageSurface> = HashMap::new();
+                let mut srcs: HashMap<(u8, u32), Source> = HashMap::new();
                 for r in v.chunks_exact(9) {
                     let key = (r[0] as u8, r[1] as u32);
                     if r[0] < 2. && !srcs.contains_key(&key)
-                        && let Some(s) = image_surface(b, r[0], r[1] as u32)
+                        && let Some(s) = b.source(r[0], r[1] as u32)
                     {
                         srcs.insert(key, s);
                     }
                 }
-                let c = b.canvases.entry(dst).or_insert_with(|| Canvas::new(w, h));
-                if c.surface.width != w || c.surface.height != h {
-                    c.resize(w, h);
-                } else {
-                    c.clear(0., 0., f64::from(w), f64::from(h));
+                if !b.canvases.contains_key(&dst) {
+                    b.canvases.insert(dst, Canvas2d::new(w, h)?);
                 }
+                let c = b.canvases.get_mut(&dst).unwrap();
+                c.resize(w, h)?;
+                c.state.smoothing = false;
                 for r in v.chunks_exact(9) {
+                    let [x, y, tw, th] = [r[4] as f32, r[5] as f32, r[6] as f32, r[7] as f32];
+                    c.state.alpha = r[8].clamp(0., 1.) as f32;
                     if r[0] >= 2. {
-                        c.fill_rect(r[4], r[5], r[6], r[7], [0, 0, 0, 255], None, r[8], Composite::SourceOver, None);
-                        continue;
-                    }
-                    if let Some(src) = srcs.get(&(r[0] as u8, r[1] as u32)) {
-                        c.draw_image(src, [r[2], r[3], r[6], r[7]], [r[4], r[5], r[6], r[7]], r[8], Composite::SourceOver, None, false);
+                        c.state.fill = crysirror_image::canvas2d::Style::Color([0, 0, 0, 255]);
+                        c.fill_rect(x, y, tw, th);
+                    } else if let Some(src) = srcs.get(&(r[0] as u8, r[1] as u32)) {
+                        c.draw_image(src, [r[2] as f32, r[3] as f32, tw, th], [x, y, tw, th]);
                     }
                 }
+                c.state.alpha = 1.;
                 Ok(())
             })
             .map_err(err)?;
@@ -499,8 +411,9 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             let deg = num(a, 1) as i32;
             with(|b| {
                 if let Some(c) = b.canvases.get_mut(&i) {
-                    crysirror_image::integer_color::rotate_hue_degrees(&mut c.surface, deg);
-                    c.version += 1;
+                    let mut surface = ImageSurface { width: c.width(), height: c.height(), rgba: c.to_rgba() };
+                    crysirror_image::integer_color::rotate_hue_degrees(&mut surface, deg);
+                    c.replace_rgba(&surface.rgba)?;
                 }
                 Ok(())
             })
@@ -511,8 +424,9 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             let i = id(0);
             with(|b| {
                 if let Some(c) = b.canvases.get_mut(&i) {
-                    box_blur(&mut c.surface, 2);
-                    c.version += 1;
+                    let mut surface = ImageSurface { width: c.width(), height: c.height(), rgba: c.to_rgba() };
+                    box_blur(&mut surface, 2);
+                    c.replace_rgba(&surface.rgba)?;
                 }
                 Ok(())
             })
@@ -521,26 +435,26 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         }
         "frame" | "snapshot" => {
             let draws = parse_draws(a, ctx)?;
-            let filters = parse_filters(a.get(1), ctx)?;
+            let programs = parse_programs(a.get(1), ctx)?;
             let (w, h) = (num(a, 2).max(1.) as u32, num(a, 3).max(1.) as u32);
             if op == "snapshot" {
                 let (tx, rx) = std::sync::mpsc::sync_channel(1);
-                let frame = with(|b| crate::build_frame(b, draws, filters, [w, h])).map_err(err)?;
+                let frame = with(|b| crate::build_frame(b, draws, programs, [w, h])).map_err(err)?;
                 with(|b| b.exchange(Event::Snapshot(frame, tx))).map_err(err)?;
                 let image: Arc<dyn ImageResource> = rx.recv().map_err(|_| err(anyhow!("snapshot dropped")))?;
                 let [iw, ih] = image.size();
-                let surface = ImageSurface { width: iw, height: ih, rgba: image.rgba().to_vec() };
+                let rgba = image.rgba().to_vec();
                 let i = with(|b| {
                     let i = b.alloc();
-                    let mut c = Canvas::new(iw, ih);
-                    c.surface = surface;
+                    let mut c = Canvas2d::new(iw, ih)?;
+                    c.put_image_data(&rgba, iw, ih, 0, 0, None)?;
                     b.canvases.insert(i, c);
                     Ok(i)
                 })
                 .map_err(err)?;
                 return Ok(i.into());
             }
-            let frame = with(|b| crate::build_frame(b, draws, filters, [w, h])).map_err(err)?;
+            let frame = with(|b| crate::build_frame(b, draws, programs, [w, h])).map_err(err)?;
             with(|b| {
                 b.exchange(Event::Frame(frame))?;
                 let input = b.input.recv().map_err(|_| anyhow!("session closed"))?;
@@ -571,7 +485,7 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
         "storageGet" | "storageSet" | "storageRemove" | "storageExists" => {
             let key = s(a, 0, ctx)?;
             let safe: String = key.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' { c } else { '_' }).collect();
-            let path = VfsPath::new(Mount::Save, &format!("{safe}.rpgsave")).map_err(|e| err(e.into()))?;
+            let path = VfsPath::new(Mount::Save, &format!(".crysirror/localStorage/{safe}")).map_err(|e| err(e.into()))?;
             match op {
                 "storageGet" => {
                     let r = with(|b| Ok(b.storage.read(&path).ok())).map_err(err)?;
@@ -579,7 +493,13 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
                 }
                 "storageSet" => {
                     let v = s(a, 1, ctx)?;
-                    with(|b| Ok(b.storage.write_atomic(&path, v.as_bytes())?)).map_err(err)?;
+                    with(|b| {
+                        for dir in [".crysirror", ".crysirror/localStorage"] {
+                            let _ = b.storage.create_directory(&VfsPath::new(Mount::Save, dir)?);
+                        }
+                        Ok(b.storage.write_atomic(&path, v.as_bytes())?)
+                    })
+                    .map_err(err)?;
                     Ok(JsValue::undefined())
                 }
                 "storageExists" => Ok(with(|b| Ok(b.storage.exists(&path))).map_err(err)?.into()),
@@ -615,7 +535,13 @@ fn dispatch(op: &str, a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
             with(|b| b.exchange(Event::Audio(action))).map_err(err)?;
             Ok(JsValue::undefined())
         }
+        "efk" => efk_op(a, ctx),
         "profile" => Ok(js_string!(with(|b| Ok(b.profile.name())).map_err(err)?).into()),
+        "screenSize" => {
+            let [w, h] = with(|b| Ok(b.screen)).map_err(err)?;
+            Ok(JsArray::from_iter([JsValue::from(w), JsValue::from(h)], ctx).into())
+        }
+        "root" => Ok(js_string!(with(|b| Ok(b.root.clone())).map_err(err)?.as_str()).into()),
         _ => Err(JsNativeError::typ().with_message(format!("unknown native op {op}")).into()),
     }
 }
@@ -667,22 +593,34 @@ fn parse_draws(a: &[JsValue], ctx: &mut Context) -> JsResult<Vec<DrawRec>> {
             alpha: f(12),
             blend: r[13] as u8,
             tint: r[14] as u32,
-            filter: r[15] as i32,
             clip: (r[18] >= 0.).then(|| [f(16), f(17), f(18), f(19)]),
             repeat: r[20] == 1.,
+            key: r[21] as u32,
+            output: (r[22] >= 0.).then_some(r[22] as u32),
+            program: (r[23] >= 0.).then_some(r[23] as usize),
         });
     }
     Ok(out)
 }
-fn parse_filters(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<[f32; 8]>> {
+fn parse_programs(v: Option<&JsValue>, ctx: &mut Context) -> JsResult<Vec<ProgramRec>> {
     let Some(obj) = v.and_then(|v| v.as_object()).cloned() else { return Ok(Vec::new()) };
     let arr = JsArray::from_object(obj)?;
-    let n = arr.length(ctx)? as usize;
-    let mut flat = Vec::with_capacity(n);
+    let n = arr.length(ctx)?;
+    let mut out = Vec::with_capacity(n as usize);
     for k in 0..n {
-        flat.push(arr.get(k as u64, ctx)?.to_number(ctx)? as f32);
+        let Some(pair) = arr.get(k, ctx)?.as_object().cloned() else { continue };
+        let pair = JsArray::from_object(pair)?;
+        let glsl = pair.get(0, ctx)?.to_string(ctx)?.to_std_string_escaped();
+        let mut params = Vec::new();
+        if let Some(list) = pair.get(1, ctx)?.as_object().cloned() {
+            let list = JsArray::from_object(list)?;
+            for i in 0..list.length(ctx)? {
+                params.push(list.get(i, ctx)?.to_number(ctx)? as u32);
+            }
+        }
+        out.push(ProgramRec { glsl, params });
     }
-    Ok(flat.chunks_exact(8).map(|c| c.try_into().unwrap()).collect())
+    Ok(out)
 }
 
 /// Builds the browser globals and runs the game's scripts. Returns when the
@@ -698,9 +636,10 @@ pub fn run(bridge: Bridge, entry: Vec<(String, String)>) -> Result<()> {
     });
     ctx.register_global_builtin_callable(js_string!("__cs"), 1, f).map_err(|e| anyhow!("{e}"))?;
     let profile = with(|b| Ok(b.profile))?;
-    let mut shims: Vec<(&str, &str)> = vec![("browser.js", include_str!("shim/browser.js")), ("pixi.js", include_str!("shim/pixi.js")), ("audio.js", include_str!("shim/audio.js"))];
+    let mut shims: Vec<(&str, &str)> = vec![("browser.js", include_str!("shim/browser.js")), ("node.js", include_str!("shim/node.js")), ("pixi.js", include_str!("shim/pixi.js")), ("audio.js", include_str!("shim/audio.js"))];
     if profile == Profile::Mz {
         shims.push(("pixi5.js", include_str!("shim/pixi5.js")));
+        shims.push(("mz.js", include_str!("shim/mz.js")));
     }
     // Development: load edited shims without rebuilding the player.
     let dev = std::env::var_os("CRYSIRROR_RMMV_SHIM_DIR").map(std::path::PathBuf::from);
@@ -728,7 +667,7 @@ pub fn run(bridge: Bridge, entry: Vec<(String, String)>) -> Result<()> {
     eval(&mut ctx, "start", "__crysirror_start();")?;
     // The event loop: timers and animation frames.
     loop {
-        let r = ctx.eval(Source::from_bytes("__crysirror_loop();"));
+        let r = ctx.eval(JsSource::from_bytes("__crysirror_loop();"));
         if let Err(e) = r {
             let msg = describe(&e, &mut ctx);
             if msg.contains("session closed") {
@@ -744,7 +683,7 @@ pub fn run(bridge: Bridge, entry: Vec<(String, String)>) -> Result<()> {
 }
 
 pub fn eval(ctx: &mut Context, name: &str, src: &str) -> Result<JsValue> {
-    let r = ctx.eval(Source::from_bytes(src));
+    let r = ctx.eval(JsSource::from_bytes(src));
     let _ = ctx.run_jobs();
     r.map_err(|e| anyhow!("{name}: {}", describe(&e, ctx)))
 }
@@ -764,4 +703,136 @@ fn describe(e: &JsError, ctx: &mut Context) -> String {
 /// For scripts calling back into JS from natives (not needed yet).
 pub fn _call(ctx: &mut Context, f: &JsObject, args: &[JsValue]) -> JsResult<JsValue> {
     f.call(&JsValue::undefined(), args, ctx)
+}
+
+/// MZ's Effekseer runtime (effekseer.min.js over effekseer.wasm):
+/// `efk(action, ...)`. Context calls pass the context id first.
+fn efk_op(a: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let action = s(a, 0, ctx)?;
+    let undefined = |r: anyhow::Result<()>| r.map(|_| JsValue::undefined());
+    match action.as_str() {
+        "load" => {
+            let url = s(a, 1, ctx)?;
+            let scale = a.get(2).and_then(|v| v.as_number()).unwrap_or(1.) as f32;
+            let r = with(|b| {
+                let mut efk = std::mem::take(&mut b.efk);
+                let r = efk.load(&url, scale, &|u: &str| b.read(u));
+                b.efk = efk;
+                Ok(r)
+            })
+            .map_err(err)?;
+            use crate::effects::LoadOutcome;
+            // [kind, value]: 0 loaded (id), 1 not found (url), 2 never, 3 trap.
+            let (kind, value): (u32, JsValue) = match r {
+                LoadOutcome::Loaded(id) => (0, id.into()),
+                LoadOutcome::NotFound(u) => (1, js_string!(u.as_str()).into()),
+                LoadOutcome::Never(m) => {
+                    log::warn!("{m}");
+                    (2, js_string!(m.as_str()).into())
+                }
+                LoadOutcome::Trap(m) => {
+                    log::warn!("{m}");
+                    (3, js_string!(m.as_str()).into())
+                }
+            };
+            return Ok(JsArray::from_iter([JsValue::from(kind), value], ctx).into());
+        }
+        "release" => return undefined(with(|b| Ok(b.efk.release(num(a, 1) as u32)))).map_err(err),
+        "create" => return Ok(with(|b| b.efk.create_context(num(a, 1).max(1.) as usize)).map_err(err)?.into()),
+        "colorImages" => {
+            let paths = with(|b| Ok(b.efk.color_images(num(a, 1) as u32))).map_err(err)?;
+            let list: Vec<JsValue> = paths.iter().map(|p| js_string!(p.as_str()).into()).collect();
+            return Ok(JsArray::from_iter(list, ctx).into());
+        }
+        _ => {}
+    }
+    let cid = num(a, 1) as u32;
+    let a = &a[1..];
+    // Arguments as cwrap's "number" parameters receive them: ToNumber for
+    // floats (a missing one is NaN), ToInt32 of that for integers.
+    let mut f = Vec::with_capacity(a.len());
+    for v in a {
+        f.push(if v.is_object() { f64::NAN } else { v.to_number(ctx)? });
+    }
+    let fl = |i: usize| f.get(i).copied().unwrap_or(f64::NAN) as f32;
+    let int = |i: usize| {
+        let v = f.get(i).copied().unwrap_or(f64::NAN);
+        if v.is_finite() { v.trunc().rem_euclid(4_294_967_296.) as u32 as i32 } else { 0 }
+    };
+    let h = int(1);
+    let v3 = |i: usize| glam::Vec3::new(fl(i), fl(i + 1), fl(i + 2));
+    let matrix = |at: usize, ctx: &mut Context| -> JsResult<[f32; 16]> {
+        let mut m = [0f32; 16];
+        if let Some(o) = a.get(at).and_then(|v| v.as_object()) {
+            for (i, slot) in m.iter_mut().enumerate() {
+                *slot = o.get(i, ctx)?.to_number(ctx)? as f32;
+            }
+        }
+        Ok(m)
+    };
+    match action.as_str() {
+        "releaseContext" => undefined(with(|b| Ok(b.efk.release_context(cid)))).map_err(err),
+        "play" => Ok(with(|b| b.efk.play(cid, int(1) as u32, v3(2))).map_err(err)?.into()),
+        "update" | "updateHandle" | "beginUpdate" | "endUpdate" => undefined(with(|b| {
+            match action.as_str() {
+                "update" => b.efk.update(cid, fl(1))?,
+                "updateHandle" => b.efk.update_handle(cid, h, fl(2))?,
+                "beginUpdate" => b.efk.begin_update(cid)?,
+                _ => b.efk.end_update(cid)?,
+            }
+            // Effect sounds (EffekseerSoundAL voices) on host channels.
+            for action in std::mem::take(&mut b.efk.audio) {
+                b.exchange(Event::Audio(action))?;
+            }
+            Ok(())
+        }))
+        .map_err(err),
+        "matrix" => {
+            let m = matrix(2, ctx)?;
+            undefined(with(|b| b.efk.set_matrix(cid, int(1) as u32, m))).map_err(err)
+        }
+        "handleMatrix" => {
+            // ArrayToMatrix43: the first three columns of each row.
+            let m = matrix(2, ctx)?;
+            let m43 = crysirror_effekseer::math::Mat43 { m: std::array::from_fn(|r| std::array::from_fn(|c| m[r * 4 + c])) };
+            undefined(with(|b| Ok(b.efk.manager(cid)?.set_matrix(h, m43)))).map_err(err)
+        }
+        "perspective" => undefined(with(|b| b.efk.set_perspective(cid, fl(1), fl(2), fl(3), fl(4)))).map_err(err),
+        "orthographic" => undefined(with(|b| b.efk.set_orthographic(cid, fl(1), fl(2), fl(3), fl(4)))).map_err(err),
+        "lookAt" => undefined(with(|b| b.efk.set_look_at(cid, v3(1), v3(4), v3(7)))).map_err(err),
+        "draw" => {
+            let size = [num(a, 2).max(1.) as f32, num(a, 3).max(1.) as f32];
+            match with(|b| b.efk.draw(cid, h, size)).map_err(err)? {
+                Some((id, n)) => Ok(JsArray::from_iter([JsValue::from(id), JsValue::from(n as u32)], ctx).into()),
+                None => Ok(JsValue::null()),
+            }
+        }
+        "handles" => {
+            let list = with(|b| Ok(b.efk.manager(cid)?.handles())).map_err(err)?;
+            Ok(JsArray::from_iter(list.into_iter().map(JsValue::from), ctx).into())
+        }
+        "exists" => Ok(with(|b| Ok(b.efk.manager(cid)?.exists(h))).map_err(err)?.into()),
+        "getDynamicInput" => Ok(f64::from(with(|b| Ok(b.efk.manager(cid)?.dynamic_input(h, int(2)))).map_err(err)?).into()),
+        "rest" => Ok(with(|b| Ok(b.efk.manager(cid)?.rest_instance_count())).map_err(err)?.into()),
+        _ => undefined(with(|b| {
+            let m = b.efk.manager(cid)?;
+            match action.as_str() {
+                "stopAll" => m.stop_all(),
+                "stop" => m.stop(h),
+                "stopRoot" => m.stop_root(h),
+                "location" => m.set_location(h, v3(2)),
+                "rotation" => m.set_rotation(h, fl(2), fl(3), fl(4)),
+                "scale" => m.set_scale(h, v3(2)),
+                "speed" => m.set_speed(h, fl(2)),
+                "paused" => m.set_paused(h, int(2) != 0),
+                "shown" => m.set_shown(h, int(2) != 0),
+                "targetLocation" => m.set_target_location(h, v3(2)),
+                // effekseer.js omits the value: NaN.
+                "dynamicInput" => m.set_dynamic_input(h, int(2), fl(3)),
+                other => bail!("Effekseer context call {other} is not implemented"),
+            }
+            Ok(())
+        }))
+        .map_err(err),
+    }
 }

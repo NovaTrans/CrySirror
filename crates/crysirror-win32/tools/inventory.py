@@ -51,7 +51,17 @@ def rows(archive):
     assert len(local) == registry.count('shim("'), "unparsed local registration"
     yield "dll\texport\tupstream_dispatch\tupstream_wrapper\tguest_stack_byte_offset_and_type\tupstream_pe_symbol\tupstream_pe_ordinal\tupstream_pe_rva\tx86_ret_pop_bytes\trgss_args\trgss_result\tregistration"
     for key in sorted(upstream.keys() | local.keys()):
-        status = "registered" if key in upstream and key in local else ("local-extra" if key in local else "missing")
+        if key in upstream and key in local:
+            status = "registered"
+        elif key in local:
+            status = "local-extra"
+        elif "::" in key[1]:
+            # Upstream shims for COM vtable slots; Windows has no such export.
+            status = "com-method"
+        elif key[1].startswith("retrowin32_"):
+            status = "upstream-internal"
+        else:
+            status = "missing"
         yield "\t".join((*key, *upstream.get(key, ("-",) * 7), *local.get(key, ("-", "-")), status))
 
 
@@ -63,7 +73,9 @@ if __name__ == "__main__":
     args = parser.parse_args()
     slots = tables(args.archive, PIN)
     if args.verify_i686_cc:
-        verify_headers(slots, args.verify_i686_cc)
+        # pinned upstream slots and the local interfaces (com-local.tsv)
+        local = [l.split("\t") for l in (ROOT / "com-local.tsv").read_text().splitlines()[1:]]
+        verify_headers(slots + [(d, i, int(n), m, "", "", "") for d, i, n, m in local], args.verify_i686_cc)
     slot_lines = ["dll\tinterface\tslot\tmethod\tpinned_dispatch\tpinned_pe_symbol\tpinned_target_rva"]
     slot_lines.extend("\t".join(map(str, row)) for row in slots)
     for name, lines in (("exports.tsv", rows(args.archive)), ("com-vtables.tsv", slot_lines)):

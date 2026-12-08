@@ -149,7 +149,7 @@ fn putc(vm: &mut Vm, _s: Value, a: &[Value], _b: Value) -> VmResult<Value> {
     }
     let b = vm.as_string(a[0])?;
     if !b.is_empty() {
-        let n = super::string::utf8len(&b, 0, super::string::UTF8);
+        let n = super::string::utf8len(&b, 0, super::string::UTF8.into());
         vm.write_out(&b[..n]);
     }
     Ok(Value::Nil)

@@ -265,12 +265,18 @@ class Sprite
       clip=[0,0,Graphics.width,Graphics.height]; order=[@z,0]
     end
     t=@tone
-    vt=@viewport && !@viewport.rgss_overlay?(self) && @viewport.rgss_tone
-    t=vt if vt && (!t || t.to_a==[0,0,0,0])
     c=@color
     if @rgss_flash_ticks && @rgss_flash_ticks>0
       return unless @rgss_flash
       c=@rgss_flash.dup;c.alpha=c.alpha*@rgss_flash_ticks/@rgss_flash_total
+    end
+    vt=@viewport && !@viewport.rgss_overlay?(self) && @viewport.rgss_tone
+    # The viewport's tone applies after the sprite's own tone and color.
+    vstage=nil
+    if vt && ((t && t.to_a!=[0,0,0,0]) || (c && c.alpha>0))
+      vstage=vt.to_a
+    elsif vt
+      t=vt
     end
     wave=@wave_amp && @wave_amp!=0
     if !wave && !t && !c && @blend_type==0 && @zoom_x==1 && @zoom_y==1 && @angle==0 && !@mirror && @bush_depth==0
@@ -282,8 +288,9 @@ class Sprite
     bush=@bush_depth.to_i.clamp(0,h)
     style=[@zoom_x,@zoom_y,@angle,@mirror ? 1 : 0,@blend_type,*tone,*color]
     style += [@wave_amp,@wave_length,@wave_phase,Graphics.height,h,0] if wave
+    style += vstage if vstage
     RGSSHost.call(:draw,@rgss_id,@bitmap.rgss_id,x,y,sx,sy,w,h-bush,*clip,*order,@opacity,@ox,@oy,*style) if h>bush
-    style[-1]=h-bush if wave && bush>0
+    style[vstage ? -5 : -1]=h-bush if wave && bush>0
     RGSSHost.call(:draw,@rgss_id|0x40000000,@bitmap.rgss_id,x,y+h-bush,sx,sy+h-bush,w,bush,*clip,*order,@opacity*@bush_opacity/255,@ox,@oy-h+bush,*style) if bush>0
   end
 end
