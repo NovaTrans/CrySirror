@@ -12,19 +12,31 @@ autobenches = false
 doctest = false
 
 [features]
-player = ["managed-runtime", "dep:crysirror-runtime", "dep:crysirror-tasks"]
+player = ["managed-runtime", "dep:crysirror-audio", "dep:url", "dep:percent-encoding", "dep:http", "dep:crc32fast", "dep:crysirror-physics", "dep:crysirror-runtime", "dep:crysirror-tasks", "dep:crysirror-text", "dep:crysirror-video"]
 managed-cli = ["managed-runtime", "dep:crysirror-capfs", "dep:crysirror-network"]
 managed-runtime = ["crysirror-dotnet/managed-runtime", "dep:crysirror-il2cpp", "crysirror-il2cpp/runtime", "dep:crysirror-resource"]
 
 [dependencies]
+half = "=2.7.1"
 crysirror-runtime = { workspace = true, optional = true }
 crysirror-tasks = { workspace = true, optional = true }
+crysirror-text = { workspace = true, optional = true }
+crysirror-video = { path = "../crysirror-video", optional = true }
 crysirror-capfs = { workspace = true, optional = true }
 crysirror-network = { workspace = true, optional = true, features = ["smb", "nfs"] }
 crysirror-resource = { workspace = true, optional = true }
 anyhow.workspace = true
+log = "0.4"
+url = { version = "2.5", optional = true }
+http = { version = "1", optional = true }
+crc32fast = { version = "1", optional = true }
+percent-encoding = { version = "2.3", optional = true }
 crysirror-core.workspace = true
 crysirror-image.workspace = true
+crysirror-dxbc.workspace = true
+bytemuck.workspace = true
+crysirror-audio = { workspace = true, optional = true }
+crysirror-physics = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 crysirror-asset.workspace = true
@@ -38,6 +50,7 @@ crysirror-il2cpp = { workspace = true, optional = true }
 
 [dev-dependencies]
 crysirror-dotnet.workspace = true
+naga = { version = "=30.0.1", features = ["wgsl-in"] }
 
 [[bin]]
 name = "crysirror-unity-managed"

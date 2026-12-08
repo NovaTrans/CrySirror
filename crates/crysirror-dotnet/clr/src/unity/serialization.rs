@@ -8,7 +8,7 @@
 //! classes, engine objects, dictionaries and native pointers are rejected.
 //! Arrays and lists are copied by value; shared container identity is not kept.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast_hash::{HashMap, HashSet};
 
 use crate::heap::{ObjectData, RootedObject};
 use crate::value::{FieldHandle, StructValue};
@@ -223,7 +223,7 @@ fn type_id(runtime: &Runtime, ty: &TypeHandle) -> Result<SerializedType> {
             culture,
             public_key_token,
             content_type,
-            name: runtime.base_type_name(ty)?,
+            name: (runtime.base_type_name(ty)?).into(),
             generic_arguments: ty
                 .generic_args
                 .iter()
@@ -243,7 +243,7 @@ pub fn serialized_field_handles(
 ) -> Result<Vec<FieldHandle>> {
     let mut chain = Vec::new();
     let mut current = Some(ty.clone());
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     while let Some(owner) = current {
         if owner.is_builtin() {
             break;
@@ -361,7 +361,7 @@ pub fn capture_state(
     }
     let mut budget = Budget::new(limits)?;
     budget.node(0)?;
-    let mut active = HashSet::from([object]);
+    let mut active = HashSet::from_iter([object]);
     Ok(SerializedState {
         ty: type_id(runtime, &ty)?,
         fields: capture_fields(runtime, &ty, &fields, &mut budget, &mut active, 1)?,
@@ -371,7 +371,7 @@ pub fn capture_state(
 fn capture_fields(
     runtime: &mut Runtime,
     ty: &TypeHandle,
-    values: &HashMap<FieldHandle, Value>,
+    values: &crate::value::FieldMap,
     budget: &mut Budget,
     active: &mut HashSet<ObjectRef>,
     depth: usize,
@@ -478,7 +478,7 @@ fn capture_value(
                 && lower_bounds.as_slice() == [0] =>
             {
                 budget.collection(elements.len())?;
-                elements.clone()
+                elements.to_vec()
             }
             _ => return Err(mismatch("array element type/rank/lower bound")),
         };
@@ -486,7 +486,7 @@ fn capture_value(
             element_type: type_id(runtime, &element)?,
             elements: elements
                 .iter()
-                .map(|v| capture_value(runtime, &element, v, budget, active, depth + 1))
+                .map(|v| capture_value(runtime, &element, &v, budget, active, depth + 1))
                 .collect::<Result<Vec<_>>>()?,
         };
         active.remove(&object);
@@ -575,18 +575,18 @@ fn restore_fields(
     runtime: &mut Runtime,
     ty: &TypeHandle,
     input: &[SerializedField],
-    mut values: HashMap<FieldHandle, Value>,
+    mut values: crate::value::FieldMap,
     budget: &mut Budget,
     roots: &mut Vec<RootedObject>,
     depth: usize,
-) -> Result<HashMap<FieldHandle, Value>> {
+) -> Result<crate::value::FieldMap> {
     let handles = serialized_field_handles(runtime, ty)?;
     budget.collection(input.len())?;
     if input.len() != handles.len() {
         return Err(mismatch("field count"));
     }
     // Match names/declaring identities before creating any managed values.
-    let mut expected = HashMap::new();
+    let mut expected = HashMap::default();
     for handle in handles {
         let (name, field_ty) = field_schema(runtime, &handle)?;
         let key = (type_id(runtime, &handle.owner)?, name);
@@ -698,7 +698,7 @@ fn restore_value(
                 element_type: element,
                 lengths: vec![elements.len()],
                 lower_bounds: vec![0],
-                elements,
+                elements: elements.into(),
             },
             roots,
         );

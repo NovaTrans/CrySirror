@@ -275,6 +275,9 @@ impl DecodedSamples {
 }
 #[derive(Default)]
 struct Journal {
+    // A standalone Ogg multiplex ends at the later of its picture and PCM
+    // clocks. Indexed native wrappers keep their own authored frame policy.
+    plain_ogg: bool,
     errors: Vec<String>,
 }
 impl Journal {
@@ -474,6 +477,10 @@ impl Workers {
                     } else if asf::is_asf(&mut video_reader)? {
                         asf::decode_video_with_metadata(video_reader, || stop.load(Ordering::Acquire), publish_metadata, publish)?;
                     } else if theora::is_input(&mut video_reader)? {
+                        let mut magic = [0; 4];
+                        video_reader.read_exact(&mut magic)?;
+                        video_reader.seek(SeekFrom::Start(0))?;
+                        errors.lock().unwrap_or_else(|e| e.into_inner()).plain_ogg = magic == *b"OggS";
                         theora::decode_video_with_metadata(video_reader, || stop.load(Ordering::Acquire), publish_metadata, publish)?;
                     } else if amv::is_input(&mut video_reader)? {
                         let info = amv::info(&mut video_reader)?;
@@ -1234,7 +1241,23 @@ impl MediaManager {
                 .map(|(last, first)| last.saturating_sub(first).max(0) as u64);
             if indexed_end || slot.eof
                 && slot.pending.is_none()
-                && last.is_some_and(|pts| elapsed >= pts.saturating_add(slot.last_duration_ms))
+                && last.is_some_and(|pts| {
+                    let end = pts.saturating_add(slot.last_duration_ms);
+                    if !workers.journal.lock().unwrap_or_else(|e| e.into_inner()).plain_ogg {
+                        return elapsed >= end;
+                    }
+                    // Changed Theora pictures need not be consecutive. The
+                    // terminal granule includes held pictures. Vorbis may
+                    // continue after the last picture on the same timeline.
+                    let video_end = slot.status.duration_ms.unwrap_or(end).max(pts);
+                    let audio_end = slot.track.as_ref().map_or(0, |track| {
+                        let duration = (track.pcm.frame_count() as u64 * 1000)
+                            .div_ceil(u64::from(track.pcm.sample_rate()));
+                        let delay = track.first_pts_ms.saturating_sub(slot.first_pts_ms.unwrap_or_default());
+                        duration.saturating_add_signed(delay)
+                    });
+                    elapsed >= video_end.max(audio_end)
+                })
             {
                 if slot.audio_sent {
                     updates.audio.push(MediaAudioUpdate {

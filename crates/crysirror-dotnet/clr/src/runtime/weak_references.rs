@@ -292,7 +292,7 @@ impl Runtime {
         );
         callback.generic_args = method.owner.generic_args.clone();
         let mut factory = self.builtin_type("System.Func`2");
-        factory.generic_args = vec![key_type.clone(), value_type.clone()];
+        factory.generic_args = (vec![key_type.clone(), value_type.clone()]).into();
         let value_overload = method.name == "GetOrAdd"
             && self.weak_signature(method, args, &[key.clone(), result.clone()], &result);
         let factory_overload = method.name == "GetOrAdd"
@@ -300,7 +300,7 @@ impl Runtime {
         let argument_overload = if method.name == "GetOrAdd" && method.method_args.len() == 1 {
             let argument = method.method_args[0].clone();
             let mut factory = self.builtin_type("System.Func`3");
-            factory.generic_args = vec![key_type.clone(), argument.clone(), value_type.clone()];
+            factory.generic_args = (vec![key_type.clone(), argument.clone(), value_type.clone()]).into();
             self.weak_signature_generic(
                 method,
                 args,

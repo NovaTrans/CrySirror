@@ -16,6 +16,31 @@ use std::sync::{Mutex, OnceLock};
 #[cfg(debug_assertions)]
 static MISSING_PARAMETER_VARIABLES: OnceLock<Mutex<BTreeSet<String>>> = OnceLock::new();
 
+/// Drawable inputs after timeline and procedural evaluation. A loop restart
+/// can temporarily have no numeric interpolation for an eased parameter.
+pub struct EmoteDrawVariables {
+    pub(crate) values: BTreeMap<String, f32>,
+    pub(crate) restarted: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy)]
+enum DrawSample { Value(f32), Restart }
+
+trait PoseVariables {
+    fn sample(&self, name: &str) -> Option<DrawSample>;
+}
+impl PoseVariables for BTreeMap<String, f32> {
+    fn sample(&self, name: &str) -> Option<DrawSample> {
+        self.get(name).copied().map(DrawSample::Value)
+    }
+}
+impl PoseVariables for EmoteDrawVariables {
+    fn sample(&self, name: &str) -> Option<DrawSample> {
+        if self.restarted.contains(name) { Some(DrawSample::Restart) }
+        else { self.values.sample(name) }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct EmoteModelSchema {
     pub base_object: String,
@@ -123,6 +148,13 @@ impl MeshChainEntry {
 }
 
 impl EmoteMeshPatch {
+    fn has_displacement(&self) -> bool {
+        self.control_points.iter().enumerate().any(|(i, p)| {
+            (p[0] - (i % 4) as f32 / 3.).abs() > 1e-6
+                || (p[1] - (i / 4) as f32 / 3.).abs() > 1e-6
+        })
+    }
+
     pub fn identity(division_x: u32, division_y: u32) -> Self {
         let mut control_points = [[0.0; 2]; 16];
         for row in 0..4 {
@@ -376,6 +408,8 @@ pub struct EmoteStaticSprite {
     pub uv_right: f32,
     pub uv_bottom: f32,
     pub mesh: Option<EmoteMeshPatch>,
+    // Relative to world translation so the later anchor pass can move the grid intact.
+    nested_vertices: Option<Arc<[[f32; 2]]>>,
     pub draw_frame_info: EmoteDrawFrameInfo,
 }
 
@@ -750,7 +784,125 @@ impl EmoteStaticSprite {
         self.center_y + self.height * 0.5
     }
 
+    /// A tessellated sprite vertex in model coordinates, including deformation
+    /// inherited across child motion instances. UVs retain their original grid.
+    pub fn mesh_vertex(&self, x: usize, y: usize) -> [f32; 2] {
+        let (dx, dy) = self.mesh.as_ref().map_or((1, 1), |mesh| {
+            (mesh.division_x.max(1) as usize, mesh.division_y.max(1) as usize)
+        });
+        if let Some(vertices) = &self.nested_vertices {
+            let [vx, vy] = vertices[y * (dx + 1) + x];
+            return [vx + self.world_transform[4], vy + self.world_transform[5]];
+        }
+        let (u, v) = (x as f32 / dx as f32, y as f32 / dy as f32);
+        let p = self.mesh.as_ref().map_or([u, v], |mesh| mesh.sample(u, v));
+        transform_emote_sprite_point(self, [
+            self.left() + p[0] * self.width,
+            self.top() + p[1] * self.height,
+        ])
+    }
+
+    fn apply_enclosing_meshes(
+        &mut self,
+        chain: &[MeshChainEntry],
+        rigid_count: usize,
+        owner: Option<[f32; 6]>,
+        scalar_grid: Option<(u32, Option<[f32; 4]>)>,
+    ) {
+        let (rigid, per_vertex) = chain.split_at(rigid_count);
+        let mut origin = [self.world_transform[4], self.world_transform[5]];
+        let mut translation = [0.; 2];
+        if !rigid.is_empty() {
+            // Parent shape inheritance is off. Follow the displacement at
+            // the already deformed layer origin, keeping the shape rigid.
+            if let Some((patch, transform)) = self.mesh.zip(owner) {
+                origin = (MeshChainEntry { patch, transform }).warp_world_point(origin).unwrap_or(origin);
+            } else if let Some(mesh) = self.mesh
+                && self.width > 0. && self.height > 0.
+            {
+                let p = mesh.sample(-self.left() / self.width, -self.top() / self.height);
+                origin = transform_emote_sprite_point(self, [
+                    self.left() + self.width * p[0], self.top() + self.height * p[1],
+                ]);
+            }
+            let warp = |p, m: &MeshChainEntry| m.warp_world_point(p).unwrap_or(p);
+            origin = per_vertex.iter().rev().fold(origin, warp);
+            let mapped = rigid.iter().rev().fold(origin, warp);
+            translation = [mapped[0] - origin[0], mapped[1] - origin[1]];
+        }
+        self.tessellate_enclosing_meshes(per_vertex, owner, scalar_grid);
+        self.world_transform[4] += translation[0];
+        self.world_transform[5] += translation[1];
+    }
+
+    fn tessellate_enclosing_meshes(
+        &mut self,
+        chain: &[MeshChainEntry],
+        owner: Option<[f32; 6]>,
+        scalar_grid: Option<(u32, Option<[f32; 4]>)>,
+    ) {
+        let own = self.mesh;
+        if chain.is_empty() && own.is_none() {
+            return;
+        }
+        let mut grid = own.unwrap_or_else(|| EmoteMeshPatch::identity(1, 1));
+        for entry in chain {
+            grid.division_x = grid.division_x.max(entry.patch.division_x);
+            grid.division_y = grid.division_y.max(entry.patch.division_y);
+        }
+        if let Some((budget, domain)) = scalar_grid {
+            if chain.is_empty() && !grid.has_displacement() {
+                grid.division_x = 1;
+                grid.division_y = 1;
+            } else {
+                let [dx, dy] = drawable_subdivisions(budget, self.width, self.height, domain);
+                grid.division_x = dx;
+                grid.division_y = dy;
+            }
+        }
+        self.mesh = Some(grid);
+        if chain.is_empty() && !(owner.is_some() && grid.domain.is_some()) {
+            return;
+        }
+        let dx = grid.division_x.max(1) as usize;
+        let dy = grid.division_y.max(1) as usize;
+        let inner = own.filter(|m| m.domain.is_some())
+            .zip(owner)
+            .map(|(patch, transform)| MeshChainEntry { patch, transform });
+        let mut vertices = Vec::with_capacity((dx + 1) * (dy + 1));
+        for y in 0..=dy {
+            for x in 0..=dx {
+                let uv = [x as f32 / dx as f32, y as f32 / dy as f32];
+                let p = match (inner.as_ref(), own.as_ref()) {
+                    (None, Some(mesh)) => mesh.sample(uv[0], uv[1]),
+                    _ => uv,
+                };
+                let mut point = transform_emote_sprite_point(self, [
+                    self.left() + self.width * p[0], self.top() + self.height * p[1],
+                ]);
+                if let Some(inner) = &inner {
+                    point = inner.warp_world_point(point).unwrap_or(point);
+                }
+                for parent in chain.iter().rev() {
+                    point = parent.warp_world_point(point).unwrap_or(point);
+                }
+                vertices.push([
+                    point[0] - self.world_transform[4], point[1] - self.world_transform[5],
+                ]);
+            }
+        }
+        self.nested_vertices = Some(vertices.into());
+    }
+
     pub fn bounds_rect(&self) -> (f32, f32, f32, f32) {
+        if let Some(vertices) = &self.nested_vertices {
+            let (l, t, r, b) = vertices.iter().fold(
+                (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY),
+                |(l, t, r, b), &[x, y]| (l.min(x), t.min(y), r.max(x), b.max(y)),
+            );
+            let [_, _, _, _, tx, ty] = self.world_transform;
+            return (l + tx, t + ty, r + tx, b + ty);
+        }
         let (left, top, right, bottom) = if let Some(mesh) = &self.mesh {
             let (min_u, min_v, max_u, max_v) = mesh.control_bounds();
             let left = self.left();
@@ -766,6 +918,23 @@ impl EmoteStaticSprite {
         };
         bounds_after_sprite_transform(self, left, top, right, bottom)
     }
+}
+
+fn drawable_subdivisions(budget: u32, width: f32, height: f32, domain: Option<[f32; 4]>) -> [u32; 2] {
+    let span = width + height;
+    if !span.is_finite() || width <= 0. || height <= 0. {
+        return [1, 1];
+    }
+    // Quantize the budget for the sampled rectangle before splitting it.
+    // Rounding each axis independently gives different meshes on cropped icons.
+    let budget = match domain {
+        Some([_, _, w, h]) if w > 0. && h > 0. => (budget as f32 * span / (w + h)) as u32,
+        _ => budget,
+    };
+    let horizontal = (budget as f32 * width / span) as u32;
+    // Keep the adapter's existing 256-cell per-axis bound even for a
+    // malformed, extremely small mesh-owner domain.
+    [horizontal, budget.saturating_sub(horizontal)].map(|n| n.clamp(1, 255) + 1)
 }
 
 fn bounds_after_sprite_transform(
@@ -978,22 +1147,7 @@ impl EmoteModelSchema {
         variables: &BTreeMap<String, f32>,
         previous_scene: &EmoteStaticScene,
     ) -> Result<EmoteStaticScene, EmoteSchemaError> {
-        let previous_positions: BTreeMap<String, [f32; 3]> = previous_scene
-            .layer_states
-            .iter()
-            .map(|layer| (layer.path.clone(), layer.raw_position))
-            .collect();
-        self.build_motion_scene_internal(
-            psb,
-            Some(psb_data),
-            motion_name,
-            time_ticks,
-            variables,
-            Some(&previous_positions),
-            Some(&previous_scene.frame_runtime_states),
-            Some(previous_scene),
-            None,
-        )
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, None)
     }
 
     pub fn build_motion_scene_at_with_resources_variables_previous_scene_and_ground_hook(
@@ -1003,6 +1157,34 @@ impl EmoteModelSchema {
         motion_name: &str,
         time_ticks: f32,
         variables: &BTreeMap<String, f32>,
+        previous_scene: &EmoteStaticScene,
+        ground_correction_hook: Option<EmoteGroundCorrectionHook>,
+    ) -> Result<EmoteStaticScene, EmoteSchemaError> {
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, ground_correction_hook)
+    }
+
+    /// Publish a player pose, including the distinct native layer and mesh
+    /// samples at an exact restart of a weighted timeline.
+    pub fn build_draw_pose(
+        &self,
+        psb: &PsbFile,
+        psb_data: &[u8],
+        motion_name: &str,
+        time_ticks: f32,
+        variables: &EmoteDrawVariables,
+        previous_scene: &EmoteStaticScene,
+        ground_correction_hook: Option<EmoteGroundCorrectionHook>,
+    ) -> Result<EmoteStaticScene, EmoteSchemaError> {
+        self.build_previous_pose(psb, psb_data, motion_name, time_ticks, variables, previous_scene, ground_correction_hook)
+    }
+
+    fn build_previous_pose(
+        &self,
+        psb: &PsbFile,
+        psb_data: &[u8],
+        motion_name: &str,
+        time_ticks: f32,
+        variables: &dyn PoseVariables,
         previous_scene: &EmoteStaticScene,
         ground_correction_hook: Option<EmoteGroundCorrectionHook>,
     ) -> Result<EmoteStaticScene, EmoteSchemaError> {
@@ -1030,7 +1212,7 @@ impl EmoteModelSchema {
         psb_data: Option<&[u8]>,
         motion_name: &str,
         time_ticks: f32,
-        variables: &BTreeMap<String, f32>,
+        variables: &dyn PoseVariables,
         previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
         previous_frame_states: Option<&BTreeMap<String, DynamicFrameState>>,
         previous_scene: Option<&EmoteStaticScene>,
@@ -1056,7 +1238,8 @@ impl EmoteModelSchema {
             .and_then(PsbValue::as_list)
             .ok_or(EmoteSchemaError::MissingBaseObject)?;
 
-        let effective_time = effective_motion_time(motion, time_ticks);
+        let motion_parameters = motion.field("parameter").and_then(PsbValue::as_list).or(root_parameter_table);
+        let effective_time = sampled_motion_time(motion, time_ticks, motion_parameters, variables);
         let priority_ranks = Arc::new(motion_priority_ranks(motion, effective_time));
         let mut sprites = Vec::new();
         let mut layer_states = Vec::new();
@@ -1471,19 +1654,15 @@ fn resolve_composite_mask_owners(
             };
             match source.draw_frame_info.layer_type {
                 0 => {
-                    // Native second pass tests source LayerInfo+728. For a
-                    // type-0 layer this is set only when the ordinary drawable
-                    // was active and had geometry (LayerInfo+132). A visible
-                    // emitted sprite is the portable equivalent.
-                    if sprite_by_key
-                        .get(&source.draw_frame_info.native_draw_key)
-                        .is_some_and(|sprite| sprite.visible && sprite.opacity > 0.0)
-                        && !resolved.contains(&source.path)
+                    // The native stencil pass replays emitted geometry with
+                    // texture alpha even when the source color draw is transparent.
+                    if sprite_by_key.contains_key(&source.draw_frame_info.native_draw_key)
+                        && !resolved_keys.contains(&source.draw_frame_info.native_draw_key)
                     {
-                        resolved.push(source.path.clone());
-                        if !resolved_keys.contains(&source.draw_frame_info.native_draw_key) {
-                            resolved_keys.push(source.draw_frame_info.native_draw_key.clone());
+                        if !resolved.contains(&source.path) {
+                            resolved.push(source.path.clone());
                         }
+                        resolved_keys.push(source.draw_frame_info.native_draw_key.clone());
                     }
                 }
                 3 => {
@@ -1498,20 +1677,20 @@ fn resolve_composite_mask_owners(
                     let prefix = &source.draw_frame_info.native_draw_key;
                     // `sprites` has already been sorted by native_draw_key in
                     // finalize_scene. Prefix selection therefore expands the
-                    // nested player's DFI+124 in native recursive emission
-                    // order, including deeper nested players/particles.
+                    // nested player's DFI+124, including deeper players.
+                    // A colour fade can hide an active textured frame while
+                    // its geometry still participates in the stencil replay.
                     for sprite in sprites {
                         let key = &sprite.draw_frame_info.native_draw_key;
                         if key.len() > prefix.len()
                             && key.starts_with(prefix)
-                            && sprite.visible
-                            && sprite.opacity > 0.0
-                            && !resolved.contains(&sprite.draw_frame_info.path)
+                            && (sprite.visible || sprite.opacity == 0.0)
+                            && !resolved_keys.contains(key)
                         {
-                            resolved.push(sprite.draw_frame_info.path.clone());
-                            if !resolved_keys.contains(&sprite.draw_frame_info.native_draw_key) {
-                                resolved_keys.push(sprite.draw_frame_info.native_draw_key.clone());
+                            if !resolved.contains(&sprite.draw_frame_info.path) {
+                                resolved.push(sprite.draw_frame_info.path.clone());
                             }
+                            resolved_keys.push(key.clone());
                         }
                     }
                 }
@@ -1946,7 +2125,20 @@ struct TravelContext {
     interpolation_t: f32,
     mesh_division_x: u32,
     mesh_division_y: u32,
+    scalar_mesh_division: Option<u32>,
+    /// The most recent scalar grid that actually deforms this drawable, in
+    /// the owner's coordinate domain. Later identity patches may have their
+    /// own authored subdivision count without changing the inherited grid.
+    deforming_grid: Option<(u32, [f32; 4])>,
     mesh_patch: Option<EmoteMeshPatch>,
+    /// None for a local patch. A noncombining layer without a deformer
+    /// ends the walk to an inherited patch, even when their domains match.
+    parent_mesh_combinable: Option<bool>,
+    mesh_domain_transform: Option<[f32; 6]>,
+    enclosing_motion_meshes: Arc<Vec<MeshChainEntry>>,
+    /// Prefix outside the last parent-shape boundary, evaluated at the
+    /// deformed origin rather than once per drawable vertex.
+    rigid_mesh_count: usize,
     /// Active ancestor mesh-transform patches used by StepFrameMeshChain. The
     /// current layer's own mesh transform is appended only for descendants.
     mesh_chain: Arc<Vec<MeshChainEntry>>,
@@ -2033,7 +2225,13 @@ impl Default for TravelContext {
             interpolation_t: 0.0,
             mesh_division_x: 1,
             mesh_division_y: 1,
+            scalar_mesh_division: None,
+            deforming_grid: None,
             mesh_patch: None,
+            parent_mesh_combinable: None,
+            mesh_domain_transform: None,
+            enclosing_motion_meshes: Arc::default(),
+            rigid_mesh_count: 0,
             mesh_chain: Arc::default(),
             mesh_combine_candidate_start: 0,
             mesh_parameters: Arc::default(),
@@ -2046,6 +2244,9 @@ fn enter_layer_context(
     layer: &PsbValue,
     sibling_index: usize,
 ) -> TravelContext {
+    ctx.parent_mesh_combinable = ctx.mesh_patch.map(|_| {
+        ctx.parent_mesh_combinable.is_none_or(|eligible| eligible && ctx.mesh_combine)
+    });
     let label = layer
         .field_str("label")
         .map(str::to_owned)
@@ -2100,6 +2301,12 @@ fn enter_layer_context(
     ctx.mesh_sync_child = layer.field_i64("meshSyncChildMask").unwrap_or(0);
     ctx.join_target = layer.field_i64("joinTarget").unwrap_or(0) != 0;
     ctx.inherit_mask = layer.field_i64("inheritMask");
+    if ctx.inherit_mask.is_some_and(|mask| mask & (1 << 25) == 0) {
+        preserve_enclosing_patch(&mut ctx);
+        ctx.rigid_mesh_count = ctx.enclosing_motion_meshes.len();
+        ctx.deforming_grid = None;
+        ctx.mesh_parameters = Arc::default();
+    }
     // sub_10331060: opacity inheritance is independent from the linear
     // channels.  A layer multiplies the selected inheritance source only when
     // bit 0x400 is set; otherwise its local opacity starts from the player/root
@@ -2146,6 +2353,7 @@ fn enter_layer_context(
     if let Some((dx, dy)) = parse_mesh_division(layer.field("meshDivision")) {
         ctx.mesh_division_x = dx;
         ctx.mesh_division_y = dy;
+        ctx.scalar_mesh_division = layer.field_i64("meshDivision").map(|_| dx);
     }
     ctx
 }
@@ -2457,6 +2665,7 @@ fn travel_layer(
                             content.field_u32("bm").unwrap_or(0x10),
                             content.field_f32("bp").unwrap_or(0.0),
                             frame_content_colors(&content),
+                            ctx.mesh_transform == 0,
                             ctx.clone(),
                         ) {
                             out.push(sprite);
@@ -2983,33 +3192,28 @@ fn build_sprite(
     blend_mode: u32,
     blend_parameter: f32,
     corner_colors: [u32; 4],
+    use_icon_origin: bool,
     ctx: TravelContext,
 ) -> Option<EmoteStaticSprite> {
     let texture = textures.get(texture_name)?;
     let icon = texture.icons.get(icon_name)?;
-    let width = icon.resolved_width();
-    let height = icon.resolved_height();
+    let width = icon.width;
+    let height = icon.height;
 
-    // FreeMote's win-path static painter applies this subtraction only for
-    // MeshTransform.None. Keep that static behavior here. Dynamic traversal
-    // evaluates recovered mesh deformation and child-mesh-sync semantics; this
-    // static preview path does not re-evaluate parameterized mesh state.
-    let subtract_icon_origin = ctx.mesh_transform == 0;
-    // CrySirror port change: `coord - origin` is the image's top-left (the
-    // icon origin is measured from the top-left, as `parse_mesh_domain_icon`
-    // also reads it: domain `[-origin, size]`); `center_x/y` are centres.
-    let center_x = if subtract_icon_origin {
+    // The authored origin locates the sampled rectangle relative to its layer.
+    // Dynamic mesh samples deform that rectangle in normalized coordinates.
+    let center_x = if use_icon_origin {
         ox - icon.origin_x + width * 0.5
     } else {
         ox
     };
-    let center_y = if subtract_icon_origin {
+    let center_y = if use_icon_origin {
         oy - icon.origin_y + height * 0.5
     } else {
         oy
     };
 
-    Some(EmoteStaticSprite {
+    let mut sprite = EmoteStaticSprite {
         label: label.clone(),
         motion_name: motion_name.to_owned(),
         texture_name: texture_name.to_owned(),
@@ -3035,11 +3239,24 @@ fn build_sprite(
         world_transform: ctx.transform.as_array(),
         uv_left: icon.left / texture.width as f32,
         uv_top: icon.top / texture.height as f32,
-        uv_right: (icon.left + width) / texture.width as f32,
-        uv_bottom: (icon.top + height) / texture.height as f32,
+        uv_right: (icon.left + icon.resolved_width()) / texture.width as f32,
+        uv_bottom: (icon.top + icon.resolved_height()) / texture.height as f32,
         mesh: ctx.mesh_patch,
+        nested_vertices: None,
         draw_frame_info: draw_frame_info(label, &ctx),
-    })
+    };
+    let scalar_grid = ctx.scalar_mesh_division.map(|budget| {
+        let domain = ctx.mesh_patch.and_then(|p| p.domain);
+        match (domain, ctx.deforming_grid) {
+            (Some(_), Some((active_budget, active_domain))) => (active_budget, Some(active_domain)),
+            _ => (budget, domain),
+        }
+    });
+    sprite.apply_enclosing_meshes(
+        &ctx.enclosing_motion_meshes, ctx.rigid_mesh_count, ctx.mesh_domain_transform,
+        scalar_grid,
+    );
+    Some(sprite)
 }
 
 fn build_feedback_history_sprite(
@@ -3086,6 +3303,7 @@ fn build_feedback_history_sprite(
         uv_right: if width < 0.0 { 0.0 } else { 1.0 },
         uv_bottom: if height < 0.0 { 0.0 } else { 1.0 },
         mesh: None,
+        nested_vertices: None,
         draw_frame_info: state.draw_frame_info.clone(),
     })
 }
@@ -3264,9 +3482,10 @@ fn apply_mesh_sync_child_state(
     sync: MeshSyncChildState,
     inherit_mask: i64,
 ) {
-    let Some(mut coord) = state.coord else {
-        return;
-    };
+    // A missing serialized coordinate channel denotes the layer's local
+    // origin. Mesh synchronization also moves an unkeyed child at that
+    // origin (for example, a child that authors only its own mesh).
+    let mut coord = state.coord.unwrap_or([0.; 3]);
 
     // sub_10335500 selects XY for coordinate==0 and XZ otherwise.
     let use_xz = sync.coordinate.unwrap_or(0) != 0;
@@ -3479,6 +3698,18 @@ struct DynamicFrameState {
     interpolation_t: f32,
 }
 
+impl DynamicFrameState {
+    fn drawable_icon(&self) -> Option<&str> {
+        // A blank interval withdraws this layer's image until the next key.
+        // Keep its transform and the final held pose for timeline-end seeks.
+        if self.serialized_frame_type == 0 && self.next_frame_index.is_some() {
+            None
+        } else {
+            self.icon.as_deref()
+        }
+    }
+}
+
 impl Default for DynamicFrameState {
     fn default() -> Self {
         Self {
@@ -3522,6 +3753,20 @@ impl Default for DynamicFrameState {
             interpolation_t: 0.0,
         }
     }
+}
+
+// An entire nested motion can be indexed by a parameter (for example an
+// eyelid drawing at successive blink positions). Its ordinary child layers
+// and draw priority table all sample that same motion time.
+fn sampled_motion_time(
+    motion: &PsbValue, time_ticks: f32, parameters: Option<&[PsbValue]>, variables: &dyn PoseVariables,
+) -> f32 {
+    if motion.field("parameterize").and_then(|p| resolve_parameterize(p, parameters)).is_some()
+        && let Some(sample) = layer_parameter_eval(motion, parameters, variables, &[], time_ticks)
+    {
+        return sample.local_time_ticks;
+    }
+    effective_motion_time(motion, time_ticks)
 }
 
 fn effective_motion_time(motion: &PsbValue, time_ticks: f32) -> f32 {
@@ -4507,11 +4752,11 @@ struct LayerParameterEval {
 fn layer_parameter_eval(
     layer: &PsbValue,
     parameter_table: Option<&[PsbValue]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     _frame_list: &[PsbValue],
     fallback_time_ticks: f32,
 ) -> Option<LayerParameterEval> {
-    if let Some(parameterize) = layer.field("parameterize") {
+    if let Some(parameterize) = layer.field("parameterize").filter(|p| !matches!(p, PsbValue::Null)) {
         let Some(parameter) = resolve_parameterize(parameterize, parameter_table) else {
             return Some(LayerParameterEval {
                 id: None,
@@ -4532,7 +4777,11 @@ fn layer_parameter_eval(
             });
         };
 
-        let Some(value) = variables.get(id).copied() else {
+        let input = variables.sample(id);
+        if matches!(input, Some(DrawSample::Restart)) {
+            return Some(LayerParameterEval { id: Some(id.to_owned()), value: None, local_time_ticks: 0. });
+        }
+        let Some(DrawSample::Value(value)) = input else {
             #[cfg(debug_assertions)]
             {
                 let seen = MISSING_PARAMETER_VARIABLES.get_or_init(|| Mutex::new(BTreeSet::new()));
@@ -4641,7 +4890,7 @@ fn evaluate_mesh_combinator_split(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     division_x: u32,
     division_y: u32,
 ) -> Option<MeshCombinatorEval> {
@@ -4741,7 +4990,7 @@ fn travel_layer_at(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     motion_name: &str,
     time_ticks: f32,
@@ -4797,6 +5046,7 @@ fn travel_layer_at(
         ctx.mesh_division_y,
     );
     let mut local_mesh_patch = None;
+    let mut child_shape_patch = None;
     let mut draw_ctx = ctx.clone();
     let mut child_ctx = ctx.clone();
     let sync_child_shape = (ctx.mesh_sync_child & 0x8) != 0;
@@ -4817,9 +5067,8 @@ fn travel_layer_at(
     if let Some(mesh_combinator) = mesh_combinator {
         if let Some(patch) = mesh_combinator.self_patch {
             local_mesh_patch = combine_patch(local_mesh_patch, patch);
-            draw_ctx.mesh_patch = combine_patch(draw_ctx.mesh_patch.take(), patch);
             if sync_child_shape {
-                child_ctx.mesh_patch = combine_patch(child_ctx.mesh_patch.take(), patch);
+                child_shape_patch = combine_patch(child_shape_patch, patch);
                 if let Some(id) = &layer_mesh_parameter {
                     Arc::make_mut(&mut child_ctx.mesh_parameters).insert(id.clone());
                 }
@@ -4827,7 +5076,7 @@ fn travel_layer_at(
         }
         if sync_child_shape {
             if let Some(patch) = mesh_combinator.child_patch {
-                child_ctx.mesh_patch = combine_patch(child_ctx.mesh_patch.take(), patch);
+                child_shape_patch = combine_patch(child_shape_patch, patch);
                 if let Some(id) = &layer_mesh_parameter {
                     Arc::make_mut(&mut child_ctx.mesh_parameters).insert(id.clone());
                 }
@@ -4836,7 +5085,6 @@ fn travel_layer_at(
     }
 
     let label = layer.field_str("label").map(str::to_owned);
-    let mut active_external_motion = false;
     let mut specialized_frame = None;
     let mut particle_triggered = false;
     if let Some(frame_list) = layer.field("frameList").and_then(PsbValue::as_list) {
@@ -4902,9 +5150,8 @@ fn travel_layer_at(
                 control_points: mesh.control_points,
             };
             local_mesh_patch = combine_patch(local_mesh_patch, mesh);
-            draw_ctx.mesh_patch = combine_patch(draw_ctx.mesh_patch.take(), mesh);
             if sync_child_shape {
-                child_ctx.mesh_patch = combine_patch(child_ctx.mesh_patch.take(), mesh);
+                child_shape_patch = combine_patch(child_shape_patch, mesh);
                 if let Some(id) = &layer_mesh_parameter {
                     Arc::make_mut(&mut child_ctx.mesh_parameters).insert(id.clone());
                 }
@@ -4932,6 +5179,8 @@ fn travel_layer_at(
             state.shear_x,
             state.shear_y,
         );
+        append_drawable_patch(&mut draw_ctx, local_mesh_patch);
+        append_child_shape_patch(&mut child_ctx, child_shape_patch, textures, &state);
         draw_ctx = ctx_with_opacity(draw_ctx, state.opa);
         child_ctx = ctx_with_opacity(child_ctx, state.opa);
 
@@ -5000,7 +5249,6 @@ fn travel_layer_at(
                                 state: state.clone(),
                                 ctx: visible_child_ctx.clone(),
                             });
-                            active_external_motion = true;
                         }
                     }
                 } else if let Some(icon_name) = state.icon.as_deref() {
@@ -5013,11 +5261,10 @@ fn travel_layer_at(
                             state: state.clone(),
                             ctx: visible_child_ctx.clone(),
                         });
-                        active_external_motion = true;
                     }
                 }
             } else if native_color_drawable_layer_type(draw_ctx.layer_type) {
-                if let Some(icon_name) = state.icon.as_deref() {
+                if let Some(icon_name) = state.drawable_icon() {
                     if textures.contains_key(src) {
                         if let Some(base) = draw_ctx.base_location {
                             if let Some(sprite) = build_sprite(
@@ -5037,6 +5284,7 @@ fn travel_layer_at(
                                 state.blend_mode,
                                 state.blend_parameter,
                                 state.colors,
+                                true,
                                 draw_ctx.clone(),
                             ) {
                                 out.push(sprite);
@@ -5053,6 +5301,7 @@ fn travel_layer_at(
     // but their own coordinate flag becomes relevant once they are selected as
     // the source for descendants.
     if layer.field("frameList").and_then(PsbValue::as_list).is_none() {
+        append_drawable_patch(&mut child_ctx, child_shape_patch);
         prepare_child_inherit_source(&mut child_ctx, None);
     }
 
@@ -5084,7 +5333,7 @@ fn travel_layer_at(
     let native_mesh_chain_patch = if native_mesh_chain_active {
         // The chain already contains ancestor patches. Adding the cumulative
         // drawable patch here would apply those deformations a second time.
-        local_mesh_patch.filter(|patch| patch.domain.is_some()).map(|patch| MeshChainEntry {
+        child_shape_patch.filter(|patch| patch.domain.is_some()).map(|patch| MeshChainEntry {
             patch,
             transform: draw_ctx.transform.as_array(),
         })
@@ -5100,10 +5349,9 @@ fn travel_layer_at(
         ctx.mesh_combine,
     );
 
-    if active_external_motion {
-        return Ok(());
-    }
-
+    // A type-3 layer schedules the referenced player's layers in their own
+    // scope. Its authored children still belong to this player and keep the
+    // host's stencil, transform and priority hierarchy.
     if let Some(children) = layer.field("children").and_then(PsbValue::as_list) {
         for (index, child) in children.iter().enumerate() {
             let mut next_ctx = child_ctx.clone();
@@ -5275,6 +5523,68 @@ fn nested_motion_local_time(parent_local_time: f32, state: &DynamicFrameState) -
     finite_or(parent_local_time - state.frame_start_ticks + state.time_offset_ticks, 0.0)
 }
 
+fn append_drawable_patch(ctx: &mut TravelContext, local: Option<EmoteMeshPatch>) {
+    let Some(patch) = local else { return };
+    let deforms = patch.has_displacement();
+    if deforms {
+        ctx.deforming_grid = ctx.scalar_mesh_division.zip(patch.domain);
+    }
+    let transform = ctx.transform.as_array();
+    if let Some(previous) = ctx.mesh_patch
+        && previous.domain.is_some()
+        && (previous.domain != patch.domain || ctx.mesh_domain_transform != Some(transform)
+            || (deforms && previous.has_displacement()
+                && ctx.parent_mesh_combinable.is_some_and(|eligible| !eligible || !ctx.mesh_combine)))
+    {
+        preserve_enclosing_patch(ctx);
+    }
+    ctx.mesh_patch = combine_patch(ctx.mesh_patch.take(), patch);
+    ctx.mesh_domain_transform = ctx.mesh_patch.and_then(|p| p.domain.map(|_| transform));
+    if deforms {
+        ctx.parent_mesh_combinable = None;
+    }
+}
+
+fn append_child_shape_patch(
+    ctx: &mut TravelContext,
+    patch: Option<EmoteMeshPatch>,
+    textures: &BTreeMap<String, EmoteTextureSource>,
+    state: &DynamicFrameState,
+) {
+    let Some(mut patch) = patch else { return };
+    // Blank mesh icons encode their rectangle in the frame. A textured
+    // mesh gets the same owner-space rectangle from its active atlas icon.
+    // Resolve it here, before a child's cropped image or transform replaces it.
+    if patch.domain.is_none() && patch.has_displacement()
+        && let Some(texture) = state.src.as_ref().and_then(|name| textures.get(name))
+        && let Some(icon) = state.icon.as_ref().and_then(|name| texture.icons.get(name))
+    {
+        patch.domain = Some([
+            state.ox - icon.origin_x,
+            state.oy - icon.origin_y,
+            icon.width,
+            icon.height,
+        ]);
+    }
+    append_drawable_patch(ctx, Some(patch));
+}
+
+fn preserve_enclosing_patch(ctx: &mut TravelContext) {
+    // Keep the outer deformation in its owner's space when a nested player
+    // or another drawable introduces its own mesh domain.
+    if let (Some(patch), Some(transform)) = (ctx.mesh_patch.take(), ctx.mesh_domain_transform.take())
+    {
+        if patch.has_displacement() {
+            Arc::make_mut(&mut ctx.enclosing_motion_meshes).push(MeshChainEntry { patch, transform });
+        }
+    }
+}
+
+fn enter_separate_mesh_scope(ctx: &mut TravelContext) {
+    preserve_enclosing_patch(ctx);
+    ctx.mesh_parameters = Arc::default();
+}
+
 fn apply_motion_layer_inherit(
     layer: &PsbValue,
     object_table: &PsbValue,
@@ -5300,8 +5610,7 @@ fn apply_motion_layer_inherit(
     }
     let Some(target_parameters) = target_motion_parameter_ids(object_table, object_name, motion_name)
     else {
-        ctx.mesh_patch = None;
-        ctx.mesh_parameters = Arc::default();
+        enter_separate_mesh_scope(ctx);
         return;
     };
     let shared_parameter_count = target_parameters
@@ -5309,8 +5618,7 @@ fn apply_motion_layer_inherit(
         .filter(|parameter| ctx.mesh_parameters.contains(*parameter))
         .count();
     if shared_parameter_count < 4 {
-        ctx.mesh_patch = None;
-        ctx.mesh_parameters = Arc::default();
+        enter_separate_mesh_scope(ctx);
     }
 }
 
@@ -6506,7 +6814,7 @@ fn apply_particle_specialized_pass(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     delta_ticks: f32,
     previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
@@ -6781,7 +7089,7 @@ fn resolve_pending_nested_motions(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     previous_positions: Option<&BTreeMap<String, [f32; 3]>>,
     previous_frame_states: Option<&BTreeMap<String, DynamicFrameState>>,
@@ -6877,7 +7185,7 @@ fn recurse_motion_at(
     parameter_table: Option<&[PsbValue]>,
     psb: &PsbFile,
     psb_data: Option<&[u8]>,
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     textures: &BTreeMap<String, EmoteTextureSource>,
     time_ticks: f32,
     mut ctx: TravelContext,
@@ -6914,7 +7222,7 @@ fn recurse_motion_at(
         .field("parameter")
         .and_then(PsbValue::as_list)
         .or(parameter_table);
-    let effective_time = effective_motion_time(motion, time_ticks);
+    let effective_time = sampled_motion_time(motion, time_ticks, motion_parameter_table, variables);
     let priority_ranks = Arc::new(motion_priority_ranks(motion, effective_time));
     let scope_start = layer_states.len();
     let sprite_scope_start = out.len();
@@ -7077,11 +7385,31 @@ fn parse_bezier_patch(bp: &PsbValue, division_x: u32, division_y: u32) -> Option
     }
 }
 
+fn combinator_index(input: Option<DrawSample>, begin: f32, end: f32, mesh_count: usize) -> f32 {
+    let value = match input {
+        Some(DrawSample::Value(v)) => v,
+        // The native mesh combinator selects the last lattice sample here;
+        // a parameterized frame list selects its first frame at this same instant.
+        Some(DrawSample::Restart) => end,
+        None if begin <= 0.0 && end >= 0.0 => 0.,
+        None => (begin + end) * 0.5,
+    };
+    if mesh_count <= 1
+        || !begin.is_finite()
+        || !end.is_finite()
+        || (end - begin).abs() <= f32::EPSILON
+    {
+        0.0
+    } else {
+        ((value - begin) / (end - begin)).clamp(0.0, 1.0) * (mesh_count as f32 - 1.0)
+    }
+}
+
 fn evaluate_one_combinator(
     combinator: &PsbValue,
     psb: &PsbFile,
     psb_data: &[u8],
-    variables: &BTreeMap<String, f32>,
+    variables: &dyn PoseVariables,
     division_x: u32,
     division_y: u32,
     is_delta: bool,
@@ -7091,30 +7419,18 @@ fn evaluate_one_combinator(
     let mesh_count = variable.field_i64("meshCount")?.max(1) as usize;
     let begin = variable.field_f32("rangeBegin").unwrap_or(0.0);
     let end = variable.field_f32("rangeEnd").unwrap_or(1.0);
-    let value = variables.get(key).copied().unwrap_or_else(|| {
-        if begin <= 0.0 && end >= 0.0 {
-            0.0
-        } else {
-            (begin + end) * 0.5
-        }
-    });
     let neutral_index = combinator.field_i64("neutralIndex").unwrap_or(-1);
-    let resource_index = combinator.field("rawMeshList")?.as_u32()? as usize;
-    let raw = psb.resource_bytes(psb_data, resource_index)?;
-    let meshes = decode_raw_mesh_list(raw, mesh_count, is_delta)?;
+    let reference = combinator.field("rawMeshList")?;
+    let raw = match reference {
+        PsbValue::ExtraResource(index) => psb.extra_resource_bytes(psb_data, *index as usize)?,
+        _ => psb.resource_bytes(psb_data, reference.as_u32()? as usize)?,
+    };
+    let meshes = decode_raw_mesh_list(raw, mesh_count, is_delta, usize::try_from(neutral_index).ok())?;
     if meshes.is_empty() {
         return None;
     }
 
-    let pos = if mesh_count <= 1
-        || !begin.is_finite()
-        || !end.is_finite()
-        || (end - begin).abs() <= f32::EPSILON
-    {
-        0.0
-    } else {
-        ((value - begin) / (end - begin)).clamp(0.0, 1.0) * (mesh_count as f32 - 1.0)
-    };
+    let pos = combinator_index(variables.sample(key), begin, end, mesh_count);
     let i0 = pos.floor() as usize;
     let i1 = pos.ceil() as usize;
     let t = pos - i0 as f32;
@@ -7149,8 +7465,9 @@ fn mesh_patch_from_values(
     patch
 }
 
-fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool) -> Option<Vec<[f32; 32]>> {
+fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool, neutral: Option<usize>) -> Option<Vec<[f32; 32]>> {
     let total = mesh_count.checked_mul(32)?;
+    if raw.len() < total.checked_mul(4)? { return None; }
     let mut values = vec![0.0f32; total];
     if raw.len() >= total * 8 {
         for (i, chunk) in raw.chunks_exact(8).take(total).enumerate() {
@@ -7164,7 +7481,16 @@ fn decode_raw_mesh_list(raw: &[u8], mesh_count: usize, is_delta: bool) -> Option
         return None;
     }
 
-    if is_delta {
+    // A raw absolute mesh can also be routed to the child deformation chain
+    // when its controller differs from the layer's own parameter. Its authored
+    // neutral lattice already contains the unit grid. Adding that grid again
+    // displaces every non-neutral sample before the child patch is applied.
+    let absolute_neutral = neutral.filter(|&i| i < mesh_count).is_some_and(|i| {
+        values[i*32..(i+1)*32].chunks_exact(2).enumerate().all(|(j,p)| {
+            (p[0] - (j%4) as f32/3.).abs() < 1e-6 && (p[1] - (j/4) as f32/3.).abs() < 1e-6
+        })
+    });
+    if is_delta && !absolute_neutral {
         for mesh_index in 0..mesh_count {
             for row in 0..4 {
                 for col in 0..4 {
@@ -7190,6 +7516,242 @@ mod tests {
     use super::*;
 
     #[test]
+    fn child_mesh_routing_preserves_the_authored_absolute_or_delta_lattice() {
+        let unit: [f32; 32] = std::array::from_fn(|i| {
+            if i%2 == 0 { ((i/2)%4) as f32/3. } else { (i/8) as f32/3. }
+        });
+        for absolute in [false, true] {
+            let neutral = if absolute { unit } else { [0.; 32] };
+            let mut bent = neutral;
+            bent[12] += 0.25;
+            let bytes: Vec<_> = [neutral,bent].into_iter().flatten().flat_map(f32::to_le_bytes).collect();
+            let meshes = decode_raw_mesh_list(&bytes, 2, true, Some(0)).unwrap();
+            assert_eq!(meshes[0], unit);
+            let mut expected = unit;
+            expected[12] += 0.25;
+            assert_eq!(meshes[1], expected);
+        }
+    }
+
+    #[test]
+    fn animated_mesh_preserves_off_center_icon_pivot() {
+        let icon = EmoteTextureIcon { texture_name:"atlas".into(), name:"iris".into(),
+            left:0., top:0., width:54., height:70., origin_x:25., origin_y:50.,
+            resolution:1., attr:None };
+        let texture = EmoteTextureSource {name:"atlas".into(),resource_index:0,width:128,height:128,
+            format:None,compress:None,bit_count:None,icons:BTreeMap::from([("iris".into(),icon)])};
+        let textures = BTreeMap::from([("atlas".into(),texture)]);
+        let ctx = TravelContext {mesh_transform:1,mesh_patch:Some(EmoteMeshPatch::identity(1,1)), ..Default::default()};
+        let sprite = build_sprite(&textures,"atlas","iris",None,"motion",[0.;3],5.,8.,
+            1.,1.,0.,true,255.,0x10,0.,[0x808080ff;4],true,ctx).unwrap();
+        assert_eq!((sprite.left(),sprite.top()),(-20.,-42.));
+        assert_eq!((sprite.uv_right,sprite.uv_bottom),(54./128.,70./128.));
+    }
+
+    #[test]
+    fn half_density_atlas_uses_full_model_bounds_and_half_the_atlas_extent() {
+        let icon = EmoteTextureIcon { texture_name:"atlas".into(), name:"crop".into(),
+            left:4., top:8., width:80., height:60., origin_x:40., origin_y:30., resolution:0.5, attr:None };
+        let atlas = EmoteTextureSource { name:"atlas".into(), resource_index:0, width:128, height:128,
+            format:None, compress:None, bit_count:None, icons:BTreeMap::from([("crop".into(),icon)]) };
+        let textures = BTreeMap::from([("atlas".into(),atlas)]);
+        let s = build_sprite(&textures,"atlas","crop",None,"motion",[0.;3],0.,0.,
+            1.,1.,0.,true,255.,0x10,0.,[0x808080ff;4],true,TravelContext::default()).unwrap();
+        assert_eq!((s.width,s.height,s.left(),s.top()),(80.,60.,-40.,-30.));
+        assert_eq!((s.uv_right,s.uv_bottom),(44./128.,38./128.));
+    }
+
+    #[test]
+    fn textured_parent_deforms_a_cropped_child_in_its_own_icon_rectangle() {
+        let icon = EmoteTextureIcon {
+            texture_name: "atlas".into(), name: "parent".into(), left: 12., top: 19.,
+            width: 50., height: 40., origin_x: 30., origin_y: 50., resolution: 2., attr: None,
+        };
+        let crop = EmoteTextureIcon {
+            name: "crop".into(), width: 24., height: 28., origin_x: 12., origin_y: 14.,
+            resolution: 1., ..icon.clone()
+        };
+        let atlas = EmoteTextureSource {
+            name: "atlas".into(), resource_index: 0, width: 256, height: 256,
+            format: None, compress: None, bit_count: None,
+            icons: BTreeMap::from([("parent".into(), icon), ("crop".into(), crop)]),
+        };
+        let textures = BTreeMap::from([("atlas".into(), atlas)]);
+        let state = DynamicFrameState {
+            src: Some("atlas".into()), icon: Some("parent".into()), ox: 4., oy: 6.,
+            ..Default::default()
+        };
+        let mut mesh = EmoteMeshPatch::identity(3, 2);
+        for p in &mut mesh.control_points {
+            p[0] *= 0.5;
+            p[1] += 0.2;
+        }
+        let mut ctx = TravelContext::default();
+        append_child_shape_patch(&mut ctx, Some(mesh), &textures, &state);
+        let child = build_sprite(&textures, "atlas", "crop", None, "motion", [0.; 3],
+            0., 0., 1., 1., 0., true, 255., 0x10, 0., [0x808080ff; 4], true, ctx).unwrap();
+        // The parent starts at x=-26 and is 40 model units high. Its
+        // double-density atlas affects UVs only. Map the child's
+        // top-left (-12,-14) in this domain before evaluating its ancestors.
+        let [x, y] = child.mesh_vertex(0, 0);
+        assert!((x + 19.).abs() < 0.0001 && (y + 6.).abs() < 0.0001, "{x}, {y}");
+    }
+
+    #[test]
+    fn nested_motion_warps_cropped_child_in_the_host_domain_and_follows_anchor() {
+        let mut patch = EmoteMeshPatch::identity(3, 2);
+        patch.domain = Some([-50., -60., 100., 120.]);
+        for point in &mut patch.control_points {
+            point[0] = 0.5 + 0.5 * (point[0] - 0.5);
+        }
+        let mut ctx = TravelContext {
+            mesh_patch: Some(patch),
+            mesh_domain_transform: Some([1., 0., 0., 1., 100., 0.]),
+            ..Default::default()
+        };
+        enter_separate_mesh_scope(&mut ctx);
+        enter_separate_mesh_scope(&mut ctx);
+        assert_eq!(ctx.enclosing_motion_meshes.len(), 1);
+        assert!(ctx.mesh_patch.is_none());
+        let mut iris = test_runtime_sprite("child/iris", &[0, 1], "iris");
+        iris.width = 20.;
+        iris.height = 10.;
+        iris.world_transform[4] = 110.;
+        iris.apply_enclosing_meshes(&ctx.enclosing_motion_meshes, 0, None, None);
+        assert!((iris.mesh_vertex(0, 0)[0] - 100.).abs() < 0.001);
+        assert!((iris.mesh_vertex(3, 2)[0] - 110.).abs() < 0.001);
+        iris.world_transform[4] += 15.;
+        let (left, _, right, _) = iris.bounds_rect();
+        assert!((left - 115.).abs() < 0.001 && (right - 125.).abs() < 0.001);
+        assert!((iris.mesh_vertex(3, 2)[0] - right).abs() < 0.001);
+    }
+
+    #[test]
+    fn cropped_attachment_uses_the_subdivisions_of_its_last_deforming_owner() {
+        let icon = EmoteTextureIcon {
+            texture_name: "atlas".into(), name: "crop".into(), left: 0., top: 0.,
+            width: 686., height: 346., origin_x: 344., origin_y: 145., resolution: 1., attr: None,
+        };
+        let texture = EmoteTextureSource {
+            name: "atlas".into(), resource_index: 0, width: 1024, height: 512,
+            format: None, compress: None, bit_count: None, icons: BTreeMap::from([("crop".into(), icon)]),
+        };
+        let textures = BTreeMap::from([("atlas".into(), texture)]);
+        let domain = Some([-378., -221., 756., 443.]);
+        let mut parent = EmoteMeshPatch::identity(16, 16);
+        parent.domain = domain;
+        parent.control_points[5][0] += 0.1;
+        let mut ctx = TravelContext { scalar_mesh_division: Some(16), ..Default::default() };
+        append_drawable_patch(&mut ctx, Some(parent));
+        let render = |ctx| {
+            let sprite = build_sprite(&textures, "atlas", "crop", None, "motion", [0.; 3],
+                0., 0., 1., 1., 0., true, 255., 0x10, 0., [0x808080ff; 4], true, ctx).unwrap();
+            let mesh = sprite.mesh.unwrap();
+            [mesh.division_x, mesh.division_y]
+        };
+        ctx.scalar_mesh_division = Some(20);
+        let mut child = EmoteMeshPatch::identity(20, 20);
+        child.domain = domain;
+        append_drawable_patch(&mut ctx, Some(child));
+        assert_eq!(render(ctx.clone()), [9, 6]);
+        child.control_points[6][1] += 0.1;
+        append_drawable_patch(&mut ctx, Some(child));
+        assert_eq!(render(ctx), [12, 7]);
+    }
+
+    #[test]
+    fn scalar_mesh_division_quantizes_the_cropped_budget_before_splitting_axes() {
+        let domain = Some([-123., -286., 247., 573.]);
+        assert_eq!(drawable_subdivisions(20, 165., 544., domain), [4, 15]);
+        assert_eq!(drawable_subdivisions(20, 212., 544., domain), [6, 14]);
+        assert_eq!(drawable_subdivisions(20, 165., 810., domain), [4, 21]);
+        assert_eq!(drawable_subdivisions(2, 55., 72., None), [2, 3]);
+        assert_eq!(drawable_subdivisions(1, 55., 72., None), [2, 2]);
+    }
+
+    #[test]
+    fn detached_shape_follows_the_locally_deformed_origin_without_stretching() {
+        let mut inner = EmoteMeshPatch::identity(2, 2);
+        inner.domain = Some([-100., -100., 200., 200.]);
+        let mut outer = inner;
+        for p in &mut inner.control_points {
+            p[0] += 0.05; // +10 units in the owner domain
+        }
+        for p in &mut outer.control_points {
+            p[0] = 0.5 + 1.5 * (p[0] - 0.5);
+        }
+        let identity = EmoteTransform2D::identity().as_array();
+        let parent = MeshChainEntry { patch: outer, transform: identity };
+        let mut sprite = test_runtime_sprite("attachment", &[0], "attachment");
+        sprite.width = 40.;
+        sprite.world_transform[4] = 30.;
+        sprite.mesh = Some(inner);
+        let mut unparented = sprite.clone();
+        unparented.apply_enclosing_meshes(&[], 0, Some(identity), None);
+        sprite.apply_enclosing_meshes(&[parent], 1, Some(identity), None);
+        // Outer displacement is half of (30 + 10) at every vertex.
+        for y in 0..=2 {
+            for x in 0..=2 {
+                let base = unparented.mesh_vertex(x, y);
+                let actual = sprite.mesh_vertex(x, y);
+                assert!((actual[0] - base[0] - 20.).abs() < 0.0001);
+                assert!((actual[1] - base[1]).abs() < 0.0001);
+            }
+        }
+    }
+
+    #[test]
+    fn disabling_shape_inheritance_starts_a_new_drawable_domain() {
+        let parent_mesh = test_mesh_patch(0.10, 0.20);
+        let ctx = TravelContext {
+            mesh_patch: Some(parent_mesh.patch),
+            mesh_domain_transform: Some(parent_mesh.transform),
+            enclosing_motion_meshes: Arc::new(vec![parent_mesh]),
+            mesh_parameters: Arc::new(BTreeSet::from(["pose".to_owned()])),
+            ..Default::default()
+        };
+        let enter = |mask| enter_layer_context(ctx.clone(), &PsbValue::Object(vec![
+            ("inheritMask".to_owned(), PsbValue::Int(mask)),
+        ]), 0);
+        let inherited = enter(1 << 25);
+        assert_eq!(inherited.mesh_patch, ctx.mesh_patch);
+        assert_eq!(inherited.enclosing_motion_meshes, ctx.enclosing_motion_meshes);
+        let mut independent = enter(0);
+        assert!(independent.mesh_patch.is_none() && independent.mesh_domain_transform.is_none());
+        assert_eq!(independent.rigid_mesh_count, 2);
+        assert_eq!(independent.enclosing_motion_meshes.len(), 2);
+        assert!(independent.mesh_parameters.is_empty());
+        let own = test_mesh_patch(-0.25, 0.5);
+        append_drawable_patch(&mut independent, Some(own.patch));
+        assert_eq!(independent.mesh_patch, Some(own.patch));
+        assert_eq!(independent.transform.as_array(), ctx.transform.as_array());
+    }
+
+    #[test]
+    fn mesh_sync_moves_a_child_with_no_keyed_coordinate() {
+        let mut patch = EmoteMeshPatch::identity(2, 2);
+        patch.domain = Some([-20., -40., 80., 160.]);
+        for p in &mut patch.control_points {
+            p[0] += 0.125;
+            p[1] -= 0.25;
+        }
+        for (plane, expected) in [(0, [10., -40., 0.]), (1, [10., 0., -40.])] {
+            let sync = MeshSyncChildState { patch, mask: 1, coordinate: Some(plane) };
+            let mut unkeyed = DynamicFrameState::default();
+            let mut keyed = DynamicFrameState { coord: Some([0.; 3]), ..Default::default() };
+            apply_mesh_sync_child_state(&mut unkeyed, sync, 0);
+            apply_mesh_sync_child_state(&mut keyed, sync, 0);
+            assert_eq!(unkeyed.coord, keyed.coord);
+            for (actual, expected) in unkeyed.coord.unwrap().into_iter().zip(expected) {
+                assert!((actual - expected).abs() < 0.001);
+            }
+            let mut angle_only = DynamicFrameState::default();
+            apply_mesh_sync_child_state(&mut angle_only, MeshSyncChildState { mask: 2, ..sync }, 0x10);
+            assert_eq!(angle_only.coord, None);
+        }
+    }
+
+    #[test]
     fn mesh_icon_dimensions_and_off_center_origin_define_local_domain() {
         assert_eq!(parse_mesh_domain_icon("701:1316:350:658"),
             Some([-350.0, -658.0, 701.0, 1316.0]));
@@ -7212,6 +7774,58 @@ mod tests {
         let result = entry.warp_world_point([300.0, -700.0]).unwrap();
         assert!((result[0] - 300.0).abs() < 0.001);
         assert!((result[1] + 680.0).abs() < 0.001);
+    }
+
+    #[test]
+    fn nested_layers_with_the_same_domain_respect_the_combine_flag_and_parent_barrier() {
+        let mut parent = EmoteMeshPatch::identity(2, 2);
+        parent.domain = Some([0., 0., 100., 100.]);
+        for point in &mut parent.control_points { point[0] *= 0.5; }
+        let mut child = EmoteMeshPatch::identity(2, 2);
+        child.domain = parent.domain;
+        for point in &mut child.control_points { point[0] += 0.2; }
+        let mut ctx = TravelContext::default();
+        append_drawable_patch(&mut ctx, Some(parent));
+        for (combine, barrier, expected_x) in [(false, false, 35.), (true, false, 45.), (true, true, 35.)] {
+            let mut branch = ctx.clone();
+            if barrier {
+                branch = enter_layer_context(branch, &test_layer("intermediate", vec![]), 0);
+            }
+            let layer = PsbValue::Object(vec![("meshCombine".into(), PsbValue::Int(i64::from(combine)))]);
+            let mut branch = enter_layer_context(branch, &layer, 0);
+            append_drawable_patch(&mut branch, Some(child));
+            let mut sprite = test_runtime_sprite("attachment", &[0], "attachment");
+            sprite.mesh = branch.mesh_patch;
+            sprite.width = 100.;
+            sprite.height = 100.;
+            sprite.center_x = 50.;
+            sprite.center_y = 50.;
+            sprite.apply_enclosing_meshes(&branch.enclosing_motion_meshes, 0, branch.mesh_domain_transform, None);
+            // Sequential: (50 + 20) / 2. Combined control points: 50 / 2 + 20.
+            let [x, y] = sprite.mesh_vertex(1, 1);
+            assert!((x - expected_x).abs() < 0.001 && (y - 50.).abs() < 0.001, "{combine}, {barrier}: {x}, {y}");
+        }
+    }
+
+    #[test]
+    fn differently_sized_drawables_keep_their_own_displacement_units() {
+        let mut ctx = TravelContext::default();
+        let patch = |width: f32| {
+            let mut p = EmoteMeshPatch::identity(1, 1);
+            p.domain = Some([0., 0., width, width]);
+            for point in &mut p.control_points { point[0] += 0.1; }
+            p
+        };
+        append_drawable_patch(&mut ctx, Some(patch(200.)));
+        append_drawable_patch(&mut ctx, Some(patch(50.)));
+        append_drawable_patch(&mut ctx, Some(patch(50.)));
+        assert_eq!(ctx.enclosing_motion_meshes.len(), 1);
+        let inner = MeshChainEntry {
+            patch: ctx.mesh_patch.unwrap(), transform: ctx.mesh_domain_transform.unwrap(),
+        };
+        let point = inner.warp_world_point([10., 10.]).unwrap();
+        let point = ctx.enclosing_motion_meshes[0].warp_world_point(point).unwrap();
+        assert!((point[0] - 40.).abs() < 0.001);
     }
 
     fn test_layer(label: &str, children: Vec<PsbValue>) -> PsbValue {
@@ -7292,6 +7906,7 @@ mod tests {
             uv_right: 1.0,
             uv_bottom: 1.0,
             mesh: None,
+            nested_vertices: None,
             draw_frame_info: draw_frame_info(Some(label.to_owned()), &ctx),
         }
     }
@@ -7354,19 +7969,34 @@ mod tests {
     }
 
     #[test]
+    fn invisible_type0_geometry_contributes_to_a_referenced_stencil() {
+        let owner = test_runtime_layer_state("stencil", "0", &[0], "stencil", 12, 5);
+        let source = test_runtime_layer_state("crop", "1", &[1], "crop", 0, 0);
+        let mut mask = test_runtime_sprite("crop", &[1], "crop");
+        mask.visible = false;
+        mask.opacity = 0.0;
+        let refs = BTreeMap::from([("stencil".to_owned(), vec!["crop".to_owned()])]);
+        let (_, sources, _) = resolve_composite_mask_owners(&[mask], &[owner, source], &refs);
+        assert_eq!(sources.get(&vec![0]), Some(&vec![vec![1]]));
+    }
+
+    #[test]
     fn type3_composite_source_expands_nested_drawframe_list() {
         let mut owner = test_runtime_layer_state("owner", "0", &[0], "owner", 12, 5);
         owner.draw_frame_info.stencil_composite_mask_layer_list = vec!["nested".to_owned()];
         let source = test_runtime_layer_state("nested", "1", &[1], "nested", 3, 0);
         let nested_sprite = test_runtime_sprite("nested/face", &[1, 0], "face");
+        let mut faded = test_runtime_sprite("nested/face", &[1, 1], "face");
+        faded.visible = false;
+        faded.opacity = 0.0;
         let unrelated_sprite = test_runtime_sprite("other", &[2], "other");
         let states = vec![owner, source];
-        let sprites = vec![nested_sprite, unrelated_sprite];
+        let sprites = vec![nested_sprite, faded, unrelated_sprite];
         let raw = BTreeMap::from([("owner".to_owned(), vec!["nested".to_owned()])]);
 
         let (_by_path, by_key, referenced_type3) =
             resolve_composite_mask_owners(&sprites, &states, &raw);
-        assert_eq!(by_key.get(&vec![0]).cloned(), Some(vec![vec![1, 0]]));
+        assert_eq!(by_key.get(&vec![0]).cloned(), Some(vec![vec![1, 0], vec![1, 1]]));
         assert!(referenced_type3.contains(&vec![1]));
     }
 
@@ -7885,6 +8515,28 @@ mod tests {
     }
 
     #[test]
+    fn blank_image_interval_withdraws_then_restores_the_sprite_on_step_and_seek() {
+        let open = test_content(vec![("icon", PsbValue::String("open".into()))]);
+        let frames = [
+            test_frame(0., 2, open.clone()),
+            test_frame(20., 0, test_content(vec![])),
+            test_frame(40., 2, open),
+            test_frame(61., 0, test_content(vec![])),
+        ];
+        let previous = evaluate_frame_list(&frames, 19., None, 0, None);
+        assert_eq!(previous.drawable_icon(), Some("open"));
+        for start in [None, Some(&previous)] {
+            let closed = evaluate_frame_list(&frames, 20., None, 0, start);
+            assert_eq!(closed.icon.as_deref(), Some("open"));
+            assert_eq!(closed.drawable_icon(), None);
+            let reopened = evaluate_frame_list(&frames, 40., None, 0, Some(&closed));
+            assert_eq!(reopened.drawable_icon(), Some("open"));
+        }
+        let last = evaluate_frame_list(&frames, 61., None, 0, None);
+        assert_eq!(last.drawable_icon(), Some("open"));
+    }
+
+    #[test]
     fn type_zero_end_frame_reached_by_seek_holds_the_skipped_key() {
         // LIMELIGHT LEMONADE JAM title: the illustration appears at 60/119
         // and the timeline ends with a type-0 key at lastTime 180. Skipping
@@ -7921,6 +8573,25 @@ mod tests {
     }
 
     #[test]
+    fn a_restarting_eased_input_selects_the_first_frame_and_last_combinator_lattice() {
+        let layer = PsbValue::Object(vec![("parameterize".into(),PsbValue::Int(0))]);
+        let parameter = PsbValue::Object(vec![
+            ("id".into(),PsbValue::String("pose".into())),
+            ("rangeBegin".into(),PsbValue::Int(-30)),
+            ("rangeEnd".into(),PsbValue::Int(30)),
+            ("division".into(),PsbValue::Int(60)),
+        ]);
+        let variables = EmoteDrawVariables {
+            values: BTreeMap::from([("pose".into(),0.)]),
+            restarted: BTreeSet::from(["pose".into()]),
+        };
+        let sampled = layer_parameter_eval(&layer,Some(&[parameter]),&variables,&[],33.).unwrap();
+        assert_eq!(sampled.local_time_ticks,0.);
+        assert_eq!(combinator_index(variables.sample("pose"),-30.,30.,5),4.);
+        assert_eq!(combinator_index(None,-30.,30.,5),2.);
+    }
+
+    #[test]
     fn parameterized_layer_uses_native_range_and_division_mapping() {
         let layer = PsbValue::Object(vec![("parameterize".to_owned(), PsbValue::Int(0))]);
         let parameter = PsbValue::Object(vec![
@@ -7947,6 +8618,20 @@ mod tests {
         let eval = layer_parameter_eval(&layer, Some(&parameters), &variables, &frame_list, 0.0)
             .unwrap();
         assert!(eval.local_time_ticks.abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn ordinary_child_samples_its_parameterized_motions_clock() {
+        let motion = PsbValue::Object(vec![("parameterize".into(), PsbValue::Int(0)), ("lastTime".into(), PsbValue::Int(61))]);
+        let parameters = [PsbValue::Object(vec![
+            ("id".into(), PsbValue::String("blink".into())), ("rangeBegin".into(), PsbValue::Int(-10)),
+            ("rangeEnd".into(), PsbValue::Int(50)), ("division".into(), PsbValue::Int(60)),
+        ])];
+        let vars = BTreeMap::from([("blink".to_owned(), 10.)]);
+        let t = sampled_motion_time(&motion, 1., Some(&parameters), &vars);
+        assert_eq!(t, 20.);
+        let child = PsbValue::Object(vec![("parameterize".into(), PsbValue::Null)]);
+        assert_eq!(layer_parameter_eval(&child, Some(&parameters), &vars, &[], t).unwrap().local_time_ticks, 20.);
     }
 
     #[test]
@@ -8399,6 +9084,7 @@ mod tests {
             uv_right: 1.0,
             uv_bottom: 1.0,
             mesh: None,
+            nested_vertices: None,
             draw_frame_info: draw_frame_info(None, &TravelContext::default()),
         };
         let b = compute_bounds(&[sprite]).unwrap();

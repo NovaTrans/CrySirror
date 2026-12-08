@@ -87,6 +87,23 @@ impl Fields {
             _ => None,
         }
     }
+    /// Float components whether packed (`Floats`) or a struct of numbers
+    /// (`{x, y, z}` as type trees decode them).
+    pub fn components(&self, name: &str) -> Option<Vec<f32>> {
+        match self.get(name)? {
+            Value::Floats(v) => Some(v.clone()),
+            Value::Struct(s) => s
+                .0
+                .iter()
+                .map(|(_, v)| match v {
+                    Value::Float(f) => Some(*f as f32),
+                    Value::Int(i) => Some(*i as f32),
+                    _ => None,
+                })
+                .collect(),
+            _ => None,
+        }
+    }
     pub fn array(&self, name: &str) -> Option<&[Value]> {
         match self.get(name)? {
             Value::Array(v) => Some(v),

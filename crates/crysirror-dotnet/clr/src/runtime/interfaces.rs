@@ -7,7 +7,7 @@ impl Runtime {
     fn implemented_interfaces(&mut self, actual: &TypeHandle) -> Result<Vec<TypeHandle>> {
         let mut owners = Vec::new();
         let mut current = Some(actual.clone());
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(owner) = current {
             if owner.is_builtin() {
                 break;
@@ -26,7 +26,7 @@ impl Runtime {
         // class introduced each entry. Default dispatch then visits the newly
         // introduced interfaces on derived classes before inherited entries.
         let mut groups = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for owner in owners.into_iter().rev() {
             let mut group = Vec::new();
             for interface in self.declared_interface_closure(&owner)? {
@@ -90,7 +90,7 @@ impl Runtime {
         }
         let method_args = match target {
             CallTarget::Managed(method) => method.method_args.clone(),
-            CallTarget::External(method) => method.method_args.clone(),
+            CallTarget::External(method) => (method.method_args.clone()).into(),
         };
         let implementations: Vec<_> = self
             .assembly(owner.assembly)?
@@ -105,7 +105,7 @@ impl Runtime {
             )?;
             match &mut declaration {
                 CallTarget::Managed(method) => method.method_args = method_args.clone(),
-                CallTarget::External(method) => method.method_args = method_args.clone(),
+                CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = (method_args.clone()).into(),
             }
             let mut matches = self.same_declared_slot(&declaration, target)?;
             if !matches && variant_fallback {
@@ -120,7 +120,7 @@ impl Runtime {
                 )?;
                 match &mut body {
                     CallTarget::Managed(method) => method.method_args = method_args.clone(),
-                    CallTarget::External(method) => method.method_args = method_args.clone(),
+                    CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = (method_args.clone()).into(),
                 }
                 // For variant lookup, one interface may provide multiple
                 // MethodImpls for different constructed forms of this slot.

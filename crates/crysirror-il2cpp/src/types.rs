@@ -20,11 +20,11 @@ const CORE: [(&str, u8, Primitive); 4] = [
     ("UInt32", 9, Primitive::U32),
 ];
 
-// Unity 6's Il2CppType bitfield ends with valuetype. In the v31
-// player each of the four mscorlib scalar byval anchors carries this bit.
+// v29 and v31 players set the Il2CppType valuetype bit on all four
+// corlib scalar byval anchors, including System.Void.
 // Keep checking all other high bits to exclude byref/pinned/modifier forms.
 fn scalar_flags(version: u32, tag: u8) -> u32 {
-    u32::from(tag) | if version == 31 { 0x8000 } else { 0 }
+    u32::from(tag) | if matches!(version, 29 | 31) { 0x8000 } else { 0 }
 }
 
 pub(crate) fn data<'a>(
@@ -66,7 +66,7 @@ pub(crate) fn table<'a>(
     })
 }
 
-fn type_row(pe: &PeData<'_>, table: Pointers<'_>, index: u32) -> Result<(u64, u32)> {
+pub(crate) fn type_row(pe: &PeData<'_>, table: Pointers<'_>, index: u32) -> Result<(u64, u32)> {
     let arch = table.arch;
     let va = table
         .get(index as usize)
@@ -263,7 +263,7 @@ impl<'m, 'p> RegisteredTypes<'m, 'p> {
         Ok(i32::from_le_bytes(word))
     }
 
-    fn primitive(&self, index: u32) -> Result<Primitive> {
+    pub(crate) fn primitive(&self, index: u32) -> Result<Primitive> {
         let (row, bits) = type_row(&self.pe, self.table, index)?;
         // Ignore parameter attrs in the low 16 bits; compare the full tag/flag word.
         if let Some(anchor) = self.core.iter().find(|a| {

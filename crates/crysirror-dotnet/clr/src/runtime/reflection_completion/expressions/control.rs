@@ -457,12 +457,12 @@ impl Runtime {
         let kind = self.expr_kind(node)?;
         let children = self.array_elements(&self.expr_get(node, K_CHILDREN)?)?;
         let mut labels = if kind == LAMBDA {
-            HashSet::new()
+            HashSet::default()
         } else {
             labels.clone()
         };
         if kind == BLOCK {
-            let mut declared = HashSet::new();
+            let mut declared = HashSet::default();
             for child in &children {
                 if self.expr_kind(child)? == LABEL {
                     let target = self.expr_get(child, K_LABEL)?.as_object()?;
@@ -508,12 +508,12 @@ impl Runtime {
         if kind == TRY {
             self.expr_validate_control(&children[0], &labels, in_catch, depth + 1)?;
             for cleanup in &children[1..] {
-                self.expr_validate_control(cleanup, &HashSet::new(), false, depth + 1)?;
+                self.expr_validate_control(cleanup, &HashSet::default(), false, depth + 1)?;
             }
             for handler in self.array_elements(&self.expr_get(node, K_HANDLERS)?)? {
                 let nodes = self.array_elements(&self.expr_get(&handler, K_CHILDREN)?)?;
                 self.expr_validate_control(&nodes[0], &labels, true, depth + 1)?;
-                self.expr_validate_control(&nodes[1], &HashSet::new(), false, depth + 1)?;
+                self.expr_validate_control(&nodes[1], &HashSet::default(), false, depth + 1)?;
             }
         } else {
             for child in children {
@@ -547,7 +547,7 @@ impl Runtime {
 
     pub(super) fn expr_current_exception(&mut self, environment: &Value) -> VmResult<ObjectRef> {
         let mut at = environment.clone();
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while !matches!(at, Value::Null) {
             if !visited.insert(at.as_object()?) {
                 return Err(invalid("cyclic expression exception scope").into());

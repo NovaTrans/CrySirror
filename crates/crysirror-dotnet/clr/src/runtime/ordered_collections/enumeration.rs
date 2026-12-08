@@ -28,7 +28,7 @@ impl Runtime {
         let stack = self.make_array(TypeHandle::builtin(28), path)?;
         let record = StructValue {
             ty: enum_ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&enum_ty, OWNER), Value::Object(object)),
                 (field(&enum_ty, NODE), Value::Null),
                 (field(&enum_ty, POSITION), Value::I32(0)),
@@ -199,7 +199,7 @@ impl Runtime {
                 return Err(invalid("ordered cursor stack is not an array").into());
             };
             lengths[0] = path.len();
-            *elements = path;
+            *elements = path.into();
             record.fields.insert(field(ty, POSITION), Value::I32(0));
             record.fields.insert(field(ty, NODE), Value::Null);
             self.ordered_write_record(&args[0], record)?;
@@ -213,7 +213,7 @@ impl Runtime {
             .as_object()?;
         let next = match self.heap.get(stack)? {
             ObjectData::Array { elements, .. } => {
-                elements.last().map(Value::as_object).transpose()?
+                elements.last().map(|v| v.as_object()).transpose()?
             }
             _ => return Err(invalid("ordered cursor stack is not an array").into()),
         };
@@ -229,7 +229,7 @@ impl Runtime {
                 .try_reserve(path.len())
                 .map_err(|_| managed("System.OutOfMemoryException", "ordered cursor stack"))?;
             elements.pop();
-            elements.extend(path);
+            elements.extend(path)?;
             lengths[0] = elements.len();
         }
         record.fields.insert(

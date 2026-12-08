@@ -506,7 +506,7 @@ fn run() -> Result<i32, Error> {
         (
             vm,
             assembly,
-            HashMap::from([(assembly, PathBuf::from(&path))]),
+            HashMap::from_iter([(assembly, PathBuf::from(&path))]),
         )
     };
     if let Some(pdb) = pdb_path {

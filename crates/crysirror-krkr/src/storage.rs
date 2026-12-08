@@ -972,6 +972,10 @@ impl Storage {
         let (Some(src), Some(dst)) = (overlay_path(from)?, overlay_path(to)?) else {
             return Ok(false);
         };
+        // Distinct native names can resolve to the same overlay entry.
+        if src == dst {
+            return Ok(self.files.exists(&src));
+        }
         ensure!(
             !self.asset_collision(to),
             "storage move `{to}` would shadow a read-only game asset"

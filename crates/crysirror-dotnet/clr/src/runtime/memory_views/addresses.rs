@@ -14,7 +14,7 @@ impl Runtime {
                 .flags
                 & 0x18
                 == 0x10
-            && !self.type_contains_references(&record.ty, &mut HashSet::new())?
+            && !self.type_contains_references(&record.ty, &mut HashSet::default())?
         {
             let layout = self.reference_free_value_layout(&record.ty)?;
             let NativeValueKind::Fields(fields) = &layout.kind else {
@@ -221,6 +221,13 @@ impl Runtime {
             ManagedByRef::Static(field) => field.owner.is_builtin(),
             _ => false,
         }
+    }
+
+    /// CIL pointer arithmetic uses byte offsets while preserving the managed owner.
+    pub(crate) fn offset_managed_pointer(&mut self, address: ManagedByRef, offset: isize, subtract: bool) -> Result<Value> {
+        let element = self.address_element_type(&address)?;
+        let offset = if subtract { offset.wrapping_neg() } else { offset };
+        Ok(Value::ByRef(self.address_view(address, &element, &element, offset, false)?))
     }
 
     pub(crate) fn address_view(

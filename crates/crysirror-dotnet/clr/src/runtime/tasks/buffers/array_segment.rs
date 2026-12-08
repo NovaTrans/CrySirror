@@ -12,17 +12,17 @@ pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<Typ
         vec![
             (
                 "System.Collections.Generic.IList`1",
-                ty.generic_args.clone(),
+                (ty.generic_args.clone()).into(),
             ),
             (
                 "System.Collections.Generic.IReadOnlyList`1",
-                ty.generic_args.clone(),
+                (ty.generic_args.clone()).into(),
             ),
         ]
     } else if name == ENUMERATOR && ty.generic_args.len() == 1 {
         vec![(
             "System.Collections.Generic.IEnumerator`1",
-            ty.generic_args.clone(),
+            (ty.generic_args.clone()).into(),
         )]
     } else {
         vec![]
@@ -335,7 +335,7 @@ fn invoke(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<Opti
                 .check_array_allocation_for_type(&element, length, 1, &default)?;
             let source = match vm.heap.get(owner.as_object()?)? {
                 ObjectData::Array { elements, .. } => elements
-                    .get(start..end)
+                    .get_range(start..end)
                     .ok_or_else(|| invalid("ArraySegment bounds"))?,
                 _ => return Err(invalid("ArraySegment requires an array").into()),
             };
@@ -348,7 +348,7 @@ fn invoke(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> VmResult<Opti
                     "ArraySegment copy allocation",
                 )
             })?;
-            values.extend_from_slice(source);
+            values.extend(source);
             Ok(Some(Value::Object(vm.async_array(element, values)?)))
         }
         "Equals" | "op_Equality" | "op_Inequality" => {

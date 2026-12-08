@@ -31,7 +31,7 @@ pub(super) fn verify(types: &RegisteredTypes, compiler: u32) -> Result<()> {
             "Burst option is not a string literal"
         );
         ensure!(
-            meta.burst_literal((encoded as u32 >> 1) & 0x0fffffff)? == expected,
+            meta.string_literal((encoded as u32 >> 1) & 0x0fffffff)? == expected,
             "unknown Burst option or reflection target"
         );
         Ok(())

@@ -14,7 +14,7 @@ fn unknown_intrinsic_metadata_is_not_fabricated_from_its_name() {
             Err(Error::Unsupported(_))
         ));
         assert!(matches!(
-            vm.type_interfaces_inner(&ty, &mut HashSet::new(), 0),
+            vm.type_interfaces_inner(&ty, &mut HashSet::default(), 0),
             Err(Error::Unsupported(_))
         ));
         assert!(matches!(vm.type_nested(&ty, 0), Err(Error::Unsupported(_))));
@@ -28,7 +28,7 @@ fn metadata_work_is_bounded_before_publishing_reflected_objects() {
     let before = vm.heap.stats();
     vm.config.max_steps = Some(vm.steps);
     assert!(matches!(
-        vm.type_interfaces_inner(&ty, &mut HashSet::new(), 0),
+        vm.type_interfaces_inner(&ty, &mut HashSet::default(), 0),
         Err(Error::ResourceLimit(_))
     ));
     assert_eq!(vm.heap.stats(), before);

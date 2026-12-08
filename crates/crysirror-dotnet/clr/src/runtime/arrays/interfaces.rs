@@ -54,7 +54,7 @@ impl Runtime {
                 element_type: element,
                 lengths,
                 lower_bounds: lower,
-                elements,
+                elements: elements.into(),
             },
         )?;
         Ok(None)
@@ -198,6 +198,9 @@ impl Runtime {
                     }
                 }
                 let at = self.arr_flat_index(&info, &indices)?;
+                if boxed {
+                    self.arr_check_boxable_element(&info.element)?;
+                }
                 if set {
                     let value = if boxed {
                         self.arr_set_boxed(args[1].clone(), &info.element)?
@@ -304,8 +307,8 @@ impl Runtime {
                     let method = MethodHandle {
                         assembly: info.element.assembly,
                         token,
-                        type_args: info.element.generic_args.clone(),
-                        method_args: vec![],
+                        type_args: (info.element.generic_args.clone()).into(),
+                        method_args: (vec![]).into(),
                     };
                     for index in 0..info.len {
                         self.arr_tick()?;
@@ -546,7 +549,7 @@ impl Runtime {
         let ty = self.arr_type(ENUMERATOR, std::slice::from_ref(element));
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, OWNER), Value::Object(object)),
                 (field(&ty, POSITION), Value::I32(-1)),
             ]),

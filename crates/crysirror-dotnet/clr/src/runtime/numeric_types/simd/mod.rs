@@ -408,7 +408,7 @@ fn schema(
     let expected_owner = if packed_width(&owner).is_some() {
         format!("{owner}[!0]")
     } else {
-        owner.clone()
+        (owner.clone()).into()
     };
     let types = effective
         .generic_args

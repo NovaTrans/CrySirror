@@ -408,7 +408,7 @@ impl DeploymentPlan {
             frameworks,
             assets: Vec::new(),
             decisions: Vec::new(),
-            runtime_assets: HashMap::new(),
+            runtime_assets: HashMap::default(),
             processed_assets: 0,
             options,
         };

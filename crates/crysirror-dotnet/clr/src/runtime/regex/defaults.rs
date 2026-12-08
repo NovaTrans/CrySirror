@@ -115,7 +115,7 @@ pub(super) fn ensure_initialized(vm: &mut Runtime, ty: &TypeHandle) -> VmResult<
                 // Use the domain's existing initializer dependency graph,
                 // including the ordinary CLR same-thread/cycle escape rule.
                 let mut at = owner;
-                let mut seen = HashSet::new();
+                let mut seen = HashSet::default();
                 while seen.insert(at) {
                     if at == thread_id {
                         return Ok(());

@@ -63,7 +63,7 @@ impl Runtime {
         }
         let critical = self.is_critical_finalizer_type(ty)?;
         let mut current = Some(ty.clone());
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         while let Some(owner) = current {
             if owner.is_builtin() {
                 if self.intrinsic_safe_finalizer(&owner)? {
@@ -98,7 +98,7 @@ impl Runtime {
                     && method.signature.return_type.is_void()
                 {
                     let mut handle = MethodHandle::new(owner.assembly, token);
-                    handle.type_args = owner.generic_args.clone();
+                    handle.type_args = (owner.generic_args.clone()).into();
                     return Ok(Some(Finalizer {
                         target: FinalizerTarget::Managed(handle),
                         critical,
@@ -173,6 +173,13 @@ impl Runtime {
         self.finalization.suppressed.insert(object);
     }
 
+    /// Objects a minor collection keeps: registered and queued finalizable
+    /// objects, finalized only by a full collection.
+    pub(super) fn finalization_retained(&self) -> Vec<ObjectRef> {
+        let mut out: Vec<ObjectRef> = self.finalization.registered.keys().copied().collect();
+        out.extend(self.finalization.pending.iter().map(|(object, _)| *object));
+        out
+    }
     pub(super) fn collect_with_finalization(&mut self, roots: &mut Vec<Value>, metadata: &crate::heap::MetadataRoots) -> Result<GcStats> {
         // Reserve the optional worker before any collection mutation, so an OS
         // spawn failure cannot turn a committed collection into a failed one.
@@ -203,7 +210,7 @@ impl Runtime {
         // mark consumes a suppressed entry. The heap decides this before
         // finalizer promotion; commit after the collection succeeds.
         let mut candidates = Vec::new();
-        let mut suppressed = HashMap::new();
+        let mut suppressed = HashMap::default();
         candidates
             .try_reserve(self.finalization.registered.len())
             .map_err(|error| Error::ResourceLimit(error.to_string()))?;
@@ -283,7 +290,7 @@ impl Runtime {
         }
         let top = self.frames.is_empty();
         if top {
-            self.steps = 0;
+            self.reset_step_budget();
         }
         self.finalization.running = Some(self.thread_id);
         let result = (|| {

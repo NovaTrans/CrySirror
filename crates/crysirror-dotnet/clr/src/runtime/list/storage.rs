@@ -11,7 +11,11 @@ impl Runtime {
             return Err(argument("expected a constructed List<T>"));
         }
         let length = count(values.len())?;
-        let data = self.make_array(ty.generic_args[0].clone(), values)?;
+        let data = if length == 0 {
+            self.list_empty_array(&ty.generic_args[0])?
+        } else {
+            self.make_array(ty.generic_args[0].clone(), values)?
+        };
         let root = self.root(data)?;
         let fields = [
             (field(ty, DATA), Value::Object(data)),
@@ -52,7 +56,7 @@ impl Runtime {
     ) -> VmResult<()> {
         if let Value::Object(object) = &source {
             let direct = match self.heap.get(*object)? {
-                ObjectData::Array { elements, .. } => Some(elements.clone()),
+                ObjectData::Array { elements, .. } => Some(elements.to_vec()),
                 _ => None,
             };
             let direct = if direct.is_none() {
@@ -114,9 +118,10 @@ impl Runtime {
         values: Vec<Value>,
         capacity: usize,
     ) -> Result<ObjectRef> {
+        self.builtin(LIST);
         let object = self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::new(),
+            fields: crate::value::FieldMap::new(),
         })?;
         self.list_initialize(object, ty, values, capacity)?;
         Ok(object)
@@ -137,7 +142,11 @@ impl Runtime {
             .try_reserve_exact(capacity - values.len())
             .map_err(|_| managed("System.OutOfMemoryException", "List allocation"))?;
         values.resize(capacity, self.default_value(&ty.generic_args[0])?);
-        let data = self.make_array(ty.generic_args[0].clone(), values)?;
+        let data = if capacity == 0 {
+            self.list_empty_array(&ty.generic_args[0])?
+        } else {
+            self.make_array(ty.generic_args[0].clone(), values)?
+        };
         for (token, value) in [
             (DATA, Value::Object(data)),
             (COUNT, Value::I32(logical)),
@@ -174,7 +183,11 @@ impl Runtime {
             values.push(self.list_at(data, at)?);
         }
         values.resize(capacity, self.default_value(&ty.generic_args[0])?);
-        let replacement = self.make_array(ty.generic_args[0].clone(), values)?;
+        let replacement = if capacity == 0 {
+            self.list_empty_array(&ty.generic_args[0])?
+        } else {
+            self.make_array(ty.generic_args[0].clone(), values)?
+        };
         self.list_put(object, DATA, Value::Object(replacement))?;
         self.list_put(object, CAPACITY, Value::I32(capacity as i32))?;
         self.list_put(object, COUNT, Value::I32(size as i32))?;

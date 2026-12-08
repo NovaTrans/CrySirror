@@ -163,7 +163,7 @@ impl Runtime {
             ObjectData::Array { elements, .. } => {
                 let mut encoded = bytes(stride)?;
                 for index in offset / stride..=(end - 1) / stride {
-                    encode_native_value(layout, &elements[index], &mut encoded)?;
+                    encode_native_value(layout, &elements.get(index).ok_or_else(|| invalid("byte view index"))?, &mut encoded)?;
                     let base = index * stride;
                     let from = offset.max(base);
                     let to = end.min(base + stride);
@@ -226,7 +226,7 @@ impl Runtime {
             .map_err(|e| Error::ResourceLimit(e.to_string()))?;
         let mut encoded = bytes(stride)?;
         for index in first..=last {
-            let mut value = elements[index].clone();
+            let mut value = elements.get(index).ok_or_else(|| invalid("byte view index"))?;
             encode_native_value(&layout.layout, &value, &mut encoded)?;
             let base = index * stride;
             let from = offset.max(base);
@@ -241,8 +241,8 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get_mut(owner)? else {
             return Err(invalid("byte view owner changed during write"));
         };
-        for (slot, value) in elements[first..=last].iter_mut().zip(pending) {
-            *slot = value;
+        for (k, value) in pending.into_iter().enumerate().take(last + 1 - first) {
+            elements.set(first + k, value)?;
         }
         Ok(())
     }
@@ -481,7 +481,7 @@ impl Runtime {
                     return Err(invalid("span write owner"));
                 };
                 let begin = start as usize + offset;
-                elements[begin..begin + values.len()].clone_from_slice(values);
+                elements.write_range(begin, values)?;
                 Ok(())
             }
             Value::ByRef(ManagedByRef::MemoryView {

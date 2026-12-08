@@ -211,6 +211,11 @@ impl TextSystem {
     }
     /// Load a face in a TTC/OTC collection. No font bytes are bundled by the engine.
     pub fn add_font_face(&mut self, alias: &str, bytes: Vec<u8>, face_index: u32) -> Result<()> {
+        // WOFF/WOFF2 project fonts install as their sfnt.
+        let bytes = match webfont::decode(&bytes)? {
+            Some(sfnt) => sfnt,
+            None => bytes,
+        };
         ensure!(
             !alias.is_empty()
                 && !alias.starts_with("__font/")

@@ -190,3 +190,37 @@ fn custom_save_folders_write_into_the_private_overlay_and_reject_asset_aliases()
         .read(&VfsPath::new(Mount::Save, "absent.ksd").unwrap())
         .is_err());
 }
+
+#[test]
+fn moving_a_save_to_an_alias_of_itself_preserves_its_bytes() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        Plugins.link("savestruct.dll"); Plugins.link("fstat.dll");
+        ["original"].save2("C:/slot.cfu", 1, 1);
+        if (!Storages.moveFile("C:/slot.cfu", "C_/slot.cfu"))
+            throw new Exception("existing save alias rejected");
+        if (!Storages.isExistentStorage("C:/slot.cfu"))
+            throw new Exception("moving to an alias deleted the save");
+        if (Storages.moveFile("C:/missing.cfu", "C_/missing.cfu"))
+            throw new Exception("moving a missing save reported success");
+        ["replace me"].save2("savedata/other.cfu", 1, 1);
+        ["move me"].save2("savedata/source.cfu", 1, 1);
+        if (!Storages.moveFile("savedata/source.cfu", "savedata/other.cfu"))
+            throw new Exception("moving to a distinct path failed");
+        if (Storages.isExistentStorage("savedata/source.cfu"))
+            throw new Exception("the distinct move left its source behind");
+        Debug.message("storage-move-complete");
+        "#,
+    );
+    finish(&mut runtime, "storage-move-complete");
+    let storage = runtime.host.storage(ClientId(1)).unwrap();
+    for (path, bytes) in [
+        ("C_/slot.cfu", b"original\n".as_slice()),
+        ("other.cfu", b"move me\n".as_slice()),
+    ] {
+        assert_eq!(
+            storage.read(&VfsPath::new(Mount::Save, path).unwrap()).unwrap(),
+            bytes
+        );
+    }
+}

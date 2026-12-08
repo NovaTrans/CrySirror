@@ -227,7 +227,7 @@ impl Runtime {
         let name = self.string(&name)?;
         let _name = self.heap.root(name)?;
         let ty = self.builtin_type("System.TypeInitializationException");
-        let object = self.heap.allocate(ObjectData::Instance { ty, fields: HashMap::new() })?;
+        let object = self.heap.allocate(ObjectData::Instance { ty, fields: crate::value::FieldMap::new() })?;
         self.store_type_initialization_exception(object, Value::Object(name), Value::Object(inner))?;
         Ok(object)
     }
@@ -271,7 +271,7 @@ impl Runtime {
         };
         *self.heap.get_mut(object)? = ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, MESSAGE), Value::Object(message)),
                 (field(&ty, INNER), inner),
                 (field(&ty, TRACE), Value::Null),

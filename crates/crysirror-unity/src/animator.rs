@@ -41,7 +41,7 @@ fn data(v: &Value) -> Option<&Fields> {
     }
 }
 
-fn items<'a>(f: &'a Fields, name: &str) -> impl Iterator<Item = &'a Fields> {
+pub(crate) fn items<'a>(f: &'a Fields, name: &str) -> impl Iterator<Item = &'a Fields> {
     f.array(name).unwrap_or(&[]).iter().filter_map(data)
 }
 
@@ -58,7 +58,7 @@ fn f32s(f: &Fields, name: &str) -> Vec<f32> {
 }
 
 /// One generic binding of a clip.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct Binding {
     pub path: u32,
     pub attribute: u32,
@@ -81,6 +81,7 @@ pub enum UiProperty {
     /// `Transform.m_LocalScale` component.
     Scale(usize),
     Fill,
+    RaycastTarget,
 }
 
 impl Binding {
@@ -102,7 +103,11 @@ impl Binding {
                         return Some(UiProperty::Color(i));
                     }
                 }
-                (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                if a == crc32("m_RaycastTarget") {
+                    Some(UiProperty::RaycastTarget)
+                } else {
+                    (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                }
             }
             _ => None,
         }
@@ -146,7 +151,13 @@ impl Clip {
         };
         if let Some(s) = clip.fields("m_StreamedClip") {
             let words = u32s(s, "data");
-            let count = s.int("curveCount").unwrap_or(0) as usize + s.int("discreteCurveCount").unwrap_or(0) as usize;
+            let continuous = usize::try_from(s.int("curveCount").unwrap_or(0))?;
+            let discrete = usize::try_from(s.int("discreteCurveCount").unwrap_or(0))?;
+            let count = continuous.checked_add(discrete).context("clip curve count overflow")?;
+            let binding_count = f.fields("m_ClipBindingConstant")
+                .and_then(|b| b.array("genericBindings")).map_or(0, |bindings| bindings.len());
+            anyhow::ensure!(count <= crate::MAX_OBJECTS && count <= binding_count.saturating_mul(4),
+                "streamed clip curve count exceeds its binding table");
             out.streamed = vec![Vec::new(); count];
             let mut i = 0;
             while i + 2 <= words.len() {
@@ -158,18 +169,20 @@ impl Clip {
                     let idx = words[i] as usize;
                     let coeff = [words[i + 1], words[i + 2], words[i + 3], words[i + 4]].map(f32::from_bits);
                     i += 5;
-                    if let Some(c) = out.streamed.get_mut(idx) {
-                        c.push(StreamedKey { time, coeff });
-                    }
+                    let channel = out.streamed.get_mut(idx).context("invalid streamed clip curve index")?;
+                    channel.push(StreamedKey { time, coeff });
                 }
             }
         }
         if let Some(d) = clip.fields("m_DenseClip") {
-            out.dense_frames = d.int("m_FrameCount").unwrap_or(0) as usize;
-            out.dense_curves = d.int("m_CurveCount").unwrap_or(0) as usize;
+            out.dense_frames = usize::try_from(d.int("m_FrameCount").unwrap_or(0))?;
+            out.dense_curves = usize::try_from(d.int("m_CurveCount").unwrap_or(0))?;
             out.dense_rate = d.float("m_SampleRate").unwrap_or(60.) as f32;
             out.dense_begin = d.float("m_BeginTime").unwrap_or(0.) as f32;
             out.dense = f32s(d, "m_SampleArray");
+            anyhow::ensure!(out.dense_curves <= crate::MAX_OBJECTS &&
+                out.dense_frames.checked_mul(out.dense_curves) == Some(out.dense.len()),
+                "dense clip dimensions do not match its sample array");
         }
         if let Some(c) = clip.fields("m_ConstantClip") {
             out.constant = f32s(c, "data");
@@ -207,6 +220,22 @@ impl Clip {
 
     pub fn duration(&self) -> f32 {
         (self.stop - self.start).max(0.)
+    }
+
+    pub(crate) fn bound_pose(&self, time: f32) -> Vec<(Binding, usize, f32)> {
+        let d = self.duration();
+        let t = if self.looping && d > 0. {
+            time.rem_euclid(d)
+        } else {
+            time.clamp(0., d)
+        };
+        let values = self.sample(t);
+        self.bindings
+            .iter()
+            .flat_map(|b| (0..b.curves).map(move |k| (b.clone(), k)))
+            .zip(values)
+            .map(|((b, k), v)| (b, k, v))
+            .collect()
     }
 
     /// Every curve's value at clip time `t` (seconds from the clip start).
@@ -375,6 +404,15 @@ struct LayerPlayback {
     fading: Option<(Cursor, f32, f32)>,
 }
 
+pub(crate) struct StateChange {
+    pub hash: u32,
+    pub layer: i32,
+    pub time: f32,
+    pub fixed_time: bool,
+    /// Transition duration and the normalized point to enter the fade.
+    pub fade: Option<(f32, f32)>,
+}
+
 /// One `Animator`'s playback of a controller.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Playback {
@@ -407,9 +445,130 @@ impl Playback {
         false
     }
 
+    /// Select a state by its short or qualified Unity hash. Hash zero seeks
+    /// the current state. A negative-infinity time preserves the cursor
+    /// in the same state and starts a newly selected state at its beginning.
+    pub(crate) fn change_state(
+        &mut self,
+        ctl: &Controller,
+        lengths: &dyn Fn(usize) -> Option<f32>,
+        change: StateChange,
+    ) -> Result<bool> {
+        let StateChange {
+            hash,
+            layer,
+            time,
+            fixed_time,
+            fade,
+        } = change;
+        for (i, cursor) in self.layers.iter_mut().enumerate() {
+            if layer != -1 && usize::try_from(layer) != Ok(i) {
+                continue;
+            }
+            let states = &ctl.layers[i].states;
+            let state = if hash == 0 {
+                states.get(cursor.current.state).map(|_| cursor.current.state)
+            } else {
+                states
+                    .iter()
+                    .position(|s| [s.name_id, s.path_id, s.full_path_id].contains(&hash))
+            };
+            let Some(state) = state else { continue };
+            let seconds = if time == f32::NEG_INFINITY {
+                if state == cursor.current.state {
+                    cursor.current.time
+                } else {
+                    0.0
+                }
+            } else if fixed_time {
+                time
+            } else {
+                time * state_length(ctl, lengths, i, state)
+            };
+            let fading = if let Some((duration, fraction)) = fade {
+                anyhow::ensure!(
+                    duration.is_finite() && fraction.is_finite(),
+                    "invalid Animator transition time"
+                );
+                anyhow::ensure!(
+                    cursor.fading.is_none(),
+                    "interrupted Animator crossfade requires a captured source pose"
+                );
+                let length = if fixed_time {
+                    duration
+                } else {
+                    duration * state_length(ctl, lengths, i, cursor.current.state)
+                };
+                let elapsed = length * fraction.clamp(0., 1.);
+                (length > elapsed).then(|| (cursor.current.clone(), elapsed, length))
+            } else {
+                None
+            };
+            cursor.current = Cursor { state, time: seconds };
+            cursor.fading = fading;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Current state name hash of `layer`.
     pub fn state(&self, layer: usize) -> Option<usize> {
         self.layers.get(layer).map(|l| l.current.state)
+    }
+
+    pub(crate) fn retime(
+        &mut self,
+        ctl: &Controller,
+        old: &dyn Fn(usize) -> Option<f32>,
+        new: &dyn Fn(usize) -> Option<f32>,
+    ) {
+        for (i, l) in self.layers.iter_mut().enumerate() {
+            let update = |c: &mut Cursor| {
+                let Some(slot) = ctl.layers[i].states.get(c.state).and_then(|s| s.clip) else {
+                    return;
+                };
+                if let (Some(a), Some(b)) = (old(slot), new(slot))
+                    && a > 0.
+                    && a != b
+                {
+                    c.time = c.time / a * b;
+                }
+            };
+            update(&mut l.current);
+            if let Some((src, _, _)) = &mut l.fading {
+                update(src)
+            }
+        }
+    }
+
+    pub(crate) fn state_weight(&self, layer: usize, next: bool) -> f32 {
+        let Some(l) = self.layers.get(layer) else {
+            return 0.;
+        };
+        if let Some((_, elapsed, duration)) = &l.fading {
+            let w = (elapsed / duration).clamp(0., 1.);
+            if next { w } else { 1. - w }
+        } else if next {
+            0.
+        } else {
+            1.
+        }
+    }
+
+    /// Unity exposes the outgoing state as current throughout a transition.
+    /// The active cross-fade of `layer`: (elapsed, duration) in seconds.
+    pub(crate) fn fade(&self, layer: usize) -> Option<(f32, f32)> {
+        self.layers.get(layer)?.fading.as_ref().map(|f| (f.1, f.2))
+    }
+
+    pub(crate) fn state_cursor(&self, layer: usize, next: bool) -> Option<(usize, f32)> {
+        let cursor = self.layers.get(layer)?;
+        let state = match (&cursor.fading, next) {
+            (Some((from, _, _)), false) => from,
+            (None, true) => return None,
+            _ => &cursor.current,
+        };
+        Some((state.state, state.time))
     }
 
     /// Normalized time of `layer`'s current state.
@@ -420,6 +579,16 @@ impl Playback {
 
     /// Advance by `dt` seconds; `clips` gives clip durations by index.
     pub fn advance(&mut self, ctl: &Controller, clips: &dyn Fn(usize) -> Option<f32>, dt: f32) {
+        self.advance_if(ctl,clips,dt,&mut|_,_,_|false)
+    }
+
+    pub(crate) fn advance_if(
+        &mut self,
+        ctl: &Controller,
+        clips: &dyn Fn(usize) -> Option<f32>,
+        dt: f32,
+        condition: &mut dyn FnMut(usize, usize, usize) -> bool,
+    ) {
         for (li, lp) in self.layers.iter_mut().enumerate() {
             let layer = &ctl.layers[li];
             if layer.states.is_empty() {
@@ -440,13 +609,43 @@ impl Playback {
                 continue;
             }
             let after = lp.current.time / len;
-            let fire = st.transitions.iter().find(|t| t.conditions == 0 && t.has_exit_time && before < t.exit_time.max(1e-6) && after >= t.exit_time.max(1e-6));
-            if let Some(t) = fire {
-                let dest = if (t.destination as usize) < layer.states.len() { t.destination as usize } else { layer.default_state };
+            let fire = st.transitions.iter().enumerate().find_map(|(i, t)| {
+                let exit = t.exit_time.max(1e-6);
+                let crossing = if t.has_exit_time {
+                    let at = if exit < 1. {
+                        exit + (before - exit).floor() + 1.
+                    } else {
+                        exit
+                    };
+                    if !(before < at && after >= at) {
+                        return None;
+                    }
+                    at
+                } else {
+                    if t.conditions == 0 {
+                        return None;
+                    }
+                    after
+                };
+                (t.conditions == 0 || condition(li, lp.current.state, i)).then_some((t, crossing))
+            });
+            if let Some((t, crossing)) = fire {
+                let dest = if (t.destination as usize) < layer.states.len() {
+                    t.destination as usize
+                } else {
+                    layer.default_state
+                };
                 let dest_len = state_length(ctl, clips, li, dest);
-                let duration = if t.fixed_duration { t.duration } else { t.duration * len };
+                let duration = if t.fixed_duration {
+                    t.duration
+                } else {
+                    t.duration * len
+                };
                 let from = lp.current.clone();
-                lp.current = Cursor { state: dest, time: t.offset * dest_len + (after - t.exit_time) * len };
+                lp.current = Cursor {
+                    state: dest,
+                    time: t.offset * dest_len + (after - crossing) * len,
+                };
                 lp.fading = (duration > 0.).then_some((from, 0., duration));
             }
         }
@@ -456,40 +655,30 @@ impl Playback {
     /// → value, cross-fades blended linearly. `clip` returns decoded clips
     /// by controller clip index.
     pub fn sample<'a>(&self, ctl: &Controller, clip: &dyn Fn(usize) -> Option<&'a Clip>) -> Vec<(Binding, usize, f32)> {
+        self.sample_motions(ctl,&|id,t|clip(id).map(|c|c.bound_pose(t)).unwrap_or_default())
+    }
+
+    pub(crate) fn sample_layer(&self,ctl:&Controller,li:usize,pose:&dyn Fn(usize,f32)->Vec<(Binding,usize,f32)>)->Vec<(Binding,usize,f32)> {
+        let eval=|c:&Cursor| ctl.layers[li].states.get(c.state).and_then(|s|s.clip).map(|slot|pose(slot,c.time)).unwrap_or_default();
+        let Some(lp)=self.layers.get(li) else{return Vec::new()};
+        let current=eval(&lp.current);
+        if let Some((src,time,duration))=&lp.fading {
+            let w=(time/duration).clamp(0.,1.);
+            mix_poses(eval(src),current,&|_|w)
+        }else{ current }
+    }
+
+    pub(crate) fn sample_motions(
+        &self,
+        ctl: &Controller,
+        pose: &dyn Fn(usize, f32) -> Vec<(Binding, usize, f32)>,
+    ) -> Vec<(Binding, usize, f32)> {
         let mut out: Vec<(Binding, usize, f32)> = Vec::new();
-        let eval = |cur: &Cursor, li: usize| -> Vec<(Binding, usize, f32)> {
-            let Some(c) = ctl.layers[li].states[cur.state].clip.and_then(clip) else { return Vec::new() };
-            let d = c.duration();
-            let t = if c.looping && d > 0. { cur.time.rem_euclid(d) } else { cur.time.clamp(0., d) };
-            let values = c.sample(t);
-            let mut res = Vec::new();
-            let mut at = 0;
-            for b in &c.bindings {
-                for k in 0..b.curves {
-                    if let Some(v) = values.get(at + k) {
-                        res.push((b.clone(), k, *v));
-                    }
-                }
-                at += b.curves;
-            }
-            res
-        };
-        for (li, lp) in self.layers.iter().enumerate() {
-            if ctl.layers[li].weight <= 0. || ctl.layers[li].states.is_empty() {
-                continue;
-            }
-            let mut cur = eval(&lp.current, li);
-            if let Some((from, elapsed, duration)) = &lp.fading {
-                let w = (elapsed / duration).clamp(0., 1.);
-                for (b, k, v) in eval(from, li) {
-                    match cur.iter_mut().find(|(b2, k2, _)| b2.path == b.path && b2.attribute == b.attribute && b2.class_id == b.class_id && *k2 == k) {
-                        Some(e) => e.2 = v + (e.2 - v) * w,
-                        None => cur.push((b, k, v)),
-                    }
-                }
-            }
+        for li in 0..self.layers.len() {
+            if ctl.layers[li].weight<=0. {continue}
+            let cur=self.sample_layer(ctl,li,pose);
             for e in cur {
-                match out.iter_mut().find(|(b, k, _)| b.path == e.0.path && b.attribute == e.0.attribute && b.class_id == e.0.class_id && *k == e.1) {
+                match out.iter_mut().find(|(b, k, _)| b == &e.0 && *k == e.1) {
                     Some(o) => *o = e,
                     None => out.push(e),
                 }
@@ -556,9 +745,45 @@ pub fn apply_ugui(scene: &Scene6, root: usize, values: &[(Binding, usize, f32)],
                 st.scale = Some(p);
             }
             UiProperty::Fill => st.fill = Some(*v),
+            // The offline draw-only extractor has no GraphicRaycaster.
+            UiProperty::RaycastTarget => { if !unsupported.contains(b) {unsupported.push(b.clone());} }
         }
     }
     unsupported
+}
+
+pub(crate) fn mix_poses(mut a: Vec<(Binding,usize,f32)>, b: Vec<(Binding,usize,f32)>, weight:&dyn Fn(&Binding)->f32) -> Vec<(Binding,usize,f32)> {
+    let index: HashMap<_, _> = a
+        .iter()
+        .enumerate()
+        .map(|(i, (b, k, _))| ((b.clone(), *k), i))
+        .collect();
+    let mut rotations = HashMap::<Binding, ([f32; 4], [f32; 4])>::new();
+    for (binding, k, right) in b {
+        let w=weight(&binding);
+        if w<=0. {continue}
+        if let Some(&i) = index.get(&(binding.clone(), k)) {
+            let left = a[i].2;
+            if binding.class_id == 4 && binding.attribute == 2 {
+                let q = rotations.entry(binding).or_insert(([0.; 4], [0.; 4]));
+                q.0[k] = left;
+                q.1[k] = right;
+            } else {
+                a[i].2 = left + (right - left) * w;
+            }
+        } else {
+            a.push((binding, k, right));
+        }
+    }
+    for (binding, (l, r)) in rotations {
+        let q = glam::Quat::from_array(l).lerp(glam::Quat::from_array(r), weight(&binding));
+        for (k, v) in q.to_array().into_iter().enumerate() {
+            if let Some(&i) = index.get(&(binding.clone(), k)) {
+                a[i].2 = v;
+            }
+        }
+    }
+    a
 }
 
 /// Serialized `m_Color` (or TMP `m_fontColor`) of the node's graphic.
@@ -583,6 +808,53 @@ mod tests {
         assert_eq!(crc32("Base Layer"), 756_556_552);
         assert_eq!(crc32("pressed_Shadow_inDefault"), 304_856_993);
         assert_eq!(crc32("Base Layer.pressed_Shadow_inDefault"), 1_585_875_023);
+    }
+
+    #[test]
+    fn fixed_seek_and_normalized_crossfade_expose_both_state_clocks() {
+        let state = |name, clip| State {
+            name_id: name,
+            path_id: name,
+            full_path_id: name,
+            clip: Some(clip),
+            speed: 1.,
+            transitions: Vec::new(),
+        };
+        let controller = Controller {
+            layers: vec![Layer {
+                states: vec![state(4, 0), state(7, 1)],
+                default_state: 0,
+                weight: 1.,
+            }],
+            ..Default::default()
+        };
+        let len = |i| [4., 2.].get(i).copied();
+        let mut player = Playback::new(&controller);
+        let seek = StateChange {
+            hash: 4,
+            layer: 0,
+            time: 1.,
+            fixed_time: true,
+            fade: None,
+        };
+        assert!(player.change_state(&controller, &len, seek).unwrap());
+        assert_eq!(player.state_cursor(0, false), Some((0, 1.)));
+        let fade = StateChange {
+            hash: 7,
+            layer: -1,
+            time: 0.25,
+            fixed_time: false,
+            fade: Some((0.5, 0.25)),
+        };
+        assert!(player.change_state(&controller, &len, fade).unwrap());
+        assert_eq!(player.state_cursor(0, false), Some((0, 1.)));
+        assert_eq!(player.state_cursor(0, true), Some((1, 0.5)));
+        player.advance(&controller, &len, 1.);
+        assert_eq!(player.state_cursor(0, false), Some((0, 2.)));
+        assert_eq!(player.state_cursor(0, true), Some((1, 1.5)));
+        player.advance(&controller, &len, 0.5);
+        assert_eq!(player.state_cursor(0, false), Some((1, 2.)));
+        assert_eq!(player.state_cursor(0, true), None);
     }
 
     #[test]

@@ -51,7 +51,7 @@ impl Runtime {
                     return Ok(TypeHandle {
                         assembly: method.assembly,
                         token: definition.owner,
-                        generic_args: method.type_args,
+                        generic_args: (method.type_args.clone()).into(),
                     });
                 }
                 let position = index
@@ -190,7 +190,7 @@ impl Runtime {
                 }
                 Ok(Some(Value::I32(i32::from(self.type_contains_references(
                     &e.method_args[0],
-                    &mut HashSet::new(),
+                    &mut HashSet::default(),
                 )?))))
             })());
         }
@@ -266,7 +266,7 @@ impl Runtime {
                     )))
                 }
                 "SizeOf" if self.unsafe_shape(e, args, 1, &[], &int) => {
-                    let size = if self.type_contains_references(&ty, &mut HashSet::new())? {
+                    let size = if self.type_contains_references(&ty, &mut HashSet::default())? {
                         if !self.is_value_type(&ty)? {
                             std::mem::size_of::<usize>()
                         } else {

@@ -137,7 +137,7 @@ impl Runtime {
                     return Ok(Some(custom));
                 }
                 let mut comparer_owner = self.builtin_type("System.Collections.Generic.Comparer`1");
-                comparer_owner.generic_args = vec![priority];
+                comparer_owner.generic_args = (vec![priority]).into();
                 self.call_external(
                     &ExternalMethod {
                         owner: comparer_owner.clone(),
@@ -374,7 +374,7 @@ impl Runtime {
         match self.heap.get(self.lp_get(object, DATA)?.as_object()?)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("priority heap index")),
             _ => Err(invalid("priority queue storage")),
         }
@@ -383,9 +383,7 @@ impl Runtime {
         let array = self.lp_get(object, DATA)?.as_object()?;
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("priority heap index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("priority heap index"))?;
                 Ok(())
             }
             _ => Err(invalid("priority queue storage")),
@@ -415,14 +413,14 @@ impl Runtime {
         }
         let old = self.lp_get(object, DATA)?.as_object()?;
         let mut values = match self.heap.get(old)? {
-            ObjectData::Array { elements, .. } => elements.clone(),
+            ObjectData::Array { elements, .. } => elements.to_vec(),
             _ => return Err(invalid("priority queue storage")),
         };
         values
             .try_reserve_exact(capacity.saturating_sub(values.len()))
             .map_err(|_| managed("System.OutOfMemoryException", "priority queue storage"))?;
         values.resize(capacity, self.default_value(pair)?);
-        let data = self.make_array(pair.clone(), values)?;
+        let data = self.make_array(pair.clone(), values.to_vec())?;
         self.lp_put(object, DATA, Value::Object(data))
     }
     fn pq_grow(&mut self, object: ObjectRef, pair: &TypeHandle, minimum: usize) -> Result<()> {
@@ -593,11 +591,11 @@ impl Runtime {
     ) -> VmResult<()> {
         if let Value::Object(object) = source {
             let values = match self.heap.get(*object)? {
-                ObjectData::Array { elements, .. } => Some(elements.clone()),
+                ObjectData::Array { elements, .. } => Some(elements.to_vec()),
                 _ => None,
             };
             if let Some(values) = values {
-                return self.lp_copy(values, element, &target, 0, false);
+                return self.lp_copy(values.to_vec(), element, &target, 0, false);
             }
             let actual = self.value_type(source)?;
             if actual.is_builtin()
@@ -661,7 +659,7 @@ impl Runtime {
                 let empty = owner != ITEMS && size == 0;
                 let record = StructValue {
                     ty: enum_type.clone(),
-                    fields: HashMap::from([
+                    fields: crate::value::FieldMap::from_iter([
                         (
                             field(enum_type, OWNER),
                             if empty {

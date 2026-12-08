@@ -1,0 +1,17 @@
+[
+  {"frame": 1353, "pointer": [640, 360]},
+  {"frame": 1356, "pointer": [640, 360], "down": ["mouse_left"], "pressed": ["mouse_left"]},
+  {"frame": 1357, "pointer": [640, 360], "down": []},
+  {"frame": 1575, "pointer": [1590, 915]},
+  {"frame": 1580, "pointer": [1590, 915], "down": ["mouse_left"], "pressed": ["mouse_left"]},
+  {"frame": 1581, "pointer": [1590, 915], "down": []},
+  {"frame": 1685, "pointer": [1590, 915]},
+  {"frame": 1690, "pointer": [1590, 915], "down": ["mouse_left"], "pressed": ["mouse_left"]},
+  {"frame": 1691, "pointer": [1590, 915], "down": []},
+  {"frame": 1775, "pointer": [636, 712]},
+  {"frame": 1780, "pointer": [636, 712], "down": ["mouse_left"], "pressed": ["mouse_left"]},
+  {"frame": 1781, "pointer": [636, 712], "down": []},
+  {"frame": 2580, "pointer": [1263, 117]},
+  {"frame": 2585, "pointer": [1263, 117], "down": ["mouse_left"], "pressed": ["mouse_left"]},
+  {"frame": 2586, "pointer": [1263, 117], "down": []}
+]

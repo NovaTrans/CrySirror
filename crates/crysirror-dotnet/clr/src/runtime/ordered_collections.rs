@@ -93,7 +93,7 @@ impl Runtime {
     }
     fn ordered_generic(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
     fn ordered_element(&mut self, ty: &TypeHandle, which: Kind) -> TypeHandle {
@@ -261,7 +261,7 @@ impl Runtime {
         if name.strip_suffix("+Enumerator").and_then(kind).is_some() {
             return Ok(Some(Value::Struct(Box::new(StructValue {
                 ty: ty.clone(),
-                fields: HashMap::from([
+                fields: crate::value::FieldMap::from_iter([
                     (field(ty, OWNER), Value::Null),
                     (field(ty, NODE), Value::Null),
                     (field(ty, POSITION), Value::I32(0)),
@@ -324,7 +324,7 @@ impl Runtime {
     pub(crate) fn ordered_pair(&self, ty: &TypeHandle, key: Value, value: Value) -> Value {
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(ty, KEY), key), (field(ty, VALUE), value)]),
+            fields: crate::value::FieldMap::from_iter([(field(ty, KEY), key), (field(ty, VALUE), value)]),
         }))
     }
     fn ordered_record(&self, value: &Value) -> Result<StructValue> {

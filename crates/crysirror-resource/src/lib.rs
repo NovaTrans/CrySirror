@@ -49,6 +49,7 @@ pub mod registry;
 pub mod redirect;
 pub mod retained_assets;
 pub mod transforms;
+pub mod xxtea;
 pub mod xor_recovery;
 
 pub use context::{DecodeContext, DecodeLimits, PipelineRules, PipelineSelector};

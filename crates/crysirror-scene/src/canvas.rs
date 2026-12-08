@@ -1658,6 +1658,7 @@ fn recolor(nodes: &mut [CanvasNode], rgb: [u8; 3]) -> Result<()> {
                         mask: None, stencil: None,
                         alpha_test: false,
                         distortion: None,
+                        program: None,
                     });
                 filter.color_rate = 1.;
                 filter.color = rgb.map(|v| f32::from(v) / 255.);

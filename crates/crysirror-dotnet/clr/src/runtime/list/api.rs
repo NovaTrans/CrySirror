@@ -432,7 +432,7 @@ impl Runtime {
                 Ok(Some(Value::Object(self.heap.allocate(
                     ObjectData::Instance {
                         ty: wrapper.clone(),
-                        fields: HashMap::from([(field(&wrapper, OWNER), Value::Object(object))]),
+                        fields: crate::value::FieldMap::from_iter([(field(&wrapper, OWNER), Value::Object(object))]),
                     },
                 )?)))
             }

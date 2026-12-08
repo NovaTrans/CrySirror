@@ -8,6 +8,7 @@ mod tests;
 mod tests_dev32;
 
 const ORDER: &str = "System.Collections.Generic.Comparer`1";
+const ENUM_EQUAL: &str = "System.Collections.Generic.EnumEqualityComparer`1";
 const EQUAL: &str = "System.Collections.Generic.EqualityComparer`1";
 const NONGENERIC: &str = "System.Collections.Comparer";
 const IDENTITY: &str = "System.Collections.Generic.ReferenceEqualityComparer";
@@ -88,9 +89,12 @@ pub(crate) fn parents(
             vec![element],
         )];
     }
+    if name == ENUM_EQUAL && ty.generic_args.len() == 1 {
+        return vec![(EQUAL, ty.generic_args.to_vec()), ("System.Runtime.Serialization.ISerializable", vec![])];
+    }
     if let Some(equal) = family(name) {
         if name != ORDER && name != EQUAL && ty.generic_args.len() == 1 {
-            return vec![(if equal { EQUAL } else { ORDER }, ty.generic_args.clone())];
+            return vec![(if equal { EQUAL } else { ORDER }, (ty.generic_args.clone()).into())];
         }
     }
     match name {
@@ -150,7 +154,7 @@ impl Runtime {
             return false;
         };
         let mut owner = TypeHandle::builtin(*token);
-        owner.generic_args = vec![element.clone()];
+        owner.generic_args = (vec![element.clone()]).into();
         self.statics.get(&field(&owner, DEFAULT)) == Some(value)
     }
     fn comparer_instance(
@@ -160,7 +164,7 @@ impl Runtime {
         fields: Vec<(u32, Value)>,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args;
+        ty.generic_args = (args).into();
         let fields = fields
             .into_iter()
             .map(|(k, v)| (field(&ty, k), v))
@@ -171,7 +175,7 @@ impl Runtime {
     }
     fn comparer_base(&mut self, ty: &TypeHandle) -> Result<Option<(TypeHandle, bool)>> {
         let mut current = ty.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         loop {
             if current.is_builtin() {
                 return Ok(family(&self.base_type_name(&current)?).map(|equal| (current, equal)));
@@ -239,9 +243,9 @@ impl Runtime {
                         == Some(ty)
             })
     }
-    fn comparer_default(&mut self, element: &TypeHandle, equal: bool) -> Result<Value> {
+    pub(super) fn comparer_default(&mut self, element: &TypeHandle, equal: bool) -> Result<Value> {
         let mut base = self.builtin_type(if equal { EQUAL } else { ORDER });
-        base.generic_args = vec![element.clone()];
+        base.generic_args = (vec![element.clone()]).into();
         let key = field(&base, DEFAULT);
         if let Some(value) = self.statics.get(&key) {
             return Ok(value.clone());
@@ -251,7 +255,7 @@ impl Runtime {
         } else {
             "System.IComparable`1"
         });
-        contract.generic_args = vec![element.clone()];
+        contract.generic_args = (vec![element.clone()]).into();
         let (kind, argument) = if self.type_assignable(element, &contract)? {
             (
                 if equal {
@@ -372,7 +376,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), left)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), left)?;
         let actual = self.value_type(left)?;
         if matches!(&target,CallTarget::External(e) if e.owner==TypeHandle::builtin(28)) {
             if !actual.is_builtin() && !self.is_value_type(&actual)? {
@@ -424,7 +428,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         let legacy_override = match &target {
             CallTarget::External(e) => {
                 e.owner.is_builtin()
@@ -505,7 +509,9 @@ impl Runtime {
                 | "System.Collections.IEqualityComparer"
                 | "System.Collections.Generic.IEqualityComparer`1"
         );
-        if !direct
+        let serializable = owner == "System.Runtime.Serialization.ISerializable"
+            && actual_name.as_deref() == Some(ENUM_EQUAL) && e.name == "GetObjectData";
+        if !direct && !serializable
             && !(interface && (native || actual_base.is_some()))
             && !(owner == "System.Object"
                 && native
@@ -579,14 +585,14 @@ impl Runtime {
                     "System.Comparison`1"
                 });
                 function.generic_args = if equal {
-                    vec![element.clone(), element.clone(), boolean]
+                    (vec![element.clone(), element.clone(), boolean]).into()
                 } else {
-                    vec![element.clone()]
+                    (vec![element.clone()]).into()
                 };
                 let mut params = vec![function];
                 if equal {
                     let mut hash = self.builtin_type("System.Func`2");
-                    hash.generic_args = vec![element.clone(), int];
+                    hash.generic_args = (vec![element.clone(), int]).into();
                     params.push(hash);
                 }
                 if !self.comparer_signature(e, args, false, &params, &e.owner) {
@@ -679,6 +685,21 @@ impl Runtime {
         let (base, equal) = base.ok_or_else(|| unsupported(e))?;
         let equal = *equal;
         let element = self.comparer_element(base)?;
+        if actual_name == ENUM_EQUAL && matches!(e.name.as_str(), ".ctor" | "GetObjectData") && args.len() == 3 {
+            let info = self.builtin_type("System.Runtime.Serialization.SerializationInfo");
+            let context = self.builtin_type("System.Runtime.Serialization.StreamingContext");
+            if !self.comparer_signature(e, args, true, &[info, context], &void) {
+                return Err(unsupported(e));
+            }
+            // Both the Mono player and CoreCLR constructors just call the base constructor.
+            // The serialized type override preserves the legacy non-Int32 enum format.
+            if e.name == "GetObjectData" && self.enum_storage_type(&element)? != Some(TypeHandle::builtin(8)) {
+                let mut target = self.builtin_type("System.Collections.Generic.ObjectEqualityComparer`1");
+                target.generic_args = vec![element].into();
+                self.ser_update_type(args[1].as_object()?, &target)?;
+            }
+            return Ok(None);
+        }
         if e.name == ".ctor" && self.comparer_signature(e, args, true, &[], &void) {
             return Ok(None);
         }

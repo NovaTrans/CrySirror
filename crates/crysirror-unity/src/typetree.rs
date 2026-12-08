@@ -118,11 +118,18 @@ impl TypeTree {
                 "UInt64" | "unsigned long long" => Value::Int(r.i64()?),
                 "float" => Value::Float(f64::from(r.f32()?)),
                 "double" => Value::Float(f64::from_le_bytes(r.take(8)?.try_into()?)),
-                "string" => {
+                // PropertyName is a `string` node holding an `int id` in
+                // release data; it decodes as that struct below.
+                "string" if self.children(i).iter().all(|&k| self.nodes[k].is_array) => {
                     let len = r.count(1)?;
-                    let s = String::from_utf8_lossy(r.take(len)?).into_owned();
+                    let raw = r.take(len)?;
+                    // Binary TextAsset payloads are stored as strings.
+                    let v = match std::str::from_utf8(raw) {
+                        Ok(s) => Value::String(s.to_owned()),
+                        Err(_) => Value::Bytes(raw.to_vec()),
+                    };
                     r.align()?;
-                    Value::String(s)
+                    v
                 }
                 "TypelessData" => {
                     let len = r.count(1)?;

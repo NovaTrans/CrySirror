@@ -5,7 +5,7 @@
 //! different OS thread execute it. No borrowed heap pointer crosses a handoff.
 use super::*;
 use std::collections::VecDeque;
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 mod background_finalizer;
@@ -104,16 +104,16 @@ impl DomainGate {
                 owner: Some(1),
                 native_owner: Some(thread::current().id()),
                 ready: VecDeque::new(),
-                roots: HashMap::new(),
-                blocked: HashSet::new(),
+                roots: HashMap::default(),
+                blocked: HashSet::default(),
                 next_id: 2,
                 owners: 1,
                 closing: false,
                 poison_reason: None,
                 event_epoch: 0,
-                host_ids: HashMap::from([(thread::current().id(), 1)]),
-                active_native: HashSet::new(),
-                host_lifetimes: HashMap::new(),
+                host_ids: HashMap::from_iter([(thread::current().id(), 1)]),
+                active_native: HashSet::default(),
+                host_lifetimes: HashMap::default(),
                 finalizer_signal: None,
             }),
             changed: Arc::new(Condvar::new()),
@@ -362,6 +362,7 @@ impl Runtime {
             synchronization_context,
             frames: Vec::new(),
             steps: 0,
+            retired_steps: 0,
             transient_roots: Vec::new(),
             pending_exception: None,
             filter_boundaries: Vec::new(),
@@ -398,6 +399,13 @@ impl Runtime {
         }
         SharedRuntime { gate }
     }
+    /// Number of logical processors available to this process.
+    pub fn processor_count() -> Result<i32> {
+        let n = std::thread::available_parallelism().map_err(|e| Error::Host(e.to_string()))?;
+        i32::try_from(n.get())
+            .map_err(|_| Error::ResourceLimit("processor count exceeds Int32".into()))
+    }
+
     pub fn managed_thread_id(&self) -> u64 {
         self.thread_id
     }
@@ -411,7 +419,7 @@ impl Runtime {
         for frame in &self.frames {
             // A frame with no managed arguments still owns executable metadata.
             // Parking publishes this token together with the ordinary roots.
-            roots.push(Value::MethodPtr(frame.method.clone()));
+            roots.push(Value::MethodPtr((*frame.method).clone()));
             roots.extend(frame.args.iter().cloned());
             roots.extend(frame.locals.iter().cloned());
             roots.extend(frame.stack.iter().cloned());
@@ -460,11 +468,16 @@ impl Runtime {
         self.thread_gate.close_finalizer(&state);
         self.thread_gate.changed.notify_all();
     }
+    #[inline(always)]
     pub(crate) fn thread_safepoint(&mut self) -> Result<()> {
         self.thread_quantum += 1;
         if self.thread_quantum < 128 {
             return Ok(());
         }
+        self.thread_safepoint_handoff()
+    }
+    #[inline(never)]
+    fn thread_safepoint_handoff(&mut self) -> Result<()> {
         self.thread_quantum = 0;
         self.thread_status_check()?;
         let gate = self.thread_gate.clone();
@@ -576,7 +589,7 @@ impl Runtime {
         let ty = self.builtin_type("System.Threading.Thread");
         let object = self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([(
+            fields: crate::value::FieldMap::from_iter([(
                 FieldHandle::new(usize::MAX, THREAD_ID, ty),
                 Value::I64(id as i64),
             )]),
@@ -755,7 +768,7 @@ impl Runtime {
                 continue;
             };
             self.threading.pool_busy += 1;
-            self.steps = 0;
+            self.reset_step_budget();
             let result = catch_unwind(AssertUnwindSafe(|| {
                 self.run_pool_execution_context(Value::Null, |runtime| (job.work)(runtime))
             }));
@@ -812,7 +825,7 @@ impl Runtime {
         if let Some(parameter) = parameter {
             args.push(parameter);
         }
-        self.invoke_target(CallTarget::External(method), args)
+        self.invoke_target(CallTarget::External(std::sync::Arc::new(method)), args)
             .map(|_| ())
             .map_err(|error| {
                 let error = self.public_error(error);
@@ -846,6 +859,17 @@ impl Runtime {
             Err(error) => return Some(Err(error.into())),
         };
         if owner == "System.Environment"
+            && method.name == "get_ProcessorCount"
+            && !method.signature.has_this
+            && args.is_empty()
+        {
+            return Some(
+                Self::processor_count()
+                    .map(|n| Some(Value::I32(n)))
+                    .map_err(Into::into),
+            );
+        }
+        if owner == "System.Environment"
             && method.name == "get_CurrentManagedThreadId"
             && args.is_empty()
         {
@@ -864,7 +888,7 @@ impl Runtime {
             return result;
         }
         self.thread_classic_signature(method, args)?;
-        let parameters = self.external_key(method)?.parameter_types;
+        let parameters = self.external_key(method)?.parameter_types.clone();
         let unsupported =
             || Error::Unsupported(format!("Thread::{} {:?}", method.name, method.signature));
         match (method.name.as_str(), args.len()) {

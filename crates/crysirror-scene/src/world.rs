@@ -207,11 +207,16 @@ pub struct EntitySpec {
     /// Dynamic diffuse GI volume (ADR 0028).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub irradiance_volume: Option<crate::components::IrradianceVolumeSpec>,
+    /// Camera and shadow-map participation of the geometry.
+    #[serde(default, skip_serializing_if = "crate::components::ShadowCasting::is_on")]
+    pub shadow_casting: crate::components::ShadowCasting,
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Entity {
-    spec: EntitySpec,
+    /// Shared until changed: staged world copies clone only the entities a
+    /// command or tick modifies.
+    spec: std::sync::Arc<EntitySpec>,
     generation: u32,
     events: Vec<IntEvent>,
 }
@@ -391,6 +396,12 @@ pub enum WorldCommand {
         id: u32,
         vfx: Option<crysirror_vfx::SystemSpec>,
     },
+    /// Replace the per-entity part of a program draw (constant data,
+    /// textures, samplers, state); the entity's geometry becomes it.
+    SetProgram {
+        id: u32,
+        program: crate::program::ProgramSpec,
+    },
     SetLight {
         id: u32,
         light: Option<crate::components::LightSpec>,
@@ -461,9 +472,10 @@ impl World {
                 .entities
                 .get_mut(&h.id)
                 .unwrap();
-            entity.spec.transform = transform.clone();
-            entity.spec.velocity = *linear;
-            entity.spec.angular_velocity = *angular;
+            let spec = std::sync::Arc::make_mut(&mut entity.spec);
+            spec.transform = transform.clone();
+            spec.velocity = *linear;
+            spec.angular_velocity = *angular;
         }
         self.revision = revision;
         Ok(())
@@ -514,7 +526,7 @@ impl World {
             .map(|c| {
                 c.entities
                     .iter()
-                    .map(|(id, e)| (*id, e.generation, &e.spec))
+                    .map(|(id, e)| (*id, e.generation, &*e.spec))
                     .collect()
             })
             .unwrap_or_default()
@@ -560,7 +572,7 @@ impl World {
                     owner.entities.insert(
                         entity.id,
                         Entity {
-                            spec: entity.clone(),
+                            spec: std::sync::Arc::new(entity.clone()),
                             generation,
                             events,
                         },
@@ -692,6 +704,7 @@ impl World {
                         | WorldCommand::SetAi { id, .. }
                         | WorldCommand::SetParticles { id, .. }
                         | WorldCommand::SetVfx { id, .. }
+                        | WorldCommand::SetProgram { id, .. }
                         | WorldCommand::SetLight { id, .. }
                         | WorldCommand::SetReflectionProbe { id, .. }
                         | WorldCommand::SetIrradianceVolume { id, .. } => *id,
@@ -701,45 +714,51 @@ impl World {
                         .entities
                         .get_mut(&id)
                         .context("world entity missing")?;
+                    let Entity { spec, events, .. } = entity;
+                    let spec = std::sync::Arc::make_mut(spec);
                     match other {
                         WorldCommand::SetTransform { transform, .. } => {
-                            entity.spec.transform = transform.clone()
+                            spec.transform = transform.clone()
                         }
                         WorldCommand::SetVelocity { velocity, .. } => {
-                            entity.spec.velocity = *velocity
+                            spec.velocity = *velocity
                         }
                         WorldCommand::SetAngularVelocity { velocity, .. } => {
-                            entity.spec.angular_velocity = *velocity
+                            spec.angular_velocity = *velocity
                         }
-                        WorldCommand::SetParent { parent, .. } => entity.spec.parent = *parent,
-                        WorldCommand::SetVisible { visible, .. } => entity.spec.visible = *visible,
+                        WorldCommand::SetParent { parent, .. } => spec.parent = *parent,
+                        WorldCommand::SetVisible { visible, .. } => spec.visible = *visible,
                         WorldCommand::SetMaterial { material, .. } => {
-                            entity.spec.material = material.clone()
+                            spec.material = material.clone()
                         }
                         WorldCommand::SetAnimation { animation, .. } => {
-                            entity.spec.animation = animation.clone()
+                            spec.animation = animation.clone()
                         }
                         WorldCommand::SetCollider { collider, .. } => {
-                            entity.spec.collider = collider.clone()
+                            spec.collider = collider.clone()
                         }
                         WorldCommand::SetGameplay { gameplay, .. } => {
-                            entity.spec.gameplay = gameplay.clone()
+                            spec.gameplay = gameplay.clone()
                         }
-                        WorldCommand::SetAi { ai, .. } => entity.spec.ai = ai.clone(),
+                        WorldCommand::SetAi { ai, .. } => spec.ai = ai.clone(),
                         WorldCommand::SetParticles { particles, .. } => {
-                            entity.spec.particles = particles.clone()
+                            spec.particles = particles.clone()
                         }
-                        WorldCommand::SetVfx { vfx, .. } => entity.spec.vfx = vfx.clone(),
-                        WorldCommand::SetLight { light, .. } => entity.spec.light = light.clone(),
+                        WorldCommand::SetVfx { vfx, .. } => spec.vfx = vfx.clone(),
+                        WorldCommand::SetProgram { program, .. } => {
+                            program.validate()?;
+                            spec.geometry = Some(crate::model::Geometry::Program(program.clone()))
+                        }
+                        WorldCommand::SetLight { light, .. } => spec.light = light.clone(),
                         WorldCommand::SetReflectionProbe { probe, .. } => {
-                            entity.spec.reflection_probe = probe.clone()
+                            spec.reflection_probe = probe.clone()
                         }
                         WorldCommand::SetIrradianceVolume { volume, .. } => {
-                            entity.spec.irradiance_volume = volume.clone()
+                            spec.irradiance_volume = volume.clone()
                         }
                         WorldCommand::Tween { tween, .. } => {
-                            entity.spec.tweens.push(tween.clone());
-                            entity.events.push(tween.event()?);
+                            spec.tweens.push(tween.clone());
+                            events.push(tween.event()?);
                         }
                         _ => unreachable!(),
                     }
@@ -943,20 +962,21 @@ impl World {
                             let Some(e) = owner.entities.get_mut(&track.entity) else {
                                 continue;
                             };
+                            let e = std::sync::Arc::make_mut(&mut e.spec);
                             let v = track.value_at(t);
                             use crate::sequence::TrackProperty as P;
                             match track.property {
-                                P::Translation => e.spec.transform.translation = [v[0], v[1], v[2]],
+                                P::Translation => e.transform.translation = [v[0], v[1], v[2]],
                                 P::Rotation => {
-                                    e.spec.transform.rotation_degrees = [v[0], v[1], v[2]]
+                                    e.transform.rotation_degrees = [v[0], v[1], v[2]]
                                 }
                                 P::Scale => {
-                                    e.spec.transform.scale = [v[0], v[1], v[2]]
+                                    e.transform.scale = [v[0], v[1], v[2]]
                                         .map(|x| if x.abs() < 1e-6 { 1e-6 } else { x })
                                 }
-                                P::Visible => e.spec.visible = v[0] > 0.5,
+                                P::Visible => e.visible = v[0] > 0.5,
                                 P::LightIntensity | P::LightColor | P::LightRange => {
-                                    if let Some(l) = e.spec.light.as_mut() {
+                                    if let Some(l) = e.light.as_mut() {
                                         match track.property {
                                             P::LightIntensity => l.intensity = v[0].max(0.),
                                             P::LightColor => {
@@ -987,41 +1007,54 @@ impl World {
                     }
                 }
                 for entity in owner.entities.values_mut() {
-                    if let (false, Some(a)) = (owner.paused, entity.spec.animation.as_mut()) {
-                        a.advance_with(&anim_defs, 0.016);
-                    }
-                    if let (false, Some(g)) = (owner.paused, entity.spec.gameplay.as_mut()) {
-                        g.tick(&defs, 0.016);
-                    }
                     // Physics-driven bodies are moved by the physics system.
                     let physics = entity
                         .spec
                         .collider
                         .as_ref()
                         .is_some_and(|c| c.body != crate::components::BodyKind::Static);
-                    if !owner.paused && !physics {
+                    // Integrating zero velocities changes only a negative zero
+                    // (to positive); such entities are left shared otherwise.
+                    let t = &entity.spec.transform;
+                    let negative_zero = |v: &[f32; 3]| v.iter().any(|x| *x == 0. && x.is_sign_negative());
+                    let moves = !owner.paused
+                        && !physics
+                        && (entity.spec.velocity != [0.; 3] || entity.spec.angular_velocity != [0.; 3] || negative_zero(&t.translation) || negative_zero(&t.rotation_degrees));
+                    let animates = !owner.paused && (entity.spec.animation.is_some() || entity.spec.gameplay.is_some());
+                    if !moves && !animates && entity.spec.tweens.is_empty() {
+                        continue;
+                    }
+                    let Entity { spec, events, .. } = entity;
+                    let spec = std::sync::Arc::make_mut(spec);
+                    if let (false, Some(a)) = (owner.paused, spec.animation.as_mut()) {
+                        a.advance_with(&anim_defs, 0.016);
+                    }
+                    if let (false, Some(g)) = (owner.paused, spec.gameplay.as_mut()) {
+                        g.tick(&defs, 0.016);
+                    }
+                    if moves {
                         for i in 0..3 {
-                            entity.spec.transform.translation[i] += entity.spec.velocity[i] * 0.016;
-                            entity.spec.transform.rotation_degrees[i] +=
-                                entity.spec.angular_velocity[i] * 0.016;
+                            spec.transform.translation[i] += spec.velocity[i] * 0.016;
+                            spec.transform.rotation_degrees[i] +=
+                                spec.angular_velocity[i] * 0.016;
                         }
                     }
-                    for (t, event) in entity.spec.tweens.iter().zip(&mut entity.events) {
+                    for (t, event) in spec.tweens.iter().zip(events.iter_mut()) {
                         event.update_time(if owner.paused { 0 } else { 16 }, 16);
                         event.frame();
                         let value = event.get_total_value() as f32 / 1000.;
                         match t.property {
-                            Property::X => entity.spec.transform.translation[0] = value,
-                            Property::Y => entity.spec.transform.translation[1] = value,
-                            Property::Z => entity.spec.transform.translation[2] = value,
+                            Property::X => spec.transform.translation[0] = value,
+                            Property::Y => spec.transform.translation[1] = value,
+                            Property::Z => spec.transform.translation[2] = value,
                             Property::RotationX => {
-                                entity.spec.transform.rotation_degrees[0] = value
+                                spec.transform.rotation_degrees[0] = value
                             }
                             Property::RotationY => {
-                                entity.spec.transform.rotation_degrees[1] = value
+                                spec.transform.rotation_degrees[1] = value
                             }
                             Property::RotationZ => {
-                                entity.spec.transform.rotation_degrees[2] = value
+                                spec.transform.rotation_degrees[2] = value
                             }
                         }
                     }
@@ -1118,7 +1151,7 @@ impl World {
                 // glTF models are drawn by the PBR path, not as flat triangles.
                 if matches!(
                     geometry,
-                    Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. }
+                    Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } | Geometry::Program(_)
                 ) {
                     continue;
                 }
@@ -1163,7 +1196,7 @@ impl World {
 }
 pub fn geometry_data(g: &Geometry) -> (Vec<[f32; 3]>, Vec<u32>) {
     match g {
-        Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } => {
+        Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } | Geometry::Program(_) => {
             (Vec::new(), Vec::new())
         }
         Geometry::Triangles { vertices, indices } => (vertices.clone(), indices.clone()),

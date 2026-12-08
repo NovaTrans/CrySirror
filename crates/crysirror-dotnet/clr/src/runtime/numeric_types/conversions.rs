@@ -18,7 +18,7 @@ fn group(name: &str)->Option<bool> {
 fn builtin(vm:&Runtime,ty:&TypeHandle)->Result<Option<String>> {
     if !ty.is_builtin() || !ty.generic_args.is_empty(){return Ok(None);}
     let name=vm.base_type_name(ty)?;
-    Ok((group(&name).is_some()||name==BIG||name==complex::NAME).then_some(name))
+    Ok((group(&name).is_some()||name==BIG||name==complex::NAME).then_some((name).into()))
 }
 fn schema(vm:&mut Runtime,e:&ExternalMethod,args:&[Value])->Result<Option<(TypeHandle,TypeHandle,bool,Option<bool>,Mode)>> {
     let Some((create,from,mode))=operation(&e.name) else{return Ok(None);};
@@ -43,7 +43,7 @@ fn schema(vm:&mut Runtime,e:&ExternalMethod,args:&[Value])->Result<Option<(TypeH
     }
     for ty in [&own,&other] {
         if builtin(vm,ty)?.is_some(){continue;}
-        let mut iface=vm.builtin_type(BASE);iface.generic_args=vec![ty.clone()];
+        let mut iface=vm.builtin_type(BASE);iface.generic_args=(vec![ty.clone()]).into();
         if !vm.type_assignable(ty,&iface)? {return Err(Error::TypeLoad("numeric type argument does not implement INumberBase of itself".into()));}
     }
     Ok(Some((own,other,create,from,mode)))
@@ -86,9 +86,9 @@ fn validate_selected(vm:&mut Runtime,target:&CallTarget,own:&TypeHandle,other:&T
         CallTarget::Managed(m)=>{
             let definition=vm.assembly(m.assembly)?.method(m.token)?;
             if definition.flags&0x10==0{return Err(invalid("numeric converter implementation is not static"));}
-            (m.assembly,definition.signature.clone(),m.type_args.clone(),m.method_args.clone())
+            (m.assembly,definition.signature.clone(),m.type_args.to_vec(),m.method_args.to_vec())
         },
-        CallTarget::External(e)=>(e.assembly,e.signature.clone(),e.owner.generic_args.clone(),e.method_args.clone()),
+        CallTarget::External(e)=>(e.assembly,e.signature.clone(),e.owner.generic_args.to_vec(),e.method_args.to_vec()),
     };
     let s=&signature;
     if s.has_this||s.explicit_this||s.calling_convention!=0||s.sentinel.is_some()||s.generic_arity!=1||ma.len()!=1||s.params.len()!=if create{1}else{2}{return Err(invalid("numeric converter implementation signature"));}
@@ -206,12 +206,12 @@ fn attempt(vm:&mut Runtime,assembly:usize,receiver:&TypeHandle,other:&TypeHandle
         let zero=vm.default_value(output_type)?;vm.write_byref(output,zero)?;return Ok(false);
     }
     let suffix=match mode{Mode::Checked=>"Checked",Mode::Saturating=>"Saturating",Mode::Truncating=>"Truncating"};
-    let mut owner=vm.builtin_type(BASE);owner.generic_args=vec![receiver.clone()];
+    let mut owner=vm.builtin_type(BASE);owner.generic_args=(vec![receiver.clone()]).into();
     let e=ExternalMethod{owner,name:format!("TryConvert{}{suffix}",if from{"From"}else{"To"}),assembly,method_token:None,method_args:vec![other.clone()],signature:MethodSig{
         has_this:false,explicit_this:false,generic_arity:1,calling_convention:0,sentinel:None,return_type:TypeSig::Bool,
         params:if from{vec![TypeSig::MVar(0),TypeSig::ByRef(Box::new(TypeSig::Var(0)))]}else{vec![TypeSig::Var(0),TypeSig::ByRef(Box::new(TypeSig::MVar(0)))]},
     }};
-    let target=vm.constrained_static_target(CallTarget::External(e),receiver)?;
+    let target=vm.constrained_static_target(CallTarget::External(std::sync::Arc::new(e)),receiver)?;
     let result=vm.invoke_target(target,vec![input.clone(),Value::ByRef(output.clone())])?.ok_or_else(||invalid("numeric converter returned void"))?;
     let result=result.as_i32()?!=0;
     let value=vm.read_byref(output)?;validate_value(vm,&value,output_type)?;
@@ -242,7 +242,7 @@ pub(super) fn call(vm:&mut Runtime,e:&ExternalMethod,args:&[Value],owner:&str)->
         }
         if own==other{return Ok(Some(vm.deref(&args[0])?));}
         let zero=vm.default_value(&own)?;
-        let object=vm.heap.allocate(ObjectData::Array{element_type:own.clone(),lengths:vec![1],lower_bounds:vec![0],elements:vec![zero]})?;
+        let object=vm.heap.allocate(ObjectData::Array{element_type:own.clone(),lengths:vec![1],lower_bounds:vec![0],elements:vec![zero].into()})?;
         let root=vm.heap.root(object)?;
         let address=ManagedByRef::ArrayElement{array:object,index:0};
         let success=attempt(vm,e.assembly,&own,&other,true,mode,&args[0],&address)? || attempt(vm,e.assembly,&other,&own,false,mode,&args[0],&address)?;

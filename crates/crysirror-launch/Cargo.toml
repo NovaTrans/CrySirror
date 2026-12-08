@@ -8,8 +8,8 @@ description = "Window-independent CrySirror player: engine detection, launch pla
 
 [features]
 unity-player = ["dep:crysirror-unity"]
-nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs"]
-smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb"]
+nfs = ["crysirror-network/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs", "crysirror-cmvs-integrated/nfs"]
+smb = ["crysirror-network/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb", "crysirror-cmvs-integrated/smb"]
 
 [dependencies]
 crysirror-unity = {workspace=true, optional=true, features=["player"]}
@@ -21,7 +21,8 @@ crysirror-exhibit.workspace = true
 crysirror-renpy.workspace = true
 crysirror-amanatsu = { workspace = true, features = ["runtime"] }
 crysirror-naughty-dog = { workspace = true, features = ["runtime"] }
-crysirror-cmvs = { workspace = true, features = ["runtime"] }
+crysirror-cmvs-native = { workspace = true, features = ["std-fs"] }
+crysirror-cmvs-integrated.workspace = true
 crysirror-vita-io.workspace = true
 crysirror-qlie = {workspace=true,features=["runtime"]}
 crysirror-minori.workspace = true
@@ -76,6 +77,9 @@ core-foundation = "=0.10.1"
 windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_Foundation", "Win32_System_Power", "Win32_UI_Input_Ime", "Win32_Graphics_Gdi"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+crysirror-rgss.workspace = true
+crysirror-rpg2k.workspace = true
+crysirror-rmmv.workspace = true
 bzip2 = "0.6.1"
 sha2 = "0.10"
 

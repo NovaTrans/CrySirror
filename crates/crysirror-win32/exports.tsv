@@ -1,0 +1,1652 @@
+dll	export	upstream_dispatch	upstream_wrapper	guest_stack_byte_offset_and_type	upstream_pe_symbol	upstream_pe_ordinal	upstream_pe_rva	x86_ret_pop_bytes	rgss_args	rgss_result	registration
+advapi32.dll	RegCloseKey	Sync	RegCloseKey	0:hKey HKEY	RegCloseKey	1	0x1000	4	l	l	registered
+advapi32.dll	RegCreateKeyA	Sync	RegCreateKeyA	0:hKey HKEY; 4:lpSubKey Option<&str>; 8:phkResult Option<&mut u32>	RegCreateKeyA	2	0x1009	12	lpp	l	registered
+advapi32.dll	RegCreateKeyExA	Sync	RegCreateKeyExA	0:hKey HKEY; 4:lpSubKey Option<&str>; 8:Reserved u32; 12:lpClass Option<&str>; 16:dwOptions u32; 20:samDesired u32; 24:lpSecurityAttributes u32; 28:phkResult Option<&mut u32>; 32:lpdwDisposition Option<&mut u32>	RegCreateKeyExA	3	0x1012	36	lplpllppp	l	registered
+advapi32.dll	RegCreateKeyExW	Sync	RegCreateKeyExW	0:hKey HKEY; 4:lpSubKey Option<&Str16>; 8:Reserved u32; 12:lpClass Option<&Str16>; 16:dwOptions u32; 20:samDesired u32; 24:lpSecurityAttributes u32; 28:phkResult Option<&mut u32>; 32:lpdwDisposition Option<&mut u32>	RegCreateKeyExW	4	0x101b	36	lplpllppp	l	registered
+advapi32.dll	RegOpenKeyA	Sync	RegOpenKeyA	0:hKey HKEY; 4:lpSubKey Option<&str>; 8:phkResult Option<&mut HKEY>	RegOpenKeyA	5	0x1024	12	lpp	l	registered
+advapi32.dll	RegOpenKeyExA	Sync	RegOpenKeyExA	0:hKey HKEY; 4:lpSubKey Option<&str>; 8:ulOptions u32; 12:samDesired u32; 16:phkResult Option<&mut HKEY>	RegOpenKeyExA	6	0x102d	20	lpllp	l	registered
+advapi32.dll	RegQueryValueExA	Sync	RegQueryValueExA	0:hKey HKEY; 4:lpValueName Option<&str>; 8:lpReserved u32; 12:lpType Option<&mut u32>; 16:lpData u32; 20:lpcbData Option<&mut u32>	RegQueryValueExA	7	0x1036	24	lppppp	l	registered
+advapi32.dll	RegQueryValueExW	Sync	RegQueryValueExW	0:hKey HKEY; 4:lpValueName Option<&Str16>; 8:lpReserved u32; 12:lpType Option<&mut u32>; 16:lpData u32; 20:lpcbData Option<&mut u32>	RegQueryValueExW	8	0x103f	24	lppppp	l	registered
+advapi32.dll	RegSetValueExA	Sync	RegSetValueExA	0:hKey HKEY; 4:lpValueName Option<&str>; 8:Reserved u32; 12:dwType u32; 16:lpData u32; 20:cbData u32	RegSetValueExA	9	0x1048	24	lpllpl	l	registered
+advapi32.dll	RegSetValueExW	Sync	RegSetValueExW	0:hKey HKEY; 4:lpValueName Option<&Str16>; 8:Reserved u32; 12:dwType u32; 16:lpData u32; 20:cbData u32	RegSetValueExW	10	0x1051	24	lpllpl	l	registered
+bass.dll	BASS_ChannelGetPosition	Sync	BASS_ChannelGetPosition	0:mode u32	BASS_ChannelGetPosition	1	0x1000	4	ll	l	registered
+bass.dll	BASS_ErrorGetCode	-	-	-	-	-	-	-	-	l	local-extra
+bass.dll	BASS_Free	Sync	BASS_Free	0:arg1 u32	BASS_Free	2	0x1009	4	-	l	registered
+bass.dll	BASS_Init	Sync	BASS_Init	0:arg1 u32; 4:arg2 u32; 8:arg3 u32; 12:arg4 u32	BASS_Init	3	0x1012	16	lllll	l	registered
+bass.dll	BASS_MusicLoad	Sync	BASS_MusicLoad	0:arg1 u32; 4:arg2 u32; 8:arg3 u32; 12:arg4 u32; 16:arg5 u32	BASS_MusicLoad	4	0x101b	20	llllll	l	registered
+bass.dll	BASS_MusicPlay	Sync	BASS_MusicPlay	0:arg1 u32	BASS_MusicPlay	5	0x1024	4	l	l	registered
+bass.dll	BASS_MusicSetPositionScaler	Sync	BASS_MusicSetPositionScaler	0:arg1 u32; 4:arg2 u32	BASS_MusicSetPositionScaler	6	0x102d	8	ll	l	registered
+bass.dll	BASS_Start	Sync	BASS_Start	-	BASS_Start	7	0x1036	0	-	l	registered
+comctl32.dll	InitCommonControls	Sync	InitCommonControls	-	InitCommonControls	17	0x1009	0	-	l	registered
+comctl32.dll	_TrackMouseEvent	Sync	_TrackMouseEvent	0:lpEventTrack Option<&mut TRACKMOUSEEVENT>	_TrackMouseEvent	1	0x1000	4	p	l	registered
+ddraw.dll	DirectDrawCreate	Sync	DirectDrawCreate	0:lpGuid Option<&GUID>; 4:lplpDD Option<&mut u32>; 8:pUnkOuter u32	DirectDrawCreate	1	0x1000	12	lll	l	registered
+ddraw.dll	DirectDrawCreateClipper	Sync	DirectDrawCreateClipper	0:dwFlags u32; 4:lplpDDClipper Option<&mut u32>; 8:pUnkOuter u32	DirectDrawCreateClipper	2	0x1009	12	lll	l	registered
+ddraw.dll	DirectDrawCreateEx	Sync	DirectDrawCreateEx	0:lpGuid Option<&GUID>; 4:lplpDD Option<&mut u32>; 8:iid Option<&GUID>; 12:pUnkOuter u32	DirectDrawCreateEx	3	0x1012	16	llll	l	registered
+ddraw.dll	DirectDrawEnumerateA	-	-	-	-	-	-	-	ll	l	local-extra
+ddraw.dll	DirectDrawEnumerateExA	-	-	-	-	-	-	-	lll	l	local-extra
+ddraw.dll	DirectDrawEnumerateExW	-	-	-	-	-	-	-	lll	l	local-extra
+ddraw.dll	DirectDrawEnumerateW	-	-	-	-	-	-	-	ll	l	local-extra
+ddraw.dll	IDirectDraw2::CreateSurface	Sync	IDirectDraw2_CreateSurface	0:this u32; 4:desc Option<&DDSURFACEDESC>; 8:lplpDDSurface Option<&mut u32>; 12:pUnkOuter u32	IDirectDraw2_CreateSurface	4	0x101b	16	-	-	com-method
+ddraw.dll	IDirectDraw2::EnumDisplayModes	Async	IDirectDraw2_EnumDisplayModes	0:this u32; 4:dwFlags u32; 8:lpSurfaceDesc Option<&DDSURFACEDESC>; 12:lpContext u32; 16:lpEnumCallback u32	IDirectDraw2_EnumDisplayModes	5	0x1024	20	-	-	com-method
+ddraw.dll	IDirectDraw2::GetDisplayMode	Sync	IDirectDraw2_GetDisplayMode	0:this u32; 4:lpDDSurfaceDesc Option<&mut DDSURFACEDESC>	IDirectDraw2_GetDisplayMode	6	0x102d	8	-	-	com-method
+ddraw.dll	IDirectDraw2::QueryInterface	Sync	IDirectDraw2_QueryInterface	0:this u32; 4:riid Option<&GUID>; 8:ppvObject u32	IDirectDraw2_QueryInterface	7	0x1036	12	-	-	com-method
+ddraw.dll	IDirectDraw2::Release	Sync	IDirectDraw2_Release	0:this u32	IDirectDraw2_Release	8	0x103f	4	-	-	com-method
+ddraw.dll	IDirectDraw2::SetDisplayMode	Sync	IDirectDraw2_SetDisplayMode	0:this u32; 4:width u32; 8:height u32; 12:bpp u32	IDirectDraw2_SetDisplayMode	9	0x1048	16	-	-	com-method
+ddraw.dll	IDirectDraw7::CreateClipper	Sync	IDirectDraw7_CreateClipper	0:this u32; 4:unused u32; 8:lplpClipper Option<&mut u32>; 12:reserved u32	IDirectDraw7_CreateClipper	10	0x1051	16	-	-	com-method
+ddraw.dll	IDirectDraw7::CreatePalette	Sync	IDirectDraw7_CreatePalette	0:this u32; 4:flags Result<DDPCAPS, u32>; 8:entries u32; 12:lplpPalette u32; 16:unused u32	IDirectDraw7_CreatePalette	11	0x105a	20	-	-	com-method
+ddraw.dll	IDirectDraw7::CreateSurface	Sync	IDirectDraw7_CreateSurface	0:this u32; 4:desc Option<&DDSURFACEDESC2>; 8:lpDirectDrawSurface7 Option<&mut u32>; 12:unused u32	IDirectDraw7_CreateSurface	12	0x1063	16	-	-	com-method
+ddraw.dll	IDirectDraw7::EnumDisplayModes	Async	IDirectDraw7_EnumDisplayModes	0:this u32; 4:dwFlags u32; 8:lpSurfaceDesc Option<&DDSURFACEDESC2>; 12:lpContext u32; 16:lpEnumCallback u32	IDirectDraw7_EnumDisplayModes	13	0x106c	20	-	-	com-method
+ddraw.dll	IDirectDraw7::GetDisplayMode	Sync	IDirectDraw7_GetDisplayMode	0:this u32; 4:lpDDSurfaceDesc Option<&mut DDSURFACEDESC2>	IDirectDraw7_GetDisplayMode	14	0x1075	8	-	-	com-method
+ddraw.dll	IDirectDraw7::Release	Sync	IDirectDraw7_Release	0:this u32	IDirectDraw7_Release	15	0x107e	4	-	-	com-method
+ddraw.dll	IDirectDraw7::RestoreDisplayMode	Sync	IDirectDraw7_RestoreDisplayMode	0:this u32	IDirectDraw7_RestoreDisplayMode	16	0x1087	4	-	-	com-method
+ddraw.dll	IDirectDraw7::SetCooperativeLevel	Async	IDirectDraw7_SetCooperativeLevel	0:this u32; 4:hwnd HWND; 8:flags Result<DDSCL, u32>	IDirectDraw7_SetCooperativeLevel	17	0x1090	12	-	-	com-method
+ddraw.dll	IDirectDraw7::SetDisplayMode	Sync	IDirectDraw7_SetDisplayMode	0:this u32; 4:width u32; 8:height u32; 12:bpp u32; 16:refresh u32; 20:flags u32	IDirectDraw7_SetDisplayMode	18	0x1099	24	-	-	com-method
+ddraw.dll	IDirectDraw7::WaitForVerticalBlank	Sync	IDirectDraw7_WaitForVerticalBlank	0:this u32; 4:flags u32; 8:_unused u32	IDirectDraw7_WaitForVerticalBlank	19	0x10a2	12	-	-	com-method
+ddraw.dll	IDirectDraw::CreateSurface	Sync	IDirectDraw_CreateSurface	0:this u32; 4:desc Option<&DDSURFACEDESC>; 8:lplpDDSurface Option<&mut u32>; 12:pUnkOuter u32	IDirectDraw_CreateSurface	54	0x11dd	16	-	-	com-method
+ddraw.dll	IDirectDraw::QueryInterface	Sync	IDirectDraw_QueryInterface	0:this u32; 4:riid Option<&GUID>; 8:ppvObject Option<&mut u32>	IDirectDraw_QueryInterface	55	0x11e6	12	-	-	com-method
+ddraw.dll	IDirectDraw::Release	Sync	IDirectDraw_Release	0:this u32	IDirectDraw_Release	56	0x11ef	4	-	-	com-method
+ddraw.dll	IDirectDraw::SetDisplayMode	Sync	IDirectDraw_SetDisplayMode	0:this u32; 4:width u32; 8:height u32; 12:bpp u32	IDirectDraw_SetDisplayMode	57	0x11f8	16	-	-	com-method
+ddraw.dll	IDirectDrawClipper::Release	Sync	IDirectDrawClipper_Release	0:this u32	IDirectDrawClipper_Release	20	0x10ab	4	-	-	com-method
+ddraw.dll	IDirectDrawClipper::SetHWnd	Sync	IDirectDrawClipper_SetHWnd	0:this u32; 4:unused u32; 8:hwnd HWND	IDirectDrawClipper_SetHWnd	21	0x10b4	12	-	-	com-method
+ddraw.dll	IDirectDrawPalette::Release	Sync	IDirectDrawPalette_Release	0:this u32	IDirectDrawPalette_Release	22	0x10bd	4	-	-	com-method
+ddraw.dll	IDirectDrawPalette::SetEntries	Sync	IDirectDrawPalette_SetEntries	0:this u32; 4:unused u32; 8:start u32; 12:count u32; 16:entries u32	IDirectDrawPalette_SetEntries	23	0x10c6	20	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::GetAttachedSurface	Sync	IDirectDrawSurface2_GetAttachedSurface	0:this u32; 4:lpDDSCaps Option<&DDSCAPS>; 8:lpDirectDrawSurface Option<&mut u32>	IDirectDrawSurface2_GetAttachedSurface	24	0x10cf	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::GetCaps	Sync	IDirectDrawSurface2_GetCaps	0:this u32; 4:lpDDSCAPS Option<&mut DDSCAPS>	IDirectDrawSurface2_GetCaps	25	0x10d8	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::GetSurfaceDesc	Sync	IDirectDrawSurface2_GetSurfaceDesc	0:this u32; 4:desc Option<&mut DDSURFACEDESC>	IDirectDrawSurface2_GetSurfaceDesc	26	0x10e1	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::Lock	Sync	IDirectDrawSurface2_Lock	0:this u32; 4:rect Option<&RECT>; 8:desc Option<&mut DDSURFACEDESC>; 12:flags Result<DDLOCK, u32>; 16:event u32	IDirectDrawSurface2_Lock	27	0x10ea	20	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::Release	Sync	IDirectDrawSurface2_Release	0:this u32	IDirectDrawSurface2_Release	28	0x10f3	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface2::Unlock	Sync	IDirectDrawSurface2_Unlock	0:this u32; 4:ptr u32	IDirectDrawSurface2_Unlock	29	0x10fc	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface3::Release	Sync	IDirectDrawSurface3_Release	0:this u32	IDirectDrawSurface3_Release	30	0x1105	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Blt	Sync	IDirectDrawSurface7_Blt	0:this u32; 4:lpDstRect Option<&RECT>; 8:lpSrc u32; 12:lpSrcRect Option<&RECT>; 16:flags Result<DDBLT, u32>; 20:lpDDBLTFX Option<&DDBLTFX>	IDirectDrawSurface7_Blt	31	0x110e	24	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::BltFast	Sync	IDirectDrawSurface7_BltFast	0:this u32; 4:x u32; 8:y u32; 12:lpSrc u32; 16:lpRect Option<&RECT>; 20:flags Result<DDBLTFAST, u32>	IDirectDrawSurface7_BltFast	32	0x1117	24	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Flip	Sync	IDirectDrawSurface7_Flip	0:this u32; 4:lpSurf u32; 8:flags Result<DDFLIP, u32>	IDirectDrawSurface7_Flip	33	0x1120	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::GetAttachedSurface	Sync	IDirectDrawSurface7_GetAttachedSurface	0:this u32; 4:lpDDSCaps2 Option<&DDSCAPS2>; 8:lpDirectDrawSurface7 Option<&mut u32>	IDirectDrawSurface7_GetAttachedSurface	34	0x1129	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::GetCaps	Sync	IDirectDrawSurface7_GetCaps	0:this u32; 4:lpDDSCAPS2 Option<&mut DDSCAPS2>	IDirectDrawSurface7_GetCaps	35	0x1132	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::GetDC	Sync	IDirectDrawSurface7_GetDC	0:this u32; 4:lpHDC u32	IDirectDrawSurface7_GetDC	36	0x113b	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::GetPixelFormat	Sync	IDirectDrawSurface7_GetPixelFormat	0:this u32; 4:fmt Option<&mut DDPIXELFORMAT>	IDirectDrawSurface7_GetPixelFormat	37	0x1144	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::GetSurfaceDesc	Sync	IDirectDrawSurface7_GetSurfaceDesc	0:this u32; 4:lpDesc Option<&mut DDSURFACEDESC2>	IDirectDrawSurface7_GetSurfaceDesc	38	0x114d	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::IsLost	Sync	IDirectDrawSurface7_IsLost	0:this u32	IDirectDrawSurface7_IsLost	39	0x1156	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Lock	Sync	IDirectDrawSurface7_Lock	0:this u32; 4:rect Option<&RECT>; 8:desc Option<&mut DDSURFACEDESC2>; 12:flags Result<DDLOCK, u32>; 16:unused u32	IDirectDrawSurface7_Lock	40	0x115f	20	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Release	Sync	IDirectDrawSurface7_Release	0:this u32	IDirectDrawSurface7_Release	41	0x1168	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::ReleaseDC	Sync	IDirectDrawSurface7_ReleaseDC	0:_this u32; 4:_hDC u32	IDirectDrawSurface7_ReleaseDC	42	0x1171	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Restore	Sync	IDirectDrawSurface7_Restore	0:_this u32	IDirectDrawSurface7_Restore	43	0x117a	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::SetClipper	Sync	IDirectDrawSurface7_SetClipper	0:this u32; 4:clipper u32	IDirectDrawSurface7_SetClipper	44	0x1183	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::SetColorKey	Sync	IDirectDrawSurface7_SetColorKey	0:this u32; 4:flags Result<DDCKEY, u32>; 8:key Option<&DDCOLORKEY>	IDirectDrawSurface7_SetColorKey	45	0x118c	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::SetPalette	Sync	IDirectDrawSurface7_SetPalette	0:this u32; 4:palette u32	IDirectDrawSurface7_SetPalette	46	0x1195	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface7::Unlock	Sync	IDirectDrawSurface7_Unlock	0:this u32; 4:rect Option<&mut RECT>	IDirectDrawSurface7_Unlock	47	0x119e	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface::GetAttachedSurface	Sync	IDirectDrawSurface_GetAttachedSurface	0:this u32; 4:lpDDSCaps Option<&DDSCAPS>; 8:lpDirectDrawSurface Option<&mut u32>	IDirectDrawSurface_GetAttachedSurface	48	0x11a7	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface::GetCaps	Sync	IDirectDrawSurface_GetCaps	0:this u32; 4:lpDDSCAPS Option<&mut DDSCAPS>	IDirectDrawSurface_GetCaps	49	0x11b0	8	-	-	com-method
+ddraw.dll	IDirectDrawSurface::Lock	Sync	IDirectDrawSurface_Lock	0:this u32; 4:rect Option<&RECT>; 8:desc Option<&mut DDSURFACEDESC>; 12:flags Result<DDLOCK, u32>; 16:event u32	IDirectDrawSurface_Lock	50	0x11b9	20	-	-	com-method
+ddraw.dll	IDirectDrawSurface::QueryInterface	Sync	IDirectDrawSurface_QueryInterface	0:this u32; 4:riid Option<&GUID>; 8:ppvObject Option<&mut u32>	IDirectDrawSurface_QueryInterface	51	0x11c2	12	-	-	com-method
+ddraw.dll	IDirectDrawSurface::Release	Sync	IDirectDrawSurface_Release	0:this u32	IDirectDrawSurface_Release	52	0x11cb	4	-	-	com-method
+ddraw.dll	IDirectDrawSurface::Unlock	Sync	IDirectDrawSurface_Unlock	0:this u32; 4:ptr u32	IDirectDrawSurface_Unlock	53	0x11d4	8	-	-	com-method
+dinput.dll	DirectInputCreateA	Sync	DirectInputCreateA	0:hinst u32; 4:version u32; 8:ppDI Option<&mut u32>; 12:pUnkOuter u32	DirectInputCreateA	1	0x1000	16	llll	l	registered
+dinput.dll	DirectInputCreateEx	-	-	-	-	-	-	-	lllll	l	local-extra
+dinput.dll	DirectInputCreateW	-	-	-	-	-	-	-	llll	l	local-extra
+dinput.dll	IDirectInput::AddRef	Sync	IDirectInput_AddRef	0:this u32	IDirectInput_AddRef	9	0x1048	4	-	-	com-method
+dinput.dll	IDirectInput::CreateDevice	Sync	IDirectInput_CreateDevice	0:this u32; 4:lpGUID Option<&GUID>; 8:lplpDirectInputDevice Option<&mut u32>; 12:pUnkOuter u32	IDirectInput_CreateDevice	10	0x1051	16	-	-	com-method
+dinput.dll	IDirectInput::EnumDevices	Sync	IDirectInput_EnumDevices	0:this u32; 4:dwDevType u32; 8:callback u32; 12:pvRef u32; 16:dwFlags u32	IDirectInput_EnumDevices	11	0x105a	20	-	-	com-method
+dinput.dll	IDirectInput::Release	Sync	IDirectInput_Release	0:this u32	IDirectInput_Release	12	0x1063	4	-	-	com-method
+dinput.dll	IDirectInputDevice::Acquire	Sync	IDirectInputDevice_Acquire	0:this u32	IDirectInputDevice_Acquire	2	0x1009	4	-	-	com-method
+dinput.dll	IDirectInputDevice::EnumObjects	Sync	IDirectInputDevice_EnumObjects	0:this u32; 4:lpCallback u32; 8:pvRef u32; 12:dwFlag u32	IDirectInputDevice_EnumObjects	3	0x1012	16	-	-	com-method
+dinput.dll	IDirectInputDevice::GetDeviceData	Sync	IDirectInputDevice_GetDeviceData	0:this u32; 4:cbObjectData u32; 8:rgdod u32; 12:pdwInOut Option<&mut u32>; 16:dwFlags u32	IDirectInputDevice_GetDeviceData	4	0x101b	20	-	-	com-method
+dinput.dll	IDirectInputDevice::SetCooperativeLevel	Sync	IDirectInputDevice_SetCooperativeLevel	0:this u32; 4:hwnd HWND; 8:dwFlags u32	IDirectInputDevice_SetCooperativeLevel	5	0x1024	12	-	-	com-method
+dinput.dll	IDirectInputDevice::SetDataFormat	Sync	IDirectInputDevice_SetDataFormat	0:this u32; 4:lpdf Option<&DIDATAFORMAT>	IDirectInputDevice_SetDataFormat	6	0x102d	8	-	-	com-method
+dinput.dll	IDirectInputDevice::SetEventNotification	Sync	IDirectInputDevice_SetEventNotification	0:this u32; 4:hEvent u32	IDirectInputDevice_SetEventNotification	7	0x1036	8	-	-	com-method
+dinput.dll	IDirectInputDevice::SetProperty	Sync	IDirectInputDevice_SetProperty	0:this u32; 4:rguidProp Option<&GUID>; 8:pdiph u32	IDirectInputDevice_SetProperty	8	0x103f	12	-	-	com-method
+dinput8.dll	DirectInput8Create	-	-	-	-	-	-	-	lllll	l	local-extra
+dinput8.dll	DllCanUnloadNow	-	-	-	-	-	-	-	-	l	local-extra
+dinput8.dll	DllGetClassObject	-	-	-	-	-	-	-	lll	l	local-extra
+dinput8.dll	DllRegisterServer	-	-	-	-	-	-	-	-	l	local-extra
+dinput8.dll	DllUnregisterServer	-	-	-	-	-	-	-	-	l	local-extra
+dinput8.dll	GetdfDIJoystick	-	-	-	-	-	-	-	-	l	local-extra
+dsound.dll	DirectSoundCaptureCreate	-	-	-	-	-	-	-	lll	l	local-extra
+dsound.dll	DirectSoundCaptureCreate8	-	-	-	-	-	-	-	lll	l	local-extra
+dsound.dll	DirectSoundCaptureEnumerateA	-	-	-	-	-	-	-	ll	l	local-extra
+dsound.dll	DirectSoundCaptureEnumerateW	-	-	-	-	-	-	-	ll	l	local-extra
+dsound.dll	DirectSoundCreate	Sync	DirectSoundCreate	0:lpGuid Option<&GUID>; 4:ppDS Option<&mut u32>; 8:pUnkOuter u32	DirectSoundCreate	1	0x1000	12	lll	l	registered
+dsound.dll	DirectSoundCreate8	-	-	-	-	-	-	-	lll	l	local-extra
+dsound.dll	DirectSoundEnumerateA	Sync	DirectSoundEnumerateA	0:lpDSEnumCallback u32; 4:lpContext u32	DirectSoundEnumerateA	2	0x1009	8	ll	l	registered
+dsound.dll	DirectSoundEnumerateW	-	-	-	-	-	-	-	ll	l	local-extra
+dsound.dll	DirectSoundFullDuplexCreate	-	-	-	-	-	-	-	llllllllll	l	local-extra
+dsound.dll	GetDeviceID	-	-	-	-	-	-	-	ll	l	local-extra
+dsound.dll	IDirectSound::CreateSoundBuffer	Sync	IDirectSound_CreateSoundBuffer	0:this u32; 4:lpcDSBufferDesc Option<&DSBUFFERDESC>; 8:lplpDirectSoundBuffer Option<&mut u32>; 12:pUnkOuter u32	IDirectSound_CreateSoundBuffer	10	0x1051	16	-	-	com-method
+dsound.dll	IDirectSound::Release	Sync	IDirectSound_Release	0:this u32	IDirectSound_Release	11	0x105a	4	-	-	com-method
+dsound.dll	IDirectSound::SetCooperativeLevel	Sync	IDirectSound_SetCooperativeLevel	0:this u32; 4:hwnd u32; 8:dwLevel u32	IDirectSound_SetCooperativeLevel	12	0x1063	12	-	-	com-method
+dsound.dll	IDirectSoundBuffer::GetCurrentPosition	Sync	IDirectSoundBuffer_GetCurrentPosition	0:this u32; 4:lpdwCurrentPlayCursor Option<&mut u32>; 8:lpdwCurrentWriteCursor Option<&mut u32>	IDirectSoundBuffer_GetCurrentPosition	3	0x1012	12	-	-	com-method
+dsound.dll	IDirectSoundBuffer::GetStatus	Sync	IDirectSoundBuffer_GetStatus	0:this u32; 4:lpdwStatus Option<&mut u32>	IDirectSoundBuffer_GetStatus	4	0x101b	8	-	-	com-method
+dsound.dll	IDirectSoundBuffer::Lock	Sync	IDirectSoundBuffer_Lock	0:this u32; 4:dwWriteCursor u32; 8:dwWriteBytes u32; 12:lplpvAudioPtr1 Option<&mut u32>; 16:lpdwAudioBytes1 Option<&mut u32>; 20:lplpvAudioPtr2 Option<&mut u32>; 24:lpdwAudioBytes2 Option<&mut u32>; 28:dwFlags Result<DSBLOCK, u32>	IDirectSoundBuffer_Lock	5	0x1024	32	-	-	com-method
+dsound.dll	IDirectSoundBuffer::Play	Sync	IDirectSoundBuffer_Play	0:this u32; 4:dwReserved1 u32; 8:dwReserved2 u32; 12:dwFlags u32	IDirectSoundBuffer_Play	6	0x102d	16	-	-	com-method
+dsound.dll	IDirectSoundBuffer::Release	Sync	IDirectSoundBuffer_Release	0:this u32	IDirectSoundBuffer_Release	7	0x1036	4	-	-	com-method
+dsound.dll	IDirectSoundBuffer::SetFormat	Sync	IDirectSoundBuffer_SetFormat	0:this u32; 4:lpcfxFormat Option<&WAVEFORMATEX>	IDirectSoundBuffer_SetFormat	8	0x103f	8	-	-	com-method
+dsound.dll	IDirectSoundBuffer::Unlock	Sync	IDirectSoundBuffer_Unlock	0:this u32; 4:lpvAudioPtr1 u32; 8:dwAudioBytes1 u32; 12:lpvAudioPtr2 u32; 16:dwAudioBytes2 u32	IDirectSoundBuffer_Unlock	9	0x1048	20	-	-	com-method
+gdi32.dll	BitBlt	Sync	BitBlt	0:hdcDst HDC; 4:xDst i32; 8:yDst i32; 12:w i32; 16:h i32; 20:hdcSrc HDC; 24:xSrc i32; 28:ySrc i32; 32:rop Result<RasterOp, u32>	BitBlt	1	0x1000	36	lllllllll	l	registered
+gdi32.dll	CombineRgn	-	-	-	-	-	-	-	llll	l	local-extra
+gdi32.dll	CreateBitmap	Sync	CreateBitmap	0:nWidth u32; 4:nHeight u32; 8:nPlanes u32; 12:nBitCount u32; 16:lpBits u32	CreateBitmap	2	0x1009	20	lllll	l	registered
+gdi32.dll	CreateBrushIndirect	-	-	-	-	-	-	-	p	l	local-extra
+gdi32.dll	CreateCompatibleBitmap	Sync	CreateCompatibleBitmap	0:hdc HDC; 4:cx u32; 8:cy u32	CreateCompatibleBitmap	3	0x1012	12	lll	l	registered
+gdi32.dll	CreateCompatibleDC	Sync	CreateCompatibleDC	0:hdc HDC	CreateCompatibleDC	4	0x101b	4	l	l	registered
+gdi32.dll	CreateDIBSection	Sync	CreateDIBSection	0:hdc HDC; 4:pbmi Option<&BITMAPINFOHEADER>; 8:usage u32; 12:ppvBits Option<&mut u32>; 16:hSection u32; 20:offset u32	CreateDIBSection	5	0x1024	24	llllll	l	registered
+gdi32.dll	CreateDIBitmap	Sync	CreateDIBitmap	0:hdc HDC; 4:pbmih Option<&mut BITMAPINFOHEADER>; 8:flInit u32; 12:pjBits Option<&mut u8>; 16:pbmi Option<&mut BITMAPINFO>; 20:iUsage u32	CreateDIBitmap	6	0x102d	24	llllll	l	registered
+gdi32.dll	CreateEllipticRgn	-	-	-	-	-	-	-	llll	l	local-extra
+gdi32.dll	CreateEllipticRgnIndirect	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	CreateFontA	Sync	CreateFontA	0:cHeight i32; 4:cWidth i32; 8:cEscapement i32; 12:cOrientation i32; 16:cWeight u32; 20:bItalic u32; 24:bUnderline u32; 28:bStrikeOut u32; 32:iCharSet u32; 36:iOutPrecision u32; 40:iClipPrecision u32; 44:iQuality u32; 48:iPitchAndFamily u32; 52:pszFaceName Option<&str>	CreateFontA	7	0x1036	56	llllllllllllll	l	registered
+gdi32.dll	CreateFontIndirectA	-	-	-	-	-	-	-	p	l	local-extra
+gdi32.dll	CreateHatchBrush	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	CreatePalette	Sync	CreatePalette	0:plpal u32	CreatePalette	8	0x103f	4	l	l	registered
+gdi32.dll	CreatePatternBrush	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	CreatePen	Sync	CreatePen	0:iStyle Result<PS, u32>; 4:cWidth u32; 8:color COLORREF	CreatePen	9	0x1048	12	lll	l	registered
+gdi32.dll	CreatePolyPolygonRgn	-	-	-	-	-	-	-	llll	l	local-extra
+gdi32.dll	CreatePolygonRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	CreateRectRgn	-	-	-	-	-	-	-	llll	l	local-extra
+gdi32.dll	CreateRectRgnIndirect	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	CreateRoundRectRgn	-	-	-	-	-	-	-	llllll	l	local-extra
+gdi32.dll	CreateSolidBrush	Sync	CreateSolidBrush	0:color COLORREF	CreateSolidBrush	10	0x1051	4	l	l	registered
+gdi32.dll	DeleteDC	Sync	DeleteDC	0:hdc u32	DeleteDC	11	0x105a	4	l	l	registered
+gdi32.dll	DeleteObject	Sync	DeleteObject	0:handle HGDIOBJ	DeleteObject	12	0x1063	4	l	l	registered
+gdi32.dll	Ellipse	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	EnumFontFamiliesExA	Sync	EnumFontFamiliesExA	0:hdc HDC; 4:lpLogfont Option<&mut LOGFONTA>; 8:lpProc u32; 12:lParam LPARAM; 16:dwFlags u32	EnumFontFamiliesExA	13	0x106c	20	lllll	l	registered
+gdi32.dll	EqualRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	ExcludeClipRect	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	ExtCreateRegion	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	ExtSelectClipRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	FillRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	FrameRgn	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	GdiFlush	-	-	-	-	-	-	-	-	l	local-extra
+gdi32.dll	GetBitmapBits	-	-	-	-	-	-	-	llp	l	local-extra
+gdi32.dll	GetBkColor	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	GetClipBox	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	GetClipRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	GetCurrentObject	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	GetDCOrgEx	Sync	GetDCOrgEx	0:hdc HDC; 4:lpPoint Option<&mut POINT>	GetDCOrgEx	14	0x1075	8	ll	l	registered
+gdi32.dll	GetDIBits	Sync	GetDIBits	0:hdc HDC; 4:hbm HBITMAP; 8:start u32; 12:cLines u32; 16:lpvBits Option<&mut u8>; 20:lpbmi Option<&mut BITMAPINFO>; 24:usage u32	GetDIBits	15	0x107e	28	lllllll	l	registered
+gdi32.dll	GetDeviceCaps	Sync	GetDeviceCaps	0:hdc HDC; 4:index Result<GetDeviceCapsArg, u32>	GetDeviceCaps	16	0x1087	8	ll	l	registered
+gdi32.dll	GetLayout	Sync	GetLayout	0:hdc HDC	GetLayout	17	0x1090	4	l	l	registered
+gdi32.dll	GetMetaRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	GetObjectA	Sync	GetObjectA	0:handle HGDIOBJ; 4:bytes u32; 8:out u32	GetObjectA	18	0x1099	12	lll	l	registered
+gdi32.dll	GetObjectType	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	GetPaletteEntries	Sync	GetPaletteEntries	0:hpal HPALETTE; 4:iStart u32; 8:cEntries u32; 12:pPalEntries Option<&mut PALETTEENTRY>	GetPaletteEntries	19	0x10a2	16	llll	l	registered
+gdi32.dll	GetPixel	Sync	GetPixel	0:hdc HDC; 4:x u32; 8:y u32	GetPixel	20	0x10ab	12	lll	l	registered
+gdi32.dll	GetRandomRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	GetRegionData	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	GetRgnBox	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	GetStockObject	Sync	GetStockObject	0:i Result<GetStockObjectArg, u32>	GetStockObject	21	0x10b4	4	l	l	registered
+gdi32.dll	GetSystemPaletteEntries	Sync	GetSystemPaletteEntries	0:hdc HDC; 4:iStart u32; 8:cEntries u32; 12:pPalEntries Option<&mut PALETTEENTRY>	GetSystemPaletteEntries	22	0x10bd	16	llll	l	registered
+gdi32.dll	GetTextColor	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	GetTextExtentPoint32A	Sync	GetTextExtentPoint32A	0:hdc HDC; 4:lpString Option<&str>; 8:c i32; 12:psizl Option<&mut SIZE>	GetTextExtentPoint32A	23	0x10c6	16	llll	l	registered
+gdi32.dll	GetTextExtentPoint32W	Sync	GetTextExtentPoint32W	0:hdc HDC; 4:lpString Option<&str>; 8:c i32; 12:psizl Option<&mut SIZE>	GetTextExtentPoint32W	24	0x10cf	16	llll	l	registered
+gdi32.dll	GetTextMetricsA	Sync	GetTextMetricsA	0:hdc HDC; 4:lptm Option<&mut TEXTMETRICA>	GetTextMetricsA	25	0x10d8	8	ll	l	registered
+gdi32.dll	GetTextMetricsW	Sync	GetTextMetricsW	0:hdc HDC; 4:lptm Option<&mut TEXTMETRICW>	GetTextMetricsW	26	0x10e1	8	ll	l	registered
+gdi32.dll	IntersectClipRect	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	InvertRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	LineDDA	Sync	LineDDA	0:xStart i32; 4:yStart i32; 8:xEnd i32; 12:yEnd i32; 16:lpProc u32; 20:data u32	LineDDA	27	0x10ea	24	llllll	l	registered
+gdi32.dll	LineTo	Sync	LineTo	0:hdc HDC; 4:x i32; 8:y i32	LineTo	28	0x10f3	12	lll	l	registered
+gdi32.dll	MoveToEx	Sync	MoveToEx	0:hdc HDC; 4:x i32; 8:y i32; 12:lppt Option<&mut POINT>	MoveToEx	29	0x10fc	16	llll	l	registered
+gdi32.dll	OffsetClipRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	OffsetRgn	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	PaintRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	PatBlt	Sync	PatBlt	0:hdc HDC; 4:x i32; 8:y i32; 12:w i32; 16:h i32; 20:rop Result<RasterOp, u32>	PatBlt	30	0x1105	24	llllll	l	registered
+gdi32.dll	PtInRegion	-	-	-	-	-	-	-	lll	l	local-extra
+gdi32.dll	PtVisible	Sync	PtVisible	0:hdc HDC; 4:x i32; 8:y i32	PtVisible	31	0x110e	12	lll	l	registered
+gdi32.dll	RealizePalette	Sync	RealizePalette	0:hdc HDC	RealizePalette	32	0x1117	4	l	l	registered
+gdi32.dll	RectInRegion	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	RectVisible	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	Rectangle	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	ResizePalette	Sync	ResizePalette	0:hpal HPALETTE; 4:n u32	ResizePalette	33	0x1120	8	ll	l	registered
+gdi32.dll	SelectClipRgn	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	SelectObject	Sync	SelectObject	0:hdc HDC; 4:hGdiObj HGDIOBJ	SelectObject	34	0x1129	8	ll	l	registered
+gdi32.dll	SelectPalette	Sync	SelectPalette	0:hdc HDC; 4:hPal HPALETTE; 8:bForceBkgd bool	SelectPalette	35	0x1132	12	lll	l	registered
+gdi32.dll	SetBitmapBits	-	-	-	-	-	-	-	llp	l	local-extra
+gdi32.dll	SetBkColor	Sync	SetBkColor	0:hdc HDC; 4:color COLORREF	SetBkColor	36	0x113b	8	ll	l	registered
+gdi32.dll	SetBkMode	Sync	SetBkMode	0:hdc HDC; 4:mode i32	SetBkMode	37	0x1144	8	ll	l	registered
+gdi32.dll	SetBrushOrgEx	Sync	SetBrushOrgEx	0:hdc HDC; 4:x i32; 8:y i32; 12:lppt Option<&mut POINT>	SetBrushOrgEx	38	0x114d	16	llll	l	registered
+gdi32.dll	SetDCBrushColor	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	SetDCPenColor	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	SetDIBits	-	-	-	-	-	-	-	lllllll	l	local-extra
+gdi32.dll	SetDIBitsToDevice	Sync	SetDIBitsToDevice	0:hdc HDC; 4:xDst i32; 8:yDst i32; 12:w i32; 16:h i32; 20:xSrc i32; 24:ySrc i32; 28:StartScan u32; 32:cLines u32; 36:lpBits u32; 40:lpBmi u32; 44:iUsage u32	SetDIBitsToDevice	39	0x1156	48	llllllllllll	l	registered
+gdi32.dll	SetLayout	Sync	SetLayout	0:hdc HDC; 4:l u32	SetLayout	40	0x115f	8	ll	l	registered
+gdi32.dll	SetMetaRgn	-	-	-	-	-	-	-	l	l	local-extra
+gdi32.dll	SetPaletteEntries	Sync	SetPaletteEntries	0:hpal HPALETTE; 4:iStart u32; 8:cEntries u32; 12:pPalEntries Option<&mut PALETTEENTRY>	SetPaletteEntries	41	0x1168	16	llll	l	registered
+gdi32.dll	SetPixel	Sync	SetPixel	0:hdc HDC; 4:x u32; 8:y u32; 12:color COLORREF	SetPixel	42	0x1171	16	llll	l	registered
+gdi32.dll	SetROP2	Sync	SetROP2	0:hdc HDC; 4:rop2 Result<R2, u32>	SetROP2	43	0x117a	8	ll	l	registered
+gdi32.dll	SetRectRgn	-	-	-	-	-	-	-	lllll	l	local-extra
+gdi32.dll	SetStretchBltMode	-	-	-	-	-	-	-	ll	l	local-extra
+gdi32.dll	SetSystemPaletteUse	Sync	SetSystemPaletteUse	0:hdc HDC; 4:use_ u32	SetSystemPaletteUse	44	0x1183	8	ll	l	registered
+gdi32.dll	SetTextAlign	Sync	SetTextAlign	0:hdc HDC; 4:fMode u32	SetTextAlign	45	0x118c	8	ll	l	registered
+gdi32.dll	SetTextColor	Sync	SetTextColor	0:hdc HDC; 4:color COLORREF	SetTextColor	46	0x1195	8	ll	l	registered
+gdi32.dll	StretchBlt	Sync	StretchBlt	0:hdcDst HDC; 4:xDst i32; 8:yDst i32; 12:wDst i32; 16:hDst i32; 20:hdcSrc HDC; 24:xSrc i32; 28:ySrc i32; 32:wSrc i32; 36:hSrc i32; 40:rop Result<RasterOp, u32>	StretchBlt	47	0x119e	44	lllllllllll	l	registered
+gdi32.dll	StretchDIBits	Sync	StretchDIBits	0:hdc HDC; 4:xDst i32; 8:yDst i32; 12:wDst i32; 16:hDst i32; 20:xSrc i32; 24:ySrc i32; 28:wSrc i32; 32:hSrc i32; 36:lpBits u32; 40:lpBmi u32; 44:iUsage u32; 48:rop Result<RasterOp, u32>	StretchDIBits	48	0x11a7	52	lllllllllllll	l	registered
+gdi32.dll	TextOutA	Sync	TextOutA	0:hdc HDC; 4:x u32; 8:y u32; 12:lpString Array<u8>	TextOutA	49	0x11b0	20	lllll	l	registered
+gdi32.dll	TextOutW	Sync	TextOutW	0:hdc HDC; 4:x u32; 8:y u32; 12:lpString Array<u16>	TextOutW	50	0x11b9	20	lllll	l	registered
+kernel32.dll	AcquireSRWLockExclusive	Sync	AcquireSRWLockExclusive	0:SRWLock Option<&mut SRWLOCK>	AcquireSRWLockExclusive	1	0x1000	4	l	l	registered
+kernel32.dll	AcquireSRWLockShared	Sync	AcquireSRWLockShared	0:SRWLock Option<&mut SRWLOCK>	AcquireSRWLockShared	2	0x1009	4	l	l	registered
+kernel32.dll	AddVectoredExceptionHandler	Sync	AddVectoredExceptionHandler	0:first u32; 4:handler u32	AddVectoredExceptionHandler	3	0x1012	8	ll	l	registered
+kernel32.dll	Beep	Sync	Beep	0:dwFreq u32; 4:dwDuration u32	Beep	4	0x101b	8	ll	l	registered
+kernel32.dll	CloseHandle	Sync	CloseHandle	0:hObject HFILE	CloseHandle	5	0x1024	4	l	l	registered
+kernel32.dll	CompareStringA	Sync	CompareStringA	0:Locale u32; 4:dwCmpFlags u32; 8:lpString1 u32; 12:cchCount1 i32; 16:lpString2 u32; 20:cchCount2 i32	CompareStringA	6	0x102d	24	llplpl	l	registered
+kernel32.dll	CompareStringW	Sync	CompareStringW	0:Locale u32; 4:dwCmpFlags u32; 8:lpString1 u32; 12:cchCount1 i32; 16:lpString2 u32; 20:cchCount2 i32	CompareStringW	7	0x1036	24	llplpl	l	registered
+kernel32.dll	CreateDirectoryA	Sync	CreateDirectoryA	0:lpPathName Option<&str>; 4:lpSecurityAttributes u32	CreateDirectoryA	8	0x103f	8	pp	l	registered
+kernel32.dll	CreateDirectoryW	Sync	CreateDirectoryW	0:lpPathName Option<&Str16>; 4:lpSecurityAttributes Option<&mut SECURITY_ATTRIBUTES>	CreateDirectoryW	9	0x1048	8	pp	l	registered
+kernel32.dll	CreateEventA	Sync	CreateEventA	0:lpEventAttributes u32; 4:bManualReset bool; 8:bInitialState bool; 12:lpName Option<&str>	CreateEventA	10	0x1051	16	pllp	l	registered
+kernel32.dll	CreateFileA	Sync	CreateFileA	0:lpFileName Option<&str>; 4:dwDesiredAccess Result<GENERIC, u32>; 8:dwShareMode u32; 12:lpSecurityAttributes u32; 16:dwCreationDisposition Result<CreationDisposition, u32>; 20:dwFlagsAndAttributes Result<FlagsAndAttributes, u32>; 24:hTemplateFile HFILE	CreateFileA	11	0x105a	28	pllplll	l	registered
+kernel32.dll	CreateFileMappingA	Sync	CreateFileMappingA	0:hFile HFILE; 4:lpFileMappingAttributes Option<&mut SECURITY_ATTRIBUTES>; 8:flProtect u32; 12:dwMaximumSizeHigh u32; 16:dwMaximumSizeLow u32; 20:lpName Option<&str>	CreateFileMappingA	12	0x1063	24	llllll	l	registered
+kernel32.dll	CreateFileW	Sync	CreateFileW	0:lpFileName Option<&Str16>; 4:dwDesiredAccess Result<GENERIC, u32>; 8:dwShareMode u32; 12:lpSecurityAttributes u32; 16:dwCreationDisposition Result<CreationDisposition, u32>; 20:dwFlagsAndAttributes Result<FlagsAndAttributes, u32>; 24:hTemplateFile HFILE	CreateFileW	13	0x106c	28	pllplll	l	registered
+kernel32.dll	CreateMutexA	Sync	CreateMutexA	0:lpMutexAttributes Option<&mut SECURITY_ATTRIBUTES>; 4:bInitialOwner bool; 8:lpName Option<&str>	CreateMutexA	14	0x1075	12	lll	l	registered
+kernel32.dll	CreatePipe	Sync	CreatePipe	0:hReadPipe Option<&mut HFILE>; 4:hWritePipe Option<&mut HFILE>; 8:lpPipeAttributes Option<&mut SECURITY_ATTRIBUTES>; 12:nSize u32	CreatePipe	15	0x107e	16	llll	l	registered
+kernel32.dll	CreateProcessA	Sync	CreateProcessA	0:lpApplicationName Option<&str>; 4:lpCommandLine Option<&str>; 8:lpProcessAttributes Option<&mut SECURITY_ATTRIBUTES>; 12:lpThreadAttributes Option<&mut SECURITY_ATTRIBUTES>; 16:bInheritHandles bool; 20:dwCreationFlags u32; 24:lpEnvironment Option<&mut u8>; 28:lpCurrentDirectory Option<&str>; 32:lpStartupInfo Option<&mut STARTUPINFOA>; 36:lpProcessInformation Option<&mut PROCESS_INFORMATION>	CreateProcessA	16	0x1087	40	llllllllll	l	registered
+kernel32.dll	CreateProcessW	Sync	CreateProcessW	0:lpApplicationName Option<&Str16>; 4:lpCommandLine Option<&Str16>; 8:lpProcessAttributes Option<&mut SECURITY_ATTRIBUTES>; 12:lpThreadAttributes Option<&mut SECURITY_ATTRIBUTES>; 16:bInheritHandles bool; 20:dwCreationFlags u32; 24:lpEnvironment Option<&mut u32>; 28:lpCurrentDirectory Option<&Str16>; 32:lpStartupInfo Option<&mut STARTUPINFOW>; 36:lpProcessInformation Option<&mut PROCESS_INFORMATION>	CreateProcessW	17	0x1090	40	llllllllll	l	registered
+kernel32.dll	CreateSemaphoreA	-	-	-	-	-	-	-	llll	l	local-extra
+kernel32.dll	CreateThread	Async	CreateThread	0:lpThreadAttributes u32; 4:dwStackSize u32; 8:lpStartAddress u32; 12:lpParameter u32; 16:dwCreationFlags u32; 20:lpThreadId u32	CreateThread	18	0x1099	24	llllll	l	registered
+kernel32.dll	DebugBreak	Sync	DebugBreak	-	DebugBreak	19	0x10a2	0	-	l	registered
+kernel32.dll	DecodePointer	Sync	DecodePointer	0:ptr u32	DecodePointer	20	0x10a9	4	l	l	registered
+kernel32.dll	DeleteCriticalSection	Sync	DeleteCriticalSection	0:lpCriticalSection u32	DeleteCriticalSection	21	0x10b2	4	l	l	registered
+kernel32.dll	DeleteFileA	Sync	DeleteFileA	0:lpFileName Option<&str>	DeleteFileA	22	0x10bb	4	l	l	registered
+kernel32.dll	DeleteFileW	Sync	DeleteFileW	0:lpFileName Option<&Str16>	DeleteFileW	23	0x10c4	4	l	l	registered
+kernel32.dll	DisableThreadLibraryCalls	Sync	DisableThreadLibraryCalls	0:hLibModule HMODULE	DisableThreadLibraryCalls	24	0x10cd	4	l	l	registered
+kernel32.dll	DuplicateHandle	Sync	DuplicateHandle	0:hSourceProcessHandle HANDLE<()>; 4:hSourceHandle HANDLE<()>; 8:hTargetProcessHandle HANDLE<()>; 12:lpTargetHandle Option<&mut HANDLE<()>>; 16:dwDesiredAccess u32; 20:bInheritHandle bool; 24:dwOptions u32	DuplicateHandle	25	0x10d6	28	lllllll	l	registered
+kernel32.dll	EncodePointer	Sync	EncodePointer	0:ptr u32	EncodePointer	26	0x10df	4	l	l	registered
+kernel32.dll	EnterCriticalSection	Sync	EnterCriticalSection	0:lpCriticalSection u32	EnterCriticalSection	27	0x10e8	4	l	l	registered
+kernel32.dll	EnumSystemLocalesA	Sync	EnumSystemLocalesA	0:lpLocaleEnumProc u32; 4:dwFlags u32	EnumSystemLocalesA	28	0x10f1	8	ll	l	registered
+kernel32.dll	ExitProcess	Sync	ExitProcess	0:uExitCode u32	ExitProcess	29	0x10fa	4	l	l	registered
+kernel32.dll	ExitThread	Sync	ExitThread	0:dwExitCode u32	ExitThread	30	0x1103	4	l	l	registered
+kernel32.dll	FileTimeToDosDateTime	Sync	FileTimeToDosDateTime	0:lpFileTime Option<&FILETIME>; 4:lpFatDate Option<&mut u16>; 8:lpFatTime Option<&mut u16>	FileTimeToDosDateTime	31	0x110c	12	ppp	l	registered
+kernel32.dll	FileTimeToLocalFileTime	Sync	FileTimeToLocalFileTime	0:lpFileTime Option<&FILETIME>; 4:lpLocalFileTime Option<&mut FILETIME>	FileTimeToLocalFileTime	32	0x1115	8	pp	l	registered
+kernel32.dll	FileTimeToSystemTime	Sync	FileTimeToSystemTime	0:lpFileTime Option<&FILETIME>; 4:lpSystemTime Option<&mut SYSTEMTIME>	FileTimeToSystemTime	33	0x111e	8	pp	l	registered
+kernel32.dll	FindClose	Sync	FindClose	0:hFindFile HFIND	FindClose	34	0x1127	4	l	l	registered
+kernel32.dll	FindFirstFileA	Sync	FindFirstFileA	0:lpFileName Option<&str>; 4:lpFindFileData Option<&mut WIN32_FIND_DATAA>	FindFirstFileA	35	0x1130	8	pp	l	registered
+kernel32.dll	FindFirstFileW	Sync	FindFirstFileW	0:lpFileName Option<&Str16>; 4:lpFindFileData Option<&mut WIN32_FIND_DATAW>	FindFirstFileW	36	0x1139	8	pp	l	registered
+kernel32.dll	FindNextFileA	Sync	FindNextFileA	0:hFindFile HFIND; 4:lpFindFileData Option<&mut WIN32_FIND_DATAA>	FindNextFileA	37	0x1142	8	lp	l	registered
+kernel32.dll	FindNextFileW	Sync	FindNextFileW	0:hFindFile HFILE; 4:lpFindFileData Option<&mut WIN32_FIND_DATAW>	FindNextFileW	38	0x114b	8	lp	l	registered
+kernel32.dll	FindResourceA	Sync	FindResourceA	0:hModule HMODULE; 4:lpName ResourceKey<&str>; 8:lpType ResourceKey<&str>	FindResourceA	39	0x1154	12	lll	l	registered
+kernel32.dll	FindResourceW	Sync	FindResourceW	0:hModule HMODULE; 4:lpName ResourceKey<&Str16>; 8:lpType ResourceKey<&Str16>	FindResourceW	40	0x115d	12	lll	l	registered
+kernel32.dll	FlushFileBuffers	Sync	FlushFileBuffers	0:hFile HFILE	FlushFileBuffers	41	0x1166	4	l	l	registered
+kernel32.dll	FormatMessageA	Sync	FormatMessageA	0:dwFlags u32; 4:lpSource u32; 8:dwMessageId u32; 12:dwLanguageId u32; 16:lpBuffer u32; 20:nSize u32; 24:args u32	FormatMessageA	42	0x116f	28	lllllll	l	registered
+kernel32.dll	FormatMessageW	Sync	FormatMessageW	0:dwFlags Result<FormatMessageFlags, u32>; 4:lpSource u32; 8:dwMessageId u32; 12:dwLanguageId u32; 16:lpBuffer u32; 20:nSize u32; 24:args u32	FormatMessageW	43	0x1178	28	lllllll	l	registered
+kernel32.dll	FreeEnvironmentStringsA	Sync	FreeEnvironmentStringsA	0:penv u32	FreeEnvironmentStringsA	44	0x1181	4	p	l	registered
+kernel32.dll	FreeEnvironmentStringsW	Sync	FreeEnvironmentStringsW	0:penv u32	FreeEnvironmentStringsW	45	0x118a	4	p	l	registered
+kernel32.dll	FreeLibrary	Sync	FreeLibrary	0:hLibModule HMODULE	FreeLibrary	46	0x1193	4	l	l	registered
+kernel32.dll	FreeResource	Sync	FreeResource	0:hResData u32	FreeResource	47	0x119c	4	l	l	registered
+kernel32.dll	GetACP	Sync	GetACP	-	GetACP	48	0x11a5	0	-	l	registered
+kernel32.dll	GetCPInfo	Sync	GetCPInfo	0:_CodePage u32; 4:_lpCPInfo u32	GetCPInfo	49	0x11ac	8	lp	l	registered
+kernel32.dll	GetCommandLineA	Sync	GetCommandLineA	-	GetCommandLineA	50	0x11b5	0	-	p	registered
+kernel32.dll	GetCommandLineW	Sync	GetCommandLineW	-	GetCommandLineW	51	0x11bc	0	-	p	registered
+kernel32.dll	GetConsoleMode	Sync	GetConsoleMode	0:hConsoleHandle HFILE; 4:lpMode Option<&mut u32>	GetConsoleMode	52	0x11c3	8	ll	l	registered
+kernel32.dll	GetConsoleOutputCP	Sync	GetConsoleOutputCP	-	GetConsoleOutputCP	53	0x11cc	0	-	l	registered
+kernel32.dll	GetConsoleScreenBufferInfo	Sync	GetConsoleScreenBufferInfo	0:_hConsoleOutput HANDLE<()>; 4:lpConsoleScreenBufferInfo Option<&mut CONSOLE_SCREEN_BUFFER_INFO>	GetConsoleScreenBufferInfo	54	0x11d3	8	ll	l	registered
+kernel32.dll	GetCurrentDirectoryA	Sync	GetCurrentDirectoryA	0:nBufferLength u32; 4:lpBuffer u32	GetCurrentDirectoryA	55	0x11dc	8	lp	l	registered
+kernel32.dll	GetCurrentDirectoryW	Sync	GetCurrentDirectoryW	0:nBufferLength u32; 4:lpBuffer u32	GetCurrentDirectoryW	56	0x11e5	8	lp	l	registered
+kernel32.dll	GetCurrentProcess	Sync	GetCurrentProcess	-	GetCurrentProcess	57	0x11ee	0	-	l	registered
+kernel32.dll	GetCurrentProcessId	Sync	GetCurrentProcessId	-	GetCurrentProcessId	58	0x11f5	0	-	l	registered
+kernel32.dll	GetCurrentThread	Sync	GetCurrentThread	-	GetCurrentThread	59	0x11fc	0	-	l	registered
+kernel32.dll	GetCurrentThreadId	Sync	GetCurrentThreadId	-	GetCurrentThreadId	60	0x1203	0	-	l	registered
+kernel32.dll	GetDiskFreeSpaceA	Sync	GetDiskFreeSpaceA	0:lpRootPathName Option<&str>; 4:lpSectorsPerCluster Option<&mut u32>; 8:lpBytesPerSector Option<&mut u32>; 12:lpNumberOfFreeClusters Option<&mut u32>; 16:lpTotalNumberOfClusters Option<&mut u32>	GetDiskFreeSpaceA	61	0x120a	20	lllll	l	registered
+kernel32.dll	GetDriveTypeA	Sync	GetDriveTypeA	0:lpRootPathName Option<&str>	GetDriveTypeA	62	0x1213	4	p	l	registered
+kernel32.dll	GetDriveTypeW	Sync	GetDriveTypeW	0:lpRootPathName Option<&Str16>	GetDriveTypeW	63	0x121c	4	p	l	registered
+kernel32.dll	GetEnvironmentStrings	Sync	GetEnvironmentStrings	-	GetEnvironmentStrings	64	0x1225	0	-	l	registered
+kernel32.dll	GetEnvironmentStringsW	Sync	GetEnvironmentStringsW	-	GetEnvironmentStringsW	65	0x122c	0	-	l	registered
+kernel32.dll	GetEnvironmentVariableA	Sync	GetEnvironmentVariableA	0:name Option<&str>; 4:buf ArrayOut<u8>	GetEnvironmentVariableA	66	0x1233	12	ppl	l	registered
+kernel32.dll	GetEnvironmentVariableW	Sync	GetEnvironmentVariableW	0:name Option<&Str16>; 4:buf ArrayOut<u16>	GetEnvironmentVariableW	67	0x123c	12	ppl	l	registered
+kernel32.dll	GetExitCodeProcess	Sync	GetExitCodeProcess	0:hProcess HPROCESS; 4:lpExitCode Option<&mut u32>	GetExitCodeProcess	68	0x1245	8	ll	l	registered
+kernel32.dll	GetExitCodeThread	-	-	-	-	-	-	-	lp	l	local-extra
+kernel32.dll	GetFileAttributesA	Sync	GetFileAttributesA	0:lpFileName Option<&str>	GetFileAttributesA	69	0x124e	4	p	l	registered
+kernel32.dll	GetFileAttributesW	Sync	GetFileAttributesW	0:lpFileName Option<&Str16>	GetFileAttributesW	70	0x1257	4	p	l	registered
+kernel32.dll	GetFileInformationByHandle	Sync	GetFileInformationByHandle	0:hFile HFILE; 4:lpFileInformation Option<&mut BY_HANDLE_FILE_INFORMATION>	GetFileInformationByHandle	71	0x1260	8	ll	l	registered
+kernel32.dll	GetFileSize	Sync	GetFileSize	0:hFile HFILE; 4:lpFileSizeHigh Option<&mut u32>	GetFileSize	72	0x1269	8	lp	l	registered
+kernel32.dll	GetFileTime	Sync	GetFileTime	0:hFile HFILE; 4:lpCreationTime Option<&mut FILETIME>; 8:lpLastAccessTime Option<&mut FILETIME>; 12:lpLastWriteTime Option<&mut FILETIME>	GetFileTime	73	0x1272	16	llll	l	registered
+kernel32.dll	GetFileType	Sync	GetFileType	0:hFile HFILE	GetFileType	74	0x127b	4	l	l	registered
+kernel32.dll	GetFullPathNameA	Sync	GetFullPathNameA	0:lpFileName Option<&str>; 4:nBufferLength u32; 8:lpBuffer u32; 12:lpFilePart Option<&mut u32>	GetFullPathNameA	75	0x1284	16	plpp	l	registered
+kernel32.dll	GetFullPathNameW	Sync	GetFullPathNameW	0:lpFileName Option<&Str16>; 4:nBufferLength u32; 8:lpBuffer u32; 12:lpFilePart Option<&mut u32>	GetFullPathNameW	76	0x128d	16	plpp	l	registered
+kernel32.dll	GetLastError	Sync	GetLastError	-	GetLastError	77	0x1296	0	-	l	registered
+kernel32.dll	GetLocalTime	Sync	GetLocalTime	0:lpSystemTime Option<&mut SYSTEMTIME>	GetLocalTime	78	0x129d	4	p	v	registered
+kernel32.dll	GetLocaleInfoA	Sync	GetLocaleInfoA	0:Locale u32; 4:LCType u32; 8:lpLCData Option<&str>; 12:cchData i32	GetLocaleInfoA	79	0x12a6	16	llpl	l	registered
+kernel32.dll	GetLocaleInfoW	Sync	GetLocaleInfoW	0:Locale u32; 4:LCType u32; 8:lpLCData Option<&Str16>; 12:cchData i32	GetLocaleInfoW	80	0x12af	16	llpl	l	registered
+kernel32.dll	GetLogicalDrives	Sync	GetLogicalDrives	-	GetLogicalDrives	81	0x12b8	0	-	l	registered
+kernel32.dll	GetModuleFileNameA	Sync	GetModuleFileNameA	0:hModule HMODULE; 4:filename ArrayOut<u8>	GetModuleFileNameA	82	0x12bf	12	lll	l	registered
+kernel32.dll	GetModuleFileNameW	Sync	GetModuleFileNameW	0:hModule HMODULE; 4:lpFilename u32; 8:nSize u32	GetModuleFileNameW	83	0x12c8	12	lll	l	registered
+kernel32.dll	GetModuleHandleA	Sync	GetModuleHandleA	0:lpModuleName Option<&str>	GetModuleHandleA	84	0x12d1	4	l	l	registered
+kernel32.dll	GetModuleHandleExW	Sync	GetModuleHandleExW	0:dwFlags u32; 4:lpModuleName Option<&Str16>; 8:hModule Option<&mut HMODULE>	GetModuleHandleExW	85	0x12da	12	lll	l	registered
+kernel32.dll	GetModuleHandleW	Sync	GetModuleHandleW	0:lpModuleName Option<&Str16>	GetModuleHandleW	86	0x12e3	4	l	l	registered
+kernel32.dll	GetNumberOfConsoleInputEvents	Sync	GetNumberOfConsoleInputEvents	0:hConsoleInput HANDLE<()>; 4:lpNumberOfEvents Option<&mut u32>	GetNumberOfConsoleInputEvents	87	0x12ec	8	ll	l	registered
+kernel32.dll	GetOEMCP	Sync	GetOEMCP	-	GetOEMCP	88	0x12f5	0	-	l	registered
+kernel32.dll	GetPrivateProfileIntA	Sync	GetPrivateProfileIntA	0:lpAppName Option<&str>; 4:lpKeyName Option<&str>; 8:nDefault u32; 12:lpFileName Option<&str>	GetPrivateProfileIntA	89	0x12fc	16	pplp	l	registered
+kernel32.dll	GetPrivateProfileIntW	Sync	GetPrivateProfileIntW	0:lpAppName Option<&Str16>; 4:lpKeyName Option<&Str16>; 8:nDefault u32; 12:lpFileName Option<&Str16>	GetPrivateProfileIntW	90	0x1305	16	pplp	l	registered
+kernel32.dll	GetPrivateProfileStringA	Sync	GetPrivateProfileStringA	0:lpAppName Option<&str>; 4:lpKeyName Option<&str>; 8:lpDefault Option<&str>; 12:lpReturnedString Option<&str>; 16:nSize u32; 20:lpFileName Option<&str>	GetPrivateProfileStringA	91	0x130e	24	pppplp	l	registered
+kernel32.dll	GetPrivateProfileStringW	Sync	GetPrivateProfileStringW	0:lpAppName Option<&Str16>; 4:lpKeyName Option<&Str16>; 8:lpDefault Option<&Str16>; 12:lpReturnedString ArrayOut<u16>; 20:lpFileName Option<&Str16>	GetPrivateProfileStringW	92	0x1317	24	pppplp	l	registered
+kernel32.dll	GetProcAddress	Sync	GetProcAddress	0:hModule HMODULE; 4:lpProcName GetProcAddressArg	GetProcAddress	93	0x1320	8	ll	l	registered
+kernel32.dll	GetProcessHeap	Sync	GetProcessHeap	-	GetProcessHeap	94	0x1329	0	-	l	registered
+kernel32.dll	GetProfileIntW	Sync	GetProfileIntW	0:lpAppName Option<&Str16>; 4:lpKeyName Option<&Str16>; 8:nDefault i32	GetProfileIntW	95	0x1330	12	ppl	l	registered
+kernel32.dll	GetProfileStringW	Sync	GetProfileStringW	0:lpAppName Option<&Str16>; 4:lpKeyName Option<&Str16>; 8:lpDefault Option<&Str16>; 12:lpReturnedString ArrayOut<u16>	GetProfileStringW	96	0x1339	20	ppppl	l	registered
+kernel32.dll	GetStartupInfoA	Sync	GetStartupInfoA	0:lpStartupInfo Option<&mut STARTUPINFOA>	GetStartupInfoA	97	0x1342	4	l	l	registered
+kernel32.dll	GetStartupInfoW	Sync	GetStartupInfoW	0:lpStartupInfo Option<&mut STARTUPINFOA>	GetStartupInfoW	98	0x134b	4	l	l	registered
+kernel32.dll	GetStdHandle	Sync	GetStdHandle	0:nStdHandle Result<STD, i32>	GetStdHandle	99	0x1354	4	l	l	registered
+kernel32.dll	GetStringTypeA	Sync	GetStringTypeA	0:Locale LCID; 4:dwInfoType u32; 8:lpSrcStr u32; 12:cchSrc i32; 16:lpCharType Option<&mut u32>	GetStringTypeA	100	0x135d	20	llplp	l	registered
+kernel32.dll	GetStringTypeW	Sync	GetStringTypeW	0:dwInfoType u32; 4:lpSrcStr u32; 8:cchSrc i32; 12:lpCharType Option<&mut u32>	GetStringTypeW	101	0x1366	16	lplp	l	registered
+kernel32.dll	GetSystemDirectoryA	Sync	GetSystemDirectoryA	0:lpBuffer u32; 4:uSize u32	GetSystemDirectoryA	102	0x136f	8	pl	l	registered
+kernel32.dll	GetSystemTime	Sync	GetSystemTime	0:lpSystemTime Option<&mut SYSTEMTIME>	GetSystemTime	103	0x1378	4	p	v	registered
+kernel32.dll	GetSystemTimeAsFileTime	Sync	GetSystemTimeAsFileTime	0:lpSystemTimeAsFileTime Option<&mut FILETIME>	GetSystemTimeAsFileTime	104	0x1381	4	p	v	registered
+kernel32.dll	GetThreadLocale	Sync	GetThreadLocale	-	GetThreadLocale	105	0x138a	0	-	l	registered
+kernel32.dll	GetThreadPriority	Sync	GetThreadPriority	0:hThread HTHREAD	GetThreadPriority	106	0x1391	4	l	l	registered
+kernel32.dll	GetTickCount	Sync	GetTickCount	-	GetTickCount	107	0x139a	0	-	l	registered
+kernel32.dll	GetTimeZoneInformation	Sync	GetTimeZoneInformation	0:lpTimeZoneInformation Option<&mut TIME_ZONE_INFORMATION>	GetTimeZoneInformation	108	0x13a1	4	l	l	registered
+kernel32.dll	GetUserDefaultLCID	Sync	GetUserDefaultLCID	-	GetUserDefaultLCID	109	0x13aa	0	-	l	registered
+kernel32.dll	GetUserDefaultUILanguage	Sync	GetUserDefaultUILanguage	-	GetUserDefaultUILanguage	110	0x13b1	0	-	l	registered
+kernel32.dll	GetVersion	Sync	GetVersion	-	GetVersion	111	0x13b8	0	-	l	registered
+kernel32.dll	GetVersionExA	Sync	GetVersionExA	0:lpVersionInformation Option<&mut OSVERSIONINFO>	GetVersionExA	112	0x13bf	4	l	l	registered
+kernel32.dll	GetWindowsDirectoryA	Sync	GetWindowsDirectoryA	0:lpBuffer u32; 4:uSize u32	GetWindowsDirectoryA	113	0x13c8	8	pl	l	registered
+kernel32.dll	GlobalAddAtomA	Sync	GlobalAddAtomA	0:lpString Option<&str>	GlobalAddAtomA	114	0x13d1	4	l	l	registered
+kernel32.dll	GlobalAlloc	Sync	GlobalAlloc	0:uFlags GMEM; 4:dwBytes u32	GlobalAlloc	115	0x13da	8	ll	l	registered
+kernel32.dll	GlobalFlags	Sync	GlobalFlags	0:hMem u32	GlobalFlags	116	0x13e3	4	l	l	registered
+kernel32.dll	GlobalFree	Sync	GlobalFree	0:hMem u32	GlobalFree	117	0x13ec	4	l	l	registered
+kernel32.dll	GlobalHandle	Sync	GlobalHandle	0:pMem u32	GlobalHandle	118	0x13f5	4	l	l	registered
+kernel32.dll	GlobalLock	Sync	GlobalLock	0:hMem HGLOBAL	GlobalLock	119	0x13fe	4	l	l	registered
+kernel32.dll	GlobalReAlloc	Sync	GlobalReAlloc	0:hMem u32; 4:dwBytes u32; 8:uFlags GMEM	GlobalReAlloc	120	0x1407	12	lll	l	registered
+kernel32.dll	GlobalSize	Sync	GlobalSize	0:hMem u32	GlobalSize	121	0x1410	4	l	l	registered
+kernel32.dll	GlobalUnlock	Sync	GlobalUnlock	0:hMem HGLOBAL	GlobalUnlock	122	0x1419	4	l	l	registered
+kernel32.dll	HeapAlloc	Sync	HeapAlloc	0:hHeap u32; 4:dwFlags Result<HeapAllocFlags, u32>; 8:dwBytes u32	HeapAlloc	123	0x1422	12	lll	l	registered
+kernel32.dll	HeapCompact	Sync	HeapCompact	0:hHeap u32; 4:dwFlags u32	HeapCompact	124	0x142b	8	ll	l	registered
+kernel32.dll	HeapCreate	Sync	HeapCreate	0:flOptions Result<HeapCreateFlags, u32>; 4:dwInitialSize u32; 8:dwMaximumSize u32	HeapCreate	125	0x1434	12	lll	l	registered
+kernel32.dll	HeapDestroy	Sync	HeapDestroy	0:hHeap u32	HeapDestroy	126	0x143d	4	l	l	registered
+kernel32.dll	HeapFree	Sync	HeapFree	0:hHeap u32; 4:dwFlags u32; 8:lpMem u32	HeapFree	127	0x1446	12	lll	l	registered
+kernel32.dll	HeapReAlloc	Sync	HeapReAlloc	0:hHeap u32; 4:dwFlags u32; 8:lpMem u32; 12:dwBytes u32	HeapReAlloc	128	0x144f	16	llll	l	registered
+kernel32.dll	HeapSetInformation	Sync	HeapSetInformation	0:HeapHandle u32; 4:HeapInformationClass u32; 8:HeapInformation u32; 12:HeapInformationLength u32	HeapSetInformation	129	0x1458	16	llll	l	registered
+kernel32.dll	HeapSize	Sync	HeapSize	0:hHeap u32; 4:dwFlags u32; 8:lpMem u32	HeapSize	130	0x1461	12	lll	l	registered
+kernel32.dll	HeapValidate	Sync	HeapValidate	0:hHeap u32; 4:dwFlags u32; 8:lpMem u32	HeapValidate	131	0x146a	12	lll	l	registered
+kernel32.dll	HeapWalk	Sync	HeapWalk	0:hHeap u32; 4:lpEntry Option<&mut PROCESS_HEAP_ENTRY>	HeapWalk	132	0x1473	8	lp	l	registered
+kernel32.dll	InitOnceBeginInitialize	Sync	InitOnceBeginInitialize	0:lpInitOnce Option<&mut INIT_ONCE>; 4:dwFlags u32; 8:fPending Option<&mut u32>; 12:lpContext u32	InitOnceBeginInitialize	133	0x147c	16	llll	l	registered
+kernel32.dll	InitOnceComplete	Sync	InitOnceComplete	0:lpInitOnce Option<&mut INIT_ONCE>; 4:dwFlags u32; 8:lpContext u32	InitOnceComplete	134	0x1485	12	lll	l	registered
+kernel32.dll	InitializeCriticalSection	Sync	InitializeCriticalSection	0:lpCriticalSection u32	InitializeCriticalSection	135	0x148e	4	l	l	registered
+kernel32.dll	InitializeCriticalSectionAndSpinCount	Sync	InitializeCriticalSectionAndSpinCount	0:lpCriticalSection u32; 4:dwSpinCount u32	InitializeCriticalSectionAndSpinCount	136	0x1497	8	ll	l	registered
+kernel32.dll	InitializeCriticalSectionEx	Sync	InitializeCriticalSectionEx	0:lpCriticalSection u32; 4:dwSpinCount u32; 8:flags u32	InitializeCriticalSectionEx	137	0x14a0	12	lll	l	registered
+kernel32.dll	InitializeSListHead	Sync	InitializeSListHead	0:ListHead Option<&mut SLIST_HEADER>	InitializeSListHead	138	0x14a9	4	l	l	registered
+kernel32.dll	InterlockedDecrement	Sync	InterlockedDecrement	0:addend Option<&mut u32>	InterlockedDecrement	139	0x14b2	4	p	l	registered
+kernel32.dll	InterlockedIncrement	Sync	InterlockedIncrement	0:addend Option<&mut u32>	InterlockedIncrement	140	0x14bb	4	p	l	registered
+kernel32.dll	IsBadCodePtr	Sync	IsBadCodePtr	0:lpfn u32	IsBadCodePtr	141	0x14c4	4	p	l	registered
+kernel32.dll	IsBadReadPtr	Sync	IsBadReadPtr	0:lp u32; 4:ucb u32	IsBadReadPtr	142	0x14cd	8	pl	l	registered
+kernel32.dll	IsBadWritePtr	Sync	IsBadWritePtr	0:lp u32; 4:ucb u32	IsBadWritePtr	143	0x14d6	8	pl	l	registered
+kernel32.dll	IsDBCSLeadByte	Sync	IsDBCSLeadByte	0:_TestChar u8	IsDBCSLeadByte	144	0x14df	4	l	l	registered
+kernel32.dll	IsDBCSLeadByteEx	Sync	IsDBCSLeadByteEx	0:_TestChar u8; 4:_CodePage u32	IsDBCSLeadByteEx	145	0x14e8	8	ll	l	registered
+kernel32.dll	IsDebuggerPresent	Sync	IsDebuggerPresent	-	IsDebuggerPresent	146	0x14f1	0	-	l	registered
+kernel32.dll	IsProcessorFeaturePresent	Sync	IsProcessorFeaturePresent	0:feature Result<ProcessorFeature, u32>	IsProcessorFeaturePresent	147	0x14f8	4	l	l	registered
+kernel32.dll	IsValidCodePage	Sync	IsValidCodePage	0:CodePage u32	IsValidCodePage	148	0x1501	4	l	l	registered
+kernel32.dll	IsValidLocale	Sync	IsValidLocale	0:Locale u32; 4:dwFlags u32	IsValidLocale	149	0x150a	8	ll	l	registered
+kernel32.dll	LCMapStringA	Sync	LCMapStringA	0:locale LCID; 4:dwMapFlags u32; 8:lpSrcStr u32; 12:cchSrc i32; 16:lpDestStr ArrayOut<u8>	LCMapStringA	150	0x1513	24	llplpl	l	registered
+kernel32.dll	LCMapStringW	Sync	LCMapStringW	0:locale LCID; 4:dwMapFlags u32; 8:lpSrcStr u32; 12:cchSrc i32; 16:lpDestStr ArrayOut<u16>	LCMapStringW	151	0x151c	24	llplpl	l	registered
+kernel32.dll	LeaveCriticalSection	Sync	LeaveCriticalSection	0:lpCriticalSection u32	LeaveCriticalSection	152	0x1525	4	l	l	registered
+kernel32.dll	LoadLibraryA	Async	LoadLibraryA	0:filename Option<&str>	LoadLibraryA	153	0x152e	4	l	l	registered
+kernel32.dll	LoadLibraryExA	-	-	-	-	-	-	-	lll	l	local-extra
+kernel32.dll	LoadLibraryExW	Async	LoadLibraryExW	0:lpLibFileName Option<&Str16>; 4:hFile HFILE; 8:dwFlags u32	LoadLibraryExW	154	0x1537	12	lll	l	registered
+kernel32.dll	LoadLibraryW	Async	LoadLibraryW	0:filename Option<&Str16>	LoadLibraryW	155	0x1540	4	l	l	registered
+kernel32.dll	LoadResource	Sync	LoadResource	0:hModule HMODULE; 4:hResInfo HRSRC	LoadResource	156	0x1549	8	ll	l	registered
+kernel32.dll	LocalAlloc	Sync	LocalAlloc	0:uFlags GMEM; 4:dwBytes u32	LocalAlloc	157	0x1552	8	ll	l	registered
+kernel32.dll	LocalFileTimeToFileTime	Sync	LocalFileTimeToFileTime	0:lpLocalFileTime Option<&mut FILETIME>; 4:lpFileTime Option<&mut FILETIME>	LocalFileTimeToFileTime	158	0x155b	8	pp	l	registered
+kernel32.dll	LocalFree	Sync	LocalFree	0:hMem u32	LocalFree	159	0x1564	4	l	l	registered
+kernel32.dll	LockFile	Sync	LockFile	0:hFile HFILE; 4:dwFileOffsetLow u32; 8:dwFileOffsetHigh u32; 12:nNumberOfBytesToLockLow u32; 16:nNumberOfBytesToLockHigh u32	LockFile	160	0x156d	20	lllll	l	registered
+kernel32.dll	LockResource	Sync	LockResource	0:hResData HRSRC	LockResource	161	0x1576	4	l	l	registered
+kernel32.dll	MoveFileA	Sync	MoveFileA	0:lpExistingFileName Option<&str>; 4:lpNewFileName Option<&str>	MoveFileA	162	0x157f	8	ll	l	registered
+kernel32.dll	MoveFileW	Sync	MoveFileW	0:lpExistingFileName Option<&Str16>; 4:lpNewFileName Option<&Str16>	MoveFileW	163	0x1588	8	ll	l	registered
+kernel32.dll	MulDiv	Sync	MulDiv	0:nNumber i32; 4:nNumerator i32; 8:nDenominator i32	MulDiv	164	0x1591	12	iii	i	registered
+kernel32.dll	MultiByteToWideChar	Sync	MultiByteToWideChar	0:CodePage Result<CP, u32>; 4:dwFlags Result<MB, u32>; 8:lpMultiByteStr u32; 12:cbMultiByte i32; 16:lpWideCharStr Option<ArrayOut<u16>>	MultiByteToWideChar	165	0x159a	24	llplpl	l	registered
+kernel32.dll	OpenEventA	-	-	-	-	-	-	-	lll	l	local-extra
+kernel32.dll	OpenFile	Sync	OpenFile	0:lpFileName Option<&str>; 4:lpReOpenBuff Option<&mut OFSTRUCT>; 8:uStyle u32	OpenFile	166	0x15a3	12	lll	l	registered
+kernel32.dll	OpenMutexA	Sync	OpenMutexA	0:dwDesiredAccess u32; 4:bInheritHandle bool; 8:lpName Option<&str>	OpenMutexA	167	0x15ac	12	lll	l	registered
+kernel32.dll	OutputDebugStringA	Sync	OutputDebugStringA	0:msg Option<&str>	OutputDebugStringA	168	0x15b5	4	l	l	registered
+kernel32.dll	PeekConsoleInputA	Sync	PeekConsoleInputA	0:hConsoleInput HANDLE<()>; 4:lpBuffer u32; 8:nLength u32; 12:lpNumberOfEventsRead Option<&mut u32>	PeekConsoleInputA	169	0x15be	16	llll	l	registered
+kernel32.dll	PeekNamedPipe	Sync	PeekNamedPipe	0:hNamedPipe HFILE; 4:lpBuffer Option<&mut u32>; 8:nBufferSize u32; 12:lpBytesRead Option<&mut u32>; 16:lpTotalBytesAvail Option<&mut u32>; 20:lpBytesLeftThisMessage Option<&mut u32>	PeekNamedPipe	170	0x15c7	24	llllll	l	registered
+kernel32.dll	PulseEvent	Sync	PulseEvent	0:hEvent HEVENT	PulseEvent	171	0x15d0	4	l	l	registered
+kernel32.dll	QueryPerformanceCounter	Sync	QueryPerformanceCounter	0:lpPerformanceCount Option<&mut LARGE_INTEGER>	QueryPerformanceCounter	172	0x15d9	4	p	l	registered
+kernel32.dll	QueryPerformanceFrequency	Sync	QueryPerformanceFrequency	0:lpFrequency u32	QueryPerformanceFrequency	173	0x15e2	4	p	l	registered
+kernel32.dll	RaiseException	Sync	RaiseException	0:dwExceptionCode u32; 4:dwExceptionFlags u32; 8:nNumberOfArguments u32; 12:lpArguments u32	RaiseException	174	0x15eb	16	llll	l	registered
+kernel32.dll	ReadConsoleA	Sync	ReadConsoleA	0:hConsoleInput HANDLE<()>; 4:lpBuffer Option<&mut u8>; 8:nNumberOfCharsToRead u32; 12:lpNumberOfCharsRead Option<&mut u32>; 16:pInputControl Option<&mut CONSOLE_READCONSOLE_CONTROL>	ReadConsoleA	175	0x15f4	20	lllll	l	registered
+kernel32.dll	ReadConsoleInputA	Sync	ReadConsoleInputA	0:hConsoleInput HANDLE<()>; 4:lpBuffer u32; 8:nLength u32; 12:lpNumberOfEventsRead Option<&mut u32>	ReadConsoleInputA	176	0x15fd	16	llll	l	registered
+kernel32.dll	ReadFile	Sync	ReadFile	0:hFile HFILE; 4:lpBuffer ArrayOut<u8>; 12:lpNumberOfBytesRead Option<&mut u32>; 16:lpOverlapped u32	ReadFile	177	0x1606	20	lplpp	l	registered
+kernel32.dll	ReleaseMutex	-	-	-	-	-	-	-	l	l	local-extra
+kernel32.dll	ReleaseSRWLockExclusive	Sync	ReleaseSRWLockExclusive	0:SRWLock Option<&mut SRWLOCK>	ReleaseSRWLockExclusive	178	0x160f	4	l	l	registered
+kernel32.dll	ReleaseSRWLockShared	Sync	ReleaseSRWLockShared	0:SRWLock Option<&mut SRWLOCK>	ReleaseSRWLockShared	179	0x1618	4	l	l	registered
+kernel32.dll	ReleaseSemaphore	-	-	-	-	-	-	-	lll	l	local-extra
+kernel32.dll	RemoveDirectoryA	Sync	RemoveDirectoryA	0:lpPathName Option<&str>	RemoveDirectoryA	180	0x1621	4	p	l	registered
+kernel32.dll	RemoveDirectoryW	Sync	RemoveDirectoryW	0:lpPathName Option<&Str16>	RemoveDirectoryW	181	0x162a	4	p	l	registered
+kernel32.dll	RemoveVectoredExceptionHandler	-	-	-	-	-	-	-	l	l	local-extra
+kernel32.dll	ResetEvent	Sync	ResetEvent	0:hEvent HEVENT	ResetEvent	182	0x1633	4	l	l	registered
+kernel32.dll	ResumeThread	Sync	ResumeThread	0:hThread HTHREAD	ResumeThread	183	0x163c	4	l	l	registered
+kernel32.dll	RtlFillMemory	-	-	-	-	-	-	-	pll	v	local-extra
+kernel32.dll	RtlMoveMemory	-	-	-	-	-	-	-	ppl	v	local-extra
+kernel32.dll	RtlUnwind	Sync	RtlUnwind	0:TargetFrame u32; 4:TargetIp u32; 8:ExceptionRecord u32; 12:ReturnValue u32	RtlUnwind	184	0x1645	16	llll	l	registered
+kernel32.dll	RtlZeroMemory	-	-	-	-	-	-	-	pl	v	local-extra
+kernel32.dll	SetConsoleCtrlHandler	Sync	SetConsoleCtrlHandler	0:_handlerRoutine DWORD; 4:_add u32	SetConsoleCtrlHandler	185	0x164e	8	ll	l	registered
+kernel32.dll	SetConsoleMode	Sync	SetConsoleMode	0:hConsoleHandle HANDLE<()>; 4:dwMode u32	SetConsoleMode	186	0x1657	8	ll	l	registered
+kernel32.dll	SetCurrentDirectoryA	Sync	SetCurrentDirectoryA	0:lpPathName Option<&str>	SetCurrentDirectoryA	187	0x1660	4	p	l	registered
+kernel32.dll	SetCurrentDirectoryW	Sync	SetCurrentDirectoryW	0:lpPathName Option<&Str16>	SetCurrentDirectoryW	188	0x1669	4	p	l	registered
+kernel32.dll	SetEndOfFile	Sync	SetEndOfFile	0:hFile HFILE	SetEndOfFile	189	0x1672	4	l	l	registered
+kernel32.dll	SetEnvironmentVariableA	Sync	SetEnvironmentVariableA	0:name Option<&str>; 4:value Option<&str>	SetEnvironmentVariableA	190	0x167b	8	pp	l	registered
+kernel32.dll	SetEnvironmentVariableW	Sync	SetEnvironmentVariableW	0:lpName Option<&Str16>; 4:lpValue Option<&Str16>	SetEnvironmentVariableW	191	0x1684	8	pp	l	registered
+kernel32.dll	SetErrorMode	Sync	SetErrorMode	0:uMode SEM	SetErrorMode	192	0x168d	4	l	l	registered
+kernel32.dll	SetEvent	Sync	SetEvent	0:hEvent HEVENT	SetEvent	193	0x1696	4	l	l	registered
+kernel32.dll	SetFileAttributesA	Sync	SetFileAttributesA	0:lpFileName Option<&str>; 4:dwFileAttributes Result<FileAttribute, u32>	SetFileAttributesA	194	0x169f	8	ll	l	registered
+kernel32.dll	SetFileAttributesW	Sync	SetFileAttributesW	0:lpFileName Option<&Str16>; 4:dwFileAttributes Result<FileAttribute, u32>	SetFileAttributesW	195	0x16a8	8	ll	l	registered
+kernel32.dll	SetFilePointer	Sync	SetFilePointer	0:hFile HFILE; 4:lDistanceToMove i32; 8:lpDistanceToMoveHigh Option<&mut i32>; 12:dwMoveMethod Result<FILE, u32>	SetFilePointer	196	0x16b1	16	llpl	l	registered
+kernel32.dll	SetFileTime	Sync	SetFileTime	0:hFile HFILE; 4:lpCreationTime Option<&FILETIME>; 8:lpLastAccessTime Option<&FILETIME>; 12:lpLastWriteTime Option<&FILETIME>	SetFileTime	197	0x16ba	16	llll	l	registered
+kernel32.dll	SetHandleCount	Sync	SetHandleCount	0:uNumber u32	SetHandleCount	198	0x16c3	4	l	l	registered
+kernel32.dll	SetLastError	Sync	SetLastError	0:dwErrCode Result<ERROR, u32>	SetLastError	199	0x16cc	4	l	v	registered
+kernel32.dll	SetLocalTime	Sync	SetLocalTime	0:lpSystemTime Option<&mut SYSTEMTIME>	SetLocalTime	200	0x16d5	4	l	l	registered
+kernel32.dll	SetPriorityClass	Sync	SetPriorityClass	0:hProcess HANDLE<()>; 4:dwPriorityClass u32	SetPriorityClass	201	0x16de	8	ll	l	registered
+kernel32.dll	SetStdHandle	Sync	SetStdHandle	0:nStdHandle Result<STD, i32>; 4:hHandle u32	SetStdHandle	202	0x16e7	8	ll	l	registered
+kernel32.dll	SetThreadDescription	Sync	SetThreadDescription	0:hThread HTHREAD; 4:lpThreadDescription Option<&Str16>	SetThreadDescription	203	0x16f0	8	ll	l	registered
+kernel32.dll	SetThreadPriority	Sync	SetThreadPriority	0:hThread HTHREAD; 4:nPriority u32	SetThreadPriority	204	0x16f9	8	ll	l	registered
+kernel32.dll	SetThreadStackGuarantee	Sync	SetThreadStackGuarantee	0:StackSizeInBytes Option<&mut u32>	SetThreadStackGuarantee	205	0x1702	4	l	l	registered
+kernel32.dll	SetUnhandledExceptionFilter	Sync	SetUnhandledExceptionFilter	0:_lpTopLevelExceptionFilter u32	SetUnhandledExceptionFilter	206	0x170b	4	l	l	registered
+kernel32.dll	SizeofResource	Sync	SizeofResource	0:hModule HMODULE; 4:hResInfo HRSRC	SizeofResource	207	0x1714	8	ll	l	registered
+kernel32.dll	Sleep	Async	Sleep	0:dwMilliseconds u32	Sleep	208	0x171d	4	l	l	registered
+kernel32.dll	SleepEx	Async	SleepEx	0:dwMilliseconds u32; 4:bAlertable bool	SleepEx	209	0x1726	8	ll	l	registered
+kernel32.dll	SystemTimeToFileTime	Sync	SystemTimeToFileTime	0:lpSystemTime Option<&SYSTEMTIME>; 4:lpFileTime Option<&mut FILETIME>	SystemTimeToFileTime	210	0x172f	8	pp	l	registered
+kernel32.dll	TerminateProcess	Sync	TerminateProcess	0:hProcess u32; 4:uExitCode u32	TerminateProcess	211	0x1738	8	ll	l	registered
+kernel32.dll	TerminateThread	Sync	TerminateThread	0:hThread HTHREAD; 4:dwExitCode u32	TerminateThread	212	0x1741	8	ll	l	registered
+kernel32.dll	TlsAlloc	Sync	TlsAlloc	-	TlsAlloc	213	0x174a	0	-	l	registered
+kernel32.dll	TlsFree	Sync	TlsFree	0:dwTlsIndex u32	TlsFree	214	0x1751	4	l	l	registered
+kernel32.dll	TlsGetValue	Sync	TlsGetValue	0:dwTlsIndex u32	TlsGetValue	215	0x175a	4	l	l	registered
+kernel32.dll	TlsSetValue	Sync	TlsSetValue	0:dwTlsIndex u32; 4:lpTlsValue u32	TlsSetValue	216	0x1763	8	ll	l	registered
+kernel32.dll	TryAcquireSRWLockExclusive	Sync	TryAcquireSRWLockExclusive	0:SRWLock Option<&mut SRWLOCK>	TryAcquireSRWLockExclusive	217	0x176c	4	l	l	registered
+kernel32.dll	UnhandledExceptionFilter	Sync	UnhandledExceptionFilter	0:_exceptionInfo u32	UnhandledExceptionFilter	218	0x1775	4	l	l	registered
+kernel32.dll	UnlockFile	Sync	UnlockFile	0:hFile HFILE; 4:dwFileOffsetLow u32; 8:dwFileOffsetHigh u32; 12:nNumberOfBytesToUnlockLow u32; 16:nNumberOfBytesToUnlockHigh u32	UnlockFile	219	0x177e	20	lllll	l	registered
+kernel32.dll	VirtualAlloc	Sync	VirtualAlloc	0:lpAddress u32; 4:dwSize u32; 8:flAllocationType Result<MEM, u32>; 12:flProtec Result<PAGE, u32>	VirtualAlloc	220	0x1787	16	llll	l	registered
+kernel32.dll	VirtualFree	Sync	VirtualFree	0:lpAddress u32; 4:dwSize u32; 8:dwFreeType u32	VirtualFree	221	0x1790	12	lll	l	registered
+kernel32.dll	VirtualLock	Sync	VirtualLock	0:lpAddress u32; 4:dwSize u32	VirtualLock	222	0x1799	8	ll	l	registered
+kernel32.dll	VirtualProtect	Sync	VirtualProtect	0:lpAddress u32; 4:dwSize u32; 8:flNewProtect u32; 12:lpflOldProtect Option<&mut u32>	VirtualProtect	223	0x17a2	16	lllp	l	registered
+kernel32.dll	VirtualQuery	Sync	VirtualQuery	0:lpAddress u32; 4:lpBuffer Option<&mut MEMORY_BASIC_INFORMATION>; 8:dwLength u32	VirtualQuery	224	0x17ab	12	lpl	l	registered
+kernel32.dll	VirtualUnlock	Sync	VirtualUnlock	0:lpAddress u32; 4:dwSize u32	VirtualUnlock	225	0x17b4	8	ll	l	registered
+kernel32.dll	WaitForMultipleObjects	Async	WaitForMultipleObjects	0:nCount u32; 4:lpHandles u32; 8:bWaitAll bool; 12:dwMilliseconds u32	WaitForMultipleObjects	226	0x17bd	16	lpll	l	registered
+kernel32.dll	WaitForSingleObject	Async	WaitForSingleObject	0:handle HANDLE<()>; 4:dwMilliseconds u32	WaitForSingleObject	227	0x17c6	8	ll	l	registered
+kernel32.dll	WideCharToMultiByte	Sync	WideCharToMultiByte	0:CodePage Result<CP, u32>; 4:dwFlags Result<WC, u32>; 8:lpWideCharStr u32; 12:cchWideChar i32; 16:lpMultiByteStr u32; 20:cbMultiByte i32; 24:lpDefaultChar Option<&mut u32>; 28:lpUsedDefaultChar Option<&mut u32>	WideCharToMultiByte	228	0x17cf	32	llplplpp	l	registered
+kernel32.dll	WriteConsoleA	Sync	WriteConsoleA	0:hConsoleOutput HANDLE<()>; 4:lpBuffer Array<u8>; 12:lpNumberOfCharsWritten Option<&mut u32>; 16:lpReserved u32	WriteConsoleA	229	0x17d8	20	lllll	l	registered
+kernel32.dll	WriteConsoleW	Sync	WriteConsoleW	0:hConsoleOutput HFILE; 4:lpBuffer Array<u16>; 12:lpNumberOfCharsWritten Option<&mut u32>; 16:_lpReserved u32	WriteConsoleW	230	0x17e1	20	lllll	l	registered
+kernel32.dll	WriteFile	Sync	WriteFile	0:hFile HFILE; 4:lpBuffer Array<u8>; 12:lpNumberOfBytesWritten Option<&mut u32>; 16:lpOverlapped u32	WriteFile	231	0x17ea	20	lplpp	l	registered
+kernel32.dll	WritePrivateProfileStringA	Sync	WritePrivateProfileStringA	0:lpAppName Option<&str>; 4:lpKeyName Option<&str>; 8:lpString Option<&str>; 12:lpFileName Option<&str>	WritePrivateProfileStringA	232	0x17f3	16	pppp	l	registered
+kernel32.dll	WriteProfileStringW	Sync	WriteProfileStringW	0:lpAppName Option<&Str16>; 4:lpKeyName Option<&Str16>; 8:lpString Option<&Str16>	WriteProfileStringW	233	0x17fc	12	ppp	l	registered
+kernel32.dll	_hread	Sync	_hread	0:hFile HFILE; 4:lpBuffer ArrayOut<u8>	_hread	234	0x1805	12	ipl	i	registered
+kernel32.dll	_lclose	Sync	_lclose	0:hFile HFILE	_lclose	235	0x180e	4	i	i	registered
+kernel32.dll	_llseek	Sync	_llseek	0:hFile HFILE; 4:lOffset i32; 8:iOrigin i32	_llseek	236	0x1817	12	ili	i	registered
+kernel32.dll	_lopen	Sync	_lopen	0:lpPathName Option<&str>; 4:iReadWrite i32	_lopen	237	0x1820	8	pi	i	registered
+kernel32.dll	_lread	Sync	_lread	0:hFile HFILE; 4:lpBuffer ArrayOut<u8>	_lread	238	0x1829	12	ipl	l	registered
+kernel32.dll	lstrcatA	Sync	lstrcatA	0:lpString1 u32; 4:lpString2 Option<&str>	lstrcatA	239	0x1832	8	pp	l	registered
+kernel32.dll	lstrcmpA	Sync	lstrcmpA	0:lpString1 Option<&str>; 4:lpString2 Option<&str>	lstrcmpA	240	0x183b	8	pp	l	registered
+kernel32.dll	lstrcmpiA	Sync	lstrcmpiA	0:lpString1 Option<&str>; 4:lpString2 Option<&str>	lstrcmpiA	241	0x1844	8	pp	l	registered
+kernel32.dll	lstrcpyA	Sync	lstrcpyA	0:lpString1 u32; 4:lpString2 Option<&str>	lstrcpyA	242	0x184d	8	pp	l	registered
+kernel32.dll	lstrcpyW	Sync	lstrcpyW	0:lpString1 u32; 4:lpString2 Option<&Str16>	lstrcpyW	243	0x1856	8	pp	l	registered
+kernel32.dll	lstrcpynA	Sync	lstrcpynA	0:lpString1 u32; 4:lpString2 Option<&str>; 8:iMaxLength u32	lstrcpynA	244	0x185f	12	ppl	l	registered
+kernel32.dll	lstrlenA	Sync	lstrlenA	0:lpString Option<&str>	lstrlenA	245	0x1868	4	p	l	registered
+kernel32.dll	lstrlenW	Sync	lstrlenW	0:lpString Option<&Str16>	lstrlenW	246	0x1871	4	p	l	registered
+kernel32.dll	retrowin32_main	Async	retrowin32_main	0:entry_point u32	retrowin32_main	247	0x187a	4	-	-	upstream-internal
+kernel32.dll	retrowin32_thread_main	Async	retrowin32_thread_main	0:entry_point u32; 4:param u32	retrowin32_thread_main	248	0x1883	8	-	-	upstream-internal
+ntdll.dll	NtCurrentTeb	Sync	NtCurrentTeb	-	NtCurrentTeb	1	0x1000	0	-	l	registered
+ntdll.dll	NtReadFile	Sync	NtReadFile	0:FileHandle HFILE; 4:Event u32; 8:ApcRoutine u32; 12:ApcContext u32; 16:IoStatusBlock Option<&mut IO_STATUS_BLOCK>; 20:Buffer ArrayOut<u8>; 28:ByteOffset Option<&mut u64>; 32:Key u32	NtReadFile	2	0x1007	36	llllpplpp	l	registered
+ntdll.dll	RtlCompareMemory	-	-	-	-	-	-	-	ppl	l	local-extra
+ntdll.dll	RtlExitUserProcess	Sync	RtlExitUserProcess	0:exit_code u32	RtlExitUserProcess	3	0x1010	4	l	l	registered
+ntdll.dll	RtlFillMemory	-	-	-	-	-	-	-	pll	v	local-extra
+ntdll.dll	RtlMoveMemory	-	-	-	-	-	-	-	ppl	v	local-extra
+ntdll.dll	RtlZeroMemory	-	-	-	-	-	-	-	pl	v	local-extra
+ole32.dll	CoCreateInstance	Sync	CoCreateInstance	0:rclsid u32; 4:pUnkOuter u32; 8:dwClsContext u32; 12:riid u32; 16:ppv u32	CoCreateInstance	1	0x1000	20	lllll	l	registered
+ole32.dll	CoInitialize	Sync	CoInitialize	0:pvReserved u32	CoInitialize	2	0x1009	4	l	l	registered
+ole32.dll	CoInitializeEx	Sync	CoInitializeEx	0:pvReserved Option<&mut u32>; 4:dwCoInit u32	CoInitializeEx	3	0x1012	8	ll	l	registered
+ole32.dll	CoUninitialize	Sync	CoUninitialize	-	CoUninitialize	4	0x101b	0	-	l	registered
+ole32.dll	OleInitialize	Sync	OleInitialize	0:_pvReserved u32	OleInitialize	5	0x1022	4	l	l	registered
+shlwapi.dll	PathRemoveFileSpecA	Sync	PathRemoveFileSpecA	0:pszPath u32	PathRemoveFileSpecA	1	0x1000	4	p	l	registered
+ucrtbase.dll	_EH_prolog	Sync	_EH_prolog	-	_EH_prolog	1	0x1000	0	-	l	registered
+ucrtbase.dll	_XcptFilter	Sync	_XcptFilter	0:xcptnum u32; 4:pxcptinfoptrs u32	_XcptFilter	2	0x1007	0	ll	l	registered
+ucrtbase.dll	__CxxFrameHandler	Sync	__CxxFrameHandler	0:pExcept u32; 4:pRN u32; 8:pContext u32; 12:pDC u32	__CxxFrameHandler	3	0x100e	0	llll	l	registered
+ucrtbase.dll	__dllonexit	Sync	__dllonexit	0:func u32; 4:d u32; 8:f u32	__dllonexit	4	0x1015	0	lll	l	registered
+ucrtbase.dll	__getmainargs	Sync	__getmainargs	0:argc Option<&mut u32>; 4:argv Option<&mut u32>; 8:env Option<&mut u32>; 12:doWildCard u32; 16:startInfo u32	__getmainargs	5	0x101c	0	lllll	l	registered
+ucrtbase.dll	__p___argc	Sync	__p___argc	-	__p___argc	6	0x1023	0	-	l	registered
+ucrtbase.dll	__p___argv	Sync	__p___argv	-	__p___argv	7	0x102a	0	-	l	registered
+ucrtbase.dll	__p__environ	Sync	__p__environ	-	__p__environ	8	0x1031	0	-	l	registered
+ucrtbase.dll	__set_app_type	Sync	__set_app_type	0:_app_type u32	__set_app_type	9	0x1038	0	l	l	registered
+ucrtbase.dll	__setusermatherr	Sync	__setusermatherr	0:pf u32	__setusermatherr	10	0x103f	0	l	l	registered
+ucrtbase.dll	_cexit	Sync	_cexit	-	_cexit	11	0x1046	0	-	l	registered
+ucrtbase.dll	_configthreadlocale	Sync	_configthreadlocale	0:per_thread_locale_type i32	_configthreadlocale	12	0x104d	0	l	l	registered
+ucrtbase.dll	_configure_narrow_argv	Sync	_configure_narrow_argv	0:_mode u32	_configure_narrow_argv	13	0x1054	0	l	l	registered
+ucrtbase.dll	_controlfp	Sync	_controlfp	0:_new u32; 4:_mask u32	_controlfp	14	0x105b	0	ll	l	registered
+ucrtbase.dll	_controlfp_s	Sync	_controlfp_s	0:_currentControl u32; 4:_newControl u32; 8:_mask u32	_controlfp_s	15	0x1062	0	lll	l	registered
+ucrtbase.dll	_crt_atexit	Sync	_crt_atexit	0:_function u32	_crt_atexit	16	0x1069	0	l	l	registered
+ucrtbase.dll	_except_handler3	Sync	_except_handler3	0:exception_record u32; 4:registration u32; 8:context u32; 12:dispatcher u32	_except_handler3	17	0x1070	0	llll	l	registered
+ucrtbase.dll	_exit	Sync	_exit	0:status u32	_exit	18	0x1077	0	l	l	registered
+ucrtbase.dll	_get_initial_narrow_environment	Sync	_get_initial_narrow_environment	-	_get_initial_narrow_environment	19	0x107e	0	-	l	registered
+ucrtbase.dll	_initialize_narrow_environment	Sync	_initialize_narrow_environment	-	_initialize_narrow_environment	20	0x1085	0	-	i	registered
+ucrtbase.dll	_initterm	Async	_initterm	0:start u32; 4:end u32	_initterm	21	0x108c	0	ll	l	registered
+ucrtbase.dll	_initterm_e	Async	_initterm_e	0:start u32; 4:end u32	_initterm_e	22	0x1093	0	ll	l	registered
+ucrtbase.dll	_lock	Sync	_lock	0:locknum u32	_lock	23	0x109a	0	l	l	registered
+ucrtbase.dll	_onexit	Sync	_onexit	0:func u32	_onexit	24	0x10a1	0	l	l	registered
+ucrtbase.dll	_set_app_type	Sync	_set_app_type	0:_app_type u32	_set_app_type	25	0x10a8	0	l	l	registered
+ucrtbase.dll	_set_new_mode	Sync	_set_new_mode	0:newhandlermode u32	_set_new_mode	26	0x10af	0	l	l	registered
+ucrtbase.dll	_setmode	Sync	_setmode	0:fd u32; 4:mode u32	_setmode	27	0x10b6	0	ll	l	registered
+ucrtbase.dll	_time64	Sync	_time64	0:destTime Option<&mut u64>	_time64	28	0x10bd	0	l	l	registered
+ucrtbase.dll	_unlock	Sync	_unlock	0:locknum u32	_unlock	29	0x10c4	0	l	l	registered
+ucrtbase.dll	abort	Sync	abort	-	abort	30	0x10cb	0	-	l	registered
+ucrtbase.dll	atexit	Sync	atexit	0:func u32	atexit	31	0x10d2	0	l	l	registered
+ucrtbase.dll	calloc	Sync	calloc	0:count u32; 4:size u32	calloc	32	0x10d9	0	ll	l	registered
+ucrtbase.dll	cos	Sync	cos	0:x f64	cos	33	0x10e0	0	ll	l	registered
+ucrtbase.dll	exit	Sync	exit	0:status u32	exit	34	0x10e7	0	l	l	registered
+ucrtbase.dll	floor	Sync	floor	0:x f64	floor	35	0x10ee	0	ll	l	registered
+ucrtbase.dll	free	Sync	free	0:ptr u32	free	36	0x10f5	0	l	v	registered
+ucrtbase.dll	fwrite	Sync	fwrite	0:filename Option<&str>; 4:mode Option<&str>	fwrite	37	0x10fc	0	llll	l	registered
+ucrtbase.dll	malloc	Sync	malloc	0:size u32	malloc	38	0x1103	0	l	l	registered
+ucrtbase.dll	memcpy	Sync	memcpy	0:dest u32; 4:src u32; 8:count u32	memcpy	39	0x110a	0	ppl	l	registered
+ucrtbase.dll	memset	Sync	memset	0:dst u32; 4:val u32; 8:len u32	memset	40	0x1111	0	pll	l	registered
+ucrtbase.dll	operator_delete	Sync	operator_delete	0:size u32	??3@YAXPAX@Z	41	0x1118	0	l	l	registered
+ucrtbase.dll	operator_new	Sync	operator_new	0:size u32	??2@YAPAXI@Z	42	0x111f	0	l	l	registered
+ucrtbase.dll	printf	Sync	printf	0:fmt Option<&str>; 4:args VarArgs	printf	43	0x1126	0	p*	l	registered
+ucrtbase.dll	rand	Sync	rand	-	rand	44	0x112d	0	-	l	registered
+ucrtbase.dll	signal	Sync	signal	0:sig u32; 4:func u32	signal	45	0x1134	0	ll	l	registered
+ucrtbase.dll	sin	Sync	sin	0:x f64	sin	46	0x113b	0	ll	l	registered
+ucrtbase.dll	sprintf	Sync	sprintf	0:buf u32; 4:fmt Option<&str>; 8:args VarArgs	sprintf	47	0x1142	0	pp*	l	registered
+ucrtbase.dll	sqrt	Sync	sqrt	0:x f64	sqrt	48	0x1149	0	ll	l	registered
+ucrtbase.dll	srand	Sync	srand	0:seed u32	srand	49	0x1150	0	l	l	registered
+ucrtbase.dll	strlen	Sync	strlen	0:lpString Option<&CStr>	strlen	50	0x1157	0	p	l	registered
+ucrtbase.dll	terminate	Sync	terminate	-	?terminate@@YAXXZ	51	0x115e	0	-	l	registered
+ucrtbase.dll	time	Sync	time	0:destTime Option<&mut u32>	time	52	0x1165	0	l	l	registered
+ucrtbase.dll	vfprintf	Sync	vfprintf	0:buf u32; 4:fmt Option<&str>; 8:args VarArgs	vfprintf	53	0x116c	0	ppl	l	registered
+user32.dll	ActivateKeyboardLayout	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	AddClipboardFormatListener	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	AddVisualIdentifier	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	AdjustWindowRect	Sync	AdjustWindowRect	0:lpRect Option<&mut RECT>; 4:dwStyle Result<WS, u32>; 8:bMenu bool	AdjustWindowRect	1	0x1000	12	lll	l	registered
+user32.dll	AdjustWindowRectEx	Sync	AdjustWindowRectEx	0:lpRect Option<&mut RECT>; 4:dwStyle Result<WS, u32>; 8:bMenu bool; 12:dwExStyle Result<WS_EX, u32>	AdjustWindowRectEx	2	0x1009	16	llll	l	registered
+user32.dll	AdjustWindowRectExForDpi	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	AlignRects	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	AllowForegroundActivation	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	AllowSetForegroundWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	AnimateWindow	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	AnyPopup	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	AppendMenuA	Sync	AppendMenuA	0:hMenu HMENU; 4:uFlags u32; 8:uIDNewItem u32; 12:lpNewItem Option<&str>	AppendMenuA	3	0x1012	16	llll	l	registered
+user32.dll	AppendMenuW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	AreDpiAwarenessContextsEqual	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ArrangeIconicWindows	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	AttachThreadInput	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	BeginDeferWindowPos	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	BeginPaint	Sync	BeginPaint	0:hWnd HWND; 4:lpPaint Option<&mut PAINTSTRUCT>	BeginPaint	4	0x101b	8	ll	l	registered
+user32.dll	BlockInput	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	BringWindowToTop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	BroadcastSystemMessage	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	BroadcastSystemMessageA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	BroadcastSystemMessageExA	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	BroadcastSystemMessageExW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	BroadcastSystemMessageW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	BuildReasonArray	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CalcChildScroll	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CalcMenuBar	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CalculatePopupWindowPosition	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CallMsgFilter	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CallMsgFilterA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CallMsgFilterW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CallNextHookEx	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CallWindowProcA	Sync	CallWindowProcA	0:lpPrevWndFunc u32; 4:hWnd HWND; 8:Msg u32; 12:wParam u32; 16:lParam u32	CallWindowProcA	5	0x1024	20	lllll	l	registered
+user32.dll	CallWindowProcW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CancelShutdown	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	CascadeChildWindows	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CascadeWindows	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ChangeClipboardChain	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ChangeDisplaySettingsA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ChangeDisplaySettingsExA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ChangeDisplaySettingsExW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ChangeDisplaySettingsW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ChangeMenuA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ChangeMenuW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ChangeWindowMessageFilter	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ChangeWindowMessageFilterEx	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CharLowerA	Sync	CharLowerA	0:lpsz u32	CharLowerA	6	0x102d	4	l	l	registered
+user32.dll	CharLowerBuffA	Sync	CharLowerBuffA	0:lpsz u32; 4:cchLength u32	CharLowerBuffA	7	0x1036	8	ll	l	registered
+user32.dll	CharLowerBuffW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharLowerW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CharNextA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CharNextExA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CharNextW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CharPrevA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharPrevExA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CharPrevW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharToOemA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharToOemBuffA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CharToOemBuffW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CharToOemW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharUpperA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CharUpperBuffA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharUpperBuffW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CharUpperW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CheckBannedOneCoreTransformApi	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CheckDBCSEnabledExt	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	CheckDesktopByThreadId	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CheckDlgButton	Sync	CheckDlgButton	0:hDlg HWND; 4:nIDButton i32; 8:uCheck u32	CheckDlgButton	8	0x103f	12	lll	l	registered
+user32.dll	CheckMenuItem	Sync	CheckMenuItem	0:hMenu HMENU; 4:uIDCheckItem u32; 8:uCheck u32	CheckMenuItem	9	0x1048	12	lll	l	registered
+user32.dll	CheckMenuRadioItem	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CheckProcessForClipboardAccess	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CheckProcessSession	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CheckRadioButton	Sync	CheckRadioButton	0:hDlg HWND; 4:nIDFirstButton i32; 8:nIDLastButton i32; 12:nIDCheckButton i32	CheckRadioButton	10	0x1051	16	llll	l	registered
+user32.dll	CheckWindowThreadDesktop	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ChildWindowFromPoint	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ChildWindowFromPointEx	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CliImmSetHotKey	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	ClientThreadSetup	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	ClientToScreen	Sync	ClientToScreen	0:hWnd HWND; 4:lpPoint Option<&mut POINT>	ClientToScreen	11	0x105a	8	ll	l	registered
+user32.dll	ClipCursor	-	-	-	-	-	-	-	p	l	local-extra
+user32.dll	CloseClipboard	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	CloseDesktop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CloseGestureInfoHandle	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CloseTouchInputHandle	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CloseWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CloseWindowStation	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ConsoleControl	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ControlMagnification	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CopyAcceleratorTableA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CopyAcceleratorTableW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CopyIcon	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CopyImage	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CopyRect	Sync	CopyRect	0:lprcDst Option<&mut RECT>; 4:lprcSrc Option<&RECT>	CopyRect	12	0x1063	8	pp	l	registered
+user32.dll	CountClipboardFormats	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	CreateAcceleratorTableA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CreateAcceleratorTableW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	CreateCaret	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CreateCursor	Sync	CreateCursor	0:hInst u32; 4:xHotSpot u32; 8:yHotSpot u32; 12:nWidth u32; 16:nHeight u32; 20:pvANDPlane u32; 24:pvXORPlane u32	CreateCursor	13	0x106c	28	lllllll	l	registered
+user32.dll	CreateDCompositionHwndTarget	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CreateDesktopA	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	CreateDesktopExA	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	CreateDesktopExW	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	CreateDesktopW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	CreateDialogIndirectParamA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CreateDialogIndirectParamAorW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	CreateDialogIndirectParamW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CreateDialogParamA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CreateDialogParamW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	CreateIcon	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	CreateIconFromResource	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CreateIconFromResourceEx	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	CreateIconIndirect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CreateMDIWindowA	-	-	-	-	-	-	-	llllllllll	l	local-extra
+user32.dll	CreateMDIWindowW	-	-	-	-	-	-	-	llllllllll	l	local-extra
+user32.dll	CreateMenu	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	CreatePopupMenu	Sync	CreatePopupMenu	-	CreatePopupMenu	14	0x1075	0	-	l	registered
+user32.dll	CreateSyntheticPointerDevice	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	CreateSystemThreads	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CreateWindowExA	Async	CreateWindowExA	0:dwExStyle Result<WS_EX, u32>; 4:lpClassName CreateWindowClassName<'_, str>; 8:lpWindowName Option<&str>; 12:dwStyle CreateWindowStyle; 16:X u32; 20:Y u32; 24:nWidth u32; 28:nHeight u32; 32:hWndParent HWND; 36:hMenu u32; 40:hInstance HINSTANCE; 44:lpParam u32	CreateWindowExA	15	0x107c	48	llllllllllll	l	registered
+user32.dll	CreateWindowExW	Async	CreateWindowExW	0:dwExStyle Result<WS_EX, u32>; 4:lpClassName CreateWindowClassName<'_, Str16>; 8:lpWindowName Option<&Str16>; 12:dwStyle CreateWindowStyle; 16:X u32; 20:Y u32; 24:nWidth u32; 28:nHeight u32; 32:hWndParent HWND; 36:hMenu u32; 40:hInstance HINSTANCE; 44:lpParam u32	CreateWindowExW	16	0x1085	48	llllllllllll	l	registered
+user32.dll	CreateWindowInBand	-	-	-	-	-	-	-	lllllllllllll	l	local-extra
+user32.dll	CreateWindowInBandEx	-	-	-	-	-	-	-	llllllllllllll	l	local-extra
+user32.dll	CreateWindowIndirect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	CreateWindowStationA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CreateWindowStationW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	CsrBroadcastSystemMessageExW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	CtxInitUser32	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DdeAbandonTransaction	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeAccessData	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DdeAddData	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdeClientTransaction	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	DdeCmpStringHandles	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DdeConnect	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdeConnectList	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DdeCreateDataHandle	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	DdeCreateStringHandleA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeCreateStringHandleW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeDisconnect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeDisconnectList	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeEnableCallback	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeFreeDataHandle	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeFreeStringHandle	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DdeGetData	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdeGetLastError	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeGetQualityOfService	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeImpersonateClient	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeInitializeA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdeInitializeW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdeKeepStringHandle	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DdeNameService	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DdePostAdvise	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeQueryConvInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeQueryNextServer	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DdeQueryStringA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DdeQueryStringW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DdeReconnect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeSetQualityOfService	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeSetUserHandle	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DdeUnaccessData	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DdeUninitialize	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DefDlgProcA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DefDlgProcW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DefFrameProcA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DefFrameProcW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DefMDIChildProcA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DefMDIChildProcW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DefRawInputProc	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DefWindowProcA	Async	DefWindowProcA	0:hWnd HWND; 4:msg Result<WM, u32>; 8:wParam u32; 12:lParam u32	DefWindowProcA	17	0x108e	16	llll	l	registered
+user32.dll	DefWindowProcW	Async	DefWindowProcW	0:hWnd HWND; 4:msg Result<WM, u32>; 8:wParam u32; 12:lParam u32	DefWindowProcW	18	0x1097	16	llll	l	registered
+user32.dll	DeferWindowPos	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	DeferWindowPosAndBand	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	DelegateInput	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DeleteMenu	Sync	DeleteMenu	0:hMenu HMENU; 4:uPosition u32; 8:uFlags u32	DeleteMenu	19	0x10a0	12	lll	l	registered
+user32.dll	DeregisterShellHookWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyAcceleratorTable	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyCaret	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DestroyCursor	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyDCompositionHwndTarget	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DestroyIcon	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyMenu	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyReasons	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroySyntheticPointerDevice	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DestroyWindow	Sync	DestroyWindow	0:hWnd HWND	DestroyWindow	20	0x10a9	4	l	l	registered
+user32.dll	DeviceEventWorker	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DialogBoxIndirectParamA	Sync	DialogBoxIndirectParamA	0:hInstance u32; 4:hDialogTemplate u32; 8:hWndParent HWND; 12:lpDialogFunc u32; 16:dwInitParam u32	DialogBoxIndirectParamA	21	0x10b2	20	lllll	l	registered
+user32.dll	DialogBoxIndirectParamAorW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DialogBoxIndirectParamW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DialogBoxParamA	Sync	DialogBoxParamA	0:hInstance u32; 4:lpTemplateName u32; 8:hWndParent HWND; 12:lpDialogFunc u32; 16:dwInitParam u32	DialogBoxParamA	22	0x10bb	20	lllll	l	registered
+user32.dll	DialogBoxParamW	Sync	DialogBoxParamW	0:hInstance u32; 4:lpTemplateName u32; 8:hWndParent HWND; 12:lpDialogFunc u32; 16:dwInitParam u32	DialogBoxParamW	23	0x10c4	20	lllll	l	registered
+user32.dll	DisableProcessWindowsGhosting	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DispatchMessageA	Async	DispatchMessageA	0:lpMsg Option<&MSG>	DispatchMessageA	24	0x10cd	4	l	l	registered
+user32.dll	DispatchMessageW	Async	DispatchMessageW	0:lpMsg Option<&MSG>	DispatchMessageW	25	0x10d6	4	l	l	registered
+user32.dll	DisplayConfigGetDeviceInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DisplayConfigSetDeviceInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DisplayExitWindowsWarnings	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DlgDirListA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DlgDirListComboBoxA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DlgDirListComboBoxW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DlgDirListW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DlgDirSelectComboBoxExA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DlgDirSelectComboBoxExW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DlgDirSelectExA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DlgDirSelectExW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DoSoundConnect	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DoSoundDisconnect	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DragDetect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DragObject	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DrawAnimatedRects	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawCaption	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawCaptionTempA	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	DrawCaptionTempW	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	DrawEdge	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawFocusRect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DrawFrame	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawFrameControl	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawIcon	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	DrawIconEx	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	DrawMenuBar	Sync	DrawMenuBar	0:hWnd HWND	DrawMenuBar	26	0x10df	4	l	l	registered
+user32.dll	DrawMenuBarTemp	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	DrawStateA	-	-	-	-	-	-	-	llllllllll	l	local-extra
+user32.dll	DrawStateW	-	-	-	-	-	-	-	llllllllll	l	local-extra
+user32.dll	DrawTextA	-	-	-	-	-	-	-	lplpl	l	local-extra
+user32.dll	DrawTextExA	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DrawTextExW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DrawTextW	Sync	DrawTextW	0:hDC HDC; 4:lpString Option<&Str16>; 8:nCount i32; 12:lpRect Option<&RECT>; 16:uFormat u32	DrawTextW	27	0x10e8	20	lllll	l	registered
+user32.dll	DwmGetDxRgn	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	DwmGetDxSharedSurface	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	DwmGetRemoteSessionOcclusionEvent	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DwmGetRemoteSessionOcclusionState	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DwmKernelShutdown	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DwmKernelStartup	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DwmLockScreenUpdates	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	DwmStartRedirection	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	DwmStopRedirection	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	DwmValidateWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EditWndProc	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	EmptyClipboard	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	EnableMenuItem	Sync	EnableMenuItem	0:hMenu HMENU; 4:uIDEnableItem u32; 8:uEnable Result<MF, u32>	EnableMenuItem	28	0x10f1	12	lll	l	registered
+user32.dll	EnableMouseInPointer	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EnableNonClientDpiScaling	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EnableOneCoreTransformMode	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	EnableScrollBar	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnableSessionForMMCSS	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EnableWindow	Sync	EnableWindow	0:hWnd HWND; 4:bEnable bool	EnableWindow	29	0x10fa	8	ll	l	registered
+user32.dll	EndDeferWindowPos	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EndDeferWindowPosEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EndDialog	Sync	EndDialog	0:hDlg HWND; 4:nResult Option<&mut u32>	EndDialog	30	0x1103	8	ll	l	registered
+user32.dll	EndMenu	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	EndPaint	Sync	EndPaint	0:hWnd HWND; 4:lpPaint Option<&PAINTSTRUCT>	EndPaint	31	0x110c	8	ll	l	registered
+user32.dll	EndTask	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnterReaderModeHelper	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EnumChildWindows	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumClipboardFormats	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	EnumDesktopWindows	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumDesktopsA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumDesktopsW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumDisplayDevicesA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EnumDisplayDevicesW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EnumDisplayMonitors	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EnumDisplaySettingsA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumDisplaySettingsExA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EnumDisplaySettingsExW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EnumDisplaySettingsW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumPropsA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EnumPropsExA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumPropsExW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumPropsW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EnumThreadWindows	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	EnumWindowStationsA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EnumWindowStationsW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EnumWindows	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EqualRect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	EvaluateProximityToPolygon	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	EvaluateProximityToRect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ExcludeUpdateRgn	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ExitWindowsEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	FillRect	Sync	FillRect	0:hDC HDC; 4:lprc Option<&RECT>; 8:hbr BrushOrColor	FillRect	32	0x1115	12	lll	l	registered
+user32.dll	FindWindowA	Sync	FindWindowA	0:lpClassName Option<&str>; 4:lpWindowName Option<&str>	FindWindowA	33	0x111e	8	ll	l	registered
+user32.dll	FindWindowExA	-	-	-	-	-	-	-	llpp	l	local-extra
+user32.dll	FindWindowExW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	FindWindowW	-	-	-	-	-	-	-	pp	l	local-extra
+user32.dll	FlashWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	FlashWindowEx	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	FrameRect	Sync	FrameRect	0:hDC HDC; 4:lprc Option<&RECT>; 8:hbr HBRUSH	FrameRect	34	0x1127	12	lll	l	registered
+user32.dll	FreeDDElParam	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	FrostCrashedWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetActiveWindow	Sync	GetActiveWindow	-	GetActiveWindow	35	0x1130	0	-	l	registered
+user32.dll	GetAltTabInfo	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetAltTabInfoA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetAltTabInfoW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetAncestor	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetAppCompatFlags	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetAppCompatFlags2	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetAsyncKeyState	-	-	-	-	-	-	-	i	i	local-extra
+user32.dll	GetAutoRotationState	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetAwarenessFromDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetCIMSSM	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetCapture	Sync	GetCapture	-	GetCapture	36	0x1137	0	-	l	registered
+user32.dll	GetCaretBlinkTime	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetCaretPos	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetClassInfoA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClassInfoExA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClassInfoExW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClassInfoW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClassLongA	Sync	GetClassLongA	0:hWnd HWND; 4:nIndex Result<GCL, i32>	GetClassLongA	37	0x113e	8	ll	l	registered
+user32.dll	GetClassLongW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetClassNameA	-	-	-	-	-	-	-	lpl	l	local-extra
+user32.dll	GetClassNameW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClassWord	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetClientRect	Sync	GetClientRect	0:hWnd HWND; 4:lpRect Option<&mut RECT>	GetClientRect	38	0x1147	8	ll	l	registered
+user32.dll	GetClipCursor	-	-	-	-	-	-	-	p	l	local-extra
+user32.dll	GetClipboardAccessToken	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetClipboardData	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetClipboardFormatNameA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClipboardFormatNameW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetClipboardOwner	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetClipboardSequenceNumber	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetClipboardViewer	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetComboBoxInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetCurrentInputMessageSource	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetCursor	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetCursorFrameInfo	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetCursorInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetCursorPos	Sync	GetCursorPos	0:lpPoint Option<&mut POINT>	GetCursorPos	39	0x1150	4	l	l	registered
+user32.dll	GetDC	Sync	GetDC	0:hWnd HWND	GetDC	40	0x1159	4	l	l	registered
+user32.dll	GetDCEx	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetDesktopID	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetDesktopWindow	Sync	GetDesktopWindow	-	GetDesktopWindow	41	0x1162	0	-	l	registered
+user32.dll	GetDialogBaseUnits	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetDialogControlDpiChangeBehavior	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDialogDpiChangeBehavior	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDisplayAutoRotationPreferences	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDisplayConfigBufferSizes	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetDlgCtrlID	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDlgItem	Sync	GetDlgItem	0:hDlg HWND; 4:nIDDlgItem i32	GetDlgItem	42	0x1169	8	ll	l	registered
+user32.dll	GetDlgItemInt	Sync	GetDlgItemInt	0:hDlg HWND; 4:nIDDlgItem i32; 8:lpTranslated Option<&mut u32>; 12:bSigned bool	GetDlgItemInt	43	0x1172	16	llll	l	registered
+user32.dll	GetDlgItemTextA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetDlgItemTextW	Sync	GetDlgItemTextW	0:hDlg HWND; 4:nIDDlgItem i32; 8:lpString ArrayOut<u16>	GetDlgItemTextW	44	0x117b	16	llll	l	registered
+user32.dll	GetDoubleClickTime	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetDpiAwarenessContextForProcess	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDpiForMonitorInternal	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetDpiForSystem	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetDpiForWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetDpiFromDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetExtendedPointerDeviceProperty	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetFocus	Sync	GetFocus	-	GetFocus	45	0x1184	0	-	l	registered
+user32.dll	GetForegroundWindow	Sync	GetForegroundWindow	-	GetForegroundWindow	46	0x118b	0	-	l	registered
+user32.dll	GetGUIThreadInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetGestureConfig	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	GetGestureExtraArgs	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetGestureInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetGuiResources	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetIconInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetIconInfoExA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetIconInfoExW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetInputDesktop	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetInputLocaleInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetInputState	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetInternalWindowPos	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetKBCodePage	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetKeyNameTextA	Sync	GetKeyNameTextA	0:lParam i32; 4:lpString ArrayOut<u8>	GetKeyNameTextA	47	0x1192	12	lll	l	registered
+user32.dll	GetKeyNameTextW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetKeyState	Sync	GetKeyState	0:nVirtKey u32	GetKeyState	48	0x119b	4	i	i	registered
+user32.dll	GetKeyboardLayout	Sync	GetKeyboardLayout	0:idThread u32	GetKeyboardLayout	49	0x11a4	4	l	l	registered
+user32.dll	GetKeyboardLayoutList	Sync	GetKeyboardLayoutList	0:nBuff i32; 4:lpList Option<&mut HKL>	GetKeyboardLayoutList	50	0x11ad	8	ll	l	registered
+user32.dll	GetKeyboardLayoutNameA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetKeyboardLayoutNameW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetKeyboardState	Sync	GetKeyboardState	0:lpKeyState Option<&mut u8>	GetKeyboardState	51	0x11b6	4	l	l	registered
+user32.dll	GetKeyboardType	Sync	GetKeyboardType	0:nTypeFlag i32	GetKeyboardType	52	0x11bf	4	l	l	registered
+user32.dll	GetLastActivePopup	Sync	GetLastActivePopup	-	GetLastActivePopup	53	0x11c8	0	l	l	registered
+user32.dll	GetLastInputInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetLayeredWindowAttributes	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetListBoxInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetMagnificationDesktopColorEffect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetMagnificationDesktopMagnification	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetMagnificationDesktopSamplingMode	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetMagnificationLensCtxInformation	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetMenu	Sync	GetMenu	0:hWnd HWND	GetMenu	54	0x11cf	4	l	l	registered
+user32.dll	GetMenuBarInfo	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetMenuCheckMarkDimensions	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetMenuContextHelpId	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetMenuDefaultItem	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetMenuInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetMenuItemCount	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetMenuItemID	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetMenuItemInfoA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetMenuItemInfoW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetMenuItemRect	Sync	GetMenuItemRect	0:hWnd HWND; 4:hMenu HMENU; 8:uItem u32; 12:lprcItem Option<&mut RECT>	GetMenuItemRect	55	0x11d8	16	llll	l	registered
+user32.dll	GetMenuState	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetMenuStringA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetMenuStringW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetMessageA	Async	GetMessageA	0:lpMsg Option<&mut MSG>; 4:hWnd HWND; 8:wMsgFilterMin u32; 12:wMsgFilterMax u32	GetMessageA	56	0x11e1	16	llll	l	registered
+user32.dll	GetMessageExtraInfo	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetMessagePos	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetMessageTime	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetMessageW	Async	GetMessageW	0:lpMsg Option<&mut MSG>; 4:hWnd HWND; 8:wMsgFilterMin u32; 12:wMsgFilterMax u32	GetMessageW	57	0x11ea	16	llll	l	registered
+user32.dll	GetMonitorInfoA	Sync	GetMonitorInfoA	0:hMonitor HMONITOR; 4:lpmi Option<&mut MONITORINFO>	GetMonitorInfoA	58	0x11f3	8	ll	l	registered
+user32.dll	GetMonitorInfoW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetMouseMovePointsEx	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetNextDlgGroupItem	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetNextDlgTabItem	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetOpenClipboardWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetParent	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetPhysicalCursorPos	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetPointerCursorId	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerDevice	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerDeviceCursors	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerDeviceInputSpace	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerDeviceOrientation	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerDeviceProperties	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerDeviceRects	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerDevices	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerFrameArrivalTimes	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerFrameInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerFrameInfoHistory	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetPointerFramePenInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerFramePenInfoHistory	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetPointerFrameTimes	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerFrameTouchInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerFrameTouchInfoHistory	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetPointerInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerInfoHistory	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerInputTransform	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerPenInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerPenInfoHistory	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerTouchInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPointerTouchInfoHistory	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetPointerType	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPriorityClipboardFormat	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetProcessDefaultLayout	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetProcessDpiAwarenessInternal	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetProcessUIContextInformation	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetProcessWindowStation	Sync	GetProcessWindowStation	-	GetProcessWindowStation	59	0x11fc	0	-	l	registered
+user32.dll	GetProgmanWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetPropA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetPropW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetQueueStatus	Sync	GetQueueStatus	0:flags Result<QS, u32>	GetQueueStatus	60	0x1203	4	l	l	registered
+user32.dll	GetRawInputBuffer	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetRawInputData	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetRawInputDeviceInfoA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetRawInputDeviceInfoW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetRawInputDeviceList	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetRawPointerDeviceData	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetReasonTitleFromReasonCode	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetRegisteredRawInputDevices	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetScrollBarInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetScrollInfo	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetScrollPos	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetScrollRange	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetSendMessageReceiver	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetShellChangeNotifyWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetShellWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetSubMenu	Sync	GetSubMenu	0:hMenu HMENU; 4:nPos i32	GetSubMenu	61	0x120c	8	ll	l	registered
+user32.dll	GetSysColor	Sync	GetSysColor	0:nIndex i32	GetSysColor	62	0x1215	4	l	l	registered
+user32.dll	GetSysColorBrush	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetSystemDpiForProcess	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetSystemMenu	Sync	GetSystemMenu	0:hWnd HWND; 4:bRevert bool	GetSystemMenu	63	0x121e	8	ll	l	registered
+user32.dll	GetSystemMetrics	Sync	GetSystemMetrics	0:nIndex Result<SM, u32>	GetSystemMetrics	64	0x1227	4	l	l	registered
+user32.dll	GetSystemMetricsForDpi	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetTabbedTextExtentA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetTabbedTextExtentW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetTaskmanWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetThreadDesktop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetThreadDpiAwarenessContext	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetThreadDpiHostingBehavior	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetTitleBarInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetTopLevelWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetTopWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetTouchInputInfo	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	GetUnpredictedMessagePos	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	GetUpdateRect	Sync	GetUpdateRect	0:hWnd HWND; 4:lpRect Option<&mut RECT>; 8:bErase bool	GetUpdateRect	65	0x1230	12	lll	l	registered
+user32.dll	GetUpdateRgn	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetUpdatedClipboardFormats	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetUserObjectInformationA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetUserObjectInformationW	Sync	GetUserObjectInformationW	0:hObj u32; 4:nIndex u32; 8:pvInfo u32; 12:nLength u32; 16:lpnLengthNeeded Option<&mut u32>	GetUserObjectInformationW	66	0x1239	20	lllll	l	registered
+user32.dll	GetUserObjectSecurity	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetWinStationInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowBand	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowCompositionAttribute	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowCompositionInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowContextHelpId	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindowDC	Sync	GetWindowDC	0:hWnd HWND	GetWindowDC	67	0x1242	4	l	l	registered
+user32.dll	GetWindowDisplayAffinity	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindowDpiHostingBehavior	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindowFeedbackSetting	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	GetWindowInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowLongA	Sync	GetWindowLongA	0:hWnd HWND; 4:nIndex Result<GWL, i32>	GetWindowLongA	68	0x124b	8	ll	l	registered
+user32.dll	GetWindowLongW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowMinimizeRect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowModuleFileName	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetWindowModuleFileNameA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetWindowModuleFileNameW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetWindowPlacement	Sync	GetWindowPlacement	0:hWnd HWND; 4:lpwndpl Option<&mut WINDOWPLACEMENT>	GetWindowPlacement	69	0x1254	8	ll	l	registered
+user32.dll	GetWindowProcessHandle	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowRect	Sync	GetWindowRect	0:hWnd HWND; 4:lpRect Option<&mut RECT>	GetWindowRect	70	0x125d	8	ll	l	registered
+user32.dll	GetWindowRgn	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowRgnBox	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GetWindowRgnEx	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	GetWindowTextA	-	-	-	-	-	-	-	lpl	l	local-extra
+user32.dll	GetWindowTextLengthA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindowTextLengthW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GetWindowTextW	-	-	-	-	-	-	-	lpl	l	local-extra
+user32.dll	GetWindowThreadProcessId	-	-	-	-	-	-	-	lp	l	local-extra
+user32.dll	GetWindowWord	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	GhostWindowFromHungWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	GrayStringA	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	GrayStringW	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	HandleDelegatedInput	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	HideCaret	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	HiliteMenuItem	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	HungWindowFromGhostWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IMPGetIMEA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IMPGetIMEW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IMPQueryIMEA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IMPQueryIMEW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IMPSetIMEA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IMPSetIMEW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ImpersonateDdeClientWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InSendMessage	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	InSendMessageEx	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	InflateRect	Sync	InflateRect	0:lprc Option<&mut RECT>; 4:dx i32; 8:dy i32	InflateRect	71	0x1266	12	pll	l	registered
+user32.dll	InheritWindowMonitor	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InitDManipHook	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	InitializeGenericHidInjection	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InitializeInputDeviceInjection	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	InitializeLpkHooks	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	InitializePointerDeviceInjection	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	InitializePointerDeviceInjectionEx	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	InitializeTouchInjection	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InitializeWin32EntryTable	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	InjectDeviceInput	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	InjectGenericHidInput	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	InjectKeyboardInput	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InjectMouseInput	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InjectPointerInput	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	InjectSyntheticPointerInput	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	InjectTouchInput	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InputSpaceRegionFromPoint	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	InsertMenuA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	InsertMenuItemA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	InsertMenuItemW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	InsertMenuW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	InternalGetWindowIcon	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	InternalGetWindowText	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	IntersectRect	Sync	IntersectRect	0:lprcDst Option<&mut RECT>; 4:lprcSrc1 Option<&RECT>; 8:lprcSrc2 Option<&RECT>	IntersectRect	72	0x126f	12	ppp	l	registered
+user32.dll	InvalidateRect	Sync	InvalidateRect	0:hWnd HWND; 4:lpRect Option<&RECT>; 8:bErase bool	InvalidateRect	73	0x1278	12	lll	l	registered
+user32.dll	InvalidateRgn	Sync	InvalidateRgn	0:hWnd HWND; 4:hRgn HRGN; 8:bErase bool	InvalidateRgn	74	0x1281	12	lll	l	registered
+user32.dll	InvertRect	Sync	InvertRect	0:hDC HDC; 4:lpr Option<&RECT>	InvertRect	75	0x128a	8	ll	l	registered
+user32.dll	IsCharAlphaA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharAlphaNumericA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharAlphaNumericW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharAlphaW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharLowerA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharLowerW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharUpperA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsCharUpperW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsChild	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IsClipboardFormatAvailable	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsDialogMessage	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IsDialogMessageA	-	-	-	-	-	-	-	lp	l	local-extra
+user32.dll	IsDialogMessageW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IsDlgButtonChecked	Sync	IsDlgButtonChecked	0:hDlg HWND; 4:nIDButton i32	IsDlgButtonChecked	76	0x1293	8	ll	l	registered
+user32.dll	IsGUIThread	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsHungAppWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsIconic	Sync	IsIconic	0:hwnd HWND	IsIconic	77	0x129c	4	l	l	registered
+user32.dll	IsImmersiveProcess	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsInDesktopWindowBand	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsMenu	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsMouseInPointerEnabled	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsOneCoreTransformMode	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsProcess16Bit	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsProcessDPIAware	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsQueueAttached	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsRectEmpty	Sync	IsRectEmpty	0:lprc Option<&RECT>	IsRectEmpty	78	0x12a5	4	p	l	registered
+user32.dll	IsSETEnabled	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsServerSideWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsThreadDesktopComposited	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsThreadMessageQueueAttached	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsThreadTSFEventAware	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsTopLevelWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsTouchWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	IsValidDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWinEventHookInstalled	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindow	Sync	IsWindow	0:hWnd HWND	IsWindow	79	0x12ae	4	l	l	registered
+user32.dll	IsWindowArranged	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindowEnabled	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindowInDestroy	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindowRedirectedForPrint	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindowUnicode	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	IsWindowVisible	Sync	IsWindowVisible	0:hWnd HWND	IsWindowVisible	80	0x12b7	4	l	l	registered
+user32.dll	IsWow64Message	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	IsZoomed	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	KillSystemTimer	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	KillTimer	Sync	KillTimer	0:hWnd HWND; 4:uIDEvent u32	KillTimer	81	0x12c0	8	ll	l	registered
+user32.dll	LoadAcceleratorsA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LoadAcceleratorsW	Sync	LoadAcceleratorsW	0:hInstance u32; 4:lpTableName u32	LoadAcceleratorsW	82	0x12c9	8	ll	l	registered
+user32.dll	LoadBitmapA	Sync	LoadBitmapA	0:hInstance HINSTANCE; 4:lpBitmapName ResourceKey<&str>	LoadBitmapA	83	0x12d2	8	ll	l	registered
+user32.dll	LoadBitmapW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LoadCursorA	Sync	LoadCursorA	0:hInstance u32; 4:lpCursorName u32	LoadCursorA	84	0x12db	8	ll	l	registered
+user32.dll	LoadCursorFromFileA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LoadCursorFromFileW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LoadCursorW	Sync	LoadCursorW	0:hInstance u32; 4:lpCursorName u32	LoadCursorW	85	0x12e4	8	ll	l	registered
+user32.dll	LoadIconA	Sync	LoadIconA	0:hInstance u32; 4:lpIconName u32	LoadIconA	86	0x12ed	8	ll	l	registered
+user32.dll	LoadIconW	Sync	LoadIconW	0:hInstance u32; 4:lpIconName u32	LoadIconW	87	0x12f6	8	ll	l	registered
+user32.dll	LoadImageA	Sync	LoadImageA	0:hInstance HINSTANCE; 4:name ResourceKey<&str>; 8:typ Result<IMAGE, u32>; 12:cx u32; 16:cy u32; 20:fuLoad Result<LR, u32>	LoadImageA	88	0x12ff	24	llllll	l	registered
+user32.dll	LoadImageW	Sync	LoadImageW	0:hInstance HINSTANCE; 4:name ResourceKey<&Str16>; 8:typ Result<IMAGE, u32>; 12:cx u32; 16:cy u32; 20:fuLoad Result<LR, u32>	LoadImageW	89	0x1308	24	llllll	l	registered
+user32.dll	LoadKeyboardLayoutA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LoadKeyboardLayoutEx	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	LoadKeyboardLayoutW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LoadLocalFonts	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	LoadMenuA	Sync	LoadMenuA	0:hInstance u32; 4:lpMenuName u32	LoadMenuA	90	0x1311	8	ll	l	registered
+user32.dll	LoadMenuIndirectA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LoadMenuIndirectW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LoadMenuW	Sync	LoadMenuW	0:hInstance u32; 4:lpMenuName u32	LoadMenuW	91	0x131a	8	ll	l	registered
+user32.dll	LoadRemoteFonts	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	LoadStringA	Sync	LoadStringA	0:hInstance HINSTANCE; 4:uID u32; 8:lpBuffer u32; 12:cchBufferMax u32	LoadStringA	92	0x1323	16	llll	l	registered
+user32.dll	LoadStringW	Sync	LoadStringW	0:hInstance HINSTANCE; 4:uID u32; 8:lpBuffer u32; 12:cchBufferMax u32	LoadStringW	93	0x132c	16	llll	l	registered
+user32.dll	LockSetForegroundWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LockWindowStation	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LockWindowUpdate	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	LockWorkStation	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	LogicalToPhysicalPoint	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LogicalToPhysicalPointForPerMonitorDPI	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LookupIconIdFromDirectory	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	LookupIconIdFromDirectoryEx	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MBToWCSEx	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	MBToWCSExt	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MB_GetString	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MITGetCursorUpdateHandle	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	MITSetForegroundRoutingInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MITSetInputDelegationMode	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MITSetLastInputRecipient	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MITSynthesizeTouchInput	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MakeThreadTSFEventAware	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MapDialogRect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MapPointsByVisualIdentifier	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MapVirtualKeyA	Sync	MapVirtualKeyA	0:uCode u32; 4:uMapType u32	MapVirtualKeyA	94	0x1335	8	ll	l	registered
+user32.dll	MapVirtualKeyExA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	MapVirtualKeyExW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	MapVirtualKeyW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MapVisualRelativePoints	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	MapWindowPoints	Sync	MapWindowPoints	0:hWndFrom HWND; 4:hWndTo HWND; 8:lpPoints Array<POINT>	MapWindowPoints	95	0x133e	16	llll	l	registered
+user32.dll	MenuItemFromPoint	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	MenuWindowProcA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MenuWindowProcW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MessageBeep	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MessageBoxA	Sync	MessageBoxA	0:hWnd HWND; 4:lpText Option<&CStr>; 8:lpCaption Option<&CStr>; 12:uType u32	MessageBoxA	96	0x1347	16	llll	l	registered
+user32.dll	MessageBoxExA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MessageBoxExW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MessageBoxIndirectA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MessageBoxIndirectW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	MessageBoxTimeoutA	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	MessageBoxTimeoutW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	MessageBoxW	Sync	MessageBoxW	0:hWnd HWND; 4:lpText Option<&Str16>; 8:lpCaption Option<&Str16>; 12:uType u32	MessageBoxW	97	0x1350	16	llll	l	registered
+user32.dll	ModifyMenuA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ModifyMenuW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	MonitorFromPoint	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	MonitorFromRect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MonitorFromWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	MoveWindow	Sync	MoveWindow	0:hWnd HWND; 4:X u32; 8:Y u32; 12:nWidth u32; 16:nHeight u32; 20:bRepaint bool	MoveWindow	98	0x1359	24	llllll	l	registered
+user32.dll	MsgWaitForMultipleObjects	Async	MsgWaitForMultipleObjects	0:nCount u32; 4:pHandles u32; 8:fWaitAll bool; 12:dwMilliseconds u32; 16:dwWakeMask Result<QS, u32>	MsgWaitForMultipleObjects	99	0x1362	20	lllll	l	registered
+user32.dll	MsgWaitForMultipleObjectsEx	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	NotifyOverlayWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	NotifyWinEvent	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	OemKeyScan	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	OemToCharA	Sync	OemToCharA	0:pSrc Option<&str>; 4:pDst Option<&str>	OemToCharA	100	0x136b	8	ll	l	registered
+user32.dll	OemToCharBuffA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	OemToCharBuffW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	OemToCharW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	OffsetRect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	OpenClipboard	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	OpenDesktopA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	OpenDesktopW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	OpenIcon	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	OpenInputDesktop	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	OpenThreadDesktop	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	OpenWindowStationA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	OpenWindowStationW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	PackDDElParam	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	PackTouchHitTestingProximityEvaluation	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	PaintDesktop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	PaintMenuBar	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	PaintMonitor	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	PeekMessageA	Sync	PeekMessageA	0:lpMsg Option<&mut MSG>; 4:hWnd HWND; 8:wMsgFilterMin u32; 12:wMsgFilterMax u32; 16:wRemoveMsg Result<RemoveMsg, u32>	PeekMessageA	101	0x1374	20	lllll	l	registered
+user32.dll	PeekMessageW	Sync	PeekMessageW	0:lpMsg Option<&mut MSG>; 4:hWnd HWND; 8:wMsgFilterMin u32; 12:wMsgFilterMax u32; 16:wRemoveMsg Result<RemoveMsg, u32>	PeekMessageW	102	0x137d	20	lllll	l	registered
+user32.dll	PhysicalToLogicalPoint	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	PhysicalToLogicalPointForPerMonitorDPI	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	PostMessageA	Sync	PostMessageA	0:hWnd HWND; 4:Msg u32; 8:wParam u32; 12:lParam u32	PostMessageA	103	0x1386	16	llll	l	registered
+user32.dll	PostMessageW	Sync	PostMessageW	0:hWnd HWND; 4:Msg u32; 8:wParam u32; 12:lParam u32	PostMessageW	104	0x138f	16	llll	l	registered
+user32.dll	PostQuitMessage	Sync	PostQuitMessage	0:nExitCode i32	PostQuitMessage	105	0x1398	4	l	l	registered
+user32.dll	PostThreadMessageA	Sync	PostThreadMessageA	0:idThread u32; 4:Msg u32; 8:wParam u32; 12:lParam u32	PostThreadMessageA	106	0x13a1	16	llll	l	registered
+user32.dll	PostThreadMessageW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	PrintWindow	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	PrivateExtractIconExA	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	PrivateExtractIconExW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	PrivateExtractIconsA	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	PrivateExtractIconsW	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	PrivateRegisterICSProc	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	PrivateSetDbgTag	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	PrivateSetRipFlags	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	PtInRect	Sync	PtInRect	0:lprc Option<&RECT>; 4:pt POINT	PtInRect	107	0x13aa	12	pll	l	registered
+user32.dll	QueryBSDRWindow	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	QueryDisplayConfig	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	QuerySendMessage	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	QueryUserCounters	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	RIMAddInputObserver	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	RIMAreSiblingDevices	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMDeviceIoControl	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	RIMEnableMonitorMappingForDevice	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMFreeInputBuffer	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RIMGetDevicePreparsedData	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	RIMGetDevicePreparsedDataLockfree	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMGetDeviceProperties	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMGetDevicePropertiesLockfree	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RIMGetPhysicalDeviceRect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMGetSourceProcessId	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMObserveNextInput	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RIMOnPnpNotification	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RIMOnTimerNotification	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RIMQueryDevicePath	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RIMReadInput	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	RIMRegisterForInput	-	-	-	-	-	-	-	llllllllll	l	local-extra
+user32.dll	RIMRemoveInputObserver	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RIMSetExtendedDeviceProperty	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RIMSetTestModeStatus	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RIMUnregisterForInput	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RIMUpdateInputObserverRegistration	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	RealChildWindowFromPoint	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RealGetWindowClass	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RealGetWindowClassA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RealGetWindowClassW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ReasonCodeNeedsBugID	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ReasonCodeNeedsComment	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RecordShutdownReason	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RedrawWindow	Async	RedrawWindow	0:hWnd HWND; 4:lprcUpdate Option<&mut RECT>; 8:hrgnUpdate HRGN; 12:flags Result<RDW, u32>	RedrawWindow	108	0x13b3	16	llll	l	registered
+user32.dll	RegisterBSDRWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterClassA	Sync	RegisterClassA	0:lpWndClass Option<&WNDCLASSA>	RegisterClassA	109	0x13bc	4	l	l	registered
+user32.dll	RegisterClassExA	Sync	RegisterClassExA	0:lpWndClassEx Option<&WNDCLASSEXA>	RegisterClassExA	110	0x13c5	4	l	l	registered
+user32.dll	RegisterClassExW	Sync	RegisterClassExW	0:lpWndClassEx Option<&WNDCLASSEXW>	RegisterClassExW	111	0x13ce	4	l	l	registered
+user32.dll	RegisterClassW	Sync	RegisterClassW	0:lpWndClass Option<&WNDCLASSA>	RegisterClassW	112	0x13d7	4	l	l	registered
+user32.dll	RegisterClipboardFormatA	Sync	RegisterClipboardFormatA	0:lpszFormat Option<&str>	RegisterClipboardFormatA	113	0x13e0	4	l	l	registered
+user32.dll	RegisterClipboardFormatW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterDManipHook	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	RegisterDeviceNotificationA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RegisterDeviceNotificationW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RegisterErrorReportingDialog	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterForTooltipDismissNotification	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterFrostWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterGhostWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterHotKey	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	RegisterLogonProcess	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterMessagePumpHook	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterPointerDeviceNotifications	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterPointerInputTarget	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterPointerInputTargetEx	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RegisterPowerSettingNotification	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RegisterRawInputDevices	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RegisterServicesProcess	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterSessionPort	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterShellHookWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterSuspendResumeNotification	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterSystemThread	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterTasklist	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterTouchHitTestingWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterTouchWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RegisterUserApiHook	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RegisterWindowMessageA	Sync	RegisterWindowMessageA	0:lpString Option<&str>	RegisterWindowMessageA	114	0x13e9	4	l	l	registered
+user32.dll	RegisterWindowMessageW	Sync	RegisterWindowMessageW	0:lpString Option<&Str16>	RegisterWindowMessageW	115	0x13f2	4	l	l	registered
+user32.dll	ReleaseCapture	Sync	ReleaseCapture	-	ReleaseCapture	116	0x13fb	0	-	l	registered
+user32.dll	ReleaseDC	Sync	ReleaseDC	0:hwnd HWND; 4:hdc HDC	ReleaseDC	117	0x1402	8	ll	l	registered
+user32.dll	ReleaseDwmHitTestWaiters	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	RemoveClipboardFormatListener	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RemoveInjectionDevice	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RemoveMenu	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	RemovePropA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RemovePropW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	RemoveThreadTSFEventAwareness	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	RemoveVisualIdentifier	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ReplyMessage	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ReportInertia	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ResolveDesktopForWOW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ReuseDDElParam	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ScreenToClient	-	-	-	-	-	-	-	lp	l	local-extra
+user32.dll	ScrollChildren	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ScrollDC	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	ScrollWindow	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ScrollWindowEx	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	SendDlgItemMessageA	Sync	SendDlgItemMessageA	0:hDlg HWND; 4:nIDDlgItem i32; 8:Msg u32; 12:wParam u32; 16:lParam u32	SendDlgItemMessageA	118	0x140b	20	lllll	l	registered
+user32.dll	SendDlgItemMessageW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SendIMEMessageExA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SendIMEMessageExW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SendInput	-	-	-	-	-	-	-	lpl	l	local-extra
+user32.dll	SendMessageA	Async	SendMessageA	0:hWnd HWND; 4:Msg Result<WM, u32>; 8:wParam u32; 12:lParam u32	SendMessageA	119	0x1414	16	llll	l	registered
+user32.dll	SendMessageCallbackA	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	SendMessageCallbackW	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	SendMessageTimeoutA	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	SendMessageTimeoutW	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	SendMessageW	Async	SendMessageW	0:hWnd HWND; 4:Msg Result<WM, u32>; 8:wParam u32; 12:lParam u32	SendMessageW	120	0x141d	16	llll	l	registered
+user32.dll	SendNotifyMessageA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SendNotifyMessageW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetActiveWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetAdditionalForegroundBoostProcesses	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetCapture	Sync	SetCapture	0:hwnd HWND	SetCapture	121	0x1426	4	l	l	registered
+user32.dll	SetCaretBlinkTime	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetCaretPos	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetClassLongA	Sync	SetClassLongA	0:hWnd HWND; 4:nIndex Result<GCL, i32>; 8:dwNewLong i32	SetClassLongA	122	0x142f	12	lll	l	registered
+user32.dll	SetClassLongW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetClassWord	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetClipboardData	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetClipboardViewer	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetCoalescableTimer	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetConsoleReserveKeys	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetCoreWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetCursor	Sync	SetCursor	0:hCursor u32	SetCursor	123	0x1438	4	l	l	registered
+user32.dll	SetCursorContents	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetCursorPos	Sync	SetCursorPos	0:x i32; 4:y i32	SetCursorPos	124	0x1441	8	ll	l	registered
+user32.dll	SetDebugErrorLevel	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetDeskWallpaper	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetDesktopColorTransform	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetDialogControlDpiChangeBehavior	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetDialogDpiChangeBehavior	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetDisplayAutoRotationPreferences	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetDisplayConfig	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetDlgItemInt	Sync	SetDlgItemInt	0:hDlg HWND; 4:nIDDlgItem i32; 8:uValue u32; 12:_bSigned bool	SetDlgItemInt	125	0x144a	16	llll	l	registered
+user32.dll	SetDlgItemTextA	Sync	SetDlgItemTextA	0:hDlg HWND; 4:nIDDlgItem i32; 8:lpString Option<&str>	SetDlgItemTextA	126	0x1453	12	lll	l	registered
+user32.dll	SetDlgItemTextW	Sync	SetDlgItemTextW	0:hDlg HWND; 4:nIDDlgItem i32; 8:lpString Option<&Str16>	SetDlgItemTextW	127	0x145c	12	lll	l	registered
+user32.dll	SetDoubleClickTime	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetFeatureReportResponse	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetFocus	Async	SetFocus	0:hWnd HWND	SetFocus	128	0x1465	4	l	l	registered
+user32.dll	SetForegroundWindow	Sync	SetForegroundWindow	0:hWnd HWND	SetForegroundWindow	129	0x146e	4	l	l	registered
+user32.dll	SetFullscreenMagnifierOffsetsDWMUpdated	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetGestureConfig	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetImmersiveBackgroundWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetInternalWindowPos	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetKeyboardState	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetLastErrorEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetLayeredWindowAttributes	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetLogonNotifyWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMagnificationDesktopColorEffect	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMagnificationDesktopMagnification	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetMagnificationDesktopMagnifierOffsetsDWMUpdated	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMagnificationDesktopSamplingMode	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMagnificationLensCtxInformation	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetMenu	Sync	SetMenu	0:hWnd HWND; 4:hMenu HMENU	SetMenu	130	0x1477	8	ll	l	registered
+user32.dll	SetMenuContextHelpId	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetMenuDefaultItem	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetMenuInfo	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetMenuItemBitmaps	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetMenuItemInfoA	Sync	SetMenuItemInfoA	0:hMenu HMENU; 4:item u32; 8:fByPosition bool; 12:lpmii u32	SetMenuItemInfoA	131	0x1480	16	llll	l	registered
+user32.dll	SetMenuItemInfoW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetMessageExtraInfo	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMessageQueue	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetMirrorRendering	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetParent	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetPhysicalCursorPos	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetPointerDeviceInputSpace	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetProcessDPIAware	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	SetProcessDefaultLayout	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetProcessDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetProcessDpiAwarenessInternal	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetProcessLaunchForegroundPolicy	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetProcessRestrictionExemption	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetProcessWindowStation	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetProgmanWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetPropA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetPropW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetRect	Sync	SetRect	0:lprc Option<&mut RECT>; 4:xLeft i32; 8:yTop i32; 12:xRight i32; 16:yBottom i32	SetRect	132	0x1489	20	pllll	l	registered
+user32.dll	SetRectEmpty	Sync	SetRectEmpty	0:lprc Option<&mut RECT>	SetRectEmpty	133	0x1492	4	p	l	registered
+user32.dll	SetScrollInfo	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetScrollPos	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetScrollRange	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetShellChangeNotifyWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetShellWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetShellWindowEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetSysColors	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetSysColorsTemp	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetSystemCursor	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetSystemMenu	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetSystemTimer	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetTaskmanWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetThreadDesktop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetThreadDpiAwarenessContext	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetThreadDpiHostingBehavior	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SetThreadInputBlocked	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetTimer	Sync	SetTimer	0:hWnd HWND; 4:nIDEvent u32; 8:uElapse u32; 12:lpTimerFunc u32	SetTimer	134	0x149b	16	llll	l	registered
+user32.dll	SetUserObjectInformationA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetUserObjectInformationW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetUserObjectSecurity	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWinEventHook	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	SetWindowBand	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWindowCompositionAttribute	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetWindowCompositionTransition	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	SetWindowContextHelpId	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetWindowDisplayAffinity	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetWindowFeedbackSetting	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetWindowLongA	Sync	SetWindowLongA	0:hWnd HWND; 4:nIndex Result<GWL, i32>; 8:dwNewLong i32	SetWindowLongA	135	0x14a4	12	lll	l	registered
+user32.dll	SetWindowLongW	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWindowPlacement	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetWindowPos	Async	SetWindowPos	0:hWnd HWND; 4:hWndInsertAfter HWND; 8:X i32; 12:Y i32; 16:cx i32; 20:cy i32; 24:uFlags Result<SWP, u32>	SetWindowPos	136	0x14ad	28	lllllll	l	registered
+user32.dll	SetWindowRgn	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWindowRgnEx	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWindowStationUser	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetWindowTextA	Sync	SetWindowTextA	0:hWnd HWND; 4:lpString Option<&str>	SetWindowTextA	137	0x14b6	8	ll	l	registered
+user32.dll	SetWindowTextW	-	-	-	-	-	-	-	lp	l	local-extra
+user32.dll	SetWindowWord	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SetWindowsHookA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SetWindowsHookExA	Sync	SetWindowsHookExA	0:idHook u32; 4:lpfn u32; 8:hmod HINSTANCE; 12:dwThreadId u32	SetWindowsHookExA	138	0x14bf	16	llll	l	registered
+user32.dll	SetWindowsHookExAW	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SetWindowsHookExW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SetWindowsHookW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SfmDxBindSwapChain	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SfmDxGetSwapChainStats	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SfmDxOpenSwapChain	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	SfmDxQuerySwapChainBindingStatus	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SfmDxReleaseSwapChain	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SfmDxReportPendingBindingsToDwm	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	SfmDxSetSwapChainBindingStatus	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SfmDxSetSwapChainStats	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ShellMigrateWindow	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ShellSetWindowPos	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	ShowCaret	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ShowCursor	Sync	ShowCursor	0:bShow bool	ShowCursor	139	0x14c8	4	l	l	registered
+user32.dll	ShowOwnedPopups	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ShowScrollBar	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	ShowStartGlass	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ShowSystemCursor	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ShowWindow	Async	ShowWindow	0:hWnd HWND; 4:nCmdShow Result<SW, u32>	ShowWindow	140	0x14d1	8	ll	l	registered
+user32.dll	ShowWindowAsync	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ShutdownBlockReasonCreate	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	ShutdownBlockReasonDestroy	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	ShutdownBlockReasonQuery	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SignalRedirectionStartComplete	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	SkipPointerFrameMessages	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SoftModalMessageBox	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SoundSentry	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	SubtractRect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SwapMouseButton	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SwitchDesktop	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	SwitchDesktopWithFade	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	SwitchToThisWindow	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	SystemParametersInfoA	Sync	SystemParametersInfoA	0:uiAction Result<SPI, u32>; 4:uiParam u32; 8:pvParam u32; 12:fWinIni u32	SystemParametersInfoA	141	0x14da	16	llll	l	registered
+user32.dll	SystemParametersInfoForDpi	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	SystemParametersInfoW	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	TabbedTextOutA	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	TabbedTextOutW	-	-	-	-	-	-	-	llllllll	l	local-extra
+user32.dll	TileChildWindows	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	TileWindows	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ToAscii	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	ToAsciiEx	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	ToUnicode	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	ToUnicodeEx	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	TrackMouseEvent	Sync	TrackMouseEvent	0:lpEventTrack Option<&mut TRACKMOUSEEVENT>	TrackMouseEvent	142	0x14e3	4	l	l	registered
+user32.dll	TrackPopupMenu	-	-	-	-	-	-	-	lllllll	l	local-extra
+user32.dll	TrackPopupMenuEx	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	TranslateAccelerator	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	TranslateAcceleratorA	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	TranslateAcceleratorW	Sync	TranslateAcceleratorW	0:hWnd HWND; 4:hAccTable u32; 8:lpMsg Option<&MSG>	TranslateAcceleratorW	143	0x14ec	12	lll	l	registered
+user32.dll	TranslateMDISysAccel	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	TranslateMessage	Sync	TranslateMessage	0:lpMsg Option<&MSG>	TranslateMessage	144	0x14f5	4	l	l	registered
+user32.dll	TranslateMessageEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UndelegateInput	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnhookWinEvent	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnhookWindowsHook	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnhookWindowsHookEx	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnionRect	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	UnloadKeyboardLayout	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnlockWindowStation	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnpackDDElParam	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	UnregisterClassA	Sync	UnregisterClassA	0:lpClassName Option<&str>; 4:hInstance HINSTANCE	UnregisterClassA	145	0x14fe	8	ll	l	registered
+user32.dll	UnregisterClassW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnregisterDeviceNotification	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnregisterHotKey	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnregisterMessagePumpHook	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	UnregisterPointerInputTarget	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnregisterPointerInputTargetEx	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UnregisterPowerSettingNotification	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnregisterSessionPort	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	UnregisterSuspendResumeNotification	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnregisterTouchWindow	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UnregisterUserApiHook	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	UpdateDefaultDesktopThumbnail	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	UpdateLayeredWindow	-	-	-	-	-	-	-	lllllllll	l	local-extra
+user32.dll	UpdateLayeredWindowIndirect	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UpdatePerUserSystemParameters	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UpdateWindow	Async	UpdateWindow	0:hWnd HWND	UpdateWindow	146	0x1507	4	l	l	registered
+user32.dll	UpdateWindowInputSinkHints	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	UpdateWindowTransform	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	User32InitializeImmEntryTable	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UserClientDllInitialize	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	UserHandleGrantAccess	-	-	-	-	-	-	-	lll	l	local-extra
+user32.dll	UserLpkPSMTextOut	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	UserLpkTabbedTextOut	-	-	-	-	-	-	-	llllllllllll	l	local-extra
+user32.dll	UserRealizePalette	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	UserRegisterWowHandlers	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	VRipOutput	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	VTagOutput	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	ValidateRect	Sync	ValidateRect	0:hWnd HWND; 4:lpRect Option<&RECT>	ValidateRect	147	0x1510	8	ll	l	registered
+user32.dll	ValidateRgn	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	VkKeyScanA	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	VkKeyScanExA	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	VkKeyScanExW	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	VkKeyScanW	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	WCSToMBEx	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	WINNLSEnableIME	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	WINNLSGetEnableStatus	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	WINNLSGetIMEHotkey	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	WaitForInputIdle	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	WaitForRedirectionStartComplete	-	-	-	-	-	-	-	-	l	local-extra
+user32.dll	WaitMessage	Async	WaitMessage	-	WaitMessage	148	0x1519	0	-	l	registered
+user32.dll	Win32PoolAllocationStats	-	-	-	-	-	-	-	llllll	l	local-extra
+user32.dll	WinHelpA	-	-	-	-	-	-	-	llll	l	local-extra
+user32.dll	WinHelpW	Sync	WinHelpW	0:hWndMain HWND; 4:lpszHelp Option<&Str16>; 8:uCommand u32; 12:dwData u32	WinHelpW	149	0x1520	16	llll	l	registered
+user32.dll	WindowFromDC	-	-	-	-	-	-	-	l	l	local-extra
+user32.dll	WindowFromPhysicalPoint	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	WindowFromPoint	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	_UserTestTokenForInteractive	-	-	-	-	-	-	-	ll	l	local-extra
+user32.dll	keybd_event	Sync	keybd_event	0:bVk u8; 4:bScan u8; 8:dwFlags u32; 12:dwExtraInfo u32	keybd_event	150	0x1529	16	llll	l	registered
+user32.dll	mouse_event	-	-	-	-	-	-	-	lllll	l	local-extra
+user32.dll	wsprintfA	Sync	wsprintfA	0:buf u32; 4:fmt Option<&str>; 8:args VarArgs	wsprintfA	151	0x1532	0	pp*	l	registered
+user32.dll	wsprintfW	Sync	wsprintfW	0:buf u32; 4:fmt Option<&Str16>; 8:args VarArgs	wsprintfW	152	0x1539	0	pp*	l	registered
+user32.dll	wvsprintfA	-	-	-	-	-	-	-	ppp	l	local-extra
+user32.dll	wvsprintfW	-	-	-	-	-	-	-	ppp	l	local-extra
+vcruntime140.dll	_CxxThrowException	Sync	_CxxThrowException	0:pExceptionObject u32; 4:pThrowInfo u32	_CxxThrowException	1	0x1000	0	ll	l	registered
+vcruntime140.dll	memcmp	Sync	memcmp	0:lhs u32; 4:rhs u32; 8:len u32	memcmp	2	0x1007	0	ppl	i	registered
+vcruntime140.dll	memcpy	Sync	memcpy	0:dst u32; 4:src u32; 8:len u32	memcpy	3	0x100e	0	ppl	l	registered
+vcruntime140.dll	memset	Sync	memset	0:dst u32; 4:val u32; 8:len u32	memset	4	0x1015	0	pll	l	registered
+version.dll	GetFileVersionInfoA	Sync	GetFileVersionInfoA	0:lptstrFilename Option<&str>; 4:dwHandle u32; 8:dwLen u32; 12:lpData u32	GetFileVersionInfoA	1	0x1000	16	llll	l	registered
+version.dll	GetFileVersionInfoSizeA	Sync	GetFileVersionInfoSizeA	0:lptstrFilename Option<&str>; 4:lpdwHandle Option<&mut u32>	GetFileVersionInfoSizeA	2	0x1009	8	ll	l	registered
+version.dll	VerQueryValueA	Sync	VerQueryValueA	0:pBlock u32; 4:lpSubBlock Option<&str>; 8:lplpBuffer u32; 12:puLen Option<&mut u32>	VerQueryValueA	3	0x1012	16	llll	l	registered
+wininet.dll	HttpQueryInfoA	-	-	-	-	-	-	-	llppp	l	local-extra
+wininet.dll	InternetCloseHandle	-	-	-	-	-	-	-	l	l	local-extra
+wininet.dll	InternetConnectA	-	-	-	-	-	-	-	lplpplll	l	local-extra
+wininet.dll	InternetOpenA	Sync	InternetOpenA	0:lpszAgent Option<&str>; 4:dwAccessType u32; 8:lpszProxy Option<&str>; 12:lpszProxyBypass Option<&str>; 16:dwFlags u32	InternetOpenA	1	0x1000	20	plppl	l	registered
+wininet.dll	InternetOpenUrlA	-	-	-	-	-	-	-	lppllp	l	local-extra
+wininet.dll	InternetReadFile	-	-	-	-	-	-	-	lplp	l	local-extra
+winmm.dll	PlaySoundA	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	PlaySoundW	Sync	PlaySoundW	0:pszSound Option<&Str16>; 4:hmod u32; 8:fdwSound u32	PlaySoundW	1	0x1000	12	lll	l	registered
+winmm.dll	joyGetDevCapsA	Sync	joyGetDevCapsA	0:uJoyID u32; 4:pjc Option<&mut JOYCAPSA>; 8:cbjc u32	joyGetDevCapsA	2	0x1009	12	lll	l	registered
+winmm.dll	joyGetNumDevs	Sync	joyGetNumDevs	-	joyGetNumDevs	3	0x1012	0	-	l	registered
+winmm.dll	joyGetPos	-	-	-	-	-	-	-	lp	l	local-extra
+winmm.dll	joyGetPosEx	Sync	joyGetPosEx	0:uJoyID u32; 4:pji Option<&mut JOYINFOEX>	joyGetPosEx	4	0x1019	8	ll	l	registered
+winmm.dll	mciGetErrorStringA	Sync	mciGetErrorStringA	0:mcierr u32; 4:pszText Option<&str>; 8:cchText u32	mciGetErrorStringA	5	0x1022	12	lll	l	registered
+winmm.dll	mciSendCommandA	Sync	mciSendCommandA	0:mciId u32; 4:uMsg u32; 8:dwParam1 u32; 12:dwParam2 u32	mciSendCommandA	6	0x102b	16	llll	l	registered
+winmm.dll	mciSendStringA	Sync	mciSendStringA	0:lpstrCommand Option<&str>; 4:lpstrReturnString ArrayOut<u8>; 12:hwndCallback HWND	mciSendStringA	7	0x1034	16	llll	l	registered
+winmm.dll	midiConnect	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiDisconnect	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiInGetDevCapsA	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiInGetDevCapsW	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiInGetNumDevs	Sync	midiInGetNumDevs	-	midiInGetNumDevs	8	0x103d	0	-	l	registered
+winmm.dll	midiInOpen	-	-	-	-	-	-	-	lllll	l	local-extra
+winmm.dll	midiOutCacheDrumPatches	-	-	-	-	-	-	-	llll	l	local-extra
+winmm.dll	midiOutCachePatches	-	-	-	-	-	-	-	llll	l	local-extra
+winmm.dll	midiOutClose	Sync	midiOutClose	0:hmo HMIDIOUT	midiOutClose	9	0x1044	4	l	l	registered
+winmm.dll	midiOutGetDevCapsA	Sync	midiOutGetDevCapsA	0:uDeviceID u32; 4:pmoc Option<&mut MIDIOUTCAPSA>; 8:cbmoc u32	midiOutGetDevCapsA	10	0x104d	12	lll	l	registered
+winmm.dll	midiOutGetDevCapsW	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiOutGetErrorTextA	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiOutGetErrorTextW	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiOutGetID	-	-	-	-	-	-	-	ll	l	local-extra
+winmm.dll	midiOutGetNumDevs	Sync	midiOutGetNumDevs	-	midiOutGetNumDevs	11	0x1056	0	-	l	registered
+winmm.dll	midiOutGetVolume	-	-	-	-	-	-	-	ll	l	local-extra
+winmm.dll	midiOutLongMsg	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiOutMessage	-	-	-	-	-	-	-	llll	l	local-extra
+winmm.dll	midiOutOpen	Sync	midiOutOpen	0:phmo Option<&mut HMIDIOUT>; 4:uDeviceID u32; 8:dwCallback u32; 12:dwInstance u32; 16:fdwOpen u32	midiOutOpen	12	0x105d	20	lllll	l	registered
+winmm.dll	midiOutPrepareHeader	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiOutReset	Sync	midiOutReset	0:hmo HMIDIOUT	midiOutReset	13	0x1066	4	l	l	registered
+winmm.dll	midiOutSetVolume	Sync	midiOutSetVolume	0:hmo HMIDIOUT; 4:dwVolume u32	midiOutSetVolume	14	0x106f	8	ll	l	registered
+winmm.dll	midiOutShortMsg	Sync	midiOutShortMsg	0:hmo HMIDIOUT; 4:dwMsg u32	midiOutShortMsg	15	0x1078	8	ll	l	registered
+winmm.dll	midiOutUnprepareHeader	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiStreamClose	-	-	-	-	-	-	-	l	l	local-extra
+winmm.dll	midiStreamOpen	-	-	-	-	-	-	-	llllll	l	local-extra
+winmm.dll	midiStreamOut	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiStreamPause	-	-	-	-	-	-	-	l	l	local-extra
+winmm.dll	midiStreamPosition	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiStreamProperty	-	-	-	-	-	-	-	lll	l	local-extra
+winmm.dll	midiStreamRestart	-	-	-	-	-	-	-	l	l	local-extra
+winmm.dll	midiStreamStop	-	-	-	-	-	-	-	l	l	local-extra
+winmm.dll	mixerClose	Sync	mixerClose	0:hmx u32	mixerClose	16	0x1081	4	l	l	registered
+winmm.dll	mixerGetControlDetailsA	Sync	mixerGetControlDetailsA	-	mixerGetControlDetailsA	17	0x108a	0	lll	l	registered
+winmm.dll	mixerGetLineControlsA	Sync	mixerGetLineControlsA	0:hmxobj u32; 4:pmxlc u32; 8:fdwControls u32	mixerGetLineControlsA	18	0x1091	12	lll	l	registered
+winmm.dll	mixerGetLineInfoA	Sync	mixerGetLineInfoA	0:hmxobj HMIXEROBJ; 4:pmxl u32; 8:fdwInfo u32	mixerGetLineInfoA	19	0x109a	12	lll	l	registered
+winmm.dll	mixerGetNumDevs	-	-	-	-	-	-	-	-	l	local-extra
+winmm.dll	mixerOpen	Sync	mixerOpen	0:phmx u32; 4:uMxId u32; 8:dwCallback u32; 12:dwInstance u32; 16:fdwOpen u32	mixerOpen	20	0x10a3	20	lllll	l	registered
+winmm.dll	mixerSetControlDetails	Sync	mixerSetControlDetails	0:hmxobj u32; 4:pmxcd u32; 8:fdwDetails u32	mixerSetControlDetails	21	0x10ac	12	lll	l	registered
+winmm.dll	retrowin32_time_thread_main	Async	retrowin32_time_thread_main	-	retrowin32_time_thread_main	22	0x10b5	0	-	-	upstream-internal
+winmm.dll	retrowin32_wave_thread_main	Async	retrowin32_wave_thread_main	0:hwo HWAVEOUT	retrowin32_wave_thread_main	23	0x10bc	4	-	-	upstream-internal
+winmm.dll	sndPlaySoundA	Sync	sndPlaySoundA	0:pszSound Option<&str>; 4:fuSound u32	sndPlaySoundA	24	0x10c5	8	ll	l	registered
+winmm.dll	timeBeginPeriod	Sync	timeBeginPeriod	0:uPeriod u32	timeBeginPeriod	25	0x10ce	4	l	l	registered
+winmm.dll	timeEndPeriod	Sync	timeEndPeriod	0:uPeriod u32	timeEndPeriod	26	0x10d7	4	l	l	registered
+winmm.dll	timeGetDevCaps	Sync	timeGetDevCaps	0:ptc Option<&mut TIMECAPS>; 4:cbtc u32	timeGetDevCaps	27	0x10e0	8	ll	l	registered
+winmm.dll	timeGetTime	Sync	timeGetTime	-	timeGetTime	28	0x10e9	0	-	l	registered
+winmm.dll	timeKillEvent	Sync	timeKillEvent	0:uTimerID u32	timeKillEvent	29	0x10f0	4	l	l	registered
+winmm.dll	timeSetEvent	Sync	timeSetEvent	0:uDelay u32; 4:uResolution u32; 8:lpTimeProc u32; 12:dwUser u32; 16:fuEvent Result<TIME, u32>	timeSetEvent	30	0x10f9	20	lllll	l	registered
+winmm.dll	waveOutClose	Sync	waveOutClose	0:hwo HWAVEOUT	waveOutClose	31	0x1102	4	l	l	registered
+winmm.dll	waveOutGetDevCapsA	Sync	waveOutGetDevCapsA	0:uDeviceID u32; 4:pwoc Option<&mut WAVEOUTCAPS>; 8:cbwoc u32	waveOutGetDevCapsA	32	0x110b	12	lll	l	registered
+winmm.dll	waveOutGetNumDevs	Sync	waveOutGetNumDevs	-	waveOutGetNumDevs	33	0x1114	0	-	l	registered
+winmm.dll	waveOutGetPosition	Sync	waveOutGetPosition	0:hwo HWAVEOUT; 4:pmmt Option<&mut MMTIME>; 8:cbmmt u32	waveOutGetPosition	34	0x111b	12	lll	l	registered
+winmm.dll	waveOutGetVolume	Sync	waveOutGetVolume	0:hwo HWAVEOUT; 4:pdwVolume u32	waveOutGetVolume	35	0x1124	8	ll	l	registered
+winmm.dll	waveOutOpen	Sync	waveOutOpen	0:phwo Option<&mut HWAVEOUT>; 4:uDeviceID u32; 8:pwfx Option<&WAVEFORMATEX>; 12:dwCallback u32; 16:dwInstance u32; 20:fdwOpen WaveOutOpenFlags	waveOutOpen	36	0x112d	24	llllll	l	registered
+winmm.dll	waveOutPause	Sync	waveOutPause	0:hwo HWAVEOUT	waveOutPause	37	0x1136	4	l	l	registered
+winmm.dll	waveOutPrepareHeader	Sync	waveOutPrepareHeader	0:hwo HWAVEOUT; 4:pwh Option<&WAVEHDR>; 8:cbwh u32	waveOutPrepareHeader	38	0x113f	12	lll	l	registered
+winmm.dll	waveOutReset	Sync	waveOutReset	0:hwo HWAVEOUT	waveOutReset	39	0x1148	4	l	l	registered
+winmm.dll	waveOutRestart	Sync	waveOutRestart	0:hwo HWAVEOUT	waveOutRestart	40	0x1151	4	l	l	registered
+winmm.dll	waveOutSetVolume	Sync	waveOutSetVolume	0:hwo HWAVEOUT; 4:dwVolume u32	waveOutSetVolume	41	0x115a	8	ll	l	registered
+winmm.dll	waveOutUnprepareHeader	Sync	waveOutUnprepareHeader	0:hwo HWAVEOUT; 4:pwh Option<&mut WAVEHDR>; 8:cbwh u32	waveOutUnprepareHeader	42	0x1163	12	lll	l	registered
+winmm.dll	waveOutWrite	Sync	waveOutWrite	0:hwo HWAVEOUT; 4:pwh u32; 8:cbwh u32	waveOutWrite	43	0x116c	12	lll	l	registered

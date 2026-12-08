@@ -40,11 +40,17 @@ impl Runtime {
         }
         Ok(())
     }
+    pub(crate) fn ser_update_type(&mut self, object: ObjectRef, ty: &TypeHandle) -> Result<()> {
+        if self.ser_get(object, ROOT_TYPE)? != Value::Token(RuntimeToken::Type(ty.clone())) {
+            self.ser_set_type(object, ty)?;
+        }
+        Ok(())
+    }
     fn ser_entry(&mut self, name: Value, value: Value, declared: TypeHandle) -> Value {
         let ty = self.builtin_type(ENTRY);
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(&ty, ENTRY_NAME), name),
                 (field(&ty, ENTRY_VALUE), value),
                 (
@@ -270,7 +276,7 @@ impl Runtime {
                 let initial = vec![self.default_value(&entry)?; 4];
                 let entries = Value::Object(self.make_array(entry, initial)?);
                 let mut index_ty = self.builtin_type("System.Collections.Generic.Dictionary`2");
-                index_ty.generic_args = vec![TypeHandle::builtin(14), TypeHandle::builtin(8)];
+                index_ty.generic_args = (vec![TypeHandle::builtin(14), TypeHandle::builtin(8)]).into();
                 let index = self.dictionary_new(&index_ty, 0, Value::Null)?;
                 self.ser_set_type(info, &ty)?;
                 for (token, value) in [
@@ -288,9 +294,7 @@ impl Runtime {
                     return Err(null("type").into());
                 }
                 let ty = self.reflected_type(&args[1])?;
-                if self.ser_get(info, ROOT_TYPE)? != Value::Token(RuntimeToken::Type(ty.clone())) {
-                    self.ser_set_type(info, &ty)?;
-                }
+                self.ser_update_type(info, &ty)?;
                 Ok(None)
             }
             "set_FullTypeName" | "set_AssemblyName" => {
@@ -362,14 +366,14 @@ impl Runtime {
             }
             "GetEnumerator" => {
                 let ty = self.builtin_type(ENUMERATOR);
-                let fields = HashMap::from([
+                let fields = HashMap::from_iter([
                     (field(&ty, ENTRIES), self.ser_get(info, ENTRIES)?),
                     (field(&ty, COUNT), self.ser_get(info, COUNT)?),
                     (field(&ty, POSITION), Value::I32(-1)),
                     (field(&ty, VALID), Value::I32(0)),
                 ]);
                 Ok(Some(Value::Object(
-                    self.heap.allocate(ObjectData::Instance { ty, fields })?,
+                    self.heap.allocate(ObjectData::Instance { ty, fields: fields.into() })?,
                 )))
             }
             "GetValue" => {

@@ -39,7 +39,7 @@ impl Runtime {
         let _message = self.heap.root(message)?;
         self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (
                     FieldHandle::new(usize::MAX, 0xff00_0021, ty.clone()),
                     Value::Object(message),

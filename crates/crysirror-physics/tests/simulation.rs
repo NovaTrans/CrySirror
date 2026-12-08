@@ -803,3 +803,27 @@ fn large_translation_does_not_hide_shear_or_perspective() {
     perspective.x_axis.w = 0.1;
     assert!(decompose_transform(perspective).is_err());
 }
+
+#[test]
+fn explicit_mass_survives_attaching_and_detaching_colliders() {
+    let mut w = world();
+    let desc = BodyDesc {
+        mass: Some(2.),
+        gravity_scale: 0.,
+        ..cube(BodyKind::Dynamic, Vec3::new(1., 2., 3.))
+    };
+    let object = key(100);
+    let h = w.upsert(object, &desc, &[]).unwrap();
+    for shapes in [vec![], vec![ColliderDesc::default()], vec![]] {
+        assert_eq!(w.upsert(object, &desc, &shapes).unwrap(), h);
+        w.set_velocity(h, Vec3::ZERO, Vec3::Y, true).unwrap();
+        w.impulse(h, Vec3::X * 4., None).unwrap();
+        assert!(w.state(h).unwrap().linear_velocity.abs_diff_eq(Vec3::X * 2., 1e-5));
+        let p = w.center_of_mass(h).unwrap();
+        assert!(w.point_velocity(h, p + Vec3::Z).unwrap().abs_diff_eq(Vec3::X * 3., 1e-5));
+        let (nearest, d2) = w.closest_collider_bounds(h, p + Vec3::Y * 2.).unwrap();
+        let extent = if shapes.is_empty() { 0. } else { 0.5 };
+        assert_eq!(nearest, p + Vec3::Y * extent);
+        assert_eq!(d2, (2.0_f32 - extent).powi(2));
+    }
+}

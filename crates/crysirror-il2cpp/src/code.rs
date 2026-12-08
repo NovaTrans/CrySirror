@@ -204,6 +204,13 @@ pub(super) struct CallIndex<'m> {
     names: Vec<&'m str>,
     targets: Vec<(u64, u32, u32)>,
 }
+#[derive(Debug)]
+pub(crate) struct UnregisteredCallee(pub u64);
+impl std::fmt::Display for UnregisteredCallee {
+    fn fmt(&self,f:&mut std::fmt::Formatter<'_>)->std::fmt::Result {write!(f,"no registered native callee at guest VA {:#x}",self.0)}
+}
+impl std::error::Error for UnregisteredCallee {}
+
 impl<'m> CallIndex<'m> {
     pub(super) fn build(
         meta: &crate::Metadata<'m>,
@@ -246,7 +253,7 @@ impl<'m> CallIndex<'m> {
             .targets
             .get(i)
             .filter(|entry| entry.0 == va)
-            .with_context(|| format!("no registered native callee at guest VA {va:#x}"))?;
+            .ok_or(UnregisteredCallee(va))?;
         ensure!(
             self.targets.get(i + 1).is_none_or(|entry| entry.0 != va),
             "ambiguous shared native destination {va:#x}"

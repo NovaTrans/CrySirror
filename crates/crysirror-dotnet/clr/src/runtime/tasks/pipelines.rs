@@ -158,7 +158,7 @@ pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<Typ
         )],
         operations::SOURCE_TYPE if ty.generic_args.len() == 1 => vec![(
             "System.Threading.Tasks.Sources.IValueTaskSource`1",
-            ty.generic_args.clone(),
+            (ty.generic_args.clone()).into(),
         )],
         _ => vec![],
     }

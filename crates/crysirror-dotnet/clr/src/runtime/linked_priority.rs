@@ -67,7 +67,7 @@ fn ty(code: u32) -> Shape {
 impl Runtime {
     fn lp_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut result = self.builtin_type(name);
-        result.generic_args = args.to_vec();
+        result.generic_args = (args.to_vec()).into();
         result
     }
 
@@ -94,7 +94,7 @@ impl Runtime {
         let current = self.default_value(&element)?;
         Ok(Some(Value::Struct(Box::new(StructValue {
             ty: actual.clone(),
-            fields: HashMap::from([
+            fields: crate::value::FieldMap::from_iter([
                 (field(actual, OWNER), Value::Null),
                 (field(actual, NEXT), Value::Null),
                 (field(actual, VERSION), Value::I32(0)),
@@ -475,7 +475,7 @@ impl Runtime {
                     .into());
                 }
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                    elements[index as usize + offset] = value;
+                    elements.set(index as usize + offset, value)?;
                 }
             }
             Ok(())

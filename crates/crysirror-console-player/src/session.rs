@@ -26,6 +26,7 @@ pub enum Session {
     /// Between the launcher and the game session (never stepped).
     Switching,
     Siglus(crysirror_siglus_integrated::console::Session),
+    Cmvs(crysirror_cmvs_integrated::console::Session),
     #[cfg(target_os = "vita")]
     Bgi(crysirror_bgi_integrated::console::Session),
     Adopted(Box<crate::adopted::Adopted>, u64),
@@ -153,6 +154,12 @@ pub fn open_game(root: &Path, game: Game, display: (u32, u32)) -> Result<Opened>
         let session = crysirror_siglus_integrated::console::Session::open(game.dir.clone(), saves, font, system_font(), display)?;
         return Ok(Opened { game, engine: "Siglus", session: Session::Siglus(session) });
     }
+    if crysirror_cmvs_integrated::console::is_game(&game.dir) {
+        let saves = games::save_root(root, "cmvs", &game);
+        let font = font(root);
+        let session = crysirror_cmvs_integrated::console::Session::open(game.dir.clone(), saves, font, system_font(), display)?;
+        return Ok(Opened { game, engine: "CMVS", session: Session::Cmvs(session) });
+    }
     #[cfg(target_os = "vita")]
     if let Some((resources, bootstrap)) = bgi_game(&game.dir)? {
         let saves = games::save_root(root, "bgi", &game);
@@ -219,6 +226,7 @@ impl Session {
         match self {
             Self::Launcher(..) | Self::Switching => Ok(false),
             Self::Siglus(s) => s.step(dt_ms),
+            Self::Cmvs(s) => s.step(dt_ms),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.step(dt_ms),
             Self::Adopted(a, prev) => a.step(dt_ms, prev),
@@ -229,6 +237,7 @@ impl Session {
             Self::Launcher(l) => l.adopted.button(button, down),
             Self::Switching => {}
             Self::Siglus(s) => s.button(button, down),
+            Self::Cmvs(s) => s.button(button, down),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.button(button, down),
             Self::Adopted(a, _) => a.button(button, down),
@@ -239,6 +248,7 @@ impl Session {
             Self::Launcher(l) => l.adopted.touch(phase, x, y),
             Self::Switching => {}
             Self::Siglus(s) => s.touch(phase, x, y),
+            Self::Cmvs(s) => s.touch(phase, x, y),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.touch(phase, x, y),
             Self::Adopted(a, _) => a.touch(phase, x, y),
@@ -248,6 +258,7 @@ impl Session {
         match self {
             Self::Launcher(..) | Self::Switching => out.fill(0),
             Self::Siglus(s) => s.render_pcm(out),
+            Self::Cmvs(s) => s.render_pcm(out),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.render_pcm(out),
             Self::Adopted(..) => out.fill(0),
@@ -259,6 +270,7 @@ impl Session {
         match self {
             Self::Launcher(..) | Self::Switching => current_pull,
             Self::Siglus(_) => crysirror_siglus_integrated::console::pull_pcm,
+            Self::Cmvs(_) => crysirror_cmvs_integrated::console::pull_pcm,
             #[cfg(target_os = "vita")]
             Self::Bgi(_) => crysirror_bgi_integrated::console::pull_pcm,
             Self::Adopted(..) => |out: &mut [i16]| out.fill(0),
@@ -269,6 +281,7 @@ impl Session {
         match self {
             Self::Launcher(..) | Self::Switching => String::new(),
             Self::Siglus(s) => s.diagnostics(),
+            Self::Cmvs(s) => s.diagnostics(),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.diagnostics(),
             Self::Adopted(..) => String::new(),
@@ -285,6 +298,7 @@ impl Session {
             }
             Self::Switching => {}
             Self::Siglus(s) => s.dump_next_frame(path),
+            Self::Cmvs(s) => s.dump_next_frame(path),
             #[cfg(target_os = "vita")]
             Self::Bgi(s) => s.dump_next_frame(path),
             Self::Adopted(a, _) => {

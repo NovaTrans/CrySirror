@@ -38,7 +38,7 @@ impl Runtime {
         let record = delegate_catalog::RECORDS.iter().find(|record| record.0 == name)?;
         Some(Ok(MethodHandle {
             assembly: usize::MAX, token: record.1,
-            type_args: ty.generic_args.clone(), method_args: Vec::new(),
+            type_args: (ty.generic_args.clone()).into(), method_args: (Vec::new()).into(),
         }))
     }
 
@@ -58,7 +58,7 @@ impl Runtime {
                 self.assembly(ty.assembly).and_then(|image| image.method(token))
                     .is_ok_and(|method| method.name == "Invoke" && method.signature.has_this)
             }).ok_or_else(|| invalid("delegate Invoke metadata is absent"))?;
-            MethodHandle { assembly: ty.assembly, token, type_args: ty.generic_args.clone(), method_args: Vec::new() }
+            MethodHandle { assembly: ty.assembly, token, type_args: (ty.generic_args.clone()).into(), method_args: (Vec::new()).into() }
         };
         let (values, array) = if matches!(args[1], Value::Null) {
             (Vec::new(), None)
@@ -92,14 +92,14 @@ impl Runtime {
                 ) {
                 (vec![], TypeHandle::builtin(1))
             } else if name.starts_with("System.Action`") {
-                (generic.clone(), TypeHandle::builtin(1))
+                (generic.to_vec(), TypeHandle::builtin(1))
             } else if name.starts_with("System.Func`") && !generic.is_empty() {
                 (
                     generic[..generic.len() - 1].to_vec(),
                     generic.last().unwrap().clone(),
                 )
             } else if name == "System.Predicate`1" && generic.len() == 1 {
-                (generic.clone(), TypeHandle::builtin(2))
+                (generic.to_vec(), TypeHandle::builtin(2))
             } else if name == "System.Comparison`1" && generic.len() == 1 {
                 (vec![generic[0].clone(); 2], TypeHandle::builtin(8))
             } else if name == "System.Converter`2" && generic.len() == 2 {
@@ -316,7 +316,7 @@ impl Runtime {
             return Err(argument("target type must be closed").into());
         }
         let mut current = Some(owner.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(owner) = current {
             if !visited.insert(owner.clone()) || visited.len() > 128 {
                 return Err(Error::TypeLoad("cyclic delegate method hierarchy".into()).into());
@@ -351,8 +351,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token,
-                    type_args: owner.generic_args.clone(),
-                    method_args: vec![],
+                    type_args: (owner.generic_args.clone()).into(),
+                    method_args: (vec![]).into(),
                 };
                 if let Some(value) = self.reflection_bind_delegate(
                     delegate,

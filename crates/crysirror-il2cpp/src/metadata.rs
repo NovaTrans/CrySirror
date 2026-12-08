@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Borrowed lookup of retained managed definitions in Unity's IL2CPP v27 and v31 data.
-//! Layout source: Unity 2020.3 / 6000.0, vm/GlobalMetadataFileInternals.h (256-byte header).
+//! Borrowed lookup of retained managed definitions in Unity's IL2CPP v27, v29 and v31 data.
+//! Layout source: Unity 2020.3 / 2021.3 / 6000.0, vm/GlobalMetadataFileInternals.h (256-byte header).
 //! A MethodDef token is image-local. The native player owns its executable body.
 use anyhow::{Context, Result, ensure};
 use std::ops::Range;
 #[cfg(feature = "runtime")]
 mod burst;
+#[cfg(feature = "runtime")]
+pub(crate) mod player_directory;
 
 const HEADER_SIZE: usize = 256;
 
@@ -56,6 +58,8 @@ pub struct Metadata<'a> {
     fields: &'a [[u8; 12]],
     #[cfg(feature = "runtime")]
     interfaces: &'a [[u8; 4]],
+    #[cfg(feature = "runtime")]
+    vtable_entries: &'a [[u8; 4]],
     literals: &'a [u8],
     literal_bytes: &'a [u8],
     attribute_directory: &'a [u8],
@@ -107,7 +111,7 @@ impl<'a> Metadata<'a> {
         );
         let version = u32_at(header, 4);
         ensure!(
-            matches!(version, 27 | 31),
+            matches!(version, 27 | 29 | 31),
             "unsupported IL2CPP metadata version {version}"
         );
         ensure!(
@@ -129,11 +133,15 @@ impl<'a> Metadata<'a> {
                 .get(offset..end)
                 .with_context(|| format!("IL2CPP table {index} exceeds file"))?;
         }
+        Self::from_tables(version, tables)
+    }
+
+    fn from_tables(version: u32, tables: [&'a [u8]; 31]) -> Result<Self> {
         Ok(Self {
             version,
             strings: tables[2],
             methods: match version {
-                27 => Methods::V27(rows(tables[5])?),
+                27 | 29 => Methods::V27(rows(tables[5])?),
                 31 => Methods::V31(rows(tables[5])?),
                 _ => unreachable!(),
             },
@@ -142,6 +150,8 @@ impl<'a> Metadata<'a> {
             fields: rows(tables[11])?,
             #[cfg(feature = "runtime")]
             interfaces: rows(tables[16])?,
+            #[cfg(feature = "runtime")]
+            vtable_entries: rows(tables[17])?,
             literals: tables[0],
             literal_bytes: tables[1],
             attribute_directory: tables[24],
@@ -268,6 +278,41 @@ impl<'a> Metadata<'a> {
     }
 
     #[cfg(feature = "runtime")]
+    pub(crate) fn concrete_hierarchy(&self, owner: u32) -> Result<Vec<u32>> {
+        let mut children = std::collections::HashMap::<u32, Vec<u32>>::new();
+        for i in 0..self.type_count() as u32 {
+            children.entry(self.parent_type(i)?).or_default().push(i);
+        }
+        let mut result = vec![owner];
+        let mut seen = std::collections::HashSet::from([owner]);
+        let mut n=0;
+        while n < result.len() {
+            let ty=result[n];
+            if let Some(derived) = children.get(&self.definition_byval(ty)?) {
+                for &child in derived {
+                    ensure!(seen.insert(child),"cyclic class hierarchy");
+                    result.push(child);
+                }
+            }
+            n+=1;
+        }
+        Ok(result)
+    }
+
+    #[cfg(feature = "runtime")]
+    pub(crate) fn virtual_method(&self, owner: u32, slot: usize) -> Result<u32> {
+        ensure!(self.version == 27, "unsupported virtual slot metadata version");
+        let ty = self.types.get(owner as usize).context("invalid virtual slot owner")?;
+        let entries = row_range(u32_at(ty, 56), u16_at(ty,74).into(), self.vtable_entries.len())?;
+        let entry = self.vtable_entries[entries].get(slot).context("virtual slot outside class vtable")?;
+        let usage = u32::from_le_bytes(*entry);
+        ensure!(usage >> 29 == 3 && usage & 1 == 1, "virtual slot requires inflated method registration");
+        let index = (usage & 0x1fff_fffe) >> 1;
+        ensure!((index as usize) < self.methods.len(), "invalid virtual MethodDef");
+        Ok(index)
+    }
+
+    #[cfg(feature = "runtime")]
     pub(crate) fn object_interfaces(&self, owner: u32) -> Result<Vec<u32>> {
         let ty = self
             .types
@@ -306,7 +351,7 @@ impl<'a> Metadata<'a> {
     #[cfg(feature = "runtime")]
     pub(crate) fn has_type_initializer(&self, owner: u32) -> Result<bool> {
         ensure!(
-            self.version == 27,
+            matches!(self.version, 27 | 29),
             "unsupported IL2CPP class initializer flags"
         );
         let ty = self
@@ -527,6 +572,12 @@ impl<'a> Metadata<'a> {
     /// Native return/parameter type indices from MethodDefinition and its exact
     /// ParameterDefinition span. MethodDef tokens are local to their image.
     pub fn static_method_type_indices(&self, image: &str, token: u32) -> Result<(u32, Vec<u32>)> {
+        self.method_type_indices_for_import(image, token, false)
+    }
+
+    pub(crate) fn method_type_indices_for_import(
+        &self, image: &str, token: u32, imported: bool,
+    ) -> Result<(u32, Vec<u32>)> {
         ensure!(
             token >> 24 == 6 && token & 0x00ff_ffff != 0,
             "invalid IL2CPP MethodDef token"
@@ -552,10 +603,14 @@ impl<'a> Metadata<'a> {
                     "generic IL2CPP method or declaring type"
                 );
                 let flags = u16_at(m.parameters_and_flags, 12);
-                ensure!(
-                    flags & 0x2410 == 0x10 && u16_at(m.parameters_and_flags, 14) & 0x1003 == 0,
-                    "expected ordinary static IL2CPP method"
-                );
+                let impl_flags = u16_at(m.parameters_and_flags, 14);
+                if imported {
+                    ensure!(flags & 0x2450 == 0x2010 && impl_flags == 0x80,
+                        "expected nonvirtual static IL2CPP P/Invoke with PreserveSig");
+                } else {
+                    ensure!(flags & 0x2410 == 0x10 && impl_flags & 0x1003 == 0,
+                        "expected ordinary static IL2CPP method");
+                }
                 let range = row_range(
                     u32_at(m.parameters_and_flags, 0),
                     u16_at(m.parameters_and_flags, 18).into(),
@@ -708,7 +763,7 @@ mod tests {
                 .static_method_token("Game", "NS", "T", "Init")
                 .is_err()
         );
-        put(&mut b, 4, 29);
+        put(&mut b, 4, 30);
         assert!(Metadata::parse(&b).is_err());
     }
 }

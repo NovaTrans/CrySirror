@@ -97,7 +97,8 @@ fn channel(request: &AudioRequest) -> Result<u32> {
         | AudioRequest::PlayPlaylist {channel,..}
         | AudioRequest::PlayResident {channel,..}
         | AudioRequest::PlayAsset { channel, .. }
-        | AudioRequest::PlayResource { channel, .. } => Ok(*channel),
+        | AudioRequest::PlayResource { channel, .. }
+        | AudioRequest::PlayMidiStream { channel, .. } => Ok(*channel),
         _ => anyhow::bail!("preparation requires a play request"),
     }
 }
@@ -186,7 +187,8 @@ impl ChannelAudio {
             | AudioRequest::PlayPlaylist {parameters,..}
             | AudioRequest::PlayResident {parameters,..}
             | AudioRequest::PlayAsset { parameters, .. }
-            | AudioRequest::PlayResource { parameters, .. } => parameters,
+            | AudioRequest::PlayResource { parameters, .. }
+            | AudioRequest::PlayMidiStream { parameters, .. } => parameters,
             _ => unreachable!(),
         };
         ensure!(
@@ -223,7 +225,7 @@ impl ChannelAudio {
                 source.bytes.len() + intro.as_ref().map_or(0, |v| v.bytes.len())
             }
             AudioRequest::PlayPlaylist { source, .. } => source.encoded_bytes()?,
-            AudioRequest::PlayResource { .. } => 0,
+            AudioRequest::PlayResource { .. } | AudioRequest::PlayMidiStream { .. } => 0,
             AudioRequest::PlayAsset { source, intro, .. } => {
                 ensure!(
                     source.path.mount() == Mount::Asset
@@ -250,6 +252,15 @@ impl ChannelAudio {
             !realtime || workers.is_some(),
             "configure audio workers before realtime preparation"
         );
+        let midi_bank = self.midi_banks.get(&client).and_then(std::sync::Weak::upgrade);
+        // A live MIDI channel gets a fresh queue now, so messages sent while
+        // the SoundFont loads are delivered once the voice starts.
+        let live = matches!(&request, AudioRequest::PlayMidiStream { .. }).then(|| {
+            let queue = Arc::new(crate::synth::midi::LiveMidiQueue::default());
+            self.live_midi.insert((client, channel), queue.clone());
+            queue
+        });
+        let is_live = live.is_some();
         let work = move |cancel: Cancellation| -> Result<Product> {
             cancel.check()?;
             let (tail, intro, p) = match request {
@@ -284,12 +295,21 @@ impl ChannelAudio {
                 } => {
                     let gain = p.decode_gain;
                     (
-                        asset(input, gain, storage.as_ref())?,
+                        asset(input, gain, storage.as_ref(), midi_bank.as_deref())?,
                         intro
-                            .map(|v| asset(v, gain, storage.as_ref()))
+                            .map(|v| asset(v, gain, storage.as_ref(), midi_bank.as_deref()))
                             .transpose()?,
                         p,
                     )
+                }
+                AudioRequest::PlayMidiStream { parameters: p, .. } => {
+                    let font = match midi_bank.as_deref() {
+                        Some(bank) => bank.font()?,
+                        None => crate::synth::midi::read_bank(storage.as_ref())?,
+                    };
+                    let queue = live.context("live MIDI queue")?;
+                    let source = crate::synth::midi::live(font, queue)?;
+                    (crate::channels::wrap_source(source, None, p.decode_gain)?, None, p)
                 }
                 _ => unreachable!(),
             };
@@ -312,7 +332,9 @@ impl ChannelAudio {
                     &cancel,
                     charge,
                 )?;
-            } else if realtime && !resident {
+            } else if realtime && !resident && !is_live {
+                // A live synthesizer renders on the mixer: prefetch would
+                // delay every message by the buffer length.
                 let mut source = BufferedSource::prepare_at_cancellable(
                     prepared.source,
                     workers.context("audio worker pool")?,
@@ -445,7 +467,11 @@ impl ChannelAudio {
         | AudioRequest::PlayResident {channel,..}
             | AudioRequest::PlayAsset { channel, .. }
             | AudioRequest::PlayPcm { channel, .. }
-            | AudioRequest::PlayResource { channel, .. } => (*channel, false),
+            | AudioRequest::PlayResource { channel, .. }
+            | AudioRequest::PlayMidiStream { channel, .. } => (*channel, false),
+            // Messages for a live channel never cancel its preparation.
+            AudioRequest::MidiMessages { .. } | AudioRequest::PcmRingWrite { .. } => return Ok(()),
+            AudioRequest::PlayPcmRing { channel, .. } => (*channel, false),
             AudioRequest::Stop { channel, fade_ms } => {
                 ensure!(
                     fade_ms.is_finite() && (0.0..=600000.).contains(fade_ms),

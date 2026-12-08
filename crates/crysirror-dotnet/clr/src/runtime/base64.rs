@@ -2,6 +2,7 @@
 //! whitespace continuation preserve the CLR's observable partial writes.
 //! MIT-licensed reference sources are retained in validation/dev28/base64-source.
 use super::*;
+pub(super) mod buffers;
 const STRING: &str = "System.String";
 const INT: &str = "System.Int32";
 const BOOL: &str = "System.Boolean";
@@ -66,7 +67,7 @@ fn span_type(vm: &mut Runtime, element: u32, readonly: bool) -> TypeHandle {
     } else {
         "System.Span`1"
     });
-    ty.generic_args = vec![TypeHandle::builtin(element)];
+    ty.generic_args = (vec![TypeHandle::builtin(element)]).into();
     ty
 }
 fn array_length(vm: &mut Runtime, value: &Value, element: u32, param: &str) -> VmResult<usize> {
@@ -662,7 +663,7 @@ pub(super) fn call(
                 return Err(missing());
             }
         }
-        let p = vm.external_key(e)?.parameter_types;
+        let p = vm.external_key(e)?.parameter_types.clone();
         let result = vm.resolve_sig(e.assembly, &e.signature.return_type, &[], &[])?;
         let ret = vm.type_name(&result)?;
         if e.name == "FromBase64String" && p == [STRING] && ret == BYTES {

@@ -256,7 +256,7 @@ impl Runtime {
         self.native_memory.live_bytes -= bytes;
     }
 
-    /// Allocate zero-initialized data owned until this runtime is dropped.
+    /// Allocate zero-initialized data owned until released by the adapter or domain teardown.
     /// Managed reads and writes use the usual domain range checks. This storage
     /// does not belong to any of the guest-facing free/reallocation families.
     pub fn allocate_domain_storage(&mut self, length: usize, alignment: usize) -> Result<usize> {
@@ -264,6 +264,25 @@ impl Runtime {
             return Err(invalid("domain storage requires nonzero length and power-of-two alignment"));
         }
         self.allocate_native_memory(length, alignment, AllocationKind::DomainStorage)
+    }
+
+    /// Release adapter-owned storage at its allocation base. Guest-side
+    /// Marshal and NativeMemory allocations have separate ownership.
+    pub fn release_domain_storage(&mut self, base: usize) -> Result<()> {
+        self.free_native_memory(base, AllocationKind::DomainStorage)
+    }
+
+    /// Write a byte pattern to a validated guest range, including pin mirrors.
+    pub fn fill_guest_memory(&mut self, address: usize, value: u8, count: usize) -> Result<()> {
+        self.native_memory_validate(address, count)?;
+        let block = [value; 4096];
+        let mut offset = 0;
+        while offset < count {
+            let len = (count - offset).min(block.len());
+            self.native_memory_write(address + offset, &block[..len])?;
+            offset += len;
+        }
+        Ok(())
     }
 
     /// Decode a blittable value from an adapter-owned buffer, under the same
@@ -525,7 +544,9 @@ impl Runtime {
         self.native_memory_write(address as usize, &bytes)
     }
 
-    pub(crate) fn native_typed_read(&mut self, address: usize, ty: &TypeHandle) -> Result<Value> {
+    /// Read a reference-free CIL value at a validated live domain address,
+    /// including a pointer to a pinned managed local or an array element.
+    pub fn native_typed_read(&mut self, address: usize, ty: &TypeHandle) -> Result<Value> {
         let layout = self.reference_free_value_layout(ty)?;
         let bytes = self.native_memory_read(address, layout.size)?;
         let mut value = self.default_value(ty)?;
@@ -640,12 +661,8 @@ impl Runtime {
                 {
                     let address = pointer(&args[0])?;
                     let count = pointer(&args[1])?;
-                    self.native_memory_validate(address, count)?;
-                    let mut bytes = buffer(count)?;
-                    if e.name == "Fill" {
-                        bytes.fill(args[2].as_i32()? as u8);
-                    }
-                    self.native_memory_write(address, &bytes)?;
+                    let byte = if e.name == "Fill" { args[2].as_i32()? as u8 } else { 0 };
+                    self.fill_guest_memory(address, byte, count)?;
                     Ok(None)
                 }
                 "Copy" if shape(self, e, args, &[p, p, u], v) => {

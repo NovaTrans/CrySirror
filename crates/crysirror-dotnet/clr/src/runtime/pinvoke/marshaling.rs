@@ -1212,7 +1212,7 @@ impl Runtime {
                             element_type: slot.plan.element.clone(),
                             lengths: vec![length],
                             lower_bounds: vec![0],
-                            elements,
+                            elements: elements.into(),
                         })?)
                     };
                     self.write_byref(reference, value)?;
@@ -1237,9 +1237,8 @@ impl Runtime {
                     let ObjectData::Array { elements, .. } = self.heap.get_mut(object)? else {
                         unreachable!("validated native array output")
                     };
-                    for (target, value) in elements.iter_mut().zip(values) {
-                        *target = value;
-                    }
+                    let n = values.len().min(elements.len());
+                    elements.write_range(0, &values[..n])?;
                 }
             }
             if let Some(error) = callback_error {

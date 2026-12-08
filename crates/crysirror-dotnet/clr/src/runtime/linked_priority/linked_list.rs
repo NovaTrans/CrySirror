@@ -244,7 +244,7 @@ impl Runtime {
                 let current = self.default_value(&element)?;
                 let record = StructValue {
                     ty: enum_type.clone(),
-                    fields: HashMap::from([
+                    fields: crate::value::FieldMap::from_iter([
                         (
                             field(&enum_type, OWNER),
                             if empty_interface {

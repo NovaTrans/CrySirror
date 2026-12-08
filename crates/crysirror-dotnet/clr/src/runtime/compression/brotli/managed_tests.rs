@@ -6,7 +6,7 @@ fn decoder(vm: &mut Runtime) -> Value {
         vm.heap
             .allocate(ObjectData::Instance {
                 ty,
-                fields: HashMap::new(),
+                fields: crate::value::FieldMap::new(),
             })
             .unwrap(),
     );

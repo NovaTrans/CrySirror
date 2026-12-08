@@ -107,7 +107,7 @@ impl Runtime {
             return Ok(false);
         }
         let mut current = Some(actual.clone());
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(ty) = current {
             if !visited.insert(ty.clone()) || visited.len() > 128 {
                 return Err(format_error("cyclic attribute hierarchy"));
@@ -121,6 +121,10 @@ impl Runtime {
     }
 
     fn ca_method_parent(&mut self, method: &MethodHandle) -> Result<Option<MethodHandle>> {
+        // Intrinsic declarations have no managed base slot chain to inherit from.
+        if method.assembly == usize::MAX {
+            return Ok(None);
+        }
         let definition = self.reflection_method_definition(method)?;
         if definition.flags & 0x40 == 0
             || definition.flags & 0x10 != 0
@@ -148,7 +152,7 @@ impl Runtime {
                 let base_owner = TypeHandle {
                     assembly: base.assembly,
                     token: base_definition.owner,
-                    generic_args: base.type_args.clone(),
+                    generic_args: (base.type_args.clone()).into(),
                 };
                 if self
                     .assembly(base.assembly)?
@@ -174,7 +178,7 @@ impl Runtime {
             .map(|s| self.resolve_sig(method.assembly, s, &tc, &mc))
             .collect::<Result<Vec<_>>>()?;
         let mut current = self.ca_base(&owner)?;
-        let mut visited = HashSet::new();
+        let mut visited = HashSet::default();
         while let Some(ty) = current {
             if ty.is_builtin() {
                 return Ok(None);
@@ -200,7 +204,7 @@ impl Runtime {
                 let handle = MethodHandle {
                     assembly: ty.assembly,
                     token,
-                    type_args: ty.generic_args.clone(),
+                    type_args: (ty.generic_args.clone()).into(),
                     method_args: method.method_args.clone(),
                 };
                 let (bt, bm) = self.reflection_method_context(&handle)?;
@@ -268,12 +272,12 @@ impl Runtime {
                 let method = target.method.clone().unwrap_or(MethodHandle {
                     assembly: target.assembly,
                     token: target.token,
-                    type_args: target
+                    type_args: (target
                         .owner
                         .as_ref()
                         .map(|t| t.generic_args.clone())
-                        .unwrap_or_default(),
-                    method_args: vec![],
+                        .unwrap_or_default()).into(),
+                    method_args: (vec![]).into(),
                 });
                 let Some(base) = self.ca_method_parent(&method)? else {
                     return Ok(None);
@@ -303,12 +307,12 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: target.assembly,
                     token,
-                    type_args: target
+                    type_args: (target
                         .owner
                         .as_ref()
                         .map(|t| t.generic_args.clone())
-                        .unwrap_or_default(),
-                    method_args: vec![],
+                        .unwrap_or_default()).into(),
+                    method_args: (vec![]).into(),
                 };
                 let Some(base) = self.ca_method_parent(&method)? else {
                     return Ok(None);
@@ -401,8 +405,8 @@ impl Runtime {
                 let method = MethodHandle {
                     assembly: owner.assembly,
                     token: setter,
-                    type_args: owner.generic_args.clone(),
-                    method_args: vec![],
+                    type_args: (owner.generic_args.clone()).into(),
+                    method_args: (vec![]).into(),
                 };
                 let boxed = self.box_for_type(value, &ty)?;
                 self.transient_roots.push(boxed.clone());
@@ -556,8 +560,8 @@ impl Runtime {
         let mark = self.transient_roots.len();
         let result = (|| {
             let mut values = Vec::new();
-            let mut seen_types = HashSet::new();
-            let mut visited = HashSet::new();
+            let mut seen_types = HashSet::default();
+            let mut visited = HashSet::default();
             let mut current = Some(target.clone());
             let mut level = 0;
             let pseudo = self.ca_pseudo(&target, &filter, data, defined)?;
@@ -594,9 +598,9 @@ impl Runtime {
                         CallTarget::Managed(method) => TypeHandle {
                             assembly: method.assembly,
                             token: self.assembly(method.assembly)?.method(method.token)?.owner,
-                            generic_args: method.type_args,
+                            generic_args: (method.type_args).into(),
                         },
-                        CallTarget::External(external) => external.owner,
+                        CallTarget::External(external) => external.owner.clone(),
                     };
                     if !self.ca_filter_matches(&owner, &filter)? {
                         continue;
@@ -784,9 +788,11 @@ impl Runtime {
                 .as_ref()
                 .is_some_and(|ty| self.compound_elements.contains_key(ty))
         {
-            return Err(Error::Unsupported(
-                "custom attributes of intrinsic metadata declarations are not available".into(),
-            )
+            let owner = target.owner.as_ref().and_then(|t| self.type_name(t).ok()).unwrap_or_default();
+            return Err(Error::Unsupported(format!(
+                "custom attributes of intrinsic metadata declarations are not available (token {:08x} of {owner})",
+                target.token
+            ))
             .into());
         }
         let mut filter = if generic == 1 {

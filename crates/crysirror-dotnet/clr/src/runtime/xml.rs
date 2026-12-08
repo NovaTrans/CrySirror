@@ -1,6 +1,7 @@
 //! Synchronous XML reader/writer contracts, with all long-lived state in traced
 //! managed objects. XML entities never perform host file or network I/O.
 use super::*;
+pub(crate) mod convert;
 mod input;
 mod parser;
 mod reader;
@@ -196,7 +197,7 @@ fn array(vm: &mut Runtime, values: Vec<Value>) -> Result<Value> {
         element_type: ty,
         lengths: vec![values.len()],
         lower_bounds: vec![0],
-        elements: values,
+        elements: values.into(),
     })?);
     vm.transient_roots.push(value.clone());
     Ok(value)
@@ -206,7 +207,7 @@ fn values(vm: &Runtime, value: &Value) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     match vm.heap.get(value.as_object()?)? {
-        ObjectData::Array { elements, .. } => Ok(elements.clone()),
+        ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
         _ => Err(invalid("XML list state is not an array")),
     }
 }
@@ -268,7 +269,7 @@ fn initialize_settings(vm: &mut Runtime, r: &Value, writing: bool) -> Result<()>
     if writing {
         let indent = string(vm, "  ")?;
         set(vm, r, INDENT_CHARS, indent)?;
-        let newline = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+        let newline = string(vm, crate::runtime::environment::newline(vm))?;
         set(vm, r, NEWLINE, newline)?;
     }
     Ok(())
@@ -359,12 +360,9 @@ fn settings(
         )
         .into());
     }
-    if key == DTD && args[1].as_i32()? == 2 {
-        return Err(Error::Unsupported(
-            "DTD validation/entity declarations are not implemented".into(),
-        )
-        .into());
-    }
+    // LoadOptions on Mono sets Parse even for documents with no DOCTYPE.
+    // Store the settings value. The parser rejects DTD declarations in Parse
+    // mode before reading any entity, and never opens an external resolver.
     if matches!(key, MAX_CHARS | MAX_ENTITY_CHARS) && args[1].as_i64()? < 0 {
         return Err(range(name).into());
     }
@@ -516,7 +514,10 @@ fn supported_parameters(family: &str, name: &str, p: &[String]) -> bool {
             "WriteProcessingInstruction" => p == ["System.String", "System.String"],
             "WriteNode" => p == [READER, "System.Boolean"],
             "WriteCharEntity" => p == ["System.Char"],
-            "WriteString" | "WriteRaw" | "WriteWhitespace" | "WriteComment" | "WriteCData"
+            "WriteRaw" => p == ["System.String"] || p == ["System.Char[]", "System.Int32", "System.Int32"],
+            "WriteChars" => p == ["System.Char[]", "System.Int32", "System.Int32"],
+            "WriteSurrogateCharEntity" => p == ["System.Char", "System.Char"],
+            "WriteString" | "WriteWhitespace" | "WriteComment" | "WriteCData"
             | "WriteEntityRef" | "LookupPrefix" => p == ["System.String"],
             "WriteValue" => {
                 p.len() == 1

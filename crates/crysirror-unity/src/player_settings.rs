@@ -39,3 +39,72 @@ pub fn screen_size(managers: &SerializedFile) -> Result<Option<[u32; 2]>> {
     );
     Ok(Some([width as u32, height as u32]))
 }
+
+/// Application properties alongside the build that supplies the managed assemblies.
+#[cfg(feature = "player")]
+pub(crate) struct ApplicationInfo {
+    pub product: String,
+    pub company: String,
+    pub version: Option<String>,
+    pub cloud_project: Option<String>,
+    pub build_guid: Option<String>,
+    pub pro_build: Option<bool>,
+}
+
+#[cfg(feature = "player")]
+impl ApplicationInfo {
+    pub fn read(
+        managers: &SerializedFile,
+        trees: &crate::TreeRegistry,
+        product: &str,
+        company: &str,
+    ) -> Self {
+        let settings = |class| {
+            let info = managers.objects.iter().find(|obj| obj.class_id == class)?;
+            if info.size > 8 << 20 {
+                return None;
+            }
+            let tree = managers.tree(info).or_else(|| trees.lookup(class, None))?;
+            tree.decode(&managers.bytes(info).ok()?).ok()
+        };
+        let player = settings(129);
+        let build = settings(crate::class_id::BUILD_SETTINGS);
+        Self {
+            product: product.to_owned(),
+            company: company.to_owned(),
+            version: player
+                .as_ref()
+                .and_then(|p| p.string("bundleVersion"))
+                .map(str::to_owned),
+            cloud_project: player
+                .as_ref()
+                .and_then(|p| p.string("cloudProjectId"))
+                .map(str::to_owned),
+            build_guid: build
+                .as_ref()
+                .and_then(|b| b.fields("buildGUID"))
+                .and_then(|f| {
+                    let words = ["data[0]", "data[1]", "data[2]", "data[3]"]
+                        .map(|key| f.int(key).map(|word| word as u32));
+                    let [Some(a), Some(b), Some(c), Some(d)] = words else {
+                        return None;
+                    };
+                    Some(guid_text([a, b, c, d]))
+                }),
+            pro_build: build.as_ref().and_then(|b| b.bool("hasPROVersion")),
+        }
+    }
+}
+
+#[cfg(feature = "player")]
+fn guid_text(words: [u32; 4]) -> String {
+    // UnityPlayer writes successive low nibbles of each serialized u32.
+    let mut text = String::with_capacity(32);
+    for word in words {
+        for n in 0..8 {
+            let nibble = ((word >> (4 * n)) & 15) as usize;
+            text.push(b"0123456789abcdef"[nibble] as char);
+        }
+    }
+    text
+}

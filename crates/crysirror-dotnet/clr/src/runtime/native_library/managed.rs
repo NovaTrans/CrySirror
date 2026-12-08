@@ -15,7 +15,7 @@ static MAIN: OnceLock<Arc<NativeLibrary>> = OnceLock::new();
 static BOUND: OnceLock<Mutex<HashMap<usize, Arc<NativeLibrary>>>> = OnceLock::new();
 
 fn handles() -> &'static Mutex<HashMap<usize, Vec<Arc<NativeLibrary>>>> {
-    HANDLES.get_or_init(|| Mutex::new(HashMap::new()))
+    HANDLES.get_or_init(|| Mutex::new(HashMap::default()))
 }
 fn retain(library: NativeLibrary) -> Result<usize> {
     let library = Arc::new(library);
@@ -70,7 +70,7 @@ pub(in crate::runtime) fn registered(raw: usize) -> Result<Arc<NativeLibrary>> {
 }
 fn pin_binding(library: Arc<NativeLibrary>) -> Result<()> {
     let mut cache = BOUND
-        .get_or_init(|| Mutex::new(HashMap::new()))
+        .get_or_init(|| Mutex::new(HashMap::default()))
         .lock()
         .map_err(|_| Error::Host("bound native library registry is poisoned".into()))?;
     cache

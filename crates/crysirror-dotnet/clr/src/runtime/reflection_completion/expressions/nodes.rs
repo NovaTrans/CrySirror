@@ -95,7 +95,7 @@ impl Runtime {
         }
         let params = self.expr_values(&list, PARAM, true, "parameters")?;
         let mut parameter_types = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (index, parameter) in params.iter().enumerate() {
             let ty = self.expr_type(parameter, &format!("parameters[{index}]"))?;
             if self.expr_kind(parameter)? != PARAMETER {
@@ -140,7 +140,7 @@ impl Runtime {
                     params.len() + usize::from(!void)
                 )
             });
-            ty.generic_args = parameter_types.clone();
+            ty.generic_args = (parameter_types.clone()).into();
             if !void {
                 ty.generic_args.push(body_type.clone());
             }
@@ -174,7 +174,7 @@ impl Runtime {
         }
         let expected = if generic {
             let mut ty = self.builtin_type("System.Linq.Expressions.Expression`1");
-            ty.generic_args = vec![delegate.clone()];
+            ty.generic_args = (vec![delegate.clone()]).into();
             ty
         } else {
             self.builtin_type("System.Linq.Expressions.LambdaExpression")
@@ -357,7 +357,7 @@ impl Runtime {
         let null_result = lifted && (!comparison || lift_to_null);
         if null_result && self.nullable_inner(&returned)?.is_none() {
             let mut ty = self.builtin_type("System.Nullable`1");
-            ty.generic_args = vec![returned];
+            ty.generic_args = (vec![returned]).into();
             returned = ty;
         }
         let class = if kind == ASSIGN {
@@ -579,7 +579,7 @@ impl Runtime {
                 _ => return Err(expression_unsupported(e)),
             }
         }
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         for (index, variable) in variables.iter().enumerate() {
             self.expr_type(variable, &format!("variables[{index}]"))?;
             if self.expr_kind(variable)? != PARAMETER

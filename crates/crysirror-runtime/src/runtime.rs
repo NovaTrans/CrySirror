@@ -120,6 +120,7 @@ pub struct SharedHost {
     host_tasks: crysirror_tasks::TaskPool,
     //Owner-only capabilities: never serialized from VM/project/save data.
     http_origins: BTreeMap<ClientId, BTreeSet<String>>,
+    audio_capture: BTreeMap<ClientId, Arc<dyn crysirror_core::service::AudioCaptureSource>>,
     pub(crate) published_images: crate::published_images::PublishedImages,
     audio_loop_catalog: crysirror_audio::loop_catalog::AudioLoopCatalog,
     keyboard_locks: BTreeMap<ClientId, crysirror_core::service::KeyboardLockSnapshot>,
@@ -245,6 +246,13 @@ impl SharedHost {
         }
         #[cfg(target_arch="wasm32")]
         {let _=origin;Err(Error::Unsupported("authorized HTTP transport"))}
+    }
+    /// Grant a client an audio input. Only the presenting host owner can
+    /// call this; HostServices has no grant method.
+    pub fn grant_audio_capture(&mut self, client: ClientId, source: Arc<dyn crysirror_core::service::AudioCaptureSource>) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {return Err(Error::NotFound);}
+        self.audio_capture.insert(client, source);
+        Ok(())
     }
     /// Revoke admission of future HTTP jobs. Already admitted exclusive jobs
     /// retain their original deadline/cancellation ownership until dropped.
@@ -688,6 +696,17 @@ impl HostServices for SharedHost {
         }
         #[cfg(target_arch="wasm32")]
         {let _=origin;Ok(false)}
+    }
+    fn audio_capture_available(&self, client: ClientId) -> bool {
+        self.audio_capture.contains_key(&client)
+    }
+    fn open_audio_capture(&mut self, client: ClientId, rate: u32)
+        -> crysirror_core::Result<Box<dyn crysirror_core::service::AudioCaptureStream>> {
+        if !(8000..=192_000).contains(&rate) {return Err(Error::Invalid("capture sample rate"));}
+        match self.audio_capture.get(&client) {
+            Some(source) => source.open(rate),
+            None => Err(Error::Unsupported("audio capture is not granted")),
+        }
     }
     fn begin_http(&mut self,client:ClientId,request:crysirror_core::service::HttpRequest)
         ->crysirror_core::Result<Box<dyn crysirror_core::service::HttpRequestJob>> {
@@ -1651,6 +1670,10 @@ impl HostServices for SharedHost {
         Ok(self.media.frame(client, id))
     }
 
+    fn midi_bank_preparation(&mut self, client: ClientId) -> crysirror_core::Result<Arc<dyn crysirror_core::service::MidiBankPreparation>> {
+        let storage = self.storage(client)?;
+        Ok(self.channel_audio.midi_bank(client.0, storage))
+    }
     fn begin_audio(
         &mut self,
         client: ClientId,
@@ -1953,6 +1976,23 @@ impl HostServices for SharedHost {
         self.generated.push((client, path.clone(), glb.to_vec()));
         VfsPath::new(crysirror_core::path::Mount::Asset, &path)
     }
+    fn upload_model_image(&mut self, client: ClientId, encoded: &[u8], extension: &str) -> crysirror_core::Result<VfsPath> {
+        if !self.clients.contains(&client) {
+            return Err(Error::NotFound);
+        }
+        if !matches!(extension, "png" | "jpg") || encoded.is_empty() {
+            return Err(Error::Invalid("model image is not a PNG or JPEG upload"));
+        }
+        let path = format!("__crysirror/tex-{}.{extension}", blake3::hash(encoded).to_hex());
+        if !self.generated.iter().any(|(c, p, _)| *c == client && *p == path) {
+            let limit = crysirror_core::limits::LARGE_ASSET_BYTES as usize;
+            if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + encoded.len() > 2 * limit {
+                return Err(Error::Limit("model upload batch"));
+            }
+            self.generated.push((client, path.clone(), encoded.to_vec()));
+        }
+        VfsPath::new(crysirror_core::path::Mount::Asset, &path)
+    }
     fn upload_hdr(&mut self, client: ClientId, id: u32, width: u32, height: u32, rgb: &[[f32; 3]]) -> crysirror_core::Result<VfsPath> {
         if !self.clients.contains(&client) {
             return Err(Error::NotFound);
@@ -2014,7 +2054,7 @@ impl HostServices for SharedHost {
         let images = self
             .generated
             .iter()
-            .filter(|(_, p, _)| p.ends_with(".png"))
+            .filter(|(_, p, _)| p.ends_with(".png") && !p.starts_with("__crysirror/tex-"))
             .map(|(_, _, b)| b.len())
             .sum::<usize>();
         let total = self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>();
@@ -2227,6 +2267,9 @@ impl HostServices for RestoreResources<'_> {
     }
     fn upload_hdr(&mut self, c: ClientId, id: u32, w: u32, h: u32, rgb: &[[f32; 3]]) -> crysirror_core::Result<VfsPath> {
         self.source.upload_hdr(c, id, w, h, rgb)
+    }
+    fn upload_model_image(&mut self, c: ClientId, encoded: &[u8], extension: &str) -> crysirror_core::Result<VfsPath> {
+        self.source.upload_model_image(c, encoded, extension)
     }
     fn upload_encoded_image(
         &mut self,
@@ -2599,6 +2642,7 @@ impl Runtime {
                 text_input: crate::text_input::TextInputBroker::default(),
                 host_tasks: assets.io_tasks(),
                 http_origins: BTreeMap::new(),
+                audio_capture: BTreeMap::new(),
                 published_images,
                 audio_loop_catalog: Default::default(),
                 keyboard_locks: Default::default(),
@@ -2928,6 +2972,7 @@ impl Runtime {
         for (client, path, bytes) in std::mem::take(&mut self.host.generated) {
             self.assets.register_generated(client, &path, bytes)?;
         }
+        self.assets.purge_unreferenced_model_images();
         // Released generated models leave the cache once no entity uses them.
         let mut deferred = Vec::new();
         for (client, path) in std::mem::take(&mut self.host.released_models) {

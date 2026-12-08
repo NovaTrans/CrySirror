@@ -84,7 +84,7 @@ fn immutable_avl_core_work_and_path_copies_are_logarithmic() {
             add(&mut vm, &ty, &builder, kind, value);
         }
         let root = tree::root(&vm, &builder).unwrap();
-        let mut before = HashSet::new();
+        let mut before = HashSet::default();
         let (height, count) = nodes(&vm, &root, &mut before);
         assert_eq!(count, 2048);
         assert!(height <= 12);
@@ -99,7 +99,7 @@ fn immutable_avl_core_work_and_path_copies_are_logarithmic() {
             vm.steps - steps
         );
         let next = tree::root(&vm, &builder).unwrap();
-        let mut after = HashSet::new();
+        let mut after = HashSet::default();
         nodes(&vm, &next, &mut after);
         assert!(
             after.difference(&before).count() <= 16,
@@ -161,7 +161,7 @@ fn immutable_avl_removals_rebalance_and_retain_every_snapshot() {
                 .unwrap()
                 .unwrap();
             let root = tree::root(&vm, &builder).unwrap();
-            nodes(&vm, &root, &mut HashSet::new());
+            nodes(&vm, &root, &mut HashSet::default());
         }
         vm.transient_roots.clear();
         vm.collect_garbage().unwrap();
@@ -248,7 +248,7 @@ fn immutable_avl_budget_failure_preserves_frozen_roots_and_cleans_temporary_owne
             (0..128).map(Value::I32).collect::<Vec<_>>()
         );
         let root = tree::root(&vm, &saved).unwrap();
-        nodes(&vm, &root, &mut HashSet::new());
+        nodes(&vm, &root, &mut HashSet::default());
     }
 }
 

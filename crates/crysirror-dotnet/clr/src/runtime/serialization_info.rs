@@ -35,7 +35,7 @@ pub(in crate::runtime) fn streaming_context_value(vm: &mut Runtime, state: i32, 
     let ty = vm.builtin_type(CONTEXT);
     Value::Struct(Box::new(StructValue {
         ty: ty.clone(),
-        fields: HashMap::from([
+        fields: crate::value::FieldMap::from_iter([
             (field(&ty, STATE), Value::I32(state)),
             (field(&ty, ADDITIONAL), additional),
         ]),
@@ -80,7 +80,7 @@ impl Runtime {
     }
     fn ser_array_values(&self, array: &Value) -> Result<Vec<Value>> {
         match self.heap.get(array.as_object()?)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => Err(invalid("serialization metadata requires an array")),
         }
     }
@@ -88,7 +88,7 @@ impl Runtime {
         match self.heap.get(array.as_object()?)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("serialization metadata index")),
             _ => Err(invalid("serialization metadata requires an array")),
         }
@@ -96,9 +96,7 @@ impl Runtime {
     fn ser_array_set(&mut self, array: &Value, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(array.as_object()?)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("serialization metadata index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("serialization metadata index"))?;
                 Ok(())
             }
             _ => Err(invalid("serialization metadata requires an array")),
@@ -265,7 +263,7 @@ impl Runtime {
             let ty = self.builtin_type(CONTEXT);
             let value = Value::Struct(Box::new(StructValue {
                 ty: ty.clone(),
-                fields: HashMap::from([
+                fields: crate::value::FieldMap::from_iter([
                     (field(&ty, STATE), Value::I32(args[1].as_i32()?)),
                     (
                         field(&ty, ADDITIONAL),

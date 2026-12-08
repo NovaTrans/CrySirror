@@ -5,7 +5,10 @@ impl Runtime {
         let ty = self.builtin_type(RUNE);
         Value::Struct(Box::new(StructValue {
             ty: ty.clone(),
-            fields: HashMap::from([(field(&ty, SCALAR), Value::I32(point as i32))]),
+            fields: crate::value::FieldMap::from_iter([(
+                field(&ty, SCALAR),
+                Value::I32(point as i32),
+            )]),
         }))
     }
     fn rune_point(&self, value: &Value) -> Result<u32> {
@@ -34,12 +37,37 @@ impl Runtime {
         p: &[&str],
         r: &str,
     ) -> VmResult<Option<Value>> {
-        let method = e.name.as_str();
+        let mut method = e.name.as_str();
         let this = e.signature.has_this;
         let offset = usize::from(this);
         let declared = self.base_type_name(&e.owner)?;
         if declared != RUNE {
+            // Explicit interface implementations format a single scalar. The original
+            // ignores the format and provider and uses the same atomic span encoding.
             let accepted = match declared.as_str() {
+                "System.IFormattable" if method == "ToString" => {
+                    p == ["System.String", "System.IFormatProvider"] && r == "System.String"
+                }
+                "System.ISpanFormattable" | "System.IUtf8SpanFormattable"
+                    if method == "TryFormat" =>
+                {
+                    let wide = declared == "System.ISpanFormattable";
+                    method = if wide {
+                        "TryEncodeToUtf16"
+                    } else {
+                        "TryEncodeToUtf8"
+                    };
+                    p == [
+                        if wide {
+                            "System.Span`1[System.Char]"
+                        } else {
+                            "System.Span`1[System.Byte]"
+                        },
+                        "System.Int32&",
+                        "System.ReadOnlySpan`1[System.Char]",
+                        "System.IFormatProvider",
+                    ] && r == "System.Boolean"
+                }
                 "System.IComparable" => method == "CompareTo" && p == ["System.Object"],
                 "System.IComparable`1" => {
                     method == "CompareTo" && e.owner.generic_args == [self.builtin_type(RUNE)]
@@ -247,6 +275,11 @@ impl Runtime {
             return Err(unsupported(e));
         }
         // Validate the complete member shape before reading or changing a receiver.
+        let p = match declared.as_str() {
+            "System.IFormattable" => &p[..0],
+            "System.ISpanFormattable" | "System.IUtf8SpanFormattable" => &p[..2],
+            _ => p,
+        };
         let property = p.is_empty()
             && (r == "System.Int32"
                 && matches!(

@@ -60,7 +60,7 @@ pub(super) fn call(
             Ok(Some(Value::Object(vm.heap.allocate(
                 ObjectData::Instance {
                     ty: ty.clone(),
-                    fields: HashMap::from([
+                    fields: crate::value::FieldMap::from_iter([
                         (field(&ty, TEXT), args[0].clone()),
                         (field(&ty, INDEX), Value::I32(-1)),
                     ]),

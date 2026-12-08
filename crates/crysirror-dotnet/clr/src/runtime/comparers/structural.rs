@@ -105,11 +105,11 @@ impl Runtime {
     }
     fn structural_comparer_base(&mut self, ty: &TypeHandle) -> Result<Option<String>> {
         let mut current = ty.clone();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         loop {
             if current.is_builtin() {
                 let name = self.base_type_name(&current)?;
-                return Ok(family(&name).then_some(name));
+                return Ok(family(&name).then_some((name).into()));
             }
             if !seen.insert(current.clone()) || seen.len() > 128 {
                 return Err(Error::TypeLoad("cyclic comparer inheritance".into()));

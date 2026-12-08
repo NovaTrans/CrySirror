@@ -412,12 +412,7 @@ pub(super) struct ParsedSave {
 /// Decode an original save envelope and parse its reader body. None means the
 /// body is an original-engine 6D5218 stream this host refuses to relabel.
 pub(super) fn parse_save_body(bytes: &[u8], key: u32) -> Result<Option<ParsedSave>> {
-    let body = super::save_metadata::Envelope::parse(bytes, key)?.decode_body(key)?;
-    parse_body_bytes(body)
-}
-
-/// Native tag check and document decode of an already envelope-decoded body.
-pub(super) fn parse_body_bytes(body: Vec<u8>) -> Result<Option<ParsedSave>> {
+    let body = super::save_metadata::decode_save_body(bytes, key)?;
     let Some(json) = body.strip_prefix(BODY_TAG.as_slice()) else {
         return Ok(None);
     };

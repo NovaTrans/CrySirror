@@ -570,6 +570,7 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
         strong_name_verification: Default::default(),
         has_assembly_manifest: tables.counts[32] == 1,
         module_name: String::new(),
+        module_version_id: [0; 16],
         module_refs: Vec::new(),
         pe_machine,
         pe_magic,
@@ -596,6 +597,9 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
         standalone_signatures: Vec::new(),
         generic_params: Vec::new(),
         nested_types: Vec::new(),
+        type_def_names: Default::default(),
+        type_def_index: Default::default(),
+        attribute_index: Default::default(),
         class_layouts: Vec::new(),
         field_layouts: Vec::new(),
         impl_maps: Vec::new(),
@@ -613,7 +617,11 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     if tables.counts[0] != 1 {
         return Err(bad("expected exactly one Module row"));
     }
-    a.module_name = tables.string(tables.row(0, 1)?[1])?;
+    let module = tables.row(0, 1)?;
+    a.module_name = tables.string(module[1])?;
+    a.module_version_id = super::portable_pdb::guid_at(
+        streams.get("#GUID").copied().unwrap_or_default(), module[2],
+    )?;
     for rid in 1..=tables.counts[26] {
         a.module_refs.push(tables.string(tables.row(26, rid)?[0])?);
     }
@@ -1031,6 +1039,10 @@ fn parse_with_framework_policy(bytes: &[u8], strict_framework_moniker: bool) -> 
     // its arguments. A guest attribute with the same full name may legitimately
     // have another signature, and invalid attribute values fail when queried.
     a.strong_name_verification = super::strong_name::unverified(&a);
+    // Names observed while the tables were incomplete are not retained.
+    a.type_def_names = Default::default();
+    a.type_def_index = Default::default();
+    a.attribute_index = Default::default();
     Ok(a)
 }
 
