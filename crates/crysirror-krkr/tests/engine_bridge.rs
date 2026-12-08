@@ -1316,3 +1316,19 @@ fn bookmark_offset_modes_append_and_read_the_struct_behind_the_thumbnail() {
     assert_eq!(&b[..6], b"BM0000");
     assert_eq!(&b[6..8], &[0xff, 0xfe]);
 }
+
+#[test]
+fn eval_storage_probes_binary_struct_at_the_requested_offset() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        if (Scripts.evalStorage('plain.bin') != 42) throw new Exception('binary value');
+        if (Scripts.evalStorage('bookmark.bin', 'o6') != 42) throw new Exception('prefixed binary value');
+        var rejected = false;
+        try { Scripts.evalStorage('plain.bin', 'o999999'); } catch (e) { rejected = true; }
+        if (!rejected) throw new Exception('binary offset past EOF accepted');
+        Debug.message('binary-offset-ready');
+        "#,
+        &[("plain.bin", "KBAD100\0*"), ("bookmark.bin", "BM0000KBAD100\0*")],
+    );
+    wait_for_startup_log(&mut runtime, InputFrame::default(), "binary-offset-ready");
+}
