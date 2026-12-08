@@ -22,12 +22,45 @@
 //! `SATD.md` under that key, so the inventory and the debt register cannot
 //! drift apart.
 //!
+//! ## Six-unit API subset (design §02.10.2)
+//!
+//! The 02.10b design gate fixes the native API subset the six `LoadExScript`
+//! units need by three criteria: ① the `boot.lua` call surface, ② the
+//! `bsxx.dat` record-level census (580 immediate + 53 variable targets) and
+//! ③ the minimal-path labels `boot` → `boot_end` → `title` → first scene.
+//! [`SUBSET`] is that table: each row names its criterion, the adapter or
+//! shared location that serves it, the `adopt` boundary and, when unfinished,
+//! the SATD key. It promotes no `native:` or `dynamic:` row: the label table
+//! holds entry offsets into the compact code stream whose loader expansion
+//! into 0x48-byte records is undecoded (`SATD-bishop-subset-arrival`), so
+//! per-target arrival on the minimal path is unproven and no census row
+//! changes status — the three complete contracts stay `Handled`, the other
+//! 630 stay `Open`. A reachable-sample subset is never passed off as the
+//! whole (D3).
+//!
+//! 02.10c landed the *rewritten* six units and their registry in
+//! [`crate::units`] (verbatim `LoadExScript` names, entry tables, shared
+//! text/input consumption); this table still measures the **native** subset,
+//! whose bodies and exact entry interface remain absent, so its row statuses
+//! are unchanged and the rewritten entry surface is documented in
+//! `docs/native-api/bishop.md` §02.10.3.
+//!
+//! ## Dispatch seam
+//!
+//! [`call_native`] carries the machine and host seam (design §02.10.2 item 5):
+//! the record machine's CALLHOST (0x60) and NATIVECALL (0x231) forms
+//! materialise their target, map it to a `native:<rva>` row id through
+//! [`target_id`] and dispatch here. An id outside the inventory and an `Open`
+//! row fail with the id and the row's SATD key.
+//!
 //! Provenance: the analysis output (`unpack-report.md` E27 and the 02.1d
 //! table, `native-targets.tsv`, the unpacked image) stays in the private
 //! analysis directory and is not part of this crate; the rows here are its
 //! numeric result.
 
+use crate::vm::Machine;
 use anyhow::{Result, bail};
+use crysirror_core::service::HostServices;
 use crysirror_lua::Value;
 
 /// Dispatch state of one native target.
@@ -747,27 +780,254 @@ pub fn entry(id: &str) -> Option<&'static ApiEntry> {
     API.iter().find(|row| row.id == id)
 }
 
+/// The dumped engine image's module base VA; a materialised native target
+/// minus this value is the `native:<rva>` row id (SATD-bishop-native-calls:
+/// `VA = RVA + 0x400000`).
+pub const MODULE_BASE: u32 = 0x0040_0000;
+
+/// The `native:<rva>` id for a materialised native target VA.
+///
+/// The 0x60/0x61/0x232 handlers add the payload base at `[0x7D98B0]` and the
+/// inline 0x231 the base at `[0x7D98AC]`, both `0x5FD000` in the dumped image,
+/// so the result is an exact engine VA. The id is the VA minus the module
+/// base, so a relinked or rebased image still maps.
+pub fn target_id(target: u32) -> String {
+    format!("native:{:06x}", target.wrapping_sub(MODULE_BASE))
+}
+
+/// Implementation state of one [`SUBSET`] row.
+///
+/// `Open` is the D3 marker: the capability is not reached by the minimal path
+/// (or its arrival is unproven), so nothing is implemented or promised.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SubsetStatus {
+    /// Served by adapter code or an already-shared capability.
+    Implemented,
+    /// Needed by the six units and scheduled for the rewrite (02.10c); the
+    /// row's `gap` carries the SATD key.
+    Pending,
+    /// Not reached by the minimal path (or per-target arrival unproven); stays
+    /// `Open`.
+    Open,
+}
+
+/// One row of the six-unit native API subset (design §02.10.2).
+///
+/// `evidence` names the enumeration criterion and its anchor, `location` the
+/// adapter file or shared binding that serves the row, `capability` the
+/// `adopt` boundary (engine policy in the adapter, capability through the
+/// shared API), and `gap` the SATD key of an unfinished row. `api` lists the
+/// inventory rows the subset entry is proved against; it is empty when the
+/// row is a capability family the SATD key already scopes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SubsetEntry {
+    pub item: &'static str,
+    pub evidence: &'static str,
+    pub status: SubsetStatus,
+    pub location: &'static str,
+    pub capability: &'static str,
+    pub gap: &'static str,
+    pub api: &'static [&'static str],
+}
+
+/// The six-unit native API subset, one row per design §02.10.2 entry.
+///
+/// The 580 immediate and 53 variable census rows are not repeated here: they
+/// are the `API` denominator above, and this leaf promotes none of them
+/// (arrival unproven, `SATD-bishop-subset-arrival`). The three `Handled`
+/// string leaves are named because their complete contracts are the only
+/// executable part of the census.
+pub const SUBSET: &[SubsetEntry] = &[
+    SubsetEntry {
+        item: "LoadExScript binding (six unit names recorded in call order; a body-less unit fails by name)",
+        evidence: "① boot.lua 30-35",
+        status: SubsetStatus::Implemented,
+        location: "vm.rs#Bridge",
+        capability: "crysirror_lua host functions",
+        gap: "",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "LoadExScript unit registry (six names to entry table, names verbatim)",
+        evidence: "① boot.lua 30-35",
+        status: SubsetStatus::Pending,
+        location: "vm.rs (02.10c)",
+        capability: "adapter-only unit policy",
+        gap: "SATD-bishop-script-registry",
+        api: &["global:LoadExScript"],
+    },
+    SubsetEntry {
+        item: "BSXScript record decode (0x48-byte form, slot width check)",
+        evidence: "② container",
+        status: SubsetStatus::Implemented,
+        location: "vm.rs#Record::decode",
+        capability: "adapter-only record form",
+        gap: "",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Record execution (102-value catalogue over 10 dispatch ranges)",
+        evidence: "② census",
+        status: SubsetStatus::Implemented,
+        location: "vm.rs#Record::execute",
+        capability: "adapter-only opcode semantics",
+        gap: "",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Native dispatch seam (0x60/0x231 to call_native, machine and host)",
+        evidence: "② census",
+        status: SubsetStatus::Implemented,
+        location: "system.rs#call_native, vm.rs#Machine::step_native",
+        capability: "crysirror_core HostServices",
+        gap: "",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Complete Delphi string leaves (WideStringLength, NUL length, ExtractFilePath)",
+        evidence: "② census",
+        status: SubsetStatus::Implemented,
+        location: "system.rs",
+        capability: "crysirror_lua string values",
+        gap: "",
+        api: &["native:201abc", "native:207444", "native:229a58"],
+    },
+    SubsetEntry {
+        item: "Remaining Delphi string-header operations",
+        evidence: "② census; ③ arrival unproven",
+        status: SubsetStatus::Open,
+        location: "system.rs",
+        capability: "crysirror_lua string values",
+        gap: "SATD-bishop-002",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Managed string heap, refcount and container clear",
+        evidence: "② census; ③ arrival unproven",
+        status: SubsetStatus::Open,
+        location: "system.rs",
+        capability: "adapter-only string-cell policy",
+        gap: "SATD-bishop-004",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "VMT slot dispatch",
+        evidence: "② census; ③ arrival unproven",
+        status: SubsetStatus::Open,
+        location: "system.rs",
+        capability: "adapter-only object model",
+        gap: "SATD-bishop-005",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Random LCG and the expression operators (random, is animeted)",
+        evidence: "② census; bsxx.dat expressions",
+        status: SubsetStatus::Pending,
+        location: "system.rs (expression evaluator)",
+        capability: "adapter-only seed policy, crysirror_core session seeds",
+        gap: "SATD-bishop-006",
+        api: &["native:1ffbf0", "expr:random", "expr:is animeted"],
+    },
+    SubsetEntry {
+        item: "Script variables and object fields (#day, #result, #select_*, @museum_state)",
+        evidence: "② variable table; ③ arrival unproven",
+        status: SubsetStatus::Pending,
+        location: "vm.rs (02.10c)",
+        capability: "adapter-only variable store",
+        gap: "SATD-bishop-variable-store",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Text and UI (message window, name, choices, info window, scroll bar)",
+        evidence: "③ minimal path title/enter",
+        status: SubsetStatus::Pending,
+        location: "crysirror_text binding (02.10c)",
+        capability: "crysirror_text and crysirror_scene layers",
+        gap: "SATD-bishop-unit-bindings",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Input consumption (click, wheel, key to script wait)",
+        evidence: "③ minimal path title/enter",
+        status: SubsetStatus::Pending,
+        location: "vm.rs (02.10c)",
+        capability: "crysirror_core InputFrame",
+        gap: "SATD-bishop-unit-bindings",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Image, composition and layers (backgrounds, panels, buttons)",
+        evidence: "③ minimal path title/first scene",
+        status: SubsetStatus::Implemented,
+        location: "image.rs/layout.rs",
+        capability: "crysirror_image and crysirror_scene",
+        gap: "",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Audio (BGM, SE, voice)",
+        evidence: "③ minimal path first scene",
+        status: SubsetStatus::Pending,
+        location: "crysirror_audio binding (02.10c)",
+        capability: "crysirror_audio",
+        gap: "SATD-bishop-unit-bindings",
+        api: &[],
+    },
+    SubsetEntry {
+        item: "Save OutputData and InputData",
+        evidence: "① boot.lua 42-54",
+        status: SubsetStatus::Pending,
+        location: "vm.rs + save.rs",
+        capability: "crysirror_core Save mount",
+        gap: "SATD-bishop-save",
+        api: &["global:OutputData", "global:InputData"],
+    },
+    SubsetEntry {
+        item: "Variable-operand call targets (53 op 0x60 records)",
+        evidence: "② census",
+        status: SubsetStatus::Open,
+        location: "system.rs",
+        capability: "adapter-only variable store",
+        gap: "SATD-bishop-009",
+        api: &[],
+    },
+];
+
 /// Run one native target with the script-visible arguments in order.
+///
+/// `machine` is the record machine the call came from (the 0x60/0x231 seam in
+/// [`crate::vm::Machine::step`]) and supplies the program counter for the
+/// failure text; `host` is the host boundary a row may reach. No `Handled`
+/// leaf reads either today — the three complete contracts are pure functions
+/// of `args` — so the parameters are threaded to the row dispatch for the
+/// host-bound rows (win32, `ForceDirectories`, save) without a second
+/// dispatcher. The record machine passes no script values yet: a record's
+/// argument block is guest memory (record+8 for 0x231, the pushed token for
+/// 0x60) and its translation into script values is unproven, so an argumented
+/// row refuses on arity instead of receiving fabricated values.
 ///
 /// A `Handled` row runs its complete contract, an `OriginalNoop` row returns
 /// no values, and an `Open` row or an id outside the inventory fails with the
 /// id (and, for `Open`, the SATD key).
-///
-/// The `machine`/`host` parameters of the design's signature are not part of
-/// this entry point: no row that is dispatchable today touches VM or host
-/// state, and `Machine` lands with 02.4. The seam is recorded as
-/// `SATD-bishop-dispatch-seam`; adding it later changes this signature, not
-/// the rows.
-pub fn call_native(id: &str, args: &[Value]) -> Result<Vec<Value>> {
+pub fn call_native(
+    machine: &mut Machine,
+    host: &mut dyn HostServices,
+    id: &str,
+    args: &[Value],
+) -> Result<Vec<Value>> {
     let Some(row) = entry(id) else {
-        bail!("native call `{id}` is not in the Bishop API inventory");
+        bail!(
+            "native call `{id}` is not in the Bishop API inventory at script pc 0x{:x}",
+            machine.pc()
+        );
     };
     match row.status {
-        Status::Handled => dispatch(id, args),
+        Status::Handled => dispatch(machine, host, id, args),
         Status::OriginalNoop => Ok(Vec::new()),
         Status::Open => bail!(
-            "native call `{id}` is Open ({gap}): {purpose}",
+            "native call `{id}` is Open ({gap}) at script pc 0x{pc:x}: {purpose}",
             gap = row.gap,
+            pc = machine.pc(),
             purpose = row.purpose
         ),
     }
@@ -775,7 +1035,15 @@ pub fn call_native(id: &str, args: &[Value]) -> Result<Vec<Value>> {
 
 /// The `Handled` contracts. A row marked `Handled` without an arm here fails
 /// on its own name instead of returning a value.
-fn dispatch(id: &str, args: &[Value]) -> Result<Vec<Value>> {
+fn dispatch(
+    machine: &Machine,
+    host: &mut dyn HostServices,
+    id: &str,
+    args: &[Value],
+) -> Result<Vec<Value>> {
+    // The seam's context is threaded to the row contract so a host-needing
+    // row lands in this dispatch; no `Handled` leaf reads it today.
+    let _ = (machine, host);
     match id {
         "native:201abc" => wide_string_length(args),
         "native:207444" => nul_terminated_length(args),

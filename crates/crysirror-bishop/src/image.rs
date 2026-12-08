@@ -12,8 +12,27 @@
 //! is a per-channel LZ whose literal stream is delta-coded. GSA is a 2x2
 //! block predictor over planes (alpha first for BGRA32), read through a
 //! least-significant-bit-first stream.
+//!
+//! ## `eyecatch_*.txt` sparse keyframe timelines
+//!
+//! `define.bsa` carries 15 `eyecatch_*.txt` documents beside the 19
+//! `*_anim_sc.txt` playlists. They share the `<layer …>` root but are a
+//! different asset: they carry no `count`, a fractional `fps` and sparse
+//! `opacity`/`pos` keyframes instead of a `layer` index per frame.
+//! [`EyecatchTimeline`] decodes them and samples each channel through the
+//! shared [`sample_integer_line`], so this adapter adds no second
+//! interpolator; [`crate::layout`] keeps refusing the family because its
+//! parser is the `*_anim_sc.txt` playlist grammar.
+//!
+//! The in-segment curve is a **declared mapping**, not an observed one: the
+//! sample is static, so nothing in it shows how the engine interpolates
+//! between two keyframes. What the corpus does fix is the keyframe set
+//! itself — 15 documents, 38 keyframes, every document carrying `fps`,
+//! `begin`, `end` and `continue` on the root and `no` on every frame, with
+//! `opacity` and `pos` present or absent per keyframe.
 use anyhow::{Context, Result, ensure};
 use crysirror_image::{DecoderRegistry, ImageDecoder, ImageSurface, rgba_len};
+use crysirror_scene::animation::sample_integer_line;
 use std::sync::Arc;
 
 /// Standalone image signature of one BSG frame.
@@ -582,4 +601,572 @@ pub fn register_decoders(registry: &mut DecoderRegistry) -> Result<()> {
         registry.register(&format!("gs{number}"), gsa.clone())?;
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// `eyecatch_*.txt` sparse keyframe timelines
+// ---------------------------------------------------------------------------
+
+/// Largest `eyecatch_*.txt` document this decoder accepts. The largest sample
+/// document is `eyecatch_0daynew.txt` at 203 bytes.
+pub const EYECATCH_MAX_BYTES: usize = 64 << 10;
+
+/// Largest keyframe count of one timeline; the largest sample document has 5.
+pub const EYECATCH_MAX_FRAMES: usize = 4096;
+
+/// One keyframe exactly as the document writes it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EyecatchKeyframe {
+    /// `no`: the frame this keyframe sits on.
+    pub no: u32,
+    /// `opacity`, when this keyframe carries it.
+    pub opacity: Option<i64>,
+    /// `pos`, when this keyframe carries it.
+    pub pos: Option<(i64, i64)>,
+}
+
+/// One decoded `eyecatch_*.txt` sparse keyframe timeline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EyecatchTimeline {
+    /// `fps` in thousandths, so the sample's fractional `29.97` stays exact
+    /// (29_970) and `30` is 30_000.
+    pub fps_milli: u32,
+    /// `begin`: the document's first frame number.
+    pub begin: u32,
+    /// `end`: the document's last frame number.
+    pub end: u32,
+    /// `continue`, recorded as written. Every sample document carries `true`;
+    /// what the engine does with it is not decoded, so nothing here loops.
+    pub continuing: bool,
+    /// Keyframes in document order; `no` is strictly increasing.
+    pub frames: Vec<EyecatchKeyframe>,
+}
+
+/// A forward cursor over one timeline document's tag text.
+struct Tags<'a> {
+    text: &'a str,
+    at: usize,
+}
+
+impl<'a> Tags<'a> {
+    fn new(text: &'a str) -> Self {
+        Self { text, at: 0 }
+    }
+
+    fn rest(&self) -> &'a str {
+        &self.text[self.at..]
+    }
+
+    fn skip_space(&mut self) {
+        while let Some(ch) = self.rest().chars().next() {
+            if !ch.is_whitespace() {
+                break;
+            }
+            self.at += ch.len_utf8();
+        }
+    }
+
+    fn advance(&mut self, token: &str) {
+        self.at += token.len();
+    }
+
+    fn expect(&mut self, token: &str) -> Result<()> {
+        ensure!(
+            self.rest().starts_with(token),
+            "Bishop eyecatch timeline: expected `{token}` at byte {}, found `{}`",
+            self.at,
+            self.rest().chars().take(16).collect::<String>()
+        );
+        self.advance(token);
+        Ok(())
+    }
+
+    fn ident(&mut self) -> Result<String> {
+        let len = self
+            .rest()
+            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
+            .unwrap_or(self.rest().len());
+        ensure!(
+            len > 0,
+            "Bishop eyecatch timeline: expected an attribute name at byte {}",
+            self.at
+        );
+        let name = self.rest()[..len].to_string();
+        self.at += len;
+        Ok(name)
+    }
+
+    /// Reads `name="value"` pairs up to the tag's `>` or `/>`.
+    fn attributes(&mut self) -> Result<Vec<(String, String)>> {
+        let mut pairs = Vec::new();
+        loop {
+            self.skip_space();
+            if self.rest().starts_with("/>") {
+                self.advance("/>");
+                return Ok(pairs);
+            }
+            if self.rest().starts_with('>') {
+                self.advance(">");
+                return Ok(pairs);
+            }
+            let name = self.ident()?;
+            self.skip_space();
+            self.expect("=")?;
+            self.skip_space();
+            self.expect("\"")?;
+            let Some(end) = self.rest().find('"') else {
+                anyhow::bail!(
+                    "Bishop eyecatch timeline: attribute `{name}` has no closing quote at byte {}",
+                    self.at
+                );
+            };
+            let value = self.rest()[..end].to_string();
+            self.at += end + 1;
+            pairs.push((name, value));
+        }
+    }
+}
+
+/// One required attribute's value.
+fn attribute<'a>(pairs: &'a [(String, String)], name: &str, tag: &str) -> Result<&'a str> {
+    pairs
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.as_str())
+        .with_context(|| format!("Bishop eyecatch timeline <{tag}> has no `{name}` attribute"))
+}
+
+/// Refuses an attribute the keyframe form does not carry.
+fn only_known(pairs: &[(String, String)], known: &[&str], tag: &str) -> Result<()> {
+    for (name, _) in pairs {
+        ensure!(
+            known.contains(&name.as_str()),
+            "Bishop eyecatch timeline <{tag}> attribute `{name}` is not part of the keyframe form"
+        );
+    }
+    Ok(())
+}
+
+fn parse_u32(value: &str, name: &str, tag: &str) -> Result<u32> {
+    value.parse::<u32>().with_context(|| {
+        format!("Bishop eyecatch timeline <{tag}> `{name}` is not a u32: `{value}`")
+    })
+}
+
+fn parse_i64(value: &str, name: &str, tag: &str) -> Result<i64> {
+    value.parse::<i64>().with_context(|| {
+        format!("Bishop eyecatch timeline <{tag}> `{name}` is not an integer: `{value}`")
+    })
+}
+
+fn parse_bool(value: &str) -> Result<bool> {
+    match value {
+        "true" => Ok(true),
+        "false" => Ok(false),
+        other => anyhow::bail!(
+            "Bishop eyecatch timeline <layer> `continue` is `{other}`, not `true` or `false`"
+        ),
+    }
+}
+
+/// `fps` in thousandths. A fraction longer than three digits would not survive
+/// the conversion, so it is refused instead of rounded.
+fn parse_fps_milli(value: &str) -> Result<u32> {
+    let (whole, fraction) = match value.split_once('.') {
+        Some((whole, fraction)) => (whole, fraction),
+        None => (value, ""),
+    };
+    ensure!(
+        !whole.is_empty() && whole.bytes().all(|byte| byte.is_ascii_digit()),
+        "Bishop eyecatch timeline <layer> `fps` whole part is not a decimal integer: `{value}`"
+    );
+    ensure!(
+        fraction.len() <= 3 && fraction.bytes().all(|byte| byte.is_ascii_digit()),
+        "Bishop eyecatch timeline <layer> `fps` fraction is not 0-3 decimal digits: `{value}`"
+    );
+    let whole: u32 = whole
+        .parse()
+        .with_context(|| format!("Bishop eyecatch timeline <layer> `fps` whole part: `{value}`"))?;
+    let mut digits = fraction.to_string();
+    while digits.len() < 3 {
+        digits.push('0');
+    }
+    let milli = whole
+        .checked_mul(1000)
+        .and_then(|scaled| scaled.checked_add(digits.parse::<u32>().ok()?))
+        .with_context(|| format!("Bishop eyecatch timeline <layer> `fps` overflows: `{value}`"))?;
+    ensure!(
+        milli > 0,
+        "Bishop eyecatch timeline <layer> `fps` must be positive, found `{value}`"
+    );
+    Ok(milli)
+}
+
+fn parse_pos(value: &str, no: u32) -> Result<(i64, i64)> {
+    let mut parts = value.split_whitespace();
+    let x = parts.next().with_context(|| {
+        format!("Bishop eyecatch timeline frame {no} `pos` has no x coordinate: `{value}`")
+    })?;
+    let y = parts.next().with_context(|| {
+        format!("Bishop eyecatch timeline frame {no} `pos` has no y coordinate: `{value}`")
+    })?;
+    ensure!(
+        parts.next().is_none(),
+        "Bishop eyecatch timeline frame {no} `pos` is not an `x y` pair: `{value}`"
+    );
+    Ok((
+        parse_i64(x, "pos x", "frame").with_context(|| format!("frame {no}"))?,
+        parse_i64(y, "pos y", "frame").with_context(|| format!("frame {no}"))?,
+    ))
+}
+
+/// One channel's value at frame `no`.
+///
+/// A channel is keyed only by the keyframes that carry it: `eyecatch_black.txt`
+/// writes `pos` on frame 0 alone, and `eyecatch_bg1_sc.txt` writes it on frames
+/// 0 and 80 while frame 20 carries `opacity` only. Before the first and after
+/// the last key of a channel the value is that key's; between two keys the
+/// shared [`sample_integer_line`] draws the segment. The in-segment curve is
+/// the declared mapping named in the module docs.
+fn sample_channel(no: u32, keys: impl Iterator<Item = (u32, i64)>) -> Option<i64> {
+    let mut lower: Option<(u32, i64)> = None;
+    for key in keys {
+        match lower {
+            None if key.0 > no => return Some(key.1),
+            Some((start_at, start)) if key.0 > no => {
+                return Some(sample_integer_line(
+                    i64::from(no),
+                    i64::from(start_at),
+                    start,
+                    i64::from(key.0),
+                    key.1,
+                ));
+            }
+            _ => lower = Some(key),
+        }
+    }
+    lower.map(|(_, value)| value)
+}
+
+impl EyecatchTimeline {
+    /// Parses one `eyecatch_*.txt` document.
+    ///
+    /// The root must carry `fps`, `begin`, `end` and `continue` (15/15 sample
+    /// documents do) and every frame must carry `no`; any other attribute is
+    /// refused by name, so a shape the sample never shows cannot pass as one
+    /// the engine would read.
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        ensure!(
+            bytes.len() <= EYECATCH_MAX_BYTES,
+            "Bishop eyecatch timeline is {} bytes, over the {EYECATCH_MAX_BYTES}-byte limit",
+            bytes.len()
+        );
+        let text = std::str::from_utf8(bytes).context("Bishop eyecatch timeline is not UTF-8")?;
+        let mut tags = Tags::new(text);
+        tags.expect("<layer")?;
+        let header = tags.attributes()?;
+        only_known(&header, &["fps", "begin", "end", "continue"], "layer")?;
+        let fps_milli = parse_fps_milli(attribute(&header, "fps", "layer")?)?;
+        let begin = parse_u32(attribute(&header, "begin", "layer")?, "begin", "layer")?;
+        let end = parse_u32(attribute(&header, "end", "layer")?, "end", "layer")?;
+        ensure!(
+            begin <= end,
+            "Bishop eyecatch timeline range {begin}..={end} is empty"
+        );
+        let continuing = parse_bool(attribute(&header, "continue", "layer")?)?;
+
+        let mut frames: Vec<EyecatchKeyframe> = Vec::new();
+        loop {
+            tags.skip_space();
+            if tags.rest().starts_with("</layer>") {
+                tags.advance("</layer>");
+                break;
+            }
+            ensure!(
+                frames.len() < EYECATCH_MAX_FRAMES,
+                "Bishop eyecatch timeline has more than {EYECATCH_MAX_FRAMES} frames"
+            );
+            tags.expect("<frame")?;
+            let pairs = tags.attributes()?;
+            only_known(&pairs, &["no", "opacity", "pos"], "frame")?;
+            let no = parse_u32(attribute(&pairs, "no", "frame")?, "no", "frame")?;
+            if let Some(previous) = frames.last() {
+                ensure!(
+                    previous.no < no,
+                    "Bishop eyecatch timeline frame `no` {no} does not follow the previous keyframe's {}",
+                    previous.no
+                );
+            }
+            let opacity = match pairs.iter().find(|(key, _)| key == "opacity") {
+                Some((_, value)) => Some(parse_i64(value, "opacity", "frame")?),
+                None => None,
+            };
+            let pos = match pairs.iter().find(|(key, _)| key == "pos") {
+                Some((_, value)) => Some(parse_pos(value, no)?),
+                None => None,
+            };
+            frames.push(EyecatchKeyframe { no, opacity, pos });
+        }
+        tags.skip_space();
+        ensure!(
+            tags.rest().is_empty(),
+            "Bishop eyecatch timeline: trailing bytes at offset {}",
+            tags.at
+        );
+        Ok(Self {
+            fps_milli,
+            begin,
+            end,
+            continuing,
+            frames,
+        })
+    }
+
+    /// The declared per-frame interval in milliseconds: `1000 / fps`, rounded
+    /// to the nearest millisecond. Declared, not observed — the sample is
+    /// static, so no tick the engine actually uses is visible.
+    pub fn interval_ms(&self) -> u64 {
+        let fps = u64::from(self.fps_milli.max(1));
+        (1_000_000 + fps / 2) / fps
+    }
+
+    /// The `opacity` channel at frame `no`, or `None` when no keyframe carries
+    /// an opacity.
+    pub fn opacity_at(&self, no: u32) -> Option<i64> {
+        sample_channel(
+            no,
+            self.frames
+                .iter()
+                .filter_map(|frame| frame.opacity.map(|value| (frame.no, value))),
+        )
+    }
+
+    /// The `pos` channel at frame `no`, or `None` when no keyframe carries a
+    /// position. `x` and `y` share one key set: a keyframe writes both or
+    /// neither.
+    pub fn pos_at(&self, no: u32) -> Option<(i64, i64)> {
+        let x = sample_channel(
+            no,
+            self.frames
+                .iter()
+                .filter_map(|frame| frame.pos.map(|(x, _)| (frame.no, x))),
+        )?;
+        let y = sample_channel(
+            no,
+            self.frames
+                .iter()
+                .filter_map(|frame| frame.pos.map(|(_, y)| (frame.no, y))),
+        )?;
+        Some((x, y))
+    }
+}
+
+#[cfg(test)]
+mod eyecatch_tests {
+    use super::*;
+
+    /// `define.bsa`'s `eyecatch_black.txt` (177 bytes), verbatim.
+    const BLACK: &str = concat!(
+        "<layer fps=\"29.97\" begin=\"0\" end=\"150\" continue=\"true\">\n",
+        "\t<frame no=\"0\" opacity=\"0\" pos=\"512 384\"/>\n",
+        "\t<frame no=\"135\" opacity=\"0\"/>\n",
+        "\t<frame no=\"150\" opacity=\"100\"/>\n",
+        "</layer>\n"
+    );
+
+    /// `define.bsa`'s `eyecatch_bg1_sc.txt` (191 bytes), verbatim: frame 20
+    /// carries `opacity` only, so it is not a position key.
+    const BG1: &str = concat!(
+        "<layer fps=\"29.97\" begin=\"0\" end=\"150\" continue=\"true\">\n",
+        "\t<frame no=\"0\" opacity=\"0\" pos=\"512 384\"/>\n",
+        "\t<frame no=\"20\" opacity=\"100\"/>\n",
+        "\t<frame no=\"80\" opacity=\"100\" pos=\"512 195\"/>\n",
+        "</layer>\n"
+    );
+
+    /// `define.bsa`'s `eyecatch_bar_sc.txt` (158 bytes), verbatim.
+    const BAR: &str = concat!(
+        "<layer fps=\"30\" begin=\"1\" end=\"120\" continue=\"true\">\n",
+        "\t<frame no=\"1\" opacity=\"0\" pos=\"1536 384\"/>\n",
+        "\t<frame no=\"40\" opacity=\"100\" pos=\"512 384\"/>\n",
+        "</layer>\n"
+    );
+
+    fn parse(text: &str) -> EyecatchTimeline {
+        EyecatchTimeline::parse(text.as_bytes()).expect("the sample document parses")
+    }
+
+    #[test]
+    fn black_document_keeps_its_written_keyframes() {
+        let timeline = parse(BLACK);
+        assert_eq!(timeline.fps_milli, 29_970, "29.97 stays exact");
+        assert_eq!(timeline.begin, 0);
+        assert_eq!(timeline.end, 150);
+        assert!(timeline.continuing);
+        assert_eq!(
+            timeline.frames,
+            vec![
+                EyecatchKeyframe {
+                    no: 0,
+                    opacity: Some(0),
+                    pos: Some((512, 384)),
+                },
+                EyecatchKeyframe {
+                    no: 135,
+                    opacity: Some(0),
+                    pos: None,
+                },
+                EyecatchKeyframe {
+                    no: 150,
+                    opacity: Some(100),
+                    pos: None,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn black_opacity_holds_at_zero_then_reaches_100_on_frame_150() {
+        let timeline = parse(BLACK);
+        assert_eq!(timeline.opacity_at(0), Some(0));
+        assert_eq!(timeline.opacity_at(100), Some(0));
+        assert_eq!(timeline.opacity_at(135), Some(0));
+        assert_eq!(timeline.opacity_at(140), Some(33));
+        assert_eq!(timeline.opacity_at(142), Some(46));
+        assert_eq!(timeline.opacity_at(143), Some(53));
+        assert_eq!(timeline.opacity_at(149), Some(93));
+        assert_eq!(timeline.opacity_at(150), Some(100));
+        assert_eq!(timeline.opacity_at(200), Some(100), "clamped after the last key");
+        // One position key only: the channel holds it over the whole document.
+        for no in [0, 135, 150, 200] {
+            assert_eq!(timeline.pos_at(no), Some((512, 384)), "frame {no}");
+        }
+    }
+
+    #[test]
+    fn a_channel_is_keyed_only_by_the_keyframes_that_carry_it() {
+        let timeline = parse(BG1);
+        // Frame 20 carries opacity only; the position segment is 0 -> 80.
+        assert_eq!(timeline.opacity_at(10), Some(50));
+        assert_eq!(timeline.opacity_at(20), Some(100));
+        assert_eq!(timeline.opacity_at(50), Some(100));
+        assert_eq!(timeline.pos_at(0), Some((512, 384)));
+        assert_eq!(timeline.pos_at(10), Some((512, 361)));
+        assert_eq!(timeline.pos_at(20), Some((512, 337)));
+        assert_eq!(timeline.pos_at(50), Some((512, 266)));
+        assert_eq!(timeline.pos_at(80), Some((512, 195)));
+        assert_eq!(timeline.pos_at(120), Some((512, 195)));
+    }
+
+    #[test]
+    fn bar_position_track_runs_between_its_two_keys() {
+        let timeline = parse(BAR);
+        assert_eq!(timeline.fps_milli, 30_000);
+        for (no, x) in [
+            (1u32, 1536i64),
+            (2, 1510),
+            (20, 1038),
+            (21, 1011),
+            (39, 539),
+            (40, 512),
+            (60, 512),
+        ] {
+            assert_eq!(timeline.pos_at(no), Some((x, 384)), "frame {no}");
+        }
+    }
+
+    #[test]
+    fn absent_channels_and_before_the_first_key_follow_the_clamp() {
+        // Position keys only: the opacity channel is absent everywhere.
+        let position_only = parse(
+            "<layer fps=\"29.97\" begin=\"10\" end=\"20\" continue=\"true\"><frame no=\"12\" pos=\"1 2\"/><frame no=\"18\" pos=\"3 4\"/></layer>",
+        );
+        for no in [0, 10, 12, 18, 20] {
+            assert_eq!(position_only.opacity_at(no), None, "frame {no}");
+        }
+        assert_eq!(position_only.pos_at(9), Some((1, 2)), "before `begin`");
+        // Before the first key the value is that key's, and so after the last.
+        assert_eq!(position_only.pos_at(0), Some((1, 2)));
+        assert_eq!(position_only.pos_at(10), Some((1, 2)));
+        assert_eq!(position_only.pos_at(12), Some((1, 2)));
+        assert_eq!(position_only.pos_at(20), Some((3, 4)));
+        assert_eq!(position_only.pos_at(99), Some((3, 4)));
+
+        // One key on one channel holds over the whole document.
+        let single = parse(
+            "<layer fps=\"30\" begin=\"0\" end=\"4\" continue=\"false\"><frame no=\"2\" opacity=\"40\"/></layer>",
+        );
+        for no in [0, 2, 4] {
+            assert_eq!(single.opacity_at(no), Some(40), "frame {no}");
+            assert_eq!(single.pos_at(no), None, "frame {no}");
+        }
+        assert!(!single.continuing, "`continue` is recorded, not acted on");
+        assert_eq!(single.frames.len(), 1);
+    }
+
+    #[test]
+    fn interval_is_the_declared_rounded_mapping() {
+        assert_eq!(parse(BLACK).interval_ms(), 33);
+        assert_eq!(parse(BAR).interval_ms(), 33);
+        // 1000/13 = 76.92 ms rounds up to 77; 1000 fps is exactly 1 ms.
+        let thirteen = parse(
+            "<layer fps=\"13\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>",
+        );
+        assert_eq!(thirteen.fps_milli, 13_000);
+        assert_eq!(thirteen.interval_ms(), 77);
+        let thousand = parse(
+            "<layer fps=\"1000\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>",
+        );
+        assert_eq!(thousand.interval_ms(), 1);
+    }
+
+    fn refusal(text: &str) -> String {
+        format!(
+            "{:#}",
+            EyecatchTimeline::parse(text.as_bytes()).expect_err("the shape is refused")
+        )
+    }
+
+    #[test]
+    fn shapes_the_sample_never_shows_are_refused_by_name() {
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\" count=\"0\"><frame no=\"0\"/></layer>")
+            .contains("`count` is not part of the keyframe form"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\" layer=\"3\"/></layer>")
+            .contains("`layer` is not part of the keyframe form"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame opacity=\"0\"/></layer>")
+            .contains("has no `no` attribute"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"5\"/><frame no=\"5\"/></layer>")
+            .contains("does not follow the previous keyframe's 5"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"5\"/><frame no=\"4\"/></layer>")
+            .contains("does not follow the previous keyframe's 5"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\" pos=\"512\"/></layer>")
+            .contains("has no y coordinate"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\" pos=\"1 2 3\"/></layer>")
+            .contains("is not an `x y` pair"));
+        assert!(refusal("<layer fps=\"30.9700\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>")
+            .contains("fraction is not 0-3 decimal digits"));
+        assert!(refusal("<layer fps=\"0\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>")
+            .contains("must be positive"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"yes\"><frame no=\"0\"/></layer>")
+            .contains("not `true` or `false`"));
+        assert!(refusal("<layer fps=\"30\" begin=\"2\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>")
+            .contains("range 2..=1 is empty"));
+        assert!(refusal("<layer fps=\"30\" begin=\"0\" end=\"1\" continue=\"true\"><frame no=\"0\"/></layer>trailing")
+            .contains("trailing bytes"));
+        assert!(
+            format!(
+                "{:#}",
+                EyecatchTimeline::parse(&[0xFF, 0xFE, 0x00]).expect_err("not UTF-8")
+            )
+            .contains("not UTF-8")
+        );
+        assert!(
+            format!(
+                "{:#}",
+                EyecatchTimeline::parse(&vec![b' '; EYECATCH_MAX_BYTES + 1])
+                    .expect_err("over the size limit")
+            )
+            .contains("over the 65536-byte limit")
+        );
+    }
 }

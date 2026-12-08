@@ -132,3 +132,280 @@ pub fn field_layout(_body: &[u8]) -> Result<()> {
          02.1 measured the {PREFIX_LEN}-byte prefix and the body length, not the field offsets"
     )
 }
+
+// ---- rewritten save (design §02.10.10, owner ruling 2026-12-09) -------------
+//
+// **rewritten save — not a restoration.** The native container above is the
+// original engine's shape and its body layout is unread (SATD-bishop-save-body).
+// The save face below is the adapter's own, defined by design §02.10.10: a
+// versioned session snapshot on the client Save mount. It preserves the
+// session's script-variable table, program counter, current label, display
+// line and title selection; it is not the original file format and cannot be
+// loaded by the original engine.
+//
+// The container is `magic | schema | payload_len | checksum | payload` with an
+// FNV-1a 32 checksum over the JSON payload. Every read validates the whole
+// envelope before touching live state: a truncated file, a wrong magic, a
+// schema this build does not implement, a length or checksum mismatch and a
+// payload with unknown fields all fail by name. Writes go through
+// `ClientStorage::write_atomic` (temporary file, fsync, rename), so a failed
+// write leaves the previous slot untouched. Native `save/no###` files are
+// never read or written by this path.
+
+use crate::vm::{MessageLine, ScriptValue};
+use serde::{Deserialize, Serialize};
+
+/// Schema of the rewritten session snapshot (design §02.10.10).
+pub const SNAPSHOT_SCHEMA: u32 = 1;
+/// Adapter directory inside the client Save mount.
+pub const REWRITE_DIR: &str = "bishop/rewrite";
+/// Magic that opens every rewritten save.
+pub const REWRITE_MAGIC: [u8; 8] = *b"BSXSAVE1";
+/// Magic (8) + schema (4) + payload length (4) + checksum (4).
+pub const REWRITE_HEADER_LEN: usize = 20;
+/// Reads above this size are refused instead of admitted whole.
+pub const MAX_SESSION_BYTES: usize = 4 << 20;
+
+/// The scene a rewritten save was taken in.
+///
+/// Schema v1 is only produced in the Game scene (design §02.10.10.1); the
+/// `Title` tag stays reserved so a future schema cannot silently reuse the
+/// value. A snapshot carrying it is refused by name on load.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedScene {
+    Title,
+    Game,
+}
+
+/// One displayed `0x1d` line carried by a save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedMessage {
+    pub index: u32,
+    pub variant: u8,
+    pub character: Option<u32>,
+    pub character_name: Option<String>,
+    pub text: String,
+    pub pc: u32,
+}
+
+impl SavedMessage {
+    pub(crate) fn from_line(line: &MessageLine) -> Self {
+        Self {
+            index: line.index,
+            variant: line.variant,
+            character: line.character,
+            character_name: line.character_name.clone(),
+            text: line.text.clone(),
+            pc: line.pc,
+        }
+    }
+
+    pub(crate) fn to_line(&self) -> MessageLine {
+        MessageLine {
+            index: self.index,
+            variant: self.variant,
+            character: self.character,
+            character_name: self.character_name.clone(),
+            text: self.text.clone(),
+            pc: self.pc,
+        }
+    }
+}
+
+/// The machine half of a session snapshot.
+///
+/// The field order follows `Machine`'s own live state. Restoring is
+/// fail-closed against the freshly booted program: the variable count must
+/// match the program's descriptor 6/7 table, `pc` and every return address
+/// must be instruction boundaries, and a label id must name the same label as
+/// the stored label name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineSession {
+    pub pc: u64,
+    pub label: Option<u32>,
+    pub label_name: Option<String>,
+    pub variables: Vec<Option<ScriptValue>>,
+    pub registers: Vec<Option<ScriptValue>>,
+    pub engine: Option<ScriptValue>,
+    pub return_stack: Vec<u64>,
+    pub condition: Option<bool>,
+    pub game_execution: bool,
+    pub text_started: bool,
+    pub message: Option<SavedMessage>,
+    pub message_wait: bool,
+}
+
+/// One rewritten save slot.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionSnapshot {
+    pub schema: u32,
+    /// The host clock at the save, carried as evidence for the menu line.
+    pub saved_at_ms: u64,
+    pub scene: SavedScene,
+    /// The title menu cursor at the save (the "title selection" of §02.10.10.1).
+    pub title_cursor: usize,
+    pub machine: MachineSession,
+}
+
+impl SessionSnapshot {
+    pub fn from_machine(
+        machine: &crate::vm::Machine,
+        scene: SavedScene,
+        title_cursor: usize,
+        saved_at_ms: u64,
+    ) -> Result<Self> {
+        Ok(Self {
+            schema: SNAPSHOT_SCHEMA,
+            saved_at_ms,
+            scene,
+            title_cursor,
+            machine: machine.session_state()?,
+        })
+    }
+}
+
+/// The adapter's slot path: `bishop/rewrite/no###` on the client Save mount.
+pub fn rewrite_slot_path(slot: u32) -> Result<VfsPath> {
+    ensure!(
+        (SLOT_FIRST..=SLOT_LAST).contains(&slot),
+        "Bishop rewritten save slot {slot} is outside no{SLOT_FIRST:03}..=no{SLOT_LAST:03}"
+    );
+    Ok(VfsPath::new(
+        Mount::Save,
+        &format!("{REWRITE_DIR}/no{slot:03}"),
+    )?)
+}
+
+/// FNV-1a 32 over the payload.
+fn checksum(bytes: &[u8]) -> u32 {
+    let mut hash = 0x811c_9dc5u32;
+    for byte in bytes {
+        hash ^= u32::from(*byte);
+        hash = hash.wrapping_mul(0x0100_0193);
+    }
+    hash
+}
+
+/// Encodes one snapshot with its envelope. The schema must be the one this
+/// build writes; a snapshot from another schema is not written silently.
+pub fn encode_session(snapshot: &SessionSnapshot) -> Result<Vec<u8>> {
+    ensure!(
+        snapshot.schema == SNAPSHOT_SCHEMA,
+        "Bishop rewritten save schema {} != {SNAPSHOT_SCHEMA}; refusing to write it (SATD-bishop-save)",
+        snapshot.schema
+    );
+    let payload = serde_json::to_vec(snapshot).context("Bishop rewritten save payload")?;
+    let payload_len = u32::try_from(payload.len()).context("Bishop rewritten save payload size")?;
+    let mut bytes = Vec::with_capacity(REWRITE_HEADER_LEN + payload.len());
+    bytes.extend_from_slice(&REWRITE_MAGIC);
+    bytes.extend_from_slice(&SNAPSHOT_SCHEMA.to_le_bytes());
+    bytes.extend_from_slice(&payload_len.to_le_bytes());
+    bytes.extend_from_slice(&checksum(&payload).to_le_bytes());
+    bytes.extend_from_slice(&payload);
+    Ok(bytes)
+}
+
+/// Decodes one snapshot, validating every envelope field before the payload is
+/// trusted. Any deviation fails by name; nothing here reads live state.
+pub fn decode_session(bytes: &[u8]) -> Result<SessionSnapshot> {
+    ensure!(
+        bytes.len() <= MAX_SESSION_BYTES,
+        "Bishop rewritten save is {} B, above the {MAX_SESSION_BYTES}-B limit (SATD-bishop-save)",
+        bytes.len()
+    );
+    ensure!(
+        bytes.len() >= REWRITE_HEADER_LEN,
+        "Bishop rewritten save is {} B, shorter than the {REWRITE_HEADER_LEN}-B envelope (SATD-bishop-save)",
+        bytes.len()
+    );
+    ensure!(
+        bytes[..8] == REWRITE_MAGIC,
+        "Bishop rewritten save magic is not `{}` (SATD-bishop-save)",
+        String::from_utf8_lossy(&REWRITE_MAGIC)
+    );
+    let schema = u32::from_le_bytes(bytes[8..12].try_into().expect("four bytes"));
+    ensure!(
+        schema == SNAPSHOT_SCHEMA,
+        "Bishop rewritten save schema {schema} != {SNAPSHOT_SCHEMA}; this build writes and reads \
+         only schema {SNAPSHOT_SCHEMA} (SATD-bishop-save)"
+    );
+    let payload_len = u32::from_le_bytes(bytes[12..16].try_into().expect("four bytes")) as usize;
+    ensure!(
+        payload_len == bytes.len() - REWRITE_HEADER_LEN,
+        "Bishop rewritten save payload length {payload_len} != {} (SATD-bishop-save)",
+        bytes.len() - REWRITE_HEADER_LEN
+    );
+    let stored = u32::from_le_bytes(bytes[16..20].try_into().expect("four bytes"));
+    let payload = &bytes[REWRITE_HEADER_LEN..];
+    ensure!(
+        stored == checksum(payload),
+        "Bishop rewritten save checksum 0x{stored:08x} != 0x{:08x} over the payload \
+         (SATD-bishop-save)",
+        checksum(payload)
+    );
+    let snapshot: SessionSnapshot = serde_json::from_slice(payload)
+        .context("Bishop rewritten save payload is not a schema-1 session snapshot")?;
+    ensure!(
+        snapshot.schema == SNAPSHOT_SCHEMA,
+        "Bishop rewritten save payload carries schema {} != {SNAPSHOT_SCHEMA} (SATD-bishop-save)",
+        snapshot.schema
+    );
+    Ok(snapshot)
+}
+
+/// Reads one rewritten slot: `None` when the file does not exist, a named
+/// error for an unreadable or invalid file.
+pub fn read_session(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    slot: u32,
+) -> Result<Option<SessionSnapshot>> {
+    let path = rewrite_slot_path(slot)?;
+    let storage = host.storage(client)?;
+    match storage.read(&path) {
+        Ok(bytes) => Ok(Some(decode_session(&bytes).with_context(|| {
+            format!("Bishop rewritten save slot no{slot:03}")
+        })?)),
+        Err(crysirror_core::Error::NotFound) => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Writes one rewritten slot through the shared atomic commit. The native
+/// `save/no###` files are different paths and are never touched here.
+pub fn write_session(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    slot: u32,
+    snapshot: &SessionSnapshot,
+) -> Result<()> {
+    let path = rewrite_slot_path(slot)?;
+    let bytes = encode_session(snapshot)?;
+    let storage = host.storage(client)?;
+    storage
+        .write_atomic(&path, &bytes)
+        .with_context(|| format!("Bishop rewritten save slot no{slot:03} write"))?;
+    Ok(())
+}
+
+/// The lowest existing rewritten slot, for the title 读取 item.
+///
+/// Existence is the file being readable; a corrupt file still counts as a slot
+/// so selecting it surfaces the named decode failure instead of silently
+/// skipping it.
+pub fn first_session_slot(host: &mut dyn HostServices, client: ClientId) -> Result<Option<u32>> {
+    let storage = host.storage(client)?;
+    for slot in SLOT_FIRST..=SLOT_LAST {
+        let path = rewrite_slot_path(slot)?;
+        match storage.read(&path) {
+            Ok(_) => return Ok(Some(slot)),
+            Err(crysirror_core::Error::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(None)
+}

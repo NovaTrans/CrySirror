@@ -25,13 +25,13 @@ through the script call sites, because the engine binary is packed (see
 | Native area | CrySirror service / implementation | Return / completion |
 | --- | --- | --- |
 | `boot.lua` source, `split`/`Store*`/`Restore*` | Shared `crysirror-lua` (`compile` front end, `Dialect::Lua51`) | Native `math`, `os`, `string` results; no host coroutine crossing. |
-| `LoadExScript`, `OutputData`, `InputData` | Adapter `system` dispatch over the shared Lua VM | Argument shapes are known from call sites; returns are unobserved. |
-| BSXScript label/scene flow (`boot`, `L00_001`, …) | Adapter `vm` over shared Lua, plus shared layer/animation services | 2,009 label names; waits are recorded per instruction once the stream is decoded. |
+| `LoadExScript`, `OutputData`, `InputData` | Adapter `system` dispatch over the shared Lua VM | Argument shapes are known from call sites; returns are unobserved. Since 02.10.10 the two save bindings map the script's own `Store*`/`Restore*` helpers onto the rewritten session store (§Rewritten save); this is not the native stream. |
+| BSXScript label/scene flow (`boot`, `L00_001`, …) | Adapter `vm` over shared Lua, plus shared layer/animation services | 2,010 labels decoded (02.10d); the executor lands the `0x38` marker, the `0x12` mov, the `0x08` guard and the `0x03`/`0x09`/`0x0A`/`0x04` transfers; `0x1E`/`0x27`/`0x35` run a keyframe-start / frame-wait declared mapping; the rest of the compact engine commands (`0x1F–0x32`/`0x37`/`0x3F–0x41`) and the conditional jumps stay ❓ (02.10e). |
 | `.layout` panels, buttons, fonts | Shared GlyphRun / retained UI / Layers | `base`, `"description font"`, `"category button"` keys; `max_state`, `pos`, `hit_region`. |
 | `*_anim_sc.txt` timelines | Shared animation over Layers | `<layer fps begin end continue count>` with `<frame no opacity pos …>`. |
 | `.bsg` / `.gsa` images, `BSS-Composition` layers | Shared `ImageDecoder` / `DecoderRegistry` | Decode is independent of this VM; layer spans compose through shared operations. |
 | `.ogg` (Ogg Vorbis), `movie/*.mpg` | Shared `crysirror-audio` / `crysirror-video` | `ogg.dll`/`vorbis.dll` are the native decoders; `DSOUND.dll`, `WINMM.dll` the native output. |
-| `save/common.dat`, `save/no###` | Client Save mount only | 32-byte ASCII hex prefix + binary body; native slot layout below. |
+| `save/common.dat`, `save/no###` | Client Save mount only | 32-byte ASCII hex prefix + binary body; native slot layout below. The rewritten save (02.10.10) writes `bishop/rewrite/no###` beside it and never touches these files. |
 | Canvas and D3D9 surface | Host window/GPU boundary | `Canvas.dll` creates the surface; the engine never owns the OS window. |
 
 ### ABI profiles
@@ -40,7 +40,7 @@ through the script call sites, because the engine binary is packed (see
 | --- | --- | --- | --- |
 | `bishop-bsa-v3` | Header `BSArc` + `c` @4, version i16 @8 = 3, index offset u32 @0xC; entries are 12 bytes (name offset u32 relative to the name area, data offset u32, size u32) and the NUL-terminated names follow the entry array | 15 sample archives (`embed.bsa` count 1, `define.bsa` 37, `sesys.bsa` 4) | Recognised ✅ |
 | `bishop-bsa-v1` | Version 1 with 0x28-byte entries and fixed 0x20-byte names | GARbro `ArcFormats/Bishop/ArcBSA.cs` | Not reached by this sample; read path belongs to domain task 02.2 |
-| `bishop-bsx-3.3` | Header `BSXScript 3.3\0` at 0x00; SHA-256 `2693ce5050e619f9…` | `data/bsxx.dat`, 4,573,162 B | Container decoded ✅; instruction semantics open ❓ |
+| `bishop-bsx-3.3` | Header `BSXScript 3.3\0` at 0x00; SHA-256 `2693ce5050e619f9…` | `data/bsxx.dat`, 4,573,162 B | Container, label table and instruction lengths decoded ✅ (02.10d); operand/flow semantics open ❓ (02.10e) |
 | `bishop-canvas-d3d9` | `Canvas.dll` exports `?InitDIB@Canvas@@IAE_NHH@Z`, `?Render@Canvas@@QAE_NXZ`, `?ResizeScreen@Canvas@@QAEJHH@Z`; delay-load `d3d9.dll`; `Direct3DCreate9` present; GDI fallback imports `StretchDIBits`, `GetDC` | `data/Canvas.dll`, 397,312 B, PE32 x86, timestamp 1,389,172,944 | Boundary recognised ✅; pixel path unobserved |
 | `bishop-packed` | 8 sections; 6 with all-zero names and characteristics `0xE0000040` (read+write+execute); entry RVA 0xbd9700 inside `.data`; whole-file entropy 7.9949; section-0 entropy 7.9996; the import table resolves one representative function per DLL (four for `kernel32.dll`); zero engine/Lua strings | `kkmp.exe` 9,737,216 B, SHA-256 `03abd735f4d2e844…`; `kkmp.exe.org` SHA-256 `107bfb99454cdcdc…` | Recognised ✅; packer identity not established |
 
@@ -69,22 +69,29 @@ Startup order (static evidence, no execution observed):
    then `LoadExScript` for `ScrollBar`, `CHInfoWindow`, `territory`, `training`,
    `day_result`, `check_achievement`, then the `CommonData`/`PrivateData`
    store/restore helpers are defined.
-5. `data/bsxx.dat` supplies the scene flow. Its label table begins
-   `init_variable, init_position, boot, boot_end, title, opening` and continues
-   through `L00_001 … L07_010`, so the first compiled entry is `boot` and
-   `boot_end` closes it (❓ ordering inferred from the name table; not observed).
+5. `data/bsxx.dat` supplies the scene flow as a **single-byte-opcode bytecode**
+   program (design §02.10.6). Its label table begins `init_variable`(0),
+   `init_position`(1), `boot`(2), `boot_end`(3), `title`(4), `opening`(5),
+   `L00_001`(6) and continues through `L07_010` (2,010 names, no duplicates).
+   The label graph is `boot`(2) → `boot_end`(3) as the only edge out of boot,
+   `title`(4)/`opening`(5) with **zero** label-edge references, and
+   `opening`(5) → `L00_001`(6); `prologue`(17) → `main`(18) with `main`'s
+   self-loop. `boot → boot_end → title → first scene` is therefore not a
+   static chain: the engine selects `title`/`opening` itself, and that
+   selection rule (name / fixed id / external event) is not recovered ❓
+   (`SATD-bishop-subset-arrival`).
 
-Execution model, recorded as far as the static data allows:
+Execution model, recorded as far as the static data allows (02.10d/02.10e):
 
 | Aspect | Evidence | Level |
 | --- | --- | --- |
-| Script container | One file, 4,573,162 B, header `BSXScript 3.3\0`, payload starts at 0x400 | ✅ |
-| Header fields | +0x10 `0x400`, +0x14 3, +0x18 86, +0x1C 1, +0x20 `0xA8`, +0x24 0, +0x28 10, +0x2C `0x100` | ✅ values |
-| Header field meaning | +0x10 matches the first payload offset; +0x20 matches the end of the two index tables; the rest are unassigned | ⚠️ |
-| Directory | Table A: 10 × (offset, size) at 0x30; table B: 5 × (offset, size) at 0x80; both end at 0xA8 | ✅ |
-| Directory consistency | Entries 2–14 chain with 0/4/6/8/12-byte gaps; entry 1 and entry 15 do not fit the (offset, size) reading | ✅ measured, meaning open |
-| Record table @0xA8 | 2-byte tag `03 01` followed by an incrementing id, repeated to the end of the header | ✅ |
-| Instruction stream | 0x400–0x169369 = 1,478,505 B; markers `00 12` ×39,476, `04 01` ×50,675, `01 01` ×49,657, `03 01` ×6,523; byte histogram dominated by `00` ×871,061 and `01` ×183,200 | ✅ counts; opcode meanings open |
+| Script container | One file, 4,573,162 B, header `BSXScript 3.3\0`; `@0x2C` code offset `0x100`, `@0x30` code length `0x169369`; code block `[0x100, 0x169469)` | ✅ |
+| Header fields | +0x10 `0x400` ❓, +0x14 3, +0x18 `0x56`, +0x1C 1, +0x20 `0xA8`, +0x24 0, +0x28 `0xA`, +0x2C `0x100`, +0x30 `0x169369`, +0x34 `0x90DE` | ✅ values; `@0x10` and `@0x34` meanings ⚠️ |
+| Descriptors | 14 × (u32 offset, u32 size) at 0x38..0xA8; [0] label index `(0x169470, 0x3ED0 = 2,010×8)`, [1] label names `(0x16D340, 0xF934)`; descriptors 2–13 are the object/variable/message tables | ✅ measured; last size `0x2E73E6` leaves the file ❓ |
+| Label table | 2,010 × (u32 code offset, u32 name offset); name offsets count UTF-16 code units from 0x16D340; every entry is a `0x38 <id>` marker on an instruction boundary (2,010/2,010, identity) | ✅ |
+| Instruction stream | Linear decode of `[0x100, 0x169469)`: 128,338 instructions, 46 opcode values, 0 unknown, end exactly 0x169469 | ✅ |
+| Instruction lengths | `0x00/0x01/0x02/0x0A/0x0B` 1; `0x03–0x09` 5; `0x0C–0x19` 18; `0x1A–0x1C`/`0x3D` 12; `0x1D = 4×v2+v1+6`; `0x1E–0x32`/`0x3F–0x41` 1; `0x33` 13; `0x34/0x36/0x38` 5; `0x35/0x37/0x39` 1; `0x3A–0x3C` 18; `0x3E = 5 + 4×n` | ✅ lengths (tool cross-check); operand semantics mostly ❓ |
+| Operand shapes | `0x34`'s u32 is `0xFFFFFFFF` in 43/43 sample occurrences; `0x36`'s u32 is a label-range value (0x745–0x7D7, 82 occurrences) plus one `0xFFFFFFFF`; `0x33` is op + three u32; `0x1D` v2 ∈ {0,1,2} | ✅ measured; meanings ❓ |
 | Compression / encryption | Global entropy 5.7672, opening 64 KiB blocks 2.5–3.0, closing blocks ≈6.8; strings decode directly, so the payload is neither compressed nor encrypted | ✅ |
 | Bytecode dialect | `\x1bLua\x51`, `\x1bLua\x53`, `\x1bLJ` each ×0; ASCII `function`, `local `, `return` each ×0 | ✅ |
 | Wait and choice model | `#select_value` / `#select_type` variables and `#result` in `is animeted #result , 1` imply a choice/settle wait | ❓ |
@@ -99,11 +106,11 @@ implemented yet; every entry names the shared service the adapter must call.
 | `crysirror_resource::{ArchiveFormat, Archive, FormatRegistry}` | `bishop-bsa-v3` and `bishop-bsa-v1` indexes, `.link` aliases, co-referencing entries | Archive mount order and native lookup policy (`define.bsa` maps three names to one offset, e.g. `ev01_008/009/011_3anim_sc.txt` at 0x665c). |
 | `crysirror_image::{ImageDecoder, ImageSurface, DecoderRegistry}` | `.bsg` (colour × compression modes) and `.gsa` (`g01`–`g12`, `gs1`–`gs9`) | Pixel layout only; composition spans come from `BSS-Composition` and are layered by shared operations. |
 | `crysirror_text` / GlyphRun | Message windows and the panel fonts in `.layout` | `fontface = ＭＳ 明朝`, `eudcfontface = bsxx.ttf`, size 17 in `bsxx.cfg`; native EUDC glyph choice stays here. |
-| `crysirror_scene` retained layers and `animation::FrameSequenceClock` | `.layout` panels/buttons, the `*_anim_sc.txt` playlists | `max_state` button images, `hit_region`, `fps`/`begin`/`end`/`continue`/`count` and one `layer` index per frame; the sparse `eyecatch_*.txt` keyframes (`opacity`/`pos`, fractional `fps`) are refused by name (`SATD-bishop-layout`). |
+| `crysirror_scene` retained layers and `animation::{FrameSequenceClock, sample_integer_line}` | `.layout` panels/buttons, the `*_anim_sc.txt` playlists, the `eyecatch_*.txt` sparse keyframe tracks | `max_state` button images, `hit_region`, `fps`/`begin`/`end`/`continue`/`count` and one `layer` index per frame; [`image::EyecatchTimeline`](../../crates/crysirror-bishop/src/image.rs) decodes the 15 sparse `opacity`/`pos` keyframe documents (fractional `fps` in thousandths) and samples them through the shared `sample_integer_line`; the `.layout` parser still refuses that family by name (`SATD-bishop-layout`). |
 | `crysirror_audio` (Ogg Vorbis) | `Voice*.bsa`, `bgm.bsa`, `sesys.bsa` | Native channel family per archive; `DSOUND.dll`/`WINMM.dll` are the reference output only. |
 | `crysirror_video` (MPEG-1/2) | `data/movie/op.mpg`, `data/movie/staffroll.mpg` | Playback completion only. |
 | `crysirror_lua` | `boot.lua` and every later `LoadExScript` unit | Dialect and library surface come from the shared VM; see the opcode ownership note. |
-| Client Save mount | `save/common.dat`, `save/no000 … no026` | Native container only; game data stays read-only. |
+| Client Save mount | `save/common.dat`, `save/no000 … no026`; `bishop/rewrite/no000 … no026` | Native container kept read-only; the rewritten session save is the adapter's own schema-1 file (design §02.10.10). Game data stays read-only. |
 
 Canvas and encoding facts used by the mapping:
 
@@ -116,13 +123,27 @@ Canvas and encoding facts used by the mapping:
 - Encoding is per resource, verified byte by byte: `bsxx.ini` UTF-16LE,
   `bsxx.cfg` and `boot.exe` string tables CP932, `boot.lua` and every
   `.layout`/`*_anim_sc.txt` UTF-8, `bsxx.dat` names and text UTF-16LE.
+- Text face: `bsxx.cfg` `[default font]` declares `size = 17`,
+  `fontface = ＭＳ 明朝` and `eudcfontface = bsxx.ttf`. The shipped
+  `data/bsxx.ttf` is the EUDC face only — 11 glyphs, 10 cmap entries
+  (`あいうえ`, `♪`, `＠`, `U+E000`–`U+E003`), no kanji — so it cannot set the
+  message text; the Mincho face is a Windows system font the install does not
+  ship and no host alias carries that name. Every `Visual::Text` therefore
+  names the host's registered face `"default"`
+  ([`vm::TEXT_FACE`](../../crates/crysirror-bishop/src/vm.rs)), the alias
+  `crysirror-launch` `load_fonts` installs for every engine. The retail *title*
+  face stays unproven (`SATD-bishop-text-face`); an empty face is refused by
+  the shared state (`invalid: text style`) and is never submitted
+  (`bishop_text_layers_name_the_host_face`).
 - Save container: `save/common.dat` is 40,123 B = a 32-byte ASCII hex prefix
   (`10cff27e7e0f930b43df201993d339ef`) plus a 40,091-byte body of entropy 0.0423
   with 118 non-zero bytes. Slot files `no000`–`no026` (55,290–57,611 B) start
   with the **same** prefix, so it is a title constant and not a body hash; a
   slot then holds a u32 at +0x20 and UTF-16LE `2026/03/27`, `13:15:36`,
   `map_base1b`, `place1_event_bar1`, `place4_event_bar2V` (a scene snapshot).
-  Deeper field semantics are unobserved.
+  Deeper field semantics are unobserved. The rewritten save (design §02.10.10)
+  is a separate adapter-defined file under `bishop/rewrite/no###`; it does not
+  parse, rewrite or overwrite this native container.
 
 ## Implementation tables
 
@@ -162,6 +183,170 @@ probe. The loader that would register the Lua surface therefore never executes,
 which is why the classes are code signatures rather than symbol names: two of
 the two rows labelled `rtl-string-hash` are `FillChar` and the `Random` LCG.
 
+### 六单元原生 API 子集 (02.10b)
+
+Mode: `adopt`; design gate §02.10.2. The subset is the native API surface the
+six `LoadExScript` units (`ScrollBar`, `CHInfoWindow`, `territory`, `training`,
+`day_result`, `check_achievement`) may rely on, enumerated by three criteria
+and held as a table in
+[`SUBSET`](../../crates/crysirror-bishop/src/system.rs). A reachable sample
+subset is never passed off as the whole inventory (D3).
+
+**Enumeration criteria.**
+
+1. ① `boot.lua` call surface: lines 30–35 request the six units by bare string
+   literal (no concatenation, no table lookup); lines 42–54 wrap
+   `OutputData`/`InputData` in the two save helpers (private read-only probe
+   `six_units_probe.py` / `six-units-probe.log`).
+2. ② Record-level census: the 3,382 `op 0x60` records of the 33,987-entry
+   program table give 580 distinct immediate targets and 53 records whose
+   slot 0 is a variable operand; with the 5 named host/expression rows they
+   form the 638-row `API` denominator (02.1d, `native-targets.tsv`).
+3. ③ Minimal path: label entries `boot` (0xd8c), `boot_end` (0xeab), `title`
+   (0xefa), `opening` (0xf48) and the first scene label `L00_001` (0x37a97)
+   in the 2,010-pair label table at 0x169470 (names at 0x16D340, offsets in
+   UTF-16 code units).
+
+**Arrival verdict.** The label pairs are offsets into the 1,478,505-byte code
+block `0x100–0x169469`, which is a **single-byte-opcode bytecode** stream, not
+the source of the 0x48-byte records (design §02.10.6: the record program is the
+Enigma protection shell's statically resident start-up VM). The boot path's
+label-edge arrival set is `{boot, boot_end}`; `title`/`opening` carry zero
+label-edge references and are selected by the engine, whose rule is ❓
+(`SATD-bishop-subset-arrival`). The 580 immediate + 53 variable `op 0x60`
+targets are that Enigma VM's call surface, not a BSXScript host-call form —
+`data/bsxx.dat` carries no host-call shape — so per-target arrival on this
+program is unproven for every census id: this leaf promotes none of the 580
+immediate + 53 variable rows, and no census row changes status — the three
+complete string contracts stay `Handled`, the other 630 stay `Open` under
+their existing keys. What the shipped data does prove is the ① call surface,
+the record form and the 102-value catalogue (02.11a–c), which are the
+implemented rows below.
+
+**Subset table.** Status: 已实现 = adapter or shared code serves the row;
+待实现 = the six units need it and the rewrite (02.10c) owns it; `Open` = not
+reached (or arrival unproven), nothing implemented or promised.
+
+| # | 子集项 | 枚举来源 | 状态 | 落位 | 共享能力 / adopt 边界 | SATD |
+|---|---|---|---|---|---|---|
+| 1 | LoadExScript binding (six unit names recorded in call order; a body-less unit fails by name) | ① boot.lua 30-35 | 已实现 | vm.rs#Bridge | crysirror_lua host functions | — |
+| 2 | LoadExScript unit registry (six names to entry table, names verbatim) | ① boot.lua 30-35 | 待实现 | vm.rs (02.10c) | adapter-only unit policy | SATD-bishop-script-registry |
+| 3 | BSXScript record decode (0x48-byte form, slot width check) | ② container | 已实现 | vm.rs#Record::decode | adapter-only record form | — |
+| 4 | Record execution (102-value catalogue over 10 dispatch ranges) | ② census | 已实现 | vm.rs#Record::execute | adapter-only opcode semantics | — |
+| 5 | Native dispatch seam (0x60/0x231 to call_native, machine and host) | ② census | 已实现 | system.rs#call_native, vm.rs#Machine::step_native | crysirror_core HostServices | — |
+| 6 | Complete Delphi string leaves (WideStringLength, NUL length, ExtractFilePath) | ② census | 已实现 | system.rs | crysirror_lua string values | — |
+| 7 | Remaining Delphi string-header operations | ② census; ③ arrival unproven | Open | system.rs | crysirror_lua string values | SATD-bishop-002 |
+| 8 | Managed string heap, refcount and container clear | ② census; ③ arrival unproven | Open | system.rs | adapter-only string-cell policy | SATD-bishop-004 |
+| 9 | VMT slot dispatch | ② census; ③ arrival unproven | Open | system.rs | adapter-only object model | SATD-bishop-005 |
+| 10 | Random LCG and the expression operators (random, is animeted) | ② census; bsxx.dat expressions | 待实现 | system.rs (expression evaluator) | adapter-only seed policy, crysirror_core session seeds | SATD-bishop-006 |
+| 11 | Script variables and object fields (#day, #result, #select_*, @museum_state) | ② variable table; ③ arrival unproven | 待实现 | vm.rs (02.10c) | adapter-only variable store | SATD-bishop-variable-store |
+| 12 | Text and UI (message window, name, choices, info window, scroll bar) | ③ minimal path title/enter | 待实现 | crysirror_text binding (02.10c) | crysirror_text and crysirror_scene layers | SATD-bishop-unit-bindings |
+| 13 | Input consumption (click, wheel, key to script wait) | ③ minimal path title/enter | 待实现 | vm.rs (02.10c) | crysirror_core InputFrame | SATD-bishop-unit-bindings |
+| 14 | Image, composition and layers (backgrounds, panels, buttons) | ③ minimal path title/first scene | 已实现 | image.rs/layout.rs | crysirror_image and crysirror_scene | — |
+| 15 | Audio (BGM, SE, voice) | ③ minimal path first scene | 待实现 | crysirror_audio binding (02.10c) | crysirror_audio | SATD-bishop-unit-bindings |
+| 16 | Save OutputData and InputData | ① boot.lua 42-54 | 待实现（原生容器）；重写存档已实现（§Rewritten save） | vm.rs + save.rs | crysirror_core Save mount | SATD-bishop-save |
+| 17 | Variable-operand call targets (53 op 0x60 records) | ② census | Open | system.rs | adapter-only variable store | SATD-bishop-009 |
+
+Rows 1–16 are the design §02.10.2 entries in order (row 6 is its item 6 split
+into the three complete leaves and the remaining `rtl-string-op` rows); row 17
+adds the dynamic half of criterion ②. Counts: 6 已实现, 7 待实现, 4 `Open`.
+
+**Attribution (02.10d, design §02.10.6).** Rows 3–4's "0x48-byte record" is
+the Enigma protection-shell VM's statically resident record program, **not**
+`data/bsxx.dat`: the container is a single-byte-opcode bytecode stream whose
+decode/execution is the `### BSXScript program` table above. Rows 3–4 stay
+`已实现` for that record VM (installed through `Machine::with_record_program`);
+the bytecode program lands the label/marker decode, the marker execution and
+the entry seam, and refuses every unproven opcode
+(`SATD-bishop-bsx-semantics`).
+
+**共享能力映射（adopt 边界）.** Every unit binds through a shared API; the
+engine's policy stays in the adapter. The table rows above carry the same
+boundary token in their last-but-one column.
+
+| Capability | Shared API | Engine policy kept in the adapter |
+|---|---|---|
+| Text | `crysirror_text` and `crysirror_scene` layers | Message-window geometry, EUDC glyph choice, UTF-16LE source decoding, wait/settle policy |
+| Layer | `crysirror_scene` retained layers and composition | Unit panel/button layer policy, `hit_region`, scroll-bar range and paging |
+| Image | `crysirror_image` decoders over `crysirror_scene` composition | `BSS-Composition` span order and resource lookup only |
+| Audio | `crysirror_audio` (Ogg Vorbis) | Native archive/channel family assignment and BGM/SE/voice policy |
+| Input | `crysirror_core InputFrame` | Click/wheel/key to script wait and choice settle; no private event loop |
+| Save | `crysirror_core Save mount` | Native container layout stays unread; the rewritten session snapshot (schema 1, `bishop/rewrite/no###`) and its transactional commit are the adapter's own (design §02.10.10); game assets stay read-only |
+
+**Dispatch seam.** `call_native(machine, host, id, args)` carries the design's
+machine/host parameters; the record machine's CALLHOST (0x60) and NATIVECALL
+(0x231) forms materialise their target, map it through `target_id` (`VA −
+0x400000`) to its `native:<rva>` row and dispatch here. An unlisted id fails as
+not in the inventory; an `Open` row fails with its id and SATD key; a
+variable-slot 0x60 target keeps the dynamic-id refusal (`SATD-bishop-009`). The
+machine passes no script values yet — a record's argument block is guest
+memory (record+8 for 0x231, the pushed token for 0x60) and its translation is
+unproven, so an argumented row refuses on arity instead of receiving
+fabricated values. `SATD-bishop-dispatch-seam` records the remaining host
+continuation and return-to-index gaps.
+
+### 六单元最小重写与视觉可用验收（02.10c）
+
+Mode: `adopt`; design gate §02.10.3. `LoadExScript` now registers the six
+units as rewritten native modules in
+[`units`](../../crates/crysirror-bishop/src/units/mod.rs); the retail bodies
+are in no shipped `data/` file, so this is a rewrite with its own minimal
+entry contract, not a recovery (`SATD-bishop-script-registry`).
+
+**Registry.** The six names are matched verbatim, in `boot.lua` order
+(`ScrollBar` with capital `B`, `CHInfoWindow`, `territory`, `training`,
+`day_result`, `check_achievement`). Each call returns the unit's entry table:
+a shared-VM Lua table of host functions (one id per entry) whose metatable
+`__index` is a host function that fails naming the unit, the unknown entry and
+the declared entries — an unknown entry never resolves to nil. A second
+`LoadExScript` of the same unit is **idempotent** (same table, same state):
+`Machine::boot` only flags `booted` on success, so a boot script that re-runs
+after a mid-boot failure must not be poisoned by its own earlier loads;
+`bishop_rewritten_units_reach_title_frame` pins it (`a == b` across two loads).
+An unknown unit name fails with the six names (`SATD-bishop-script-registry`).
+
+**Unit table.** 已实现 = the minimal rewrite serves the entry; `Open` = the
+design row is not reached by the minimal path (or its variable source/geometry
+is undecoded), the entry is declared and fails by name.
+
+| Unit | Responsibility (minimal rewrite) | Input → output | Shared boundary | Entry state | Visible failure |
+|---|---|---|---|---|---|
+| `ScrollBar` | message/dialogue scroll bar: range, position, drag/paging | range/position + `InputFrame` → scroll-offset event | shared text layout + shared input; ⊘ private scroll rendering | `show`, `place`, `set_range`, `scroll`, `offset` 已实现; wheel 待共享输入轴 | unknown parameter/method → named error, message window stays on its page |
+| `CHInfoWindow` | chapter info window: timed static text show/hide | UTF-16LE text + duration → shared text layer | shared text/layer commands | `show`, `hide` 已实现 | decode failure, empty body or unknown parameter → named error, window not shown (⊘ silent empty window) |
+| `territory` | territory/map panel | map variable + selection → panel layer + variable write | shared image/layer/input | `enter`, `select` `Open` | entering fails by name, ⊘ blank panel |
+| `training` | training menu | item table + selection → panel + variable write | shared text/input | `open`, `select` `Open` | ditto |
+| `day_result` | day-result screen | `#day`/`#result` → result panel | shared text/layer | `show` `Open` | ditto |
+| `check_achievement` | achievement check (no UI) | variable snapshot → boolean/event | adapter variable store | `check` `Open`; ⊘ `OriginalNoop` | unknown condition/entry → named `Open` |
+
+**Delivery path and its limit.** The shared command stream is the observable
+frame: `CHInfoWindow.show` submits `Command::PutVisual` with a shared
+`Visual::Text` (UTF-16LE decoded, `simple-horizontal-v1`), `hide`/timer expiry
+submits `RemoveVisual`, and `Machine::step` feeds its `InputFrame` to
+`ScrollBar` (primary-button drag over the placed track → integer offset
+event). The positive anchor drives this path on a synthetic fixture:
+`boot.lua` requests the six units (retail order), the fixture keeps the entry
+tables and calls the two implemented units, the boot tick ends at the title
+frame boundary (`VmYield::WaitUntil`) with one text command as the title
+frame, then a wait-loop record yields per tick and a drag moves the offset.
+The **retail** `boot.lua` only loads the units and never calls an entry, and
+the retail title composition sits in the `data/bsxx.dat` bytecode whose
+operand and flow semantics are undecoded (`SATD-bishop-bsx-semantics`) with
+every CALLHOST row `Open`, so no retail title frame is claimed. The game text
+after 开始 is the declared start of the next section (`enter` is reached, the
+first line is `#msg:0`).
+
+**Failure keys.** Unknown/Open entry names →
+`SATD-bishop-unit-entries`; argument shapes, empty text and UTF-16LE decode →
+`SATD-bishop-unit-parameters`; wheel paging (the shared `InputFrame` has no
+wheel axis) → `SATD-bishop-unit-input`. The negative anchor
+`bishop_rewritten_units_unknown_entry_fails_by_name` pins every refusal.
+
+**Subset-table relation.** The 02.10b table above measures the *native* subset
+(five rows still `待实现`); 02.10c lands the adapter side of row 2 and the
+shared text/input paths of rows 12/13 for the rewrite's own entry surface, but
+the original unit bodies and their exact entry interface remain absent, so the
+native rows keep their status and the gaps stay registered.
+
 ### Lua dialect and library surface
 
 `boot.lua` is UTF-8 source in the Lua 5.1 dialect: `#result + 1`, `..`,
@@ -172,16 +357,528 @@ shared `crysirror-lua` `compile` front end covers this text, and the Lua 5.1
 number/`arg`/`__len` rules (`Dialect::Lua51`) are the dialect the adapter must
 select.
 
+### BSXScript program (02.10d/02.10e)
+
+The `data/bsxx.dat` program is a **single-byte-opcode bytecode** (design
+§02.10.6), decoded by [`script::BsxProgram`](../../crates/crysirror-bishop/src/script.rs)
+and executed by [`vm::Machine`](../../crates/crysirror-bishop/src/vm.rs):
+
+| Aspect | Fact | Level |
+| --- | --- | --- |
+| Container | signature `BSXScript 3.3\0`; `@0x2C` code offset `0x100`, `@0x30` code length `0x169369`; 14 descriptors at 0x38 | ✅ |
+| Label table | 2,010 × `(code offset, name offset)` at 0x169470; names at 0x16D340 in UTF-16 **code units**; entry = `0x38 <id>` on a boundary | ✅ (2,010/2,010) |
+| Instruction decode | length table per the execution table above; 128,338 instructions, 46 values, 0 unknown, end 0x169469 exact | ✅ |
+| Label graph | `boot`(2)→`boot_end`(3) only edge out of boot; `title`(4)/`opening`(5) zero in-edges; `opening`(5)→`L00_001`(6); `prologue`(17)→`main`(18) self-loop | ✅ |
+| Executed | `0x38` marker (identity, one per label); `0x12` mov (typed destination 2 engine / 3 variable / 4 argument register, source 0 integer / 1 name / 3 variable / 5 true; ids range-checked against the symbol tables); `0x08` guard (enters the block it precedes); `0x03` goto, `0x09` call and `0x0A` return (bounded return stack), `0x04` jump to the validated offset operand; the compact commands `0x1E` (start the named object's mounted keyframe track), `0x27`/`0x35` (wait their second argument in frames of the active track's clock) under the declared mapping below; `0x1D` display message (variant + message-pool index + speaker index, the pool's own UTF-16LE text through the shared text surface; see the game-text section) | 已落地 |
+| Refused | the other 18-byte operators (`0x0C–0x11`/`0x13–0x19`/`0x3A–0x3C`), `0x1A–0x1C`/`0x3D` (operand field measured — the `0x12` destination field — but the effect is not in the shipped data), the compact engine commands `0x1F–0x32`/`0x37`/`0x3F–0x41` (named with their measured argument registers; the four `0x37` engine-entry-body sites hand off to the scene manager instead — next section), `0x33/0x34/0x36/0x3E` payloads, `0x00–0x02/0x0B`, `0x05/0x06` conditional jumps, `0x07/0x39` (no sample site) | ❓ `SATD-bishop-bsx-semantics` |
+| Symbol tables | descriptors 2/3 = 18,209 object names (`black`, `warning`, `title`, …); 6/7 = 168 script variables (`#day` … `#x_count`); `0x12` operand ranges match both counts exactly | ✅ |
+| Machine anchor | `bishop_bsx_boot_reaches=title:0xf47:0x37` (the retail `boot` body executes its five commands, falls through `boot_end` into the `title` body, and reaches the `0x37` handoff); `bishop_bsx_title_reaches=title:0xf47:0x37` (four title movs, `0x37` handoff). 02.10g refroze both assertions from "0x37 refused" to "0x37 handoff"; the strings are unchanged | ✅ tests |
+| Engine entries | `title`/`opening` are selected by the engine (rule ❓); the adapter exposes them, and the start label, by exact name (`Machine::entry`/`enter`); the four entry-body `0x37` sites hand off by current label name (`entry::SceneManager`, design §02.10.8) | ❓ `SATD-bishop-subset-arrival`, `SATD-bishop-entry-rewrite` |
+| Record seam | the Enigma 0x48-byte record program is not `data/bsxx.dat`; it is installed through `Machine::with_record_program`, and no production boot feeds it | ✅ two-VM split (design §02.10.6) |
+
+The label/offset operands are decoded, validated and exposed as graph facts
+(`BsxProgram::label_edges`, `label_closure`; a may-reach closure over label
+operands only). The transfer family is now executed with the evidence the
+sample fixes: all 5,208 `0x09` sites name a label whose entry is a `0x38`
+marker, 1,835 of the 1,924 `0x0A` sites end a label block (including
+`init_variable`, the first label `opening` calls, whose block ends exactly on
+the next label's marker), all 103 `0x03` sites and all 778 `0x04` sites land
+on label entries / instruction boundaries, and the external `BSXScript_Tool`
+names the same forms (`0x03 goto`, `0x04 jump`, `0x09 call`, `0x0A return`).
+The `0x08` guard keeps its entered-block reading (its skip direction stays
+undecoded), and the conditional `0x05`/`0x06` jumps stay refused because their
+condition is produced by the preceding 18-byte operator, whose result model is
+not decoded. The retail boot path now runs from `boot`(0xd8c) through
+`0x12`(0xd91), `0x08`(0xda3), the first `0x1e`(0xdcc) command block, the
+`boot_end` body into `title`(0xefa), and stops at the entry-body tail
+`0x37`(0xf47): `bishop_bsx_boot_reaches=title:0xf47:0x37`.
+
+**The `0x1E`–`0x32` family is the compact engine-command family, not the
+record VM's flag/flow family.** Two independent facts separate the opcode
+spaces: this stream's `0x1D` is display-message with `4×v2+v1+6` operands
+(37,000 sites) while record `0x1D` at handler 0x754E46 is CLC; this stream's
+`0x12` is the typed mov above while record `0x12` is the string-op handler
+0x754950. The command operand layout is measured over every site: each opcode
+is immediately preceded by an exact contiguous run of `arg1..argN` register
+writes (`0x12` destination kind 4), with a fixed arity per opcode —
+
+| Command arity | Opcodes (sample sites) |
+| --- | --- |
+| 1 argument | `0x2D` (213), `0x2E` (811), `0x2F` (474), `0x30` (1,432), `0x31` (1,220), `0x37` (26) |
+| 2 arguments | `0x1E` (5,177), `0x21` (2,336), `0x22` (165), `0x26` (312), `0x27` (7,036), `0x2C` (452), `0x32` (1,959), `0x35` (28), `0x3F` (37) |
+| 3 arguments | `0x23` (25), `0x28` (227) |
+| 4 arguments | `0x1F` (1,885), `0x2A` (344), `0x2B` (412) |
+| unmeasured | `0x39`/`0x40`/`0x41` (no sample site) |
+
+The argument values are engine resources — BGM names (`0x2C` = `bgm04`), SE
+names (`0x2E` = `se09232`), voice names (`0x30` = `03_03999_008`), scene names
+(`0x1E` = `black`, `bg01001ab`) and expression strings (`0x37` =
+`is animeted #result , 1`) — so the family is a statement language over the
+engine command table. That table is not in the readable image (`BSXScript`
+ASCII/UTF-16, `bsxx`, the length table and the header field constants all have
+0 hits in `kkmp.final.bin`; the only readable dispatcher 0x753B36 and its
+tables 0x753B90/0x753C96/0x753D08 belong to the record VM). The commands
+outside the declared mapping below are therefore refused by name with their
+measured arguments and the `SATD-bishop-bsx-semantics` key: the block is the
+**named stop that needs the undecoded command table**, not a guessed effect.
+
+**Compact command mapping (declared).** Two readings are fixed by the shipped
+data without the command table, and are landed as an adapter decision labelled
+as such — pinned by tests, never presented as an observed engine effect
+(`SATD-bishop-bsx-semantics`):
+
+| Fact | Measure |
+| --- | --- |
+| `0x1E` arg1 | a descriptor 2/3 name at every one of 5,177 sites |
+| `0x1E` arg2 | integer; `16` ×2,106, `1` ×1,879, `2` ×1,036, `11`/`17` … |
+| `0x27` args | integer pairs; `(1,5)` ×5,153, `(0,0)` ×1,513, `(1,3)` ×364, `(25,3)` ×355, `(26,20)` ×1, `(1,10)` ×5 |
+| `0x35` args | integer pairs; `(1,0)` ×13 (all `*_replay_begin`), `(0,5)` ×7, `(2,1)` ×7, `(0,150)` ×1 (`boot`) |
+| `0x37` arg1 | a descriptor 2/3 name at all 26 sites; the engine-entry bodies end on it (`title`→`title`, `opening`→`op`, `staffroll`→`staffroll`, `map_main`→`custom map`); the `eyecatch_*` blocks stage expression strings instead |
+| `boot` sequence | `0x1e(black,1) 0x27(1,5) 0x1e(warning,1) 0x27(26,20) 0x35(0,150) 0x1e(black,1) 0x27(1,10)`; `boot_end` `0x1e(black,1) 0x27(0,0)` |
+| `black` cross-reference | `eyecatch_black.txt`: fps 29.97, frames 0–150, opacity 0→100 |
+
+The declared reading: `0x1E` starts the named object's animation track at the
+track's first frame (objects without a mounted track play nothing — the corpus
+names 18,209 objects but `define.bsa` carries 15 `eyecatch_*.txt` tracks, so
+"no track" is a measured state, not an error); `0x27`/`0x35` wait their second
+argument in frames of the active track's clock (the machine frame constant when
+none plays). `boot`'s `0x35(0,150)` therefore waits exactly the black
+timeline's 150 frames. The machine exposes the per-frame `opacity`/`pos`
+samples ([`vm::EyecatchPlayback`](../../crates/crysirror-bishop/src/vm.rs)) and
+mounts the decoded tracks through `Machine::mount_eyecatch`; no visual is
+fabricated (the shared `Visual` enum has no solid/alpha rectangle). `0x37`
+keeps no decoded effect: the command table that would tell the engine what to
+do with it remains outside the readable image. The four engine-entry-body
+sites hand off to the adapter scene manager as a declared rewrite (next
+section, `SATD-bishop-entry-rewrite`); the other 22 sites stay the named stop.
+What stays undeclared: what the leading integers select, why two wait opcodes
+exist, and how the sampled opacity/position reach a screen — all under
+`SATD-bishop-bsx-semantics`.
+
+The retail `boot` body (0xd8c–0xeab) is: `mov engine,-1`; the
+`0x08 boot_end` guard; `0x1e(name[0] black, 1); 0x27(1, 5);
+0x1e(name[1] warning, 1); 0x27(26, 20); 0x35(0, 150); 0x1e(name[0], 1);
+0x27(1, 10)`. `boot_end` (0xeab) repeats `0x1e(black, 1); 0x27(0, 0)`, and
+`title` (0xefa) is three movs plus `0x37(name[2] title)`. Cross-reference: the
+`black` argument resolves to the `eyecatch_black.txt` timeline in `define.bsa`
+(fps 29.97, frames 0–150, opacity 0 → 100), which is where the boot body's
+`150` also appears — the declared mapping acts on that pointer: `0x35(0,150)`
+waits the same 150 frames on the mounted track's clock.
+
+### Engine entry handoff (declared rewrite, 02.10g)
+
+The `0x37` engine effect is unreadable, so the four entry-body sites hand off
+to the adapter-owned scene manager under a **declared rewrite**
+(`SATD-bishop-entry-rewrite`): the handoff key is the machine's current label
+name, the staged name operand is recorded but does not drive the transition,
+and nothing here is an observed engine behaviour.
+
+| Entry-body site | Site shape | Scene-manager action |
+| --- | --- | --- |
+| `title`@0xf47 | last instruction of the body; next is the `opening` marker | the machine suspends at the site (pc does not advance, suspended steps are frame waits) and the scene becomes `title` |
+| `opening`@0x118f | followed by `0x03 goto prologue(17)` | named skip; the machine advances past the one-byte command and continues |
+| `staffroll`@0x2555 | last instruction of the body | named `Open`; the machine stays suspended |
+| `map_main`@0x514a | followed by an 18-byte operator and a branch | named `Open`; the machine stays suspended |
+
+The other 22 `0x37` sites (expression strings in `eyecatch_*` blocks) keep
+the named stop. The seams are `entry::{EntryKind, EntryHandoff, Scene,
+SceneManager}` and `Machine::{take_entry_handoff, suspended,
+advance_past_handoff}`; the scene state machine is `Boot → Title → Game →
+Blocked { message }`. 开始 (the title menu's start item) enters the game at
+`Machine::enter("prologue")`: `opening` ends in `0x03 goto prologue(17)` and
+`prologue` runs implemented operations up to `0x03 goto main(18)`, whose first
+`0x1B` runs the declared timer inside the Game-scene execution policy
+(§Rewritten game-scene execution below) and keeps the
+`SATD-bishop-bsx-semantics` named stop outside it. The entry-rewrite state
+machine is an engine-entry controller, not a script unit: it adds no
+`LoadExScript` registry entry and changes neither the boot chain nor
+`units()`.
+
+### Rewritten title scene (02.10h)
+
+**rewritten title scene — not a restoration.** The retail title UI's layout,
+order, wording, input and behaviour all sit in the unreadable engine (the
+title/opening start functions are not locatable in readable code sections), so
+the title scene below is defined by this adapter, not reconstructed
+(`SATD-bishop-title-scene`). What the shipped data supports:
+
+| Item | Asset (`Graphics.bsa`) | Caption (adapter string table) | Behaviour | State |
+| --- | --- | --- | --- | --- |
+| 1 | `system/title/title_menu_start.bsg` | 开始 | `SceneManager::start_game` → Game scene at `prologue` | implemented |
+| 2 | `system/title/title_menu_load.bsg` | 读取 | lists the first rewritten save slot, a second confirm loads it into the Game scene; no save is a named diagnostic. **rewritten save — not a restoration** (§Rewritten save, `SATD-bishop-save`) | implemented |
+| 3 | `system/title/title_menu_config.bsg` | 设置 | named diagnostic (engine config UI unreadable) | disabled |
+| 4 | `system/title/title_menu_museum.bsg` | 博物馆 | named diagnostic (museum engine undecoded) | disabled |
+| 5 | `system/title/title_menu_opening.bsg` | 开场 | named diagnostic (`data/movie/op.mpg` exists, the playback mapping is not landed) | disabled |
+| 6 | `system/title/title_menu_quit.bsg` | 退出 | named diagnostic (session close belongs to the host) | disabled |
+
+The item set is the readable `Graphics.bsa` index (the six entries are
+present in the retail index in exactly this order; the `bsxx.dat` text pool has
+zero exact matches for the captions, so the captions are not passed off as
+script text). The background is `system/title/title_base.bsg` decoded with
+`decode_bsg` (`BSS-Composition` layers split by `composition_parts`),
+published through `HostServices::publish_image_resource` and drawn as a shared
+`Visual::Sprite` on the 1024×768 canvas; the menu is six shared `TextRun`s
+with `SIMPLE_TEXT_LAYOUT`, each naming the host face (`vm::TEXT_FACE`), the
+selected item highlighted with a leading `▶` cursor. Input is the shared `InputFrame` with `buttons::{UP, DOWN, ENTER,
+ESCAPE}` — the native key table beyond `boot.lua`'s four key constants is
+unreadable, so the mapping is the adapter's own: directions move the cursor
+cyclically, confirm activates, cancel resets the cursor and clears the
+diagnostic line. `title_hit.bsg` hit semantics are not established ⚠️, so the
+pointer is not consumed and the button bitmaps are item-set evidence only. 开始
+switches to the Game scene: the machine runs `prologue` under the Game-scene
+execution policy (below), and an operator outside the execution table becomes a
+visible `Blocked` diagnostic drawn through the shared text surface and kept in
+`diagnostics` — the session stays alive, and confirming a stop opens the
+declared game text (next section).
+Missing or undecodable title assets are decorative diagnostics and the text
+menu continues (⊘ silent empty panel).
+
+### Game text and the 0x1b unary form (02.10c)
+
+**The `0x1B` measurement.** `prologue` executes natively (`0x1e`/`0x27`,
+`init_variable`, `init_position`, `0x03 goto main`) and `main`'s first
+instruction is the 12-byte unary `0x1B` at code offset 0x111c (file 0x121c):
+`main` 0x1117 → `0x1B #time` 0x111c → `0x11 #time = 1` 0x1128 → `0x06` 0x113a.
+Read-only census of the installed `data/bsxx.dat` (4,573,162 B, SHA-256
+`2693ce50…`):
+
+| Fact | Measure |
+| --- | --- |
+| 12-byte family length | `0x1A`–`0x1C` and `0x3D` = 12 (length table ✅) |
+| Operand field | the `0x12` destination field: kind at +6 = **3** (script variable) at all 219 sites, width at +7 = **1** at all sites, id `u32` at +8 always inside the 168-entry descriptor 6/7 table |
+| Sites | 218 × `0x1B`, 1 × `0x1C`, 0 × `0x1A`, 0 × `0x3D` |
+| Variables named | `#place*.number` (50/38/14/13/8/4), `#place*.information`, `#*.pts`, `#idea` (13), `#time` (11), `#day` (2), `#count_virgin`/`#count_dorei` |
+| Effect / handler RVA | recovered 2026-12-09 (§02.10.9.6): step handler 0x44A513, `cmp byte [edi], 0x1b` / `add [cell], ecx` at 0x44A559 — ±1 by opcode, mirrored into `temp[dest]`; the record VM's `0x1B` = SCAS at 0x754950 is a different opcode space |
+| Independent cross-check ⚠️ | `crskycode/BSXScript_Tool` names `0x1A` `neg` and `0x3D` `not` (both 12-byte) and leaves `0x1B`/`0x1C` `?`; format cross-check only, no code taken |
+| Re-run | `BISHOP_CENSUS_GAME=<installed copy> cargo test -p crysirror-bishop --release --test vm bishop_retail_first_message` re-derives every row above from the copy (read-only) |
+
+The effect is recovered from the runtime interpreter (design §02.10.9.6), so
+outside the Game-scene execution policy the machine still keeps the
+`SATD-bishop-bsx-semantics` named stop and the refusal names that measured
+operand (`kind 3`, `width 1`, the variable name) instead of saying the layout
+is undecoded (`SATD-bishop-game-scene`,
+`bishop_message_line_reaches_shared_text`). Inside the policy the `0x1B`/`0x1C`
+run the recovered step semantics (next section).
+
+**The executed message carrier (`0x1D`).** This is the one command whose
+operands *and* text source are both measured: variant at +1 (`0..=2` in this
+sample; the tool also handles 3), message-pool index `u32` at +2, speaker-name
+index `u32` at +6 for a variant `>= 1` site, and 37,000 sites indexing the
+37,086-entry message pool (`0x205AC0` offset table → `0x229E40`–EOF UTF-16LE
+block, the 09.1e extraction). The machine executes it: the pool string is
+published as a shared `Visual::Text` (`simple-horizontal-v1`,
+`MESSAGE_VISUAL_ID`), the machine waits, and confirm/space/direction/cancel
+advance the line (the native key table beyond `boot.lua`'s four constants is
+unreadable, so the mapping is the adapter's own). An unknown variant, an index
+outside the pool, an offset that leaves the block, a non-terminated or
+non-UTF-16LE body, and an out-of-table speaker index all fail by name.
+
+What follows the declared start in code order is measured: nine `0x1D` sites
+run consecutively from 0x37b35 (pool entries 0–8, four of them carrying a
+speaker), then two `0x12` movs and `0x2C`@0x37bd7 — a compact command whose
+argument domain carries BGM names (`bgm04`); under the Game-scene execution
+policy it is a recorded no-op (its per-command effect is not recovered, design
+§02.10.9.6).
+The `0x3E` list form has **zero** sites in the retail code block (`0x3E` ×0 of
+128,338 instructions and absent from the 46 measured opcode values), so its
+refusal is unreachable on this corpus and nothing waits on it.
+
+**The declared game-text start.** `prologue` carries no `0x1D` (measured), and
+before 02.10.9 the `main` `morning`/`map`/`night` selection was the undecoded
+18-byte operator family, so no retail flow from `prologue` reached a line. The
+Game-scene execution policy (next section) now carries that flow to the story
+text; this declared start stays the Blocked leg's entry — the first
+display-message instruction in code order — and the retail gate is the 02.10.9
+anchor.
+**This is a declared rewrite, not an observed engine behaviour**: confirming the
+visible `Blocked` stop starts the text at the program's **first display-message
+instruction in code order** — retail pc 0x37b35 inside `L00_001_replay_begin`
+(label entry 0x37a9c), `bishop:bsxx.dat#msg:0`, speaker index present. The
+anchor is the same site the message pool's first entry belongs to; the 09.4
+translation face for the game's opening line is therefore
+`bishop:bsxx.dat#msg:0`. The following lines are whatever the program's own
+instruction order puts next (that label carries 938 `0x1D` sites) until an
+undecoded form stops the machine visibly again. Anchors:
+`bishop_game_scene_first_line_reaches_shared_text` (the Game scene's first line
+reaches the shared text surface after 开始 → `Blocked` → confirm) and
+`bishop_message_line_reaches_shared_text` (the line, its key, the wait, the
+declared timer advance and the outside-table stop), with the read-only retail evidence
+`bishop_retail_first_message_is_message_pool_entry_zero` gated by
+`BISHOP_CENSUS_GAME`.
+
+### Rewritten game-scene execution (02.10.9)
+
+**rewritten game-scene execution — not a restoration.** Since the 2026-12-09
+runtime dump (design §02.10.9.6) the Game scene runs the recovered interpreter
+semantics instead of stopping at every unread operator: `CScript::Fetch` at VA
+0x44A090, opcode table 0x44AB14, shared operator handler 0x44A166. The switch
+is `Machine::begin_game_execution` (booted only, idempotent);
+`SceneManager::start_game` and `Machine::begin_declared_game_text` turn it on.
+Outside it — Boot, Title, every strict VM test — the same operators keep their
+`SATD-bishop-bsx-semantics` named stop (`SATD-bishop-game-execution`).
+
+| Operator | Form | Runtime semantics (RVA) |
+| --- | --- | --- |
+| `0x1B`/`0x1C` | 12-byte unary, kind 0x103 at every site | step the script variable ±1 with 32-bit wrapping and mirror it into `temp[destTemp]` (handler 0x44A513, `add [cell], ecx` at 0x44A559); one note per site |
+| `0x0C`/`0x0D`/`0x0E`/`0x0F` | 18-byte | `>` `<` `>=` `<=` (opcode table 0x44AC98 → `setg`/`setl`/`setge`/`setle`, 0x44A264..0x44A29A) |
+| `0x10`/`0x11` | 18-byte | `!=` / `==` (`setne`/`sete`, 0x44A2AC/0x44A2BE) |
+| `0x13`–`0x19`/`0x3A`–`0x3C` | 18-byte | or/and/add/sub/imul/idiv quotient/idiv remainder/xor/shl/sar into `temp[destTemp]` (0x44A2D0..0x44A354); shifts use `cl & 31`; `idiv` faults #DE on zero and `i32::MIN / -1`, both refused by name |
+| `0x1A`/`0x3D` | 12-byte | `temp[d] = -a` / `~a` (0x44A451/0x44A5BE); no sample site |
+| `0x05`/`0x06` | 5-byte offset | branch on `temp[0] != 0` / `== 0` (0x44A10C/0x44A11A); an unwritten `temp[0]` fails by name |
+| `0x12` source kind 5 | 18-byte mov | reads `temp[id]` (mov handler 0x44A359 at 0x44A3FB) — the temp file, not a boolean constant |
+| compact commands `0x1F`–`0x32`/`0x3F`–`0x41` and non-entry `0x37` | 1 byte + staged argument writes | recorded no-op: one note with the measured arity, no resource starts (the command table is recovered only at the opcode→vtable level, 0x40F4E0/0x40F570) |
+| control bytes, payloads, `0x39` | — | the named refusal stays |
+
+The 18-byte operand layout is `u16 op | u32 destTemp | u16 kind1 | u32 v1 |
+u16 kind2 | u32 v2` (runtime kinds 0x100 integer, 0x103 script variable, 0x105
+temp at every operator site the corpus carries; the adapter models those three
+and refuses the rest by name). An unset variable or temp cell is refused — the
+rewrite does not read unset as zero. Each executed definition records one note
+per site in `Machine::execution_notes`; the adapter publishes
+`game_execution` and `game_execution_notes` in `diagnostics`.
+
+Anchors: `bishop_game_execution_advances_the_main_loop`,
+`bishop_game_execution_defines_unread_operators`,
+`bishop_game_execution_true_jump_consumes_the_condition`,
+`bishop_game_execution_comparisons_follow_the_runtime_directions`,
+`bishop_game_execution_steps_up_and_down`,
+`bishop_game_execution_arithmetic_writes_the_temp_file`,
+`bishop_game_execution_unary_value_forms`,
+`bishop_game_execution_division_edges_fail_by_name`, the negative
+`bishop_game_execution_unset_variable_fails_by_name`/
+`bishop_game_execution_unknown_operator_fails_by_name`, and the gated
+`bishop_retail_game_flow_crosses_a_scene`; the 02.10c `0x1B` stop becomes the
+recovered step inside the policy only.
+
+**Retail evidence (2026-12-09, read-only gate
+`bishop_retail_game_flow_crosses_a_scene`).** Re-run:
+`BISHOP_CENSUS_GAME=~/Downloads/黑教室/解压/黒の教室 cargo test -p
+crysirror-bishop --test vm bishop_retail_game_flow_crosses_a_scene --
+--nocapture`. From the retail boot handoff, `prologue` runs
+`main` → `morning` → `L07_001`'s seven lines (pool entries 36939–36945,
+「…………嗯，嗯……」 to 「好，从今天开始就要彻底搞定那群家伙了，一定要干劲十足地去执行才行……！」)
+→ the next story segment `L02_000`'s first line (pool 8808, 「——那么，去看看情况吧」):
+one scene crossing, 8 lines, 421 notes. The farthest stop is
+
+```text
+Bishop BSXScript pc 0x1b05: comparison 0x0c operand 1 reads script variable 163 `#idea` before any executed instruction wrote it (SATD-bishop-game-execution)
+```
+
+— the named stop design §02.10.9.4 predicted (`#idea` is written by a night
+segment the flow does not reach). The 02.10.9 definition crossed to `L01_022`
+(6210) under its direction table (`0x0D` = `>`); the runtime `0x0D` = `<`
+selects a different branch, and the same seven `L07_001` lines now lead to
+`L02_000`. The anchor name is unchanged; the crossing evidence is the new
+first line (refrozen 2026-12-09, `docs/validation/bishop.md` carries the
+02.10.9-era note and is not rewritten here).
+
+### Rewritten save (02.10.10)
+
+**rewritten save — not a restoration.** The native container's body layout is
+not in the readable data (`SATD-bishop-save-body`), so the save face is the
+adapter's own, defined by design §02.10.10. The native `save/common.dat` and
+`save/no###` files keep their existing opaque envelope behaviour; the
+rewritten save writes a different path and is not loadable by the original
+engine.
+
+**Scope.** A schema-1 snapshot carries the live session: the descriptor 6/7
+script-variable table (168 entries in the retail program, validated against the
+loaded program's own count), argument registers 1–4, the engine register, the
+return stack, the temp[0] condition predicate, the Game-scene execution
+switch, the started-text flag, the displayed `0x1d` line
+(index/variant/speaker/text/pc) with its wait flag, the program counter, the
+current label (id and name), the scene and the title menu cursor. Saves are
+taken in the Game scene only; Boot/Title/Blocked carry no game progress and
+fail by name.
+
+**Storage and format.** The client Save mount (`HostServices::storage`, the
+host `state_dir`) under `bishop/rewrite/no000`–`no026`:
+
+```text
+magic 8 B "BSXSAVE1" | schema u32 LE (=1) | payload_len u32 LE | checksum u32 LE | payload
+```
+
+`payload` is the `serde_json` `SessionSnapshot` (`deny_unknown_fields`);
+`checksum` is FNV-1a 32 over the payload. Writes use
+`ClientStorage::write_atomic` (temporary file, fsync, rename), so a failed
+write leaves the previous slot intact. Reads validate the magic, schema,
+length, checksum and payload before any live state changes; loading also
+checks the variable count, every instruction boundary, and the label id/name
+pair against the freshly booted program. A truncated, mis-magicked,
+mis-schema'd, checksum-broken, unknown-field or wrong-arity slot fails by name
+(`Bishop rewritten save … (SATD-bishop-save)`) and leaves the session
+untouched.
+
+**Menu and script surface.** The title 读取 item is implemented: confirming it
+lists the first existing rewritten slot (a corrupt slot is still listed so the
+load can name the failure); a second confirm restores the snapshot and hands
+the scene to Game, removing the title layers. A missing save is a visible named
+diagnostic and cancel returns to the menu. No in-game menu is added (owner
+minimal scope). The script surface is `boot.lua`'s own
+`StoreCommonData`/`RestoreCommonData` helpers: the adapter calls the helper on
+the shared Lua VM, the helper calls `OutputData`/`InputData`, and the binding
+records one request that the adapter consumes at the machine tick boundary.
+The first argument is the slot (integer or decimal string, 0–26; the helper's
+`_out`/`_in` is defined as the slot), the second must be the script's data
+table (recorded, not interpreted). A boot script that calls the binding before
+the session booted, a non-slot argument or a missing helper fails by name; no
+request is dropped silently.
+
+**Not the VM snapshot.** `VmAdapter::snapshot`/`restore` still refuse: the
+shared Lua VM has no arena serialisation (`SATD-bishop-snapshot`). The rewritten
+save is a session snapshot of the BSXScript machine and the scene state, not a
+Lua VM image.
+
+Anchors: `bishop_rewritten_save_round_trip_restores_variables_and_position`,
+`bishop_title_load_item_lists_and_loads_the_first_slot`,
+`bishop_rewritten_save_absent_is_named`,
+`bishop_rewritten_save_corrupt_is_refused_by_name`,
+`bishop_rewritten_save_script_binding_maps_to_store`.
+
 ### Script opcodes
 
-The **BSXScript instruction catalogue is owned by the shared `crysirror-lua`
-profile documentation**, not by this reference; no independent opcode table is
-kept here. No such profile exists yet: `crysirror-lua` has four front ends
-(source text, Lua 5.3 chunks, Lua 5.1 chunks, LuaJIT bytecode) and the
-`bsxx.dat` payload matches none of them, so the catalogue is empty and the gap
-is registered for ADR 0105 review rather than filled locally. Until that
-review closes, the instruction stream stays `Open` and any run must fail
-visibly instead of decoding bytes as Lua.
+**Ownership correction (design §02.10.6).** The 102-value catalogue below is
+the **Enigma protection-shell record VM** — its 0x48-byte record program is
+statically resident in the packed engine, not decoded from `data/bsxx.dat`.
+BSXScript's own opcode space is the single-byte table above. The 02.11a–c
+implementation stays valid for the record VM; it does not describe the
+bytecode program.
+
+The instruction catalogue is the design gate's freeze in
+`openspec/changes/unsupported-engines/changes/02-bishop-adapter/design.md`
+§02.10.5: 102 reachable values decoded from the three jump tables (0x753B90
+with 58 entries, 0x753C96 with 21, 0x753D08 with 10) plus the comparison
+chain. BSXScript is still not a Lua format — none of the four shared
+`crysirror-lua` front ends accepts the payload — so the catalogue lives in the
+adapter, not in a shared profile.
+
+The `DISPATCH` census is ten ranges (10 区间); each carries the design
+§02.10.1 grade (`已证语义` proven semantics, `仅形态` form only, `未解码`
+undecoded), every value its handler RVA or a 02.8 round record. All ten ranges
+are `已证语义`; the eight local ❓ shapes stay named refusals.
+
+| # | Range | Grade | Per-value evidence (handler RVA / round record) | ❓ |
+|---|---|---|---|---|
+| 1 | `0x00–0x39` | 已证语义 | `0x00` 0x753b36 (loop top; 2 samples never executed) · `0x01` 0x756d1b · `0x02` 0x756c71 · `0x03` 0x753d87 · `0x04` 0x753d8d · `0x05` 0x753e15 · `0x06` 0x753e9d · `0x07` 0x753eff · `0x08` 0x754098 · `0x09` 0x754239 · `0x0a` 0x7545d8 · `0x0b` 0x754829 · `0x0c` 0x7548d0 · `0x0d`–`0x1b` 0x754950 · `0x1c` 0x754e2e · `0x1d` 0x754e46 · `0x1e` 0x754e5e · `0x1f` 0x754e76 · `0x20` 0x754e8e · `0x21` 0x754eb1 · `0x22` 0x754edc · `0x23` 0x755167 · `0x24` 0x7553de · `0x25` 0x755657 · `0x26` 0x75592f · `0x27` 0x755bf1 · `0x28` 0x7553de (SHL alias) · `0x29` 0x755eb2 · `0x2a` 0x756136 · `0x2b` 0x756153 · `0x2c` 0x7561d8 (round128/130 record 0xcf342f) · `0x2d` 0x7561fa · `0x2e` 0x75621c · `0x2f` 0x75623e · `0x30` 0x756260 · `0x31` 0x756282 · `0x32` 0x7562a4 · `0x33` 0x7562c6 · `0x34` 0x7562e8 · `0x35` 0x75631c · `0x36` 0x756350 · `0x37` 0x756398 · `0x38` 0x7563e0 · `0x39` 0x756402 | `0x00`, `0x06`, `0x07`, `0x08`, `0x2b` |
+| 2 | `0x3a` | 已证语义 | `0x3a` 0x756424 (chain `je 0x753b7e`) | — |
+| 3 | `0x3b–0x4f` | 已证语义 | `0x3b` 0x75645a · `0x3c` 0x756490 · `0x3d` 0x7564de · `0x3e` 0x75652c · `0x3f` 0x75657a · `0x40` 0x7565c8 · `0x41` 0x756616 · `0x42` 0x756664 · `0x43` 0x7566b2 · `0x44` 0x756700 · `0x45` 0x756760 · `0x46` 0x7567c0 · `0x47` 0x756834 · `0x48` 0x7568a8 · `0x49` 0x7568f6 · `0x4a` 0x756944 · `0x4b` 0x7569a6 · `0x4c` 0x756a08 · `0x4d` 0x756bcf (round130 record 0xcc6d77) · `0x4e` 0x756dc5 · `0x4f` 0x756f86 | — |
+| 4 | `0x50` | 已证语义 | `0x50` 0x757028 (round130 record 0xcf33e7) | — |
+| 5 | `0x51–0x5a` | 已证语义 | `0x51` 0x7570a0 · `0x52` 0x7570fa · `0x53` 0x757240 · `0x54` 0x7572d1 · `0x55` 0x757360 · `0x56` 0x7573b4 (round130 record 0xca7967) · `0x57` 0x757456 · `0x58` 0x7574f8 · `0x59` 0x757570 · `0x5a` 0x757612 | `0x52`, `0x55` |
+| 6 | `0x5b` | 已证语义 | `0x5b` 0x7576a1 (chain `cmp eax,0x5b; je 0x7576a1` at 0x753cea; 2,042 samples) | — |
+| 7 | `0x5c–0x5f` | 已证语义 | `0x5c` 0x757736 · `0x5d` 0x757751 (round130 pushfd/popfd) · `0x5e` 0x75776c · `0x5f` 0x757820 (base-relative push order, errata) | — |
+| 8 | `0x60–0x61` | 已证语义 | `0x60` 0x7578d4 (round125 `0x00022764 + 0x5FD000 = 0x61F764`) · `0x61` 0x757979 (974 samples) | `0x61` |
+| 9 | `0x65–0x66` | 已证语义 | `0x65` 0x756193 · `0x66` 0x7561b6 | — |
+| 10 | `0x231–0x232` | 已证语义 | `0x231` inline 0x753b4d (target `[rec+4] + [0x7d98ac]`, args rec+8) · `0x232` 0x757935 (token push 0x757960–0x75796f; chain `sub eax,0x1cc`) | — |
+
+❓ Supplementary-evidence list — read-only static evidence only (disassembly,
+dumps, existing emulation logs; 02.8 is final and adds no original-runtime
+probes):
+
+- `0x00` — redispatches in place; 2 samples, never observed executing. Prove
+  the halt/placeholder meaning from the loop top 0x753b36 and a loader trace.
+- `0x06` — a 16-bit BSWAP returns 0 through helper 0x7539cc (original gap).
+  Prove the helper branch; the width is refused until then.
+- `0x07` — 32-bit IDIV divides through 0x74d128; prove the signed 64÷64 sign
+  contract before admitting the width.
+- `0x08` — 32-bit DIV shares 0x74d128 and may deviate from x86 DIV for a
+  dividend ≥ 2^31; prove the helper before admitting the width.
+- `0x2b` — a non-immediate slot exits to the host; prove the continuation from
+  the exit path 0x757985→0x7579b2 and the thunk page.
+- `0x52` — `args` byte 1 loads or stores through `fs:[address]`
+  (0x752980/0x752984); the segment base is undetermined (address 0 aliases
+  ctx+0x40). Prove the base from the fs-selector writes.
+- `0x55` — the double-slot write is named XCHG (0x757360); behaviour
+  acceptance is pending the two-writer census.
+- `0x61` — RET/YIELD returns a VM-thunk address (0x757979); prove the host
+  continuation contract at that thunk.
+
+⊘ No value may gain semantics from generic x86/VM-family common sense; a shape
+outside the proven model stays a named refusal in `Record::execute`.
+
+Values the chain never reaches stay `未解码`: `0x62–0x64`, `0x67–0x230` and
+`0x233` upward have no located handler. Together with the ten dispatch ranges
+they tile the whole u32 opcode space (`UNDISPATCHED_GAPS` pins the spans). In
+particular `0x233` is not dispatched:
+the chain 0x753D5E–0x753D86 tests `0x61`/`0x65`/`0x66`/`0x232` only and its
+tail `jmp 0x753B36` loops back, so the earlier "0x231–0x233 reach an engine
+handler" census line is corrected.
+
+[`crates/crysirror-bishop/src/vm.rs`](../../crates/crysirror-bishop/src/vm.rs)
+evaluates every dispatched value from that table (`DISPATCH` pins the census):
+
+| Range | Opcodes | State |
+| --- | --- | --- |
+| 0x01/0x02/0x03 | DEC/INC/NOP (0x756D1B, 0x756C71, 0x753D87) | Evaluated; flag mask from the record target (INC/DEC 0x9E in the samples) |
+| 0x04/0x05 | SHLD/SHRD (0x753D8D, 0x753E15) | Evaluated; (v1:v0) pair shifted by `v2 & 0x1F`, 16-bit halves only for a 16-bit slot |
+| 0x06 | BSWAP (0x753E9D) | Evaluated except a 16-bit operand, which the engine returns as 0 (original gap, refused by name) |
+| 0x07/0x08 | IDIV/DIV (0x753EFF, 0x754098) | 8- and 16-bit widths evaluated (AX / DX:AX dividend); the 32-bit path through 0x74D128/0x74D1A4 is refused by name |
+| 0x09/0x0A | IMUL/MUL (0x754239, 0x7545D8) | One-operand form evaluated (AL/AX/EAX × slot 0, CF/OF on overflow); the two/three-operand IMUL branches are refused by name |
+| 0x0B/0x0C | NEG/NOT (0x754829, 0x7548D0) | Evaluated; NEG sets flags, NOT touches none |
+| 0x0D–0x1B | MOVS/STOS/LODS/CMPS/SCAS at byte/word/dword (0x754950) | Evaluated; cursors in r10/r11, 0xF2/0xF3 REP counted by ECX, CMPS/SCAS stop on ZF |
+| 0x1C–0x1F | STC/CLC/STD/CLD (0x754E2E/46/5E/76) | Evaluated on the `ctx+0x50` EFLAGS word |
+| 0x20/0x21 | CDQ/CMC (0x754E8E, 0x754EB1) | Evaluated |
+| 0x22–0x29 | RCR/RCL/SHL/SAR/ROL/ROR and the SHL alias (0x754EDC…0x755EB2) | Evaluated; count `(v1 & 0xFF) % 32`, CF/OF through the loop, SHL/SHR/SAR finish with the record's flag mask; a count above the operand width is refused (the handler's x86 pre-shift is undefined there) |
+| 0x2A/0x2B | LOOP/JMP (0x756136, 0x756153) | Evaluated for immediate targets (slot 0 addend is the record index); a 0x2B host exit is refused by name |
+| 0x2C–0x3B | JZ/JNZ/JS/JNS/JP/JNP/JO/JNO/JL/JGE/JLE/JG/JB/JAE/JBE/JA (0x7561D8…0x75645A) | Evaluated from the EFLAGS word |
+| 0x3C–0x4B | SETZ…SETA, sixteen conditions (0x756490…0x7569A6) | Evaluated; slot 0 receives 1 when the condition holds, 0 otherwise, at its own width |
+| 0x4C–0x50 | ADC/ADD/SBB/SUB/CMP (0x756A08, 0x756BCF, 0x756DC5, 0x756F86, 0x757028) | Evaluated; `v0 ± v1 ± CF` at slot 0's width, written back except CMP, flags through the record mask (samples 0x9F; CMP-before-branch 0x8) |
+| 0x51/0x52 | LEA/MOV (0x7570A0, 0x7570FA) | LEA evaluated (slot 0 ← slot 1's `0x8D` address, no read; resolver 0x75334D); MOV's plain sub-form evaluated; a non-zero `args` byte 1 (0x49 in the samples) loads or stores through the x86 VM data segment and is refused by name |
+| 0x53/0x54 | MOVZX/MOVSX (0x757240, 0x7572D1) | Evaluated; 16-bit destination extends an 8-bit source, 32-bit extends 8/16-bit; other width pairs pass the source through, and a 16-bit destination keeps its upper half zero (the handler's word store) |
+| 0x55 | XCHG (0x757360) | Evaluated; slot 0 ↔ slot 1, each at its own width |
+| 0x56–0x59 | XOR/AND/TEST/OR (0x7573B4, 0x757456, 0x7574F8, 0x757570) | Evaluated; written back except TEST, sample mask 0x811A force-clears CF/OF and selects PF/ZF/SF |
+| 0x5A/0x5B | PUSH/POP (0x757612, 0x7576A1) | Evaluated; ESP (dword 4) moves by the slot width over the guest memory; `args` byte 1 (0x49) moves the ctx+0x40 SEH chain head instead of a slot. 0x5B is the comparison chain's `cmp eax,0x5B; je 0x7576A1` entry (0x753CEA) |
+| 0x5C–0x5F | PUSHF/POPF/PUSHSTATE/POPSTATE (0x757736, 0x757751, 0x75776C, 0x757820) | Evaluated; PUSHF/POPF move the EFLAGS word, the state block saves EAX, ECX, EDX, EBX, the saved SP, EBP, ESI and EDI and restores them with SP |
+| 0x60 | CALLHOST (0x7578D4) | Evaluated form: a `0x90` slot 0 materialises `addend + [0x7D98B0]` (variable kinds 0x8C/0x8D use their value), slot 1's value plus the same base is pushed as the continuation token, then the materialised target maps to its `native:<rva>` row and the host exit is refused by name with the target, the token and the row's SATD key (no row is `Handled`) |
+| 0x61 | RET/YIELD (0x757979) | Slot 0's raw addend plus `[0x7D98B0]` is the value returned to the host; the continuation contract at that VM-thunk address is not decoded, refused by name with the value |
+| 0x65/0x66 | JECXZ-16/32 (0x756193, 0x7561B6) | Evaluated; jump to slot 0's record index when CX (`test ax,ax`) or the full ECX is zero |
+| 0x231 | NATIVECALL (inline 0x753B4D) | `target = record+4 value + [0x7D98AC]`, argument block at record+8, the return value is the next program-table index; the materialised target maps to its `native:<rva>` row and the call is refused by name with target, args and the row's SATD key |
+| 0x232 | PUSHARG+JMP (0x757935, `sub eax,0x1cc; je`) | Evaluated; slot 1's value plus `[0x7D98B0]` is pushed as the continuation token, then the stream continues at slot 0's raw record index |
+
+The payload base the call and misc handlers add is `0x5FD000` in the dumped
+image (`[0x7D98B0]` for 0x60/0x61/0x232, `[0x7D98AC]` for the inline 0x231);
+the 02.8 round125 VMCALL probe confirmed the materialisation at run time
+(`0x00022764 + 0x005FD000 = 0x0061F764`, token `0x69C95E + 0x5FD000 =
+0xC9995E`). The census's `native:<rva>` ids are those VAs minus the 0x400000
+module base, so a handled target maps to an inventory row. Reloc *operand*
+slots do not use this materialisation: their data-segment path (and the 0x52
+`args` byte-1 form, whose `fs:` base is undetermined) still belongs to the
+data-segment leaf.
+
+Note on the state block: the design row lists the pushed slots as
+"ESP、EBP、ESI、EDI、保存 SP、r9、r10、r11", reading the handler's
+base-relative offsets as context-relative ones. The handlers read the block
+base from `[ebp+0xc]`, and that base sits at ctx−0x10, so 0x75776C pushes
+base+0x10/0x14/0x18/0x1C then the saved SP then base+0x24/0x28/0x2C — that is
+EAX, ECX, EDX, EBX, the saved SP, EBP, ESI and EDI. The implementation and
+`bishop_flag_and_data_forms_evaluate` follow the handler bytes.
+
+The register model is the engine's: sixteen dwords at `ctx+0x00..0x3C`
+accessed through the 53-entry getter/setter tables (0x752AE2, 0x752E04 —
+0 is nil, 1–4 AL/CL/DL/BL, 5–8 AH/CH/DH/BH, 9–20 low bytes of dwords 4–15,
+21–36 low words, 37–52 full dwords), dwords 0–3 are EAX/ECX/EDX/EBX, dword 4
+is the stack pointer, dwords 5–7 are EBP/ESI/EDI, and the string instructions
+use dwords 10/11 (r10/r11) as their ESI/EDI cursors. The flags word at
+`ctx+0x50` follows the helper 0x75358C grammar: select bits 0x1 CF, 0x2 PF,
+0x4 AF, 0x8 ZF, 0x10 SF, 0x80 OF; force-clear 0x100..0x8000; force-set
+0x10000..0x800000. Slots carrying `reloc` are refused until the data-segment
+leaf implements the operand path (base cell 0x7D98B0); the same leaf owns the
+`0x52` VM data-segment sub-form (helpers 0x752980/0x752984, `fs:[address]`),
+whose segment base is not determined, with address 0 noted as the ctx+0x40
+alias. The call and misc handlers materialise their host pointers with that
+same base cell's value (0x5FD000, see above), which is not an operand read.
+
+Every value the Enigma record VM dispatches is decoded and graded `已证语义`
+(design §02.10.5, 102 reachable values). The local ❓ shapes — the `0x00`
+placeholder, the 16-bit BSWAP gap, the 32-bit divides, the `0x2B`
+non-immediate host exit, the `0x52` data segment, the `0x55` XCHG naming and
+the `0x61` host continuation — stay named refusals until their
+supplementary-evidence items land. The wider gaps are the host/native target
+bindings (`SATD-bishop-native-calls`), the reloc/data segment and — a
+different VM — the `data/bsxx.dat` bytecode semantics
+(`SATD-bishop-bsx-semantics`). `0x233` has no handler: the
+chain 0x753D5E–0x753D86's `sub eax,0x1CC` covers only `0x232` and the tail
+`jmp 0x753B36` loops back, so a `0x233` record is refused as an unknown
+instruction.
 
 ## Dynamic dispatch
 
@@ -190,7 +887,7 @@ into one table.
 
 | Namespace | Shape | Sample | Count |
 | --- | --- | --- | --- |
-| Script labels | `[A-Za-z0-9_]+`, NUL-terminated UTF-16LE | `init_variable`, `boot`, `boot_end`, `title`, `opening`, `L00_001_select`, `L07_010` | 2,009 |
+| Script labels | `[A-Za-z0-9_]+`, NUL-terminated UTF-16LE | `init_variable`, `boot`, `boot_end`, `title`, `opening`, `L00_001_select`, `L07_010` | 2,010 |
 | Resources and objects | NUL-terminated UTF-16LE; `bg…`, `bgm…`, `map_…`, `eyecatch_…`, `place*_bar*` | `bg01004ab`, `bgm02`, `map_base1b`, `staffroll`, `ActionType1` | 18,208 strings |
 | Script variables | `#name`, plus one `@name` object | `#day`, `#time`, `#result`, `#select_value`, `#nanako.progres`, `@museum_state` | 167 `#` / 1 `@` |
 | Expression operators | Infix/prefix fragments embedded as UTF-16LE strings | `random <set>`, `random #w,5`, `is animeted #result , 1` | 4 fragments |
@@ -301,6 +998,12 @@ observed colour/compression pairs are (0,2)×4,742, (0,1)×1,321, (2,1)×810,
 (1,2)×103, (1,1)×22, (2,0)×15, (0,0)×1 and (2,2)×1 — eight of the nine
 combinations; (1,0) has no retail witness and is covered by a synthetic
 fixture only.
+
+> 2026-12-09 勘误：上述八组计数之和 7,015 是**全部 15 个卷**的聚合
+> （独立帧 2,122 + 容器内层帧 4,893、层全为色型 0：comp1 1,061 +
+> comp2 3,832）；这三卷的独立帧仅 1,475。八组计数本身不变。口径由
+> 社区工具独立走查复核（其索引与 GARbro/arc_unpacker 逐条一致，见
+> `residue/external/bishop-community-assessment.md` §3.4）。
 
 - Compression 0 stores pixels interleaved. `museum_bgv_close.bsg`
   (`system/museum`, 128×120, 61,440 data bytes) decodes to a single RGB value
