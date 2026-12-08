@@ -142,6 +142,22 @@ PCM/Ogg audio, transitions, falling sprite effects, native save slots and thumbn
 The older DC4 MES format can be recognized but cannot be played. XPCM spectral
 audio formats are unavailable.
 
+ADV32 MES `0xA6B9` is recognized and runs through the DC4 Plus Harmony executor
+after its native +3 opcode and operand shift is normalized. Save and full-game
+acceptance for that profile are separate and not claimed here.
+
+DC4 MES `0xAAB6` uses the shared native dispatcher with its own operand
+boundaries. ADV32 MES `0x9E97` uses the earlier classic opcode remap without
+the `0x9F9A` retiming. Neither profile has a commercial-title acceptance claim
+here.
+
+ADV32 MES `0x9F9A` (Dal Segno) maps the classic opcode set onto the same
+executor at parse time, including the `0x6a` continuation and the dialogue-only
+`+0x20` byte shift. Dal Segno boots to the title screen and plays the opening
+movie with subtitles. The installation-key dialog is native DRM, not an MES
+compatibility path; local engine validation can build with the off-by-default
+`validation-bypass-license` feature. Save and full-game acceptance are separate.
+
 ## CatSystem2
 
 Reads INT archives, automatically decodes supported FWP-wrapped resources, and
