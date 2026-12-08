@@ -95,6 +95,7 @@ impl Config {
             Some("adv32-a6b9")=>crate::Profile::Adv32A6b9,
             Some("adv32-a9f9a")=>crate::Profile::Adv32A9f9a,
             Some("adv32-9e97")=>crate::Profile::Adv32A9e97,
+            Some("dc3wy-a09f")=>crate::Profile::Dc3WithYou,
             Some("dc3-8a71")=>crate::Profile::Dc3,
             Some("dc2pc-5769")=>crate::Profile::Dc2PlusCommunication,
             _=>bail!("unsupported explicit Circus execution ABI"),

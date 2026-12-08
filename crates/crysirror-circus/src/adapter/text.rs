@@ -229,7 +229,7 @@ fn tokens_with_defaults(text:&str,native_defaults:bool)->Result<Vec<Token>> {
     Ok(out)
 }
 
-fn default_palette(index: i16) -> Result<[u8; 3]> {
+fn default_palette(index: i16, profile: Option<crate::Profile>) -> Result<[u8; 3]> {
     // Original static COLORREF table4B31B0, decoded BGR -> logical RGB.
     const COLORS: [[u8; 3]; 14] = [
         [0, 0, 0],
@@ -247,8 +247,14 @@ fn default_palette(index: i16) -> Result<[u8; 3]> {
         [204, 204, 204],
         [255, 170, 170],
     ];
-    ensure!(index >= 0, "Circus text palette index");
-    Ok(COLORS.get(index as usize).copied().unwrap_or([255, 255, 255]))
+    let fallback = if profile.is_some_and(crate::Profile::classic) {
+        ensure!(index >= 0, "Circus text palette index");
+        [255; 3]
+    } else {
+        ensure!((0..64).contains(&index), "Circus text palette index");
+        [0; 3]
+    };
+    Ok(COLORS.get(index as usize).copied().unwrap_or(fallback))
 }
 
 /// Allocation metrics differ from actual glyph advances: the native prepass
@@ -797,10 +803,8 @@ impl Bridge<'_> {
         let metrics = self.host.text_measurement(self.client)?;
         for (n, part) in parts.iter().enumerate() {
             ensure!(n < 4096, "Circus retained text part budget");
-            let classic = matches!(
-                self.services.native_profile,
-                Some(crate::Profile::Adv32A9f9a | crate::Profile::Adv32A9e97)
-            );
+            let profile = self.services.native_profile;
+            let classic = profile.is_some_and(crate::Profile::classic);
             let color_index = if classic {
                 part.color & 0x7f
             } else if part.color > 128 {
@@ -814,7 +818,7 @@ impl Bridge<'_> {
                     .palette
                     .get(&(u8::try_from(index)?))
                     .copied()
-                    .unwrap_or(default_palette(index)?))
+                    .unwrap_or(default_palette(index, profile)?))
             };
             let mut rgb = palette(color_index)?;
             let mut size = part.size;
@@ -915,6 +919,23 @@ impl Bridge<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn palette_fallback_and_bounds_follow_the_script_profile() {
+        use crate::Profile::*;
+        for profile in [None, Some(Dc4), Some(Dc4PlusHarmony), Some(Adv32A6b9)] {
+            assert_eq!(default_palette(1, profile).unwrap(), [255, 0, 0]);
+            assert_eq!(default_palette(14, profile).unwrap(), [0; 3]);
+            assert_eq!(default_palette(63, profile).unwrap(), [0; 3]);
+            assert!(default_palette(64, profile).is_err());
+        }
+        for profile in [Some(Adv32A9e97), Some(Adv32A9f9a)] {
+            assert_eq!(default_palette(1, profile).unwrap(), [255, 0, 0]);
+            assert_eq!(default_palette(14, profile).unwrap(), [255; 3]);
+            assert_eq!(default_palette(64, profile).unwrap(), [255; 3]);
+            assert!(default_palette(-1, profile).is_err());
+        }
+    }
+
     #[test]
     fn native_allocation_metrics_remain_separate_from_glyph_cell_advances() {
         assert_eq!(native_canvas_width("@wAB").unwrap(), 48);
