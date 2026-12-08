@@ -871,6 +871,42 @@ mod save_parse_offload_tests {
             .unwrap()
     }
 
+    #[test]
+    fn slot_metadata_treats_a_directory_as_missing() {
+        use super::{Mount, ReadResult, VfsPath, read};
+        use crysirror_core::state::ClientId;
+        use crysirror_runtime::vfs::DiskVfs;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut vfs = DiskVfs::new(root.path(), root.path()).unwrap();
+        let client = ClientId(1);
+        vfs.register(client, "qlie", "save-fixture").unwrap();
+        let save_root = vfs.desktop_roots(client).unwrap().save;
+        std::fs::create_dir(save_root.join("directory.sav")).unwrap();
+        let storage = vfs.storage(client).unwrap();
+        let key = 7;
+        let slot = VfsPath::new(Mount::Save, "file.sav").unwrap();
+        storage
+            .write_atomic(&slot, &document(b"fixture", key, 0))
+            .unwrap();
+
+        let pool = crysirror_tasks::TaskPool::new("qlie-save-fixture", 1, 1).unwrap();
+        pool.spawn(move |cancel| {
+            assert!(matches!(
+                read(storage.clone(), "directory.sav", key, &cancel)?,
+                ReadResult::Missing
+            ));
+            assert!(matches!(
+                read(storage, slot.relative(), key, &cancel)?,
+                ReadResult::Ready(_)
+            ));
+            Ok(())
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
+    }
+
     /// The pool worker decodes exactly what the frame thread would have: the
     /// same envelope codec, every native encoding mode.
     #[test]
