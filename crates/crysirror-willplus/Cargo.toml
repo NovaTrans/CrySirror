@@ -8,6 +8,7 @@ publish = false
 description = "WillPlus/AdvHD native script and scoped resource initialization"
 
 [dependencies]
+log = "0.4"
 anyhow.workspace = true
 encoding_rs = "0.8"
 serde.workspace = true

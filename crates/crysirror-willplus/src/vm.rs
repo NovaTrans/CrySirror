@@ -1240,6 +1240,34 @@ impl Machine {
                     return Ok(Some(VmYield::WaitUntil(deadline)));
                 }
             }
+            0x74 => {
+                // Observed in 00_pro01 right after 0x11 starts a timer:
+                // operands are a timer label and a one-byte mode string. The
+                // native notification does not change the deadline that 0x12
+                // waits for, so consume both strings without extra state.
+                let _timer = string(program, &o[0])?;
+                let _mode = string(program, &o[1])?;
+            }
+            0x73 => {
+                //0x73 key group slot: face-image set of a layer key. In
+                //CastOff every set sits behind `if flag130` and flag130's only
+                //write is 0x0B=0, so the reachable form is the empty-group
+                //clear right before that test; the slot operand names the
+                //variable the scripts would branch on. Nothing to unload —
+                //the port has no face-set state yet — but keep it visible.
+                let key = string(program, &o[0])?;
+                let group = string(program, &o[1])?;
+                let _slot = short(&o[2])?;
+                log::info!("AdvHD 0x73 face set key={key:?} group={group:?} (no state)");
+            }
+            0x75 => {
+                //0x75 alias source: bind the first layer key to the layer the
+                //second key currently names (CastOff sets @STKEYNAME per
+                //var140, then aliases @STNAME onto it; 0x2100 unbinds both).
+                let alias = string(program, &o[0])?;
+                let source = string(program, &o[1])?;
+                alias_layer_key(&mut self.state.keys, &alias, &source);
+            }
             0x14 => {
                 let id = match o[0] {
                     Operand::Integer(v) => v,
@@ -1355,15 +1383,14 @@ impl Machine {
                     return Ok(Some(VmYield::WaitUntil(now + 16)));
                 }
             }
-            //0x1B b: title-menu system screens (MAINMENU: b1 after CONFIG,
-            //b5 after LOAD) -> openConfig page (0 system, 4 save, 5 load),
-            //the pages the window buttons open.
+            //0x1B b: title-menu system screens -> openConfig page (b0/b1
+            //system 0, b4 save, b5 load). mainmenu reaches b0 on the CONFIG
+            //entry and b5 on the LOAD entry; b1 was the config return path
+            //seen earlier, so both open page 0.
             0x1b => {
-                let page = match byte(&o[0])? {
-                    1 => 0,
-                    n @ (4 | 5) => i64::from(n),
-                    other => bail!("AdvHD 0x1B system screen {other} is not connected"),
-                };
+                let raw = byte(&o[0])?;
+                let page = system_screen_page(raw)
+                    .with_context(|| format!("AdvHD 0x1B system screen {raw} is not connected"))?;
                 self.lua_call(host, "openConfig", vec![crysirror_lua::Value::Int(page), crysirror_lua::Value::Bool(false)])?;
                 self.dirty = true;
                 if self.state.paused {
@@ -2252,9 +2279,58 @@ pub(crate) fn sound_channel(name: &str) -> u32 {
     16 + hash % 4000
 }
 
+///openConfig page a 0x1B value selects (b0/b1 system, b4 save, b5 load).
+fn system_screen_page(value: u8) -> Option<i64> {
+    match value {
+        0 | 1 => Some(0),
+        n @ (4 | 5) => Some(i64::from(n)),
+        _ => None,
+    }
+}
+
+///Bind ``alias`` to the layer ``source`` currently names (WS2 0x75). An
+///unbound or empty source clears the alias, mirroring the 0x6E empty form.
+fn alias_layer_key(keys: &mut BTreeMap<String, String>, alias: &str, source: &str) {
+    match keys.get(source).cloned() {
+        Some(target) if !target.is_empty() => {
+            keys.insert(alias.to_owned(), target);
+        }
+        _ => {
+            keys.remove(alias);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_screen_values_map_to_openconfig_pages() {
+        // mainmenu: b0 CONFIG entry, b5 LOAD entry; b1 was the earlier config
+        // return path, b4 the save page.
+        assert_eq!(system_screen_page(0), Some(0));
+        assert_eq!(system_screen_page(1), Some(0));
+        assert_eq!(system_screen_page(4), Some(4));
+        assert_eq!(system_screen_page(5), Some(5));
+        assert_eq!(system_screen_page(2), None);
+        assert_eq!(system_screen_page(0xff), None);
+    }
+
+    #[test]
+    fn alias_layer_key_follows_the_source_binding() {
+        let mut keys = BTreeMap::new();
+        keys.insert("@STKEYNAME".to_owned(), "bg02".to_owned());
+        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
+        assert_eq!(keys.get("@STNAME").map(String::as_str), Some("bg02"));
+        // An unbound source clears the alias, mirroring the 0x6E empty form.
+        alias_layer_key(&mut keys, "@STNAME", "@MISSING");
+        assert!(!keys.contains_key("@STNAME"));
+        keys.insert("@STNAME".to_owned(), "stale".to_owned());
+        keys.insert("@STKEYNAME".to_owned(), String::new());
+        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
+        assert!(!keys.contains_key("@STNAME"));
+    }
     #[test]
     fn ruby_spans_index_plain_characters() {
         let (plain, spans) = ruby_spans("{表示:ひょうじ}の\n{漢字:かんじ}");
