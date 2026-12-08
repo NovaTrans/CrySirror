@@ -497,6 +497,16 @@ impl KrkrHost {
             .ok_or_else(|| TjsError::runtime("KiriKiri storage is not mounted yet"))
     }
 
+    fn read_stream(&self, name: &str, mode: &str) -> TjsResult<(Vec<u8>, usize)> {
+        let (_, offset) = split_stream_offset(mode)?;
+        let bytes = self.storage()?.read_named(name)
+            .map_err(|e| TjsError::runtime(format!("{e:#}")))?;
+        if offset > bytes.len() {
+            return Err(TjsError::runtime(format!("{name}: stream offset {offset} is past the file end")));
+        }
+        Ok((bytes, offset))
+    }
+
     pub fn storage_mut(&mut self) -> TjsResult<&mut Storage> {
         self.storage
             .as_mut()
@@ -1133,21 +1143,16 @@ impl TjsHost for KrkrHost {
     }
 
     fn read_text(&mut self, name: &str, mode: &str) -> TjsResult<String> {
-        let bytes = self
-            .storage()?
-            .read_named(name)
-            .map_err(|e| TjsError::runtime(format!("{e:#}")))?;
-        let (_, offset) = split_stream_offset(mode)?;
-        let bytes = bytes.get(offset..).ok_or_else(|| {
-            TjsError::runtime(format!("{name}: text stream offset {offset} is past the file end"))
-        })?;
-        decode_text(bytes).map_err(|e| TjsError::runtime(format!("{name}: {e:#}")))
+        let (bytes, offset) = self.read_stream(name, mode)?;
+        decode_text(&bytes[offset..]).map_err(|e| TjsError::runtime(format!("{name}: {e:#}")))
     }
 
-    fn read_binary(&mut self, name: &str, _mode: &str) -> TjsResult<Vec<u8>> {
-        self.storage()?
-            .read_named(name)
-            .map_err(|e| TjsError::runtime(format!("{e:#}")))
+    fn read_binary(&mut self, name: &str, mode: &str) -> TjsResult<Vec<u8>> {
+        let (mut bytes, offset) = self.read_stream(name, mode)?;
+        if offset != 0 {
+            bytes.drain(..offset);
+        }
+        Ok(bytes)
     }
 
     fn write_text(&mut self, name: &str, mode: &str, text: &str) -> TjsResult<()> {

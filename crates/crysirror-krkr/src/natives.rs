@@ -387,9 +387,11 @@ pub fn exec_storage(rt: &mut Rt, name: &str) -> Result<Variant> { exec_storage_w
 
 // Original Scripts.execStorage/evalStorage take context as argument THREE,
 // unlike the string variants whose name/line arguments put it at FOUR.
+// The mode string carries the `o<N>` offset KAG bookmarks use to skip the
+// thumbnail image in front of the save payload; the host splits offset and
+// codec letters (`split_stream_offset`), it is not read-mode specific.
 fn script_storage_context(args:&[Variant])->Result<(String,Option<ObjectHandle>)> {
     let mode=match args.get(1) {None|Some(Variant::Void)=>String::new(),Some(v)=>v.to_tjs_string()?};
-    if !mode.is_empty() {return Err(unsupported("Scripts storage read mode","offset/encoding-specific stream modes"));}
     let context=match args.get(2) {None|Some(Variant::Void|Variant::Null)=>None,Some(v)=>Some(object_arg(v).ok_or_else(||TjsError::runtime("Scripts storage context must be an object or null"))?)};
     Ok((mode,context))
 }

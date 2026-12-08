@@ -722,14 +722,15 @@ impl Machine {
         call: Option<Vec<Value>>,
         clear: bool,
     ) -> Result<()> {
-        let path = if let Some(file) = file.filter(|s| !s.is_empty() && *s != "self") {
+        let file = file.filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("self"));
+        let path = if let Some(file) = file {
             self.resolve_file(file)?
         } else if self.frame.inline && self.transient.contains(&self.frame.path) {
             self.frame.path.clone()
         } else {
             self.reader_path().to_owned()
         };
-        let reader_path = if file.is_some_and(|file| !file.is_empty() && file != "self") {
+        let reader_path = if file.is_some() {
             path.clone()
         } else {
             self.reader_path().to_owned()
@@ -760,7 +761,7 @@ impl Machine {
         // Library routines imported by one script share that script's include
         // scope. A routine can call a sibling module without importing it again.
         // Explicit file-qualified calls remain confined to that selected file.
-        if found.is_none() && file.is_none_or(|s| s.is_empty() || s == "self") {
+        if found.is_none() && file.is_none() {
             for caller in self.stack.iter().rev() {
                 found = self.find_label(Self::frame_reader_path(caller), label, &mut seen)?;
                 if found.is_some() {
@@ -1190,15 +1191,25 @@ impl Machine {
             "sub" | "subp" | "subr" | "jmp" | "go" => {
                 ensure!(!a.is_empty(), "QLIE jump arguments");
                 let label = self.eval(&a[0])?.text();
-                let file = a
-                    .get(1)
-                    .filter(|s| !s.is_empty())
-                    .map(|s| self.eval(s).map(|v| v.text()))
+                let mut file = a.get(1)
+                    .map(|s| self.call_parameter(s).map(|v| v.text()))
                     .transpose()?;
+                // Calls can omit the file slot: ^select expands to a sub with
+                // option captions immediately after the label. An empty selector
+                // (including an empty variable) still occupies the file slot.
+                let is_call = matches!(ins.op.as_str(), "sub" | "subp" | "subr");
+                let mut start = 2;
+                if is_call && file.as_deref().is_some_and(|name| {
+                    !name.is_empty() && !name.eq_ignore_ascii_case("self")
+                        && self.resolve_file(name).is_err()
+                }) {
+                    file = None;
+                    start = 1;
+                }
                 let call = if ins.op == "subp" {
-                    Some(if a.len() > 2 {
+                    Some(if a.len() > start {
                         vec![self.call_parameter(
-                            &a.iter().skip(2).cloned().collect::<Vec<_>>().join(","),
+                            &a.iter().skip(start).cloned().collect::<Vec<_>>().join(","),
                         )?]
                     } else {
                         vec![]
@@ -1206,7 +1217,7 @@ impl Machine {
                 } else if matches!(ins.op.as_str(), "sub" | "subr") {
                     Some(
                         a.iter()
-                            .skip(2)
+                            .skip(start)
                             .map(|s| self.call_parameter(s))
                             .collect::<Result<_>>()?,
                     )
@@ -1381,4 +1392,77 @@ fn assignment_parts(source: &str) -> Option<(&str, &str)> {
 fn trace_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| std::env::var_os("QLIE_TRACE").is_some())
+}
+
+#[cfg(test)]
+mod sub_parameter_tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    fn startup(source: &str) -> Machine {
+        let p = Program::parse_text("startup.s", source).unwrap();
+        Machine::new(BTreeMap::from([(p.path.clone(), Arc::new(p))]), "startup.s").unwrap()
+    }
+
+    #[test]
+    fn explicit_file_jumps_reject_a_missing_module_even_with_a_local_label() {
+        let mut m = startup("@@Top\n\t\\ret\n@@target\n\t\\ret\n");
+        assert!(m.reset_to("missing.s", "@@target").unwrap_err().to_string().contains("missing.s"));
+
+        for op in ["jmp", "go"] {
+            let mut m = startup(&format!("@@Top\n\t\\{op},@@target,filename\n@@target\n\t\\ret\n"));
+            m.frame.locals.insert("filename".into(), Value::Text("missing.s".into()));
+            let ins = m.current().unwrap().unwrap();
+            assert!(m.control(&ins).unwrap_err().to_string().contains("missing.s"));
+            assert_eq!(m.current().unwrap().unwrap().op, op);
+        }
+    }
+
+    #[test]
+    fn an_empty_filename_variable_preserves_the_first_call_parameter() {
+        for op in ["sub", "subp", "subr"] {
+            let mut m = startup(&format!("@@Top\n\t\\{op},@@fn,filename,41\n\t\\ret\n@@fn\n\t\\ret\n"));
+            m.frame.locals.insert("filename".into(), Value::Text(String::new()));
+            let ins = m.current().unwrap().unwrap();
+            assert!(m.control(&ins).unwrap());
+            assert_eq!(m.frame.locals["paramcount"].integer().unwrap(), 1, "{op}");
+            assert_eq!(m.frame.locals["paramstr[0]"].text(), "41", "{op}");
+        }
+    }
+
+    #[test]
+    fn a_loaded_filename_variable_selects_the_named_reader() {
+        let mut m = startup("@@Top\n\t\\sub,@@choice,filename,41\n@@choice\n\t\\ret\n");
+        let p = Program::parse_text("other.s", "@@choice\n\t\\ret\n").unwrap();
+        m.programs.insert(p.path.clone(), Arc::new(p));
+        m.frame.locals.insert("filename".into(), Value::Text("other.s".into()));
+        let ins = m.current().unwrap().unwrap();
+        assert!(m.control(&ins).unwrap());
+        assert_eq!(m.frame.path, "other.s");
+        assert_eq!(m.frame.locals["paramcount"].integer().unwrap(), 1);
+        assert_eq!(m.frame.locals["paramstr[0]"].text(), "41");
+    }
+
+    /// `^select,a,b` expands to `\sub,@@!Avg_SelectExcute,a,b`: the option
+    /// captions occupy the file slot of the jump instruction. Undefined
+    /// names are plain parameters there, leaving the call in the current reader.
+    #[test]
+    fn sub_option_captions_do_not_need_a_script_file() {
+        let program = Program::parse_text(
+            "scenario/本編/01com_040.s",
+            "@@Top\n\t\\sub,@@!Avg_SelectExcute,脱がせる,やめておく\n\t\\ret\n@@!Avg_SelectExcute\n\t\\ret\n",
+        )
+        .unwrap();
+        let mut machine = Machine::new(
+            BTreeMap::from([(program.path.clone(), Arc::new(program))]),
+            "scenario/本編/01com_040.s",
+        )
+        .unwrap();
+        let ins = machine.current().unwrap().unwrap();
+        assert!(machine.control(&ins).unwrap());
+        assert_eq!(machine.frame.locals["paramstr[0]"].text(), "脱がせる");
+        assert_eq!(machine.frame.locals["paramstr[1]"].text(), "やめておく");
+        assert_eq!(machine.frame.locals["paramcount"].integer().unwrap(), 2);
+    }
 }
