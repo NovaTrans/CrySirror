@@ -10,18 +10,52 @@ VFS version `0x0101`, BOX8 bodies as XOR-`0x5F` ciphertext and event scripts as
 
 ## Entry point
 
-`Dragon.exe` allocates the `GameStart` task at `0x422ce0`; its body `0x422d72`
-calls `0x402334(work, "pro.box", 0, 0)`, so the first executed script is
-`box.vfs/pro.box`, entry `pro00.txt`. `native::game_start` opens exactly that
-pair and `adapter::AoiVm` boots it from a configured game directory.
+`Dragon.exe`'s startup task chain (`0x9d32` -> `0x409d47` -> `0x409d51`)
+allocates the native `Title` task without opening a script, and the title menu
+is the session's first face. `Dragon.exe` allocates the `GameStart` task at
+`0x422ce0` when the poll dispatches it; its frame 2 body `0x422d72` calls
+`0x402334(work, "pro.box", 0, 0)`, so `GameStart` opens `box.vfs/pro.box`,
+entry `pro00.txt`. `native::game_start` opens exactly that pair and
+`adapter::AoiVm::dispatch` implements the three-frame chain: frame 1
+(`0x422d0e`) resets the ground block and stores `+0x4704c=0x0a`,
+`+0x47298=2`, `+0x475fc=1`; frame 2 opens `pro00`; frame 3 (`0x422d62`)
+allocates the `Office` task. A `pro00` script that runs off its code section no
+longer ends the session. A configuration that names this `GameStart` script
+(the retail detection config) parks it
+(`Machine::park_game_start`) so the title starts on the first step; any other
+configured script is replayed as a boot stand-in and the title starts on the
+step that ends it.
 
-The title frame is **not** a script draw: `0x409d32` allocates a native `Title`
-task whose body `0x409d74` loads `tit_a00..a05.iph`, `tit_b00..b21.iph` and
-`logoani.iph` from its literal pool, and no script string heap references any of
-them. `native::boot_title` reproduces that task minimally through the shared
-`aoi/iph` decoder. `adapter::AoiVm::step` runs it once, on the step that ends
-the boot script, and then waits for input instead of ending the session — the
-title screen is the task the boot chains, not a script result.
+The title is **not** a script draw: `0x409d32` allocates a native `Title` task
+whose body loads `tit_a00..a05.iph`, `tit_b00..b21.iph` and `logoani.iph` from
+its literal pool, and no script string heap references any of them.
+`native::TitleTask` reproduces that task's four-segment chain — scroll
+`0x409d92` (640x1440 territory, `PointAdjust(0,n*10)` for 48 frames),
+background `0x409eaf`, assembly `0x409f11` (five title buttons and the twelve
+`_MTaskAgsexButtonEntrySp` panel slots) and poll `0x40a1a9` (hit entry
+dispatch). `adapter::AoiVm::step` drives one segment frame per call, consuming
+the host `InputFrame` through `vm::Machine`'s AGS.dll input block.
+
+The `GameStart` poll dispatch runs the `pro00` script task, then allocates
+`native::OfficeTask`: init `0x41f1ac` draws the 640×480 `ofc_a00.iph`
+territory and binds the `ofc_b00..b09` panel through the shared decoder, and
+second frame `0x41f74d` resolves the `0xffff0000` numeric name through the
+`0x4a` slot table (`gw+0x3204`, ids 0..29) to `ev0000.box/ev0000.txt`. The
+HUD and button poll chain behind it stay open (named in the log). A menu
+dispatch either hands the session to `Office` (`GameStart`), ends it
+(`_AgsexSystemEnd`) or fails by name.
+
+The first in-game text is a native `MessageWnd` task: `0x30`/`0x32`/`0x33`
+fill the message buffer (text, speaker, voice and the `0x33` option table) and
+`0x31` allocates the window at `0x407af0` (init `0x407d14`, teardown
+`0x407ca4`) with `code_base + cursor - 1` as the restore address.
+`native::MessageTask` publishes the buffered rows through the shared text
+service and the `0x407dd0` confirmation masks
+(`_AgsKeyTrg & 0x1403` / `_AgsKeyCnt & 0x1002`) close it and resume the
+script; a `0x31` with no accumulated text fails by name. `0x81` copies a
+100-byte status message into `ground+0x3f588`, displayed as a shared-text
+node. The frozen first line is `pro00`'s OP question on a new save (options
+`0x18e`/`0x1a0`), or `ev0002.txt`'s speaker line when `flag 0x0006` is set.
 
 ## Mounts
 
@@ -38,6 +72,10 @@ title screen is the task the boot chains, not a script result.
   archive carries is published as `__aoi/<stem>/<entry>`; a name no archive
   carries stays bare for the host root lookup; a name two archives carry is
   refused like `read`.
+* `0x38`'s absent container operand means the current script's container: the
+  native passes the interpreter state block (`0x4040dc`), whose first `0x18`
+  bytes hold the container file name (`0x4028fd`, `0x4399f0`). `0xffff0000`
+  numeric names resolve through the `0x4a` slot table (bound 0..29).
 
 ## Writable namespace
 
@@ -52,24 +90,42 @@ The only native writer is the save pair `dragon.sav/dragon.dat` +
 
 ## Encoding policy
 
-Script string heaps are kept as raw bytes. The retail copy is Shift-JIS for the
-message text and ASCII for resource names; decoding decisions belong to the
-shared text service, so this crate never transcodes a name it resolves. Names are
+Script string heaps are kept as raw bytes. The retail copy's non-ASCII strings
+are GBK: all 31,273 of them decode with `encoding_rs::GBK` and zero
+replacement errors, while Shift-JIS fails on 22,834 (03.13 measurement).
+`archive::Script::text` decodes GBK for the shared text service and diagnostics;
+resource names are ASCII and are resolved without transcoding. Names are
 matched case-insensitively after `\` → `/` normalisation.
 
 ## Limits and remaining gaps
 
-* 24 of the 47 opcodes the retail scripts use dispatch with an established
-  effect; 22 are `Open` in their captured form — the operand layout is fixed and
+* 31 of the 47 opcodes the retail scripts use dispatch with an established
+  effect; 16 are `Open` in their captured form — the operand layout is fixed and
   the request lands in `Machine::unmapped()`, the instruction advances and the
-  machine warns once per opcode, with nothing invented; 1 (`0xe1`,
-  `_CTaskMoviePlay`) is `Open` and refuses by name because the frames are Indeo
-  5 and no shared decoder exists (ADR 0105). See `docs/native-api/aoi.md` and
-  `SATD.md`.
-* `0x52`/`0x53` carry three integers whose meaning is unestablished: the scene
-  node uses the decoded extent and the third operand as `z`.
-* The `0x07` wait unit is **推断** (milliseconds assumed): the handler passes the
-  value straight to `_CTaskWait@16` with no conversion.
+  machine warns once per opcode, with nothing invented. `0xe1`
+  (`_CTaskMoviePlay`) degrades: the movie task ends instantly, its name lands in
+  `Machine::degraded()` and the VM diagnostics, and the script continues,
+  because the frames are Indeo 5 and no shared decoder exists (SATD #1).
+  `0x70`/`0x71`/`0x77` act on the title menu's record table and fail by name
+  before that table exists. See `docs/native-api/aoi.md` and `SATD.md`.
+* `0x52 <file> <slot> <unread> <effect>` creates the sprite and publishes it
+  (the scene node uses the decoded extent and the third operand as `z`); all
+  2,717 retail occurrences are that shape. `0x53 <slot> <effect>` is the same
+  `0x405fec` thunk with a 0 name: it reads no string, addresses the slot a
+  preceding `0x52` filled and only runs the transition, so it records slot and
+  effect and advances. The transition catalogue is unmodelled, and the natives'
+  9-entry x table (`0x14,0x5f,…,0x26c`) is not applied to the node yet.
+* `0x07` is `_CTaskWait@16(v,0x1403,0x2000,2)`: a per-tick predicate, not a
+  clock deadline. `vm::Machine` yields `WaitForInput` per frame, wakes on a
+  `(Trg&0x1403)||(Cnt&0x2000)||(TrgEx&2)` hit and keeps the budget, masks and
+  counter in the `AOIVMS5` snapshot. The `+0x14` input gate lock swallows the
+  whole block (keys 0, pointer -1) and `InputFrame` has no `_AgsKeyTrgEx`
+  channel, so the third mask never fires.
+* The `MessageWnd` row geometry, the `0x33` option hit test and the
+  `0x408816` dispatch targets are not decoded: rows are published as a
+  documented bottom-strip model, and a confirmation continues at the `0x31`
+  instruction's follower. The `0x81` OfficeTarget sprite rectangle is a model
+  too.
 * `tools/native_api_inventory.py` has no `aoi` profile, so the dispatch tables in
   `docs/native-api/aoi.md` are maintained by hand and cross-checked by
   `tests/adapter.rs`. The generator itself fails on the upstream baseline

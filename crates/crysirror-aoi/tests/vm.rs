@@ -134,9 +134,14 @@ fn draw_script() -> Vec<u8> {
 }
 
 fn mount(tag: &str) -> (Mount, PathBuf) {
+    mount_with(tag, &draw_script(), &["pic.iph"])
+}
+
+/// One VFS holding `code` as `t.box/t0.txt` plus the `pic.iph` image.
+fn mount_with(tag: &str, code: &[u8], strings: &[&str]) -> (Mount, PathBuf) {
     let dir = fixture_dir(tag);
     let mut entries: Vec<(&str, Vec<u8>)> =
-        vec![("t.box", box_body("t0.txt", &draw_script(), &["pic.iph"]))];
+        vec![("t.box", box_body("t0.txt", code, strings))];
     let image = iph_body(2, 2, &[0x7c00, 0x03e0, 0x001f, 0x7fff]);
     entries.push(("pic.iph", image));
     fs::write(dir.join("test.vfs"), vfs_body(&entries)).expect("write fixture archive");
@@ -164,8 +169,13 @@ fn test_machine_reaches_first_wait_from_synthetic_script() {
 
     assert_eq!(
         outcome,
-        VmYield::WaitUntil(100),
-        "0x07 asks for 100 ms on a host clock that reads 0"
+        VmYield::WaitForInput,
+        "0x07 installs `_CTaskWait@16(v,0x1403,0x2000,2)` instead of a clock deadline"
+    );
+    assert_eq!(
+        machine.wait().map(|wait| wait.frames),
+        Some(100),
+        "the wait carries the script's 100-frame budget"
     );
     assert_eq!(machine.draws().len(), 2, "two 0x52 draws ran");
     let visuals = host
@@ -183,12 +193,131 @@ fn test_machine_reaches_first_wait_from_synthetic_script() {
     assert_eq!(first.asset, "pic.iph");
     assert_eq!((first.width, first.height), (2, 2));
     assert!(first.colours >= 2, "decoded surface is blank: {first:?}");
+
+    // `v` frames are consumed without input, then the script runs on. The
+    // installing frame is one step; the predicate completes on the 101st.
+    let mut frames = 0;
+    loop {
+        frames += 1;
+        assert!(frames <= 200, "the wait budget never expired");
+        let yielded = machine
+            .step(&mut host, NO_INPUT, 64, &mount, CLIENT)
+            .expect("the wait predicate consumes the frame");
+        if yielded == VmYield::Halted {
+            break;
+        }
+        assert_eq!(yielded, VmYield::WaitForInput, "frame {frames}");
+    }
+    assert_eq!(
+        frames, 101,
+        "100 budget frames plus the frame that completes it"
+    );
     eprintln!(
-        "aoi vm: reached the first wait after {} units, {} draws at pc {:#06x}",
+        "aoi vm: reached the first wait after {} units, {} draws at pc {:#06x}, \
+         {} frames to expire",
         machine.unit(),
         machine.draws().len(),
-        machine.pc()
+        machine.pc(),
+        frames
     );
+}
+
+/// `0x40454e` evaluates two numeric operands and passes 0 where `0x52`
+/// passes the string-table pointer: `0x53` addresses the sprite slot a
+/// preceding `0x52` filled and creates nothing, so the immediate form is the
+/// native one and no second scene node appears.
+#[test]
+fn test_opcode_53_resolves_the_sprite_slot_not_a_string() {
+    let mut code = vec![0x05];
+    // `0x52 <text 0 "pic.iph"> <imm 4> <imm 5> <imm 12>`.
+    code.push(0x52);
+    code.extend_from_slice(&[0x04, 0x00, 0x00]);
+    code.extend_from_slice(&[0x10, 0x04, 0x00, 0x00, 0x00]);
+    code.extend_from_slice(&[0x10, 0x05, 0x00, 0x00, 0x00]);
+    code.extend_from_slice(&[0x10, 0x0c, 0x00, 0x00, 0x00]);
+    // `0x53 <imm 4> <imm 12>`: the slot that draw filled.
+    code.push(0x53);
+    code.extend_from_slice(&[0x10, 0x04, 0x00, 0x00, 0x00]);
+    code.extend_from_slice(&[0x10, 0x0c, 0x00, 0x00, 0x00]);
+    // `0x53 <absent> <absent>`: native defaults slot -1 and effect 0xa.
+    code.extend_from_slice(&[0x53, 0x01, 0x01]);
+    code.push(0x06);
+    let (mount, dir) = mount_with("sprite-slot", &code, &["pic.iph"]);
+    let script = mount
+        .script("t.box", "t0.txt")
+        .expect("open the fixture script");
+    let mut machine = Machine::load(script).expect("load");
+    let mut host = RecordingHost::new();
+    let outcome = machine
+        .step(&mut host, NO_INPUT, 64, &mount, CLIENT)
+        .expect("the 0x53 forms run to the end");
+    fs::remove_dir_all(&dir).ok();
+
+    assert_eq!(outcome, VmYield::Halted, "0x53 advances like any decoded opcode");
+    assert_eq!(
+        machine.draws().len(),
+        1,
+        "only 0x52 creates and publishes a sprite"
+    );
+    let visuals = host
+        .commands()
+        .iter()
+        .filter(|command| matches!(command, Command::PutVisual { .. }))
+        .count();
+    assert_eq!(
+        visuals,
+        1,
+        "0x53 must not invent a second node: {:?}",
+        host.commands()
+    );
+    let unmapped = machine.unmapped();
+    assert_eq!(
+        unmapped.len(),
+        2,
+        "both 0x53 instructions are captured: {unmapped:?}"
+    );
+    assert_eq!(unmapped[0].opcode, 0x53);
+    assert_eq!(unmapped[0].handler, 0x40454e);
+    assert!(
+        unmapped[0].detail.contains("slot 4") && unmapped[0].detail.contains("pic.iph"),
+        "the immediate slot resolves to the 0x52 asset: {}",
+        unmapped[0].detail
+    );
+    assert!(
+        unmapped[0].detail.contains("effect 12"),
+        "the second immediate is the transition id: {}",
+        unmapped[0].detail
+    );
+    assert!(
+        unmapped[1].detail.contains("table cleared")
+            && unmapped[1].detail.contains("effect 10"),
+        "absent operands take the native -1 / 0xa defaults: {}",
+        unmapped[1].detail
+    );
+}
+
+/// A string reference is not a legal `0x53` operand: `0x40454e` accepts only
+/// tags `0x10`/`0x01`, so the adapter refuses by name instead of reading a
+/// garbage slot.
+#[test]
+fn test_opcode_53_refuses_a_string_operand_by_name() {
+    let mut code = vec![0x05, 0x53, 0x04, 0x00, 0x00];
+    code.extend_from_slice(&[0x10, 0x0c, 0x00, 0x00, 0x00]);
+    let (mount, dir) = mount_with("sprite-slot-bad", &code, &["pic.iph"]);
+    let script = mount
+        .script("t.box", "t0.txt")
+        .expect("open the fixture script");
+    let mut machine = Machine::load(script).expect("load");
+    let mut host = RecordingHost::new();
+    let error = machine
+        .step(&mut host, NO_INPUT, 8, &mount, CLIENT)
+        .expect_err("a string reference is not a sprite slot");
+    fs::remove_dir_all(&dir).ok();
+    let text = format!("{error:#}");
+    assert!(text.contains("0x53"), "{text}");
+    assert!(text.contains("pc 0x0001"), "{text}");
+    assert!(text.contains("Text(0)"), "{text}");
+    assert!(text.contains("the sprite slot needs a number"), "{text}");
 }
 
 #[test]
@@ -271,7 +400,11 @@ fn test_captured_instructions_publish_open_and_warn_once() {
         .expect("captured instructions advance to the wait");
     fs::remove_dir_all(&dir).ok();
 
-    assert_eq!(outcome, VmYield::WaitUntil(100));
+    assert_eq!(
+        outcome,
+        VmYield::WaitForInput,
+        "0x07 installs the tick budget"
+    );
     let captured: Vec<u8> = machine
         .unmapped()
         .iter()
@@ -293,4 +426,30 @@ fn test_captured_instructions_publish_open_and_warn_once() {
         captured.len(),
         machine.reported_unhandled().len()
     );
+}
+
+/// The touch pointer's press reaches the title's confirmation trigger.
+///
+/// The host reports the pointer press as `MOUSE_LEFT` (`1 << 16`); the title
+/// wait predicate and the button runner test AGS's `MK_LBUTTON` (`1`). The
+/// pump moves the bit instead of passing it through, so a device tap wakes the
+/// wait the same way a keyboard enter does.
+#[test]
+fn aoi_touch_press_maps_to_the_mouse_left_trigger() {
+    use crysirror_aoi::vm::InputState;
+    let mut input = InputState::default();
+    input.pump(InputFrame {
+        buttons_down: crysirror_core::service::buttons::MOUSE_LEFT,
+        buttons_pressed: crysirror_core::service::buttons::MOUSE_LEFT,
+        pointer_x: 1200,
+        pointer_y: 540,
+    });
+    assert_eq!(input.trg() & 1, 1, "the press is the AGS left button");
+    assert_eq!(
+        input.trg() & crysirror_core::service::buttons::MOUSE_LEFT,
+        0,
+        "the host bit is not an AGS key"
+    );
+    assert_eq!(input.cnt() & 1, 1, "the hold is the AGS left button");
+    assert_eq!(input.mouse(), (1200, 540));
 }
