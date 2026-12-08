@@ -1802,9 +1802,21 @@ impl Compiler {
         if targets.len() == 1 && exprs.len() == 1 {
             match &targets[0] {
                 Expr::Name(n) => match self.resolve(n)? {
-                    // Calls and constructors write their register before
-                    // reading operands, so they go through a temporary.
-                    Var::Local(l) if matches!(&exprs[0], Expr::Call(..) | Expr::Method(..) | Expr::Table(_) | Expr::Paren(_)) => {
+                    // Calls, constructors and `and`/`or` leave intermediate
+                    // values in the destination register that a later operand
+                    // may still read (`time = init[time] or time`), so they go
+                    // through a temporary.
+                    Var::Local(l)
+                        if matches!(
+                            &exprs[0],
+                            Expr::Call(..)
+                                | Expr::Method(..)
+                                | Expr::Table(_)
+                                | Expr::Paren(_)
+                                | Expr::Bin("and", ..)
+                                | Expr::Bin("or", ..)
+                        ) =>
+                    {
                         let t = self.reserve(1)?;
                         self.to_reg(&exprs[0], t)?;
                         self.emit(abc(MOVE, usize::from(l), t as u32, 0));
