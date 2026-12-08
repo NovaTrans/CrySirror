@@ -334,8 +334,60 @@ impl Slot {
     }
 }
 
+/// The word inside `system.dat` that names the most recently written slot.
+///
+/// The slot writer stores the record index there (`mov [this+0xfe08], slot` @
+/// `0x430b07`, i.e. `system.dat[0]`) before it rewrites the table; the delete
+/// path replaces it with `-1` when it removes that record (`0x4310be`). The
+/// word is the native only mutable metadata of the file, so it is kept
+/// byte-faithful rather than dropped or moved into the snapshot header.
+pub const LAST_SLOT_WORD: usize = 0;
+/// What the delete path stores when it removes the tracked record (`-1` at
+/// `0x4310be`).
+pub const NO_LAST_SLOT: u32 = u32::MAX;
+
+/// The native record index a slot addresses: the autosave is record 0
+/// (`-AUTOSAVE-` at `0x424b95`), a numbered slot keeps its number.
+pub const fn slot_word(slot: Slot) -> u32 {
+    match slot {
+        Slot::Numbered(slot) => slot,
+        Slot::Autosave => 0,
+    }
+}
+
+/// The tracked last-slot word (`system.dat[0]`).
+pub fn last_slot(table: &SystemTable) -> Result<u32> {
+    table.word(LAST_SLOT_WORD)
+}
+
+/// The write path's metadata store (`0x430b07`): `system.dat[0] = slot`.
+///
+/// The caller applies this to the live table before building the blob, so the
+/// record carries the same word the native `fwrite` of `system.dat` would.
+pub fn record_last_slot(table: &mut SystemTable, slot: Slot) -> Result<u32> {
+    let word = slot_word(slot);
+    table.set_word(LAST_SLOT_WORD, word)?;
+    Ok(word)
+}
+
+/// The delete path's metadata store (`0x4310be`): when the tracked word names
+/// the record being removed, store `-1`. Returns whether the word changed; a
+/// word naming another record keeps its value.
+pub fn release_last_slot(table: &mut SystemTable, slot: Slot) -> Result<bool> {
+    if last_slot(table)? != slot_word(slot) {
+        return Ok(false);
+    }
+    table.set_word(LAST_SLOT_WORD, NO_LAST_SLOT)?;
+    Ok(true)
+}
+
 /// Write one slot. The host's client-scoped Save namespace is the only
 /// destination; a slot write is one atomic blob.
+///
+/// The native slot writer (`0x430a90`) also stores the record index in
+/// `system.dat[0]` (`0x430b07`); a caller reproducing that write calls
+/// [`record_last_slot`] on the live table first, so the blob it commits here
+/// carries the same word.
 pub fn write_slot(
     host: &mut dyn HostServices,
     client: ClientId,
@@ -346,6 +398,46 @@ pub fn write_slot(
     let path = VfsPath::new(Mount::Save, &slot.file_name())?;
     storage.write_atomic(&path, &blob.snapshot())?;
     Ok(())
+}
+
+/// Clear one record (`0x430b60`): the slot file is removed from the client
+/// Save namespace (a cleared `save.dat` record is an absent one here) and the
+/// tracked last-slot word is released when it names this slot. Returns whether
+/// the word changed; the installation is never a destination.
+pub fn clear_slot(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    slot: Slot,
+    table: &mut SystemTable,
+) -> Result<bool> {
+    let storage = host.storage(client)?;
+    let path = VfsPath::new(Mount::Save, &slot.file_name())?;
+    match storage.remove(&path) {
+        Ok(()) | Err(crysirror_core::Error::NotFound) => {}
+        Err(error) => return Err(error.into()),
+    }
+    release_last_slot(table, slot)
+}
+
+/// Load one record back over the live block (`0x40856a` / `rep movsl` at
+/// `0x4085bc`).
+///
+/// The record is validated in full before the live rules state changes, so a
+/// corrupt slot leaves the running session exactly as it was. The record
+/// carries its own `system.dat` section; that table is returned for the caller
+/// to swap, because the native load restores the block and the save path's
+/// metadata together. `None` means the record is empty and nothing was touched.
+pub fn load_slot<H: crate::rules::RecordHook>(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    slot: Slot,
+    game: &mut crate::rules::GameState<H>,
+) -> Result<Option<SystemTable>> {
+    let Some(blob) = read_slot(host, client, slot)? else {
+        return Ok(None);
+    };
+    game.restore_port(&blob.port)?;
+    Ok(Some(blob.system))
 }
 
 /// Read one slot; a missing file is `None`, a corrupt one fails by name

@@ -174,6 +174,150 @@ pub struct TextStyle {
     pub color: Color,
 }
 
+/// The dialogue line body of the page draw (RVA `0x1ed90`).
+///
+/// The body draws the line text twice from the script object's line pointer
+/// (`[0xc4cf39c]`) and revealed length (`[0xc4cf3c0]`) — never through a
+/// `wsprintfW` site — with the face literal `0x44c900` (`SimHei`) at the size
+/// `0x41e00000` = 28.0 px pushed at RVA `0x1f0d5`/`0x1f128`.
+pub const DIALOGUE_SITE: u32 = 0x1ed90;
+
+/// One screen text draw site (DATA body `0x424270`; the settings body
+/// `0x42f7a0` shares the literal+colour helper for its volume values).
+///
+/// The screen formats its row labels through two `wsprintfW` sites, prints the
+/// empty-record marker from a literal, and draws the label-table texts (action
+/// bar, dialog prompt, dialog buttons) and the window title through the
+/// literal+colour helper `0x406a90`. The RVAs here are the call sites the port
+/// reproduces, not a second behaviour census: the inventory stays with the
+/// `BEHAVIOURS` table, and the `wsprintfW` dispatch set of [`TEXT_SITES`] is
+/// left as the earlier leaves measured it.
+pub const DATA_TEXT_SITES: &[TextSite] = &[
+    TextSite {
+        name: "data-slot-label",
+        rva: 0x424ba2,
+    },
+    TextSite {
+        name: "data-autosave-label",
+        rva: 0x424b9a,
+    },
+    TextSite {
+        name: "data-day-label",
+        rva: 0x424e81,
+    },
+    TextSite {
+        name: "data-no-data",
+        rva: 0x425545,
+    },
+    TextSite {
+        name: "data-window-title",
+        rva: 0x424404,
+    },
+    TextSite {
+        name: "data-action-label",
+        rva: 0x425708,
+    },
+    TextSite {
+        name: "data-dialog-prompt",
+        rva: 0x4247d8,
+    },
+    TextSite {
+        name: "data-dialog-button",
+        rva: 0x424b1b,
+    },
+    TextSite {
+        name: "settings-volume-value",
+        rva: 0x30635,
+    },
+    TextSite {
+        name: "item-screen-title",
+        rva: 0x15930,
+    },
+    TextSite {
+        name: "item-cell-count",
+        rva: 0x15d35,
+    },
+    TextSite {
+        name: "item-record-name",
+        rva: 0x15e82,
+    },
+    TextSite {
+        name: "item-record-description",
+        rva: 0x15ed6,
+    },
+    TextSite {
+        name: "item-record-effect",
+        rva: 0x15f2a,
+    },
+];
+
+/// Resolve one DATA-screen text draw site the same way [`text_site`] resolves
+/// the `wsprintfW` dispatch set: an unrecorded site fails by name.
+pub fn data_text_site(rva: u32) -> Result<&'static TextSite> {
+    DATA_TEXT_SITES
+        .iter()
+        .find(|site| site.rva == rva)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "Pasture DATA-screen text behaviour at RVA {rva:#x} has no ported path: \
+                 it is not one of the recorded DATA text sites"
+            )
+        })
+}
+
+/// Colour of the DATA-screen texts: the literal `BLACK` (`0x44c914`) the screen
+/// pushes at every label and row draw. The native helper also clears a faint
+/// black shadow pass; the port draws the fill pass only (README).
+pub const DATA_TEXT_COLOR: Color = Color([0, 0, 0, 255]);
+
+/// The black pass box: `.rdata` RVA `0x77db0` = `float4(122, 544, 1080, 40)`,
+/// loaded at RVA `0x1f090` and drawn first with the brush RVA `0x77e10`
+/// = `[0, 0, 0, 255]` loaded at RVA `0x1f09a`.
+pub const DIALOGUE_SHADOW_BOX: Rect = Rect {
+    x: 122,
+    y: 544,
+    width: 1080,
+    height: 40,
+};
+
+/// The white pass box: `.rdata` RVA `0x77da0` = `float4(120, 542, 1080, 40)`,
+/// loaded at RVA `0x1f0ed` and drawn second with the brush RVA `0x77e40`
+/// = `[255, 255, 255, 255]` loaded at RVA `0x1f0f7`.
+pub const DIALOGUE_TEXT_BOX: Rect = Rect {
+    x: 120,
+    y: 542,
+    width: 1080,
+    height: 40,
+};
+
+/// Face size of the dialogue passes, in pixels (`0x41e00000` = 28.0).
+pub const DIALOGUE_SIZE_PX: u16 = 28;
+
+/// The dialogue text colour (brush RVA `0x77e40` = white).
+pub const DIALOGUE_COLOR: Color = Color([255, 255, 255, 255]);
+
+/// The dialogue shadow colour (brush RVA `0x77e10` = `[0, 0, 0, 255]`).
+pub const DIALOGUE_SHADOW_COLOR: Color = Color([0, 0, 0, 255]);
+
+/// The speaker-name black pass box: the native name draw's shadow pass at
+/// `(230, 670, 1000, 40)` (design 08.18 §1; two pixels up-left of the white
+/// pass, the same offset the line pair uses).
+pub const DIALOGUE_NAME_SHADOW_BOX: Rect = Rect {
+    x: 230,
+    y: 670,
+    width: 1000,
+    height: 40,
+};
+
+/// The speaker-name white pass box: the native name draw at
+/// `(232, 672, 1000, 40)` (design 08.18 §1).
+pub const DIALOGUE_NAME_TEXT_BOX: Rect = Rect {
+    x: 232,
+    y: 672,
+    width: 1000,
+    height: 40,
+};
+
 /// Split one formatted message into the lines a fixed-width box shows.
 ///
 /// The advances come from the shared simple layout
@@ -220,6 +364,47 @@ pub fn wrap_fixed_width(
     Ok(lines)
 }
 
+/// Resolve the native face and the fixed-width rows of one text block.
+///
+/// The face alias comes from the host catalogue with a logged fallback, and the
+/// rows come from the shared measurement ([`wrap_fixed_width`]), so no metrics
+/// are invented here. `None` means the block carries no text to draw.
+fn prepare_text(
+    host: &mut dyn HostServices,
+    client: ClientId,
+    site: u32,
+    text: &str,
+    style: &TextStyle,
+) -> Result<Option<(String, Vec<String>, u32)>> {
+    let library = host.font_library(client)?;
+    let font = match library.resolve_alias(NATIVE_FACE)? {
+        Some(alias) => alias,
+        None => {
+            host.append_log(
+                client,
+                &format!(
+                    "Pasture face {NATIVE_FACE} has no published alias; \
+                     text site {site:#x} draws with the host default face"
+                ),
+            )?;
+            FALLBACK_FACE.to_owned()
+        }
+    };
+    let layout = host.text_measurement(client)?;
+    let lines = wrap_fixed_width(&*layout, &font, style, text)
+        .with_context(|| format!("Pasture text site {site:#x}"))?;
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let step = layout
+        .measure_simple(&font, f32::from(style.size_px), &lines[0])?
+        .line_height
+        .ceil()
+        .max(1.0);
+    let height = u32::try_from(step as i32).context("fixed-width line step")?;
+    Ok(Some((font, lines, height)))
+}
+
 /// One native draw call.
 ///
 /// Every variant carries the RVA it came from: the port addresses native assets
@@ -249,6 +434,43 @@ pub enum NativeDraw<'a> {
         /// The values the site substitutes.
         args: &'a [FormatArg<'a>],
         /// Fixed box, face size and colour.
+        style: &'a TextStyle,
+    },
+    /// Draw one dialogue line of the script page (body RVA `0x1ed90`).
+    ///
+    /// The line is a pool segment's raw text: the native body reads the line
+    /// pointer from the script object and never formats it through a
+    /// `wsprintfW` site, so the port does not format it either. The body draws
+    /// the black pass first (box [`DIALOGUE_SHADOW_BOX`]) and the white pass
+    /// second (box [`DIALOGUE_TEXT_BOX`]), then the same pair for the speaker
+    /// name at [`DIALOGUE_NAME_SHADOW_BOX`]/[`DIALOGUE_NAME_TEXT_BOX`] when the
+    /// page's speaker record carries one.
+    DialogueLine {
+        /// RVA of the native draw body; anything but [`DIALOGUE_SITE`] has no
+        /// ported path and fails by name.
+        site: u32,
+        /// Raw pool text of the line on screen.
+        text: &'a str,
+        /// Speaker name in force at the line (a stored UTF-16 run read in
+        /// place), if any.
+        speaker: Option<&'a str>,
+        /// The white pass box, face size and colour; the shadow pass reuses
+        /// the face and size at [`DIALOGUE_SHADOW_BOX`].
+        style: &'a TextStyle,
+    },
+    /// Draw one DATA-screen text block (body RVA `0x424270`).
+    ///
+    /// The text is already formatted: the row labels come from the recorded
+    /// `wsprintfW` sites, the label-table entries are pool segments resolved by
+    /// id, and the empty-record marker is a literal. The native body draws
+    /// each block through its literal+colour helper, so the port draws the
+    /// fill pass only at the measured box.
+    DataText {
+        /// RVA of the native draw site ([`DATA_TEXT_SITES`]).
+        site: u32,
+        /// Formatted text.
+        text: &'a str,
+        /// Box, face size and colour.
         style: &'a TextStyle,
     },
 }
@@ -447,51 +669,78 @@ impl Scene {
                 text_site(*site)?;
                 let text = format_site(format, args)
                     .with_context(|| format!("Pasture text site {site:#x}"))?;
-                let library = host.font_library(self.client)?;
-                let font = match library.resolve_alias(NATIVE_FACE)? {
-                    Some(alias) => alias,
-                    None => {
-                        host.append_log(
-                            self.client,
-                            &format!(
-                                "Pasture face {NATIVE_FACE} has no published alias; \
-                                 text site {site:#x} draws with the host default face"
-                            ),
-                        )?;
-                        FALLBACK_FACE.to_owned()
-                    }
-                };
-                let layout = host.text_measurement(self.client)?;
-                let lines = wrap_fixed_width(&*layout, &font, style, &text)
-                    .with_context(|| format!("Pasture text site {site:#x}"))?;
-                if lines.is_empty() {
+                let Some((font, lines, height)) =
+                    prepare_text(host, self.client, *site, &text, style)?
+                else {
                     return Ok(());
+                };
+                self.push_rows(style.bounds, &font, &lines, height, style, style.color)?;
+            }
+            NativeDraw::DialogueLine {
+                site,
+                text,
+                speaker,
+                style,
+            } => {
+                if *site != DIALOGUE_SITE {
+                    bail!(
+                        "Pasture dialogue draw behaviour at RVA {site:#x} has no ported path: \
+                         the page line body is {DIALOGUE_SITE:#x} (box pair 0x77db0/0x77da0)"
+                    );
                 }
-                let step = layout
-                    .measure_simple(&font, f32::from(style.size_px), &lines[0])?
-                    .line_height
-                    .ceil()
-                    .max(1.0);
-                let height = u32::try_from(step as i32).context("fixed-width line step")?;
-                let height_step = i32::try_from(height).context("fixed-width line step")?;
-                for (index, line) in lines.iter().enumerate() {
-                    let offset = i32::try_from(index)
-                        .context("fixed-width line index")?
-                        .saturating_mul(height_step);
-                    self.push(Visual::Text(TextRun {
-                        text: line.clone(),
-                        font: font.clone(),
-                        size_px: style.size_px,
-                        bounds: Rect {
-                            x: style.bounds.x,
-                            y: style.bounds.y.saturating_add(offset),
-                            width: style.bounds.width,
-                            height,
-                        },
-                        color: style.color,
-                        layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
-                    }));
+                let Some((font, lines, height)) =
+                    prepare_text(host, self.client, *site, text, style)?
+                else {
+                    return Ok(());
+                };
+                // The native body queues the black pass first and the white
+                // pass second (RVA 0x1f090 then 0x1f0ed), so the white glyphs
+                // are the visible text and the black box the underlay.
+                self.push_rows(
+                    DIALOGUE_SHADOW_BOX,
+                    &font,
+                    &lines,
+                    height,
+                    style,
+                    DIALOGUE_SHADOW_COLOR,
+                )?;
+                self.push_rows(style.bounds, &font, &lines, height, style, style.color)?;
+                // The speaker name is the same two-pass pair at its own box
+                // (name white (232,672,1000,40), shadow (230,670)); the name
+                // pointer is read in place by the caller, so the text arrives
+                // already resolved.
+                if let Some(speaker) = speaker {
+                    let Some((font, lines, height)) =
+                        prepare_text(host, self.client, *site, speaker, style)?
+                    else {
+                        return Ok(());
+                    };
+                    self.push_rows(
+                        DIALOGUE_NAME_SHADOW_BOX,
+                        &font,
+                        &lines,
+                        height,
+                        style,
+                        DIALOGUE_SHADOW_COLOR,
+                    )?;
+                    self.push_rows(
+                        DIALOGUE_NAME_TEXT_BOX,
+                        &font,
+                        &lines,
+                        height,
+                        style,
+                        style.color,
+                    )?;
                 }
+            }
+            NativeDraw::DataText { site, text, style } => {
+                data_text_site(*site)?;
+                let Some((font, lines, height)) =
+                    prepare_text(host, self.client, *site, text, style)?
+                else {
+                    return Ok(());
+                };
+                self.push_rows(style.bounds, &font, &lines, height, style, style.color)?;
             }
         }
         Ok(())
@@ -510,6 +759,38 @@ impl Scene {
         host.submit(self.client, &batch)?;
         self.live = (0..self.slot).collect();
         self.slot = 0;
+        Ok(())
+    }
+
+    /// Queue one text block's rows at `origin`, each one line step lower.
+    fn push_rows(
+        &mut self,
+        origin: Rect,
+        font: &str,
+        lines: &[String],
+        height: u32,
+        style: &TextStyle,
+        color: Color,
+    ) -> Result<()> {
+        let height_step = i32::try_from(height).context("fixed-width line step")?;
+        for (index, line) in lines.iter().enumerate() {
+            let offset = i32::try_from(index)
+                .context("fixed-width line index")?
+                .saturating_mul(height_step);
+            self.push(Visual::Text(TextRun {
+                text: line.clone(),
+                font: font.to_owned(),
+                size_px: style.size_px,
+                bounds: Rect {
+                    x: origin.x,
+                    y: origin.y.saturating_add(offset),
+                    width: origin.width,
+                    height,
+                },
+                color,
+                layout_profile: SIMPLE_TEXT_LAYOUT.to_owned(),
+            }));
+        }
         Ok(())
     }
 

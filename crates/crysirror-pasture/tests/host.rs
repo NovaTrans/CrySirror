@@ -247,3 +247,185 @@ fn test_budget_exhaustion_yields_without_progress() {
     assert_eq!(deadline(machine.step(&mut host, at(0, 0), 1).unwrap()), 16);
     assert_eq!(machine.ticks(), 1, "the refused admission left no residue");
 }
+
+#[test]
+fn test_single_frame_key_injection_is_latched_for_the_release_edge() {
+    // The four-plane run's red step: `adb shell input keyevent 113` is a
+    // zero-duration Ctrl pair. The embedded session keeps the press in a sticky
+    // mask (`m.pressed |= down & !m.down`) and leaves `down` clear, so the tick
+    // sees the press edge with no held bit. The adapter holds it for that frame
+    // so the next frame is the falling edge the confirm mask reads
+    // (`0x438f47`-`0x438f69`: the Ctrl key-up bytes `0x4a3d8a`/`0x4a3d8b`).
+    let mut map = input::InputMap::new();
+    let tapped = InputFrame { buttons_pressed: buttons::CTRL, ..at(640, 360) };
+    let quiet = at(640, 360);
+
+    let press = map.sample(&tapped).unwrap();
+    assert_eq!(
+        (press.down, press.pressed, press.released),
+        (buttons::CTRL, buttons::CTRL, 0),
+        "the injection is held on its own frame"
+    );
+
+    let release = map.sample(&quiet).unwrap();
+    assert_eq!(
+        (release.down, release.pressed, release.released),
+        (0, 0, buttons::CTRL),
+        "the frame after it is the key-up byte pair"
+    );
+
+    // A second quiet frame must not repeat the release: one injection is one
+    // press and one release.
+    let idle = map.sample(&quiet).unwrap();
+    assert_eq!((idle.down, idle.pressed, idle.released), (0, 0, 0));
+}
+
+#[test]
+fn test_delivery_keys_reach_the_sample_without_a_poll_site() {
+    // The native inventory stays the program's key surface: no arrow or ESC
+    // VK has a row, and the VK translation still refuses them.
+    for vk in [0x1b_u32, 0x25, 0x26, 0x27, 0x28] {
+        assert!(
+            !input::POLL_SITES.iter().any(|site| site.vk == vk),
+            "VK {vk:#04x} must not appear in the measured inventory"
+        );
+        let error = input::map_key(vk).expect_err("no native poll site");
+        assert!(error.to_string().contains("no native poll site"), "{error}");
+    }
+
+    // The delivery frame's D-pad and ESC bits still reach the engine: the port
+    // declares them itself (`DELIVERY_KEYS`), which is what the missing key
+    // source was.
+    let mut map = input::InputMap::new();
+    for bit in input::DELIVERY_KEYS {
+        let tapped = InputFrame { buttons_pressed: bit, ..at(640, 360) };
+        let press = map.sample(&tapped).unwrap();
+        assert_eq!(
+            (press.down, press.pressed, press.released),
+            (bit, bit, 0),
+            "delivery bit {bit:#x} reaches the sample"
+        );
+        let release = map.sample(&at(640, 360)).unwrap();
+        assert_eq!((release.released, release.pressed), (bit, 0), "{bit:#x}");
+    }
+}
+
+#[test]
+fn test_unmapped_bits_and_held_directions_do_not_move_the_sample() {
+    // Negative anchor: a bit the port does not read stays out of the mask even
+    // when the host reports it as a press edge. ENTER is the harness's confirm
+    // key on other engines and Pasture's confirm is VK 0x01 (LButton).
+    let mut map = input::InputMap::new();
+    let pressed = map
+        .sample(&InputFrame { buttons_pressed: buttons::ENTER, ..at(10, 10) })
+        .unwrap();
+    assert_eq!((pressed.down, pressed.pressed, pressed.released), (0, 0, 0));
+
+    // A held D-pad key is one press edge, not a per-frame repeat: the native
+    // poll body has no auto-repeat, so the port's key source must not create
+    // one (a menu that stepped every frame would be a new mechanism).
+    let mut map = input::InputMap::new();
+    let held = InputFrame { buttons_down: buttons::RIGHT, ..at(10, 10) };
+    let first = map.sample(&held).unwrap();
+    assert_eq!((first.down, first.pressed), (buttons::RIGHT, buttons::RIGHT));
+    for _ in 0..3 {
+        let again = map.sample(&held).unwrap();
+        assert_eq!(
+            (again.down, again.pressed, again.released),
+            (buttons::RIGHT, 0, 0),
+            "a held key repeats no press"
+        );
+    }
+}
+
+#[test]
+fn test_parked_pointer_delivers_the_port_keys_and_keeps_the_native_gate() {
+    // The delivery frame's D-pad arrives before the phone's first touch, and an
+    // untouched pointer is the host's outside sentinel: the presentation
+    // letterboxes 1280x720 into the device surface, so `Viewport::pointer`
+    // reports `[-1, -1]`. The device round of the four-plane sequence showed
+    // the title frame byte-identical across all four keys because the sample
+    // dropped them at the native `PtInRect` jump (`0x25bb5`, the pointer is
+    // first inside for a *touch*, which is why the taps worked).
+    let parked = at(-1, -1);
+    let mut map = input::InputMap::new();
+    for bit in input::DELIVERY_KEYS {
+        let tapped = InputFrame {
+            buttons_pressed: bit,
+            ..parked
+        };
+        let press = map.sample(&tapped).unwrap();
+        assert!(!press.inside, "the parked pointer is outside the canvas");
+        assert_eq!(
+            (press.down, press.pressed),
+            (bit, bit),
+            "delivery bit {bit:#x} is sampled at a parked pointer"
+        );
+        let release = map.sample(&parked).unwrap();
+        assert_eq!(
+            (release.down, release.released),
+            (0, bit),
+            "{bit:#x} is a one-frame press there too"
+        );
+    }
+
+    // Negative anchor: the 15 measured poll sites keep the native rule. The
+    // jump skips those reads, so a press at a parked pointer moves nothing.
+    for bit in [buttons::MOUSE_LEFT, buttons::MOUSE_RIGHT, buttons::CTRL] {
+        let mut gated = input::InputMap::new();
+        let press = gated
+            .sample(&InputFrame {
+                buttons_pressed: bit,
+                ..parked
+            })
+            .unwrap();
+        assert_eq!(
+            (press.down, press.pressed, press.released),
+            (0, 0, 0),
+            "poll-site bit {bit:#x} stays behind the native gate"
+        );
+    }
+
+    // And a held poll-site bit keeps its latch across the jump: the native body
+    // leaves the value alone rather than reporting a release.
+    let mut latched = input::InputMap::new();
+    let held = InputFrame {
+        buttons_down: buttons::CTRL,
+        ..at(640, 360)
+    };
+    assert_eq!(latched.sample(&held).unwrap().pressed, buttons::CTRL);
+    let kept = latched
+        .sample(&InputFrame {
+            buttons_down: buttons::CTRL,
+            ..parked
+        })
+        .unwrap();
+    assert_eq!(
+        (kept.down, kept.pressed, kept.released),
+        (buttons::CTRL, 0, 0),
+        "the jump keeps the measured latch"
+    );
+    assert_eq!(
+        latched.sample(&at(640, 360)).unwrap().released,
+        buttons::CTRL,
+        "the release appears once the pointer is back inside"
+    );
+}
+
+#[test]
+fn test_cancel_edge_reads_the_right_button_and_the_port_escape_key() {
+    let frame = |down: u64, pressed: u64| InputFrame { buttons_down: down, buttons_pressed: pressed, ..at(640, 360) };
+
+    assert!(input::back_pressed(&frame(0, buttons::MOUSE_RIGHT)));
+    assert!(input::back_pressed(&frame(0, buttons::ESCAPE)));
+    assert!(!input::back_pressed(&frame(0, 0)));
+    assert!(
+        !input::back_pressed(&frame(0, buttons::MOUSE_LEFT)),
+        "a left press is not the cancel edge"
+    );
+
+    // The item box takes the ESC bit alone: its right-press path keeps the
+    // measured hover guard (`0x4154db`), so it must not receive the right bit.
+    assert!(input::escape_pressed(&frame(0, buttons::ESCAPE)));
+    assert!(!input::escape_pressed(&frame(0, buttons::MOUSE_RIGHT)));
+}

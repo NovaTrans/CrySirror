@@ -58,17 +58,27 @@ impl SystemTable {
 
     /// Write one slot as `1`/`0`. Other slots keep their exact words.
     pub fn set(&mut self, slot: usize, value: bool) -> Result<()> {
-        let Some(word) = self.slots.get_mut(slot) else {
-            bail!("system.dat slot {slot} out of range 0..{SLOT_COUNT}");
-        };
-        *word = u32::from(value);
-        Ok(())
+        self.set_word(slot, u32::from(value))
     }
 
-    fn word(&self, slot: usize) -> Result<u32> {
+    /// One slot word, carried verbatim.
+    ///
+    /// The native code addresses the blob as a flat `u32` array, so a caller
+    /// that stores a non-flag word (the slot writer stores the record index at
+    /// `0x430b07`) reads it back through here, not through the flag view.
+    pub fn word(&self, slot: usize) -> Result<u32> {
         self.slots
             .get(slot)
             .copied()
             .ok_or_else(|| anyhow::anyhow!("system.dat slot {slot} out of range 0..{SLOT_COUNT}"))
+    }
+
+    /// Replace one slot word verbatim. Other slots keep their exact words.
+    pub fn set_word(&mut self, slot: usize, value: u32) -> Result<()> {
+        let Some(word) = self.slots.get_mut(slot) else {
+            bail!("system.dat slot {slot} out of range 0..{SLOT_COUNT}");
+        };
+        *word = value;
+        Ok(())
     }
 }
