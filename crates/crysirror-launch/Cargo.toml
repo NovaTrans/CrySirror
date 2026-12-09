@@ -20,6 +20,7 @@ crysirror-tyrano.workspace = true
 crysirror-exhibit.workspace = true
 crysirror-renpy.workspace = true
 crysirror-amanatsu = { workspace = true, features = ["runtime"] }
+crysirror-pasture = { workspace = true, features = ["runtime"] }
 crysirror-naughty-dog = { workspace = true, features = ["runtime"] }
 crysirror-cmvs-native = { workspace = true, features = ["std-fs"] }
 crysirror-cmvs-integrated.workspace = true

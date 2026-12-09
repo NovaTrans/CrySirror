@@ -2761,6 +2761,7 @@ dependencies = [
  "crysirror-network",
  "crysirror-nscripter",
  "crysirror-nsystem",
+ "crysirror-pasture",
  "crysirror-puppet",
  "crysirror-puppet-eluna",
  "crysirror-qlie",
@@ -2984,6 +2985,23 @@ dependencies = [
  "md-5",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "crysirror-pasture"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-audio",
+ "crysirror-core",
+ "crysirror-image",
+ "crysirror-launch",
+ "crysirror-runtime",
+ "log",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
 ]
 
 [[package]]

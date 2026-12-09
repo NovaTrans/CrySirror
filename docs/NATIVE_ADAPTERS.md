@@ -57,6 +57,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
 | [Artemis / pf8](../crates/crysirror-artemis/README.md) | `pf8` volumes with `SHA-1(index)` payload pads, Artemis Script `.iet`/`.asb` tag streams, the Lua 5.1 framework and `CLua` surface, layers, text, audio and native save containers. |
 | [Bishop / BSXX](#bishop) | BSA archives, BSG/GSA images, `BSXScript 3.3` containers on the shared Lua VM, `.layout` panels and `*_anim_sc.txt` playlists over the shared frame clock, the 638-row native denominator (3 `Handled`) and the native save envelope. The retail boot stalls at `LoadExScript` ([crate](../crates/crysirror-bishop/README.md)). |
+| [Pasture (Prison / cabi)](#pasture) | The private engine's format layer (`.tad` picture containers, the exe-embedded text pool, the 261-slot `system.dat`, the `save.dat` record layout) and a native-logic port of its first title archive: the day, economy, trust and outcome rules. |
 
 ## KiriKiri
 
@@ -325,6 +326,36 @@ copy carries no licence file, so the packer's self-check blocks even the
 emulated runtime. See [native-api/bishop.md](native-api/bishop.md), the
 [adapter README](../crates/crysirror-bishop/README.md) and the
 [validation note](validation/bishop.md).
+
+## Pasture
+`Pasture` is the private engine; `Prison` / `cabi` is its first implemented
+title archive. A native-logic port rather than a VM adoption: the archive carries
+no script carrier, so its behaviour is reimplemented against the shared services
+from static analysis of `game.exe`. Detection is two-layered. The engine is
+recognised from the folder structure (`system/system.dat` plus `pic/**/*.tad`
+plus `Shaders/*.hlsl` plus `game.exe`, no archive container), and the
+executable's SHA-256 then selects the title archive whose RVA tables the port
+implements. A structurally matching folder with an unknown digest fails as
+`unsupported Pasture title archive <digest>` with the implemented archives
+listed, instead of running under foreign offsets. Second-hand evidence (⚠️
+forum posts, not re-measured) reports other パスチャーソフト titles sharing the
+`system.dat`/`.tad` format layer; no second archive is implemented.
+
+Supported: `.tad` containers decoded through the shared PNG decoder, the
+UTF-16LE text pool rebuilt from the user's own executable at boot, `system.dat`
+read and written byte-for-byte, the original `system.dat` as an importable and
+exportable save, the day counter with its capped autosave, the record block, the
+shop/economy, trust, dark-web, outbreak, roll, action and gallery rules, the
+`DAY   %d` HUD through the shared text layout, and the three `sound\{bgm,se,voice}`
+channel groups.
+
+Not yet: the per-scene dialogue flow that supplies pool segment ids, the
+examination flow, and the per-record update at `0x29480`. The original
+`save.dat` is imported byte-for-byte as 21 × `0xC18` records through
+`save::import_original`; mapping those records into the port state remains
+`SATD-pasture-save-import`. The original program is never executed; see
+[native-api/pasture.md](native-api/pasture.md) and the
+[validation note](validation/pasture.md).
 
 ## Network storage
 

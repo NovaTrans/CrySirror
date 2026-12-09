@@ -64,6 +64,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_cocos2d::adapter::register(&mut registry)?;
     crysirror_tyrano::adapter::register(&mut registry)?;
     crysirror_amanatsu::register(&mut registry)?;
+    crysirror_pasture::adapter::register(&mut registry)?;
     #[cfg(feature = "unity-player")]
     crysirror_unity::player::register(&mut registry)?;
     crysirror_naughty_dog::register(&mut registry)?;
