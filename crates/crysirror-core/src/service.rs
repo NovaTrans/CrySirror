@@ -2519,6 +2519,22 @@ pub trait HostServices: FileSystem {
     fn image_metadata(&mut self, _client: ClientId) -> Result<Arc<dyn ImageMetadata>> {
         Err(crate::Error::Unsupported("image metadata handle"))
     }
+    /// Client-authorized mount of an engine-owned asset provider.
+    ///
+    /// Native engines whose assets live inside their own containers (an
+    /// `.asb`/`pf8` pack, a custom archive) mount one provider here and then
+    /// reference entries as ordinary `Mount::Asset` paths — sprites decode on
+    /// demand through the shared renderer instead of being copied through
+    /// uploads (an animation frame set of thousands would otherwise need
+    /// three resident copies; the minori paz precedent).
+    fn mount_asset_provider(
+        &mut self,
+        _client: ClientId,
+        _point: &str,
+        _provider: Arc<dyn crate::vfs::VfsProvider>,
+    ) -> Result<()> {
+        Err(crate::Error::Unsupported("asset providers"))
+    }
     /// Client-authorized asynchronous registration of engine-owned font faces.
     fn font_library(&mut self, _client: ClientId) -> Result<Arc<dyn FontLibrary>> {
         Err(crate::Error::Unsupported("font library handle"))

@@ -128,6 +128,10 @@ pub struct SharedHost {
     pub scene: SceneState,
     pub engine: crysirror_scene::EngineSystems,
     pub fs: RuntimeStorage,
+    /// Clients whose asset provider mounts still need the renderer's storage
+    /// re-synchronized; drained by the owning `Runtime` before it steps any
+    /// VM (the host seam cannot reach the Runtime-owned asset stores).
+    pending_asset_mounts: BTreeSet<ClientId>,
     mounted_media: BTreeMap<ClientId, crysirror_core::service::MountedMediaCatalog>,
     clock_ms: u64,
     clients: BTreeSet<ClientId>,
@@ -332,6 +336,23 @@ impl FileSystem for SharedHost {
     }
 }
 impl HostServices for SharedHost {
+    fn mount_asset_provider(
+        &mut self,
+        client: ClientId,
+        point: &str,
+        provider: Arc<dyn crysirror_core::vfs::VfsProvider>,
+    ) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {
+            return Err(crysirror_core::Error::NotFound);
+        }
+        self.fs
+            .mount_provider(client, point, provider)
+            .map_err(|e| crysirror_core::Error::Io(format!("asset provider mount: {e:#}")))?;
+        // The renderer's asset source holds its own storage handle; the
+        // owning Runtime re-synchronizes it before stepping any VM.
+        self.pending_asset_mounts.insert(client);
+        Ok(())
+    }
     fn mounted_media(&mut self, client: ClientId) -> crysirror_core::Result<crysirror_core::service::MountedMediaCatalog> {
         if !self.clients.contains(&client) { return Err(Error::NotFound); }
         self.mounted_media.get(&client).cloned().map(Ok)
@@ -2610,6 +2631,7 @@ impl Runtime {
                 canvas_images: crate::canvas_images::Broker::new(assets.store_id()),
                 capture_canvas,
                 pending_canvas_size: None,
+                pending_asset_mounts: BTreeSet::new(),
                 vfx_image_dependencies: BTreeSet::new(),
                 display: None,
                 window_focused: None,
@@ -2823,6 +2845,7 @@ impl Runtime {
             .any(|session| session.vm.presentation_pending())
     }
     fn tick_inner(&mut self, delta_ms: u64, input: InputFrame, render_audio: bool) -> Result<()> {
+        self.drain_asset_mounts()?;
         ensure!(
             self.audio_frame.is_none() && !self.host.channel_audio.mixer.is_rendering(),
             "audio frame pending before runtime tick"
@@ -3019,6 +3042,19 @@ impl Runtime {
     /// Applies pending puppet commands, advances every puppet layer and
     /// publishes its meshes (ADR 0029). Texture paths become client asset
     /// paths relative to the rig file.
+    /// Re-synchronizes the renderer's asset storage for every client whose
+    /// provider mount landed since the last tick.
+    fn drain_asset_mounts(&mut self) -> Result<()> {
+        let pending: Vec<ClientId> = self.host.pending_asset_mounts.iter().copied().collect();
+        for client in pending {
+            let storage = core(self.host.fs.storage(client))?;
+            self.assets.refresh_storage(client, storage)?;
+            self.physics.invalidate_client(client.0);
+            self.host.pending_asset_mounts.remove(&client);
+        }
+        Ok(())
+    }
+
     fn tick_puppets(&mut self, delta_ms: u64) -> Result<()> {
         for (client, id, asset) in self.host.engine.layers.puppet_layers() {
             let rig = self.puppet_rig(ClientId(client), &asset)?;
