@@ -94,7 +94,7 @@ impl Runtime {
                     .linq_interface(
                         source.clone(),
                         "System.Collections.Generic.ICollection`1",
-                        ty.generic_args.clone(),
+                        (ty.generic_args.clone()).into(),
                         "get_Count",
                         vec![],
                         TypeSig::I4,
@@ -146,7 +146,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), comparer)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), comparer)?;
         let actual = self.value_type(comparer)?;
         if matches!(&target, CallTarget::External(method) if method.owner == owner)
             && !self.is_value_type(&actual)?
@@ -239,7 +239,7 @@ impl Runtime {
         comparer: Value,
     ) -> VmResult<Value> {
         let mut ty = self.builtin_type("System.Collections.Generic.HashSet`1");
-        ty.generic_args = vec![element];
+        ty.generic_args = (vec![element]).into();
         let object = self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
             fields: crate::value::FieldMap::new(),
@@ -474,7 +474,7 @@ impl Runtime {
         self.collections_set_find_hashed(object, ty, value, hash, &comparer)
     }
 
-    fn collections_set_add(
+    pub(super) fn collections_set_add(
         &mut self,
         object: ObjectRef,
         ty: &TypeHandle,
@@ -606,7 +606,7 @@ impl Runtime {
         ] {
             let array = self.collections_get(object, token)?.as_object()?;
             if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                elements.fill(value);
+                elements.fill(0, elements.len(), &value)?;
             }
         }
         for (token, value) in [(COUNT, 0), (USED, 0), (FREE, -1)] {

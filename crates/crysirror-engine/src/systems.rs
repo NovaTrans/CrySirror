@@ -157,6 +157,7 @@ fn streaming_at(cx: &mut EngineContext, frame: u64) -> Result<()> {
                     light: None,
                     reflection_probe: None,
                     irradiance_volume: None,
+                    shadow_casting: Default::default(),
                 };
                 let mut commands = vec![WorldCommand::Spawn { entity: root }];
                 if let Some(baked) = baked {

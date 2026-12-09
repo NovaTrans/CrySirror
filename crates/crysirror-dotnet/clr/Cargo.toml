@@ -21,3 +21,6 @@ test = false
 [features]
 portable-atomic-fallback = []
 single-threaded = []
+
+[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+memmap2 = "0.9.12"

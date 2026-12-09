@@ -13,7 +13,7 @@ impl Runtime {
         }
         let element = e.method_args[0].clone();
         let mut span_type = self.builtin_type("System.Span`1");
-        span_type.generic_args = vec![element.clone()];
+        span_type.generic_args = (vec![element.clone()]).into();
         match (e.name.as_str(), args.len()) {
             ("AsSpan", 1) if matches!(args[0], Value::Null) => Ok(Some(self.span_from_array(
                 &span_type,

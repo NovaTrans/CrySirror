@@ -211,13 +211,14 @@ fn prepare(config: Config, storage: Arc<dyn ClientStorage>, cancel: Cancellation
     crate::player_prefs::install(&mut vm, storage.clone(), &identity.company_name, &identity.product_name)?;
     crate::player_paths::install(&mut vm, &config.data_dir, storage.clone());
     drop(resources);
+    let application = crate::player_settings::ApplicationInfo::read(&managers, &registry, &identity.product_name, &identity.company_name);
     let native = crate::native::session::Setup {
         storage,
         data_dir: config.data_dir.clone(),
         registry,
         build_scenes: build_scenes.clone(),
         unity_version: managers.unity_version.clone(),
-        identity: vec![identity.product_name.clone(), identity.company_name.clone(), String::new(), String::new()],
+        identity: application,
         canvas,
         log: tree_log,
     };
@@ -488,9 +489,10 @@ impl Player {
                     self.state = State::Live(Live::start(p, now)?);
                 }
                 if let State::Live(live) = &mut self.state {
-                    if let Some(session) = &live.session {
+                    if let Some(session) = &mut live.session {
                         let size = crate::native::bind::core::screen_size(&session.engine);
                         session.engine.input()?.receive(input, size.y);
+                        session.keyboard.poll(&session.engine, host, self.client)?;
                         let mut vm = live.domain.lock()?;
                         crate::native::bind::web::poll(&session.engine, &mut vm, &mut |request| host.begin_http(self.client, request), &self.pool)?;
                     }

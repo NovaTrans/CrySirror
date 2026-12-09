@@ -14,6 +14,9 @@ use crysirror_dotnet::clr::{Runtime, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+mod kinds;
+mod outputs;
+
 const GRAPH: &str = "UnityEngine.Playables.PlayableGraph";
 const HANDLE: &str = "UnityEngine.Playables.PlayableHandle";
 
@@ -44,12 +47,18 @@ struct Playable {
     wrap: i32,
     traversal: i32,
     propagate: bool,
+    /// The managed struct type of a native playable type.
+    kind: Option<&'static str>,
+    props: HashMap<String, kinds::Prop>,
 }
 
 #[derive(Default)]
 struct Tables {
     graphs: HashMap<isize, Graph>,
     playables: HashMap<isize, Playable>,
+    outputs: HashMap<isize, outputs::Output>,
+    /// Graphs standing for a native-owned graph, by owner instance id.
+    owned: HashMap<i32, isize>,
     next: isize,
 }
 
@@ -69,7 +78,7 @@ fn put_handle(vm: &mut Runtime, out: &Value, h: isize) -> R<()> {
 fn playable<T>(vm: &Runtime, v: &Value, f: impl FnOnce(&mut Playable) -> T) -> R<T> {
     let h = handle(vm, v)?;
     let mut t = tables()?;
-    let p = t.playables.get_mut(&h).ok_or_else(|| host("invalid PlayableHandle"))?;
+    let p = t.playables.get_mut(&h).ok_or_else(|| kinds::invalid(h))?;
     Ok(f(p))
 }
 
@@ -90,6 +99,66 @@ fn advance(t: &mut Tables, graph: isize, delta: f64) {
             }
         }
     }
+}
+
+/// A new playable in `graph`.
+pub(crate) fn create_playable(g: isize) -> R<isize> {
+    let mut t = tables()?;
+    if !t.graphs.contains_key(&g) {
+        return Err(host("invalid PlayableGraph"));
+    }
+    t.next += 1;
+    let h = t.next;
+    t.playables.insert(h, Playable {
+        graph: g, script: None, inputs: Vec::new(), outputs: Vec::new(), time: 0.0, previous: 0.0,
+        duration: f64::INFINITY, speed: 1.0, delay: 0.0, lead: 0.0, done: false, playing: true,
+        wrap: 0, traversal: 0, propagate: false, kind: None, props: HashMap::new(),
+    });
+    t.graphs.get_mut(&g).ok_or_else(|| host("invalid PlayableGraph"))?.playables.push(h);
+    Ok(h)
+}
+
+/// The graph handle standing for the native graph `owner` (a
+/// PlayableDirector) runs. Its play state follows the owner; its playables
+/// are evaluated by the owner and are not listed through it.
+pub(crate) fn owned_graph(owner: i32, name: &str, playing: bool) -> R<isize> {
+    let mut t = tables()?;
+    let h = match t.owned.get(&owner) {
+        Some(&h) => h,
+        None => {
+            t.next += 1;
+            let h = t.next;
+            t.graphs.insert(h, Graph { name: name.to_owned(), update_mode: 1, ..Default::default() });
+            t.owned.insert(owner, h);
+            h
+        }
+    };
+    if let Some(g) = t.graphs.get_mut(&h) {
+        g.playing = playing;
+    }
+    Ok(h)
+}
+
+/// Destroy the graph standing for `owner`'s native graph.
+pub(crate) fn release_owned_graph(owner: i32) -> R<()> {
+    let mut t = tables()?;
+    if let Some(h) = t.owned.remove(&owner) {
+        t.graphs.remove(&h);
+    }
+    Ok(())
+}
+
+/// Whether a playable handle is live.
+pub(crate) fn playable_exists(h: isize) -> R<bool> {
+    Ok(tables()?.playables.contains_key(&h))
+}
+
+pub(crate) fn handle_value(vm: &Runtime, v: &Value) -> R<isize> {
+    handle(vm, v)
+}
+
+pub(crate) fn put_handle_value(vm: &mut Runtime, out: &Value, h: isize) -> R<()> {
+    put_handle(vm, out, h)
 }
 
 /// Playing graphs in game-time mode advance with the frame.
@@ -168,19 +237,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, GRAPH, &["CreatePlayableHandle_Injected"], 2, true, |_, vm, a| {
         let g = handle(vm, &a[0])?;
-        let h = {
-            let mut t = tables()?;
-            if !t.graphs.contains_key(&g) { return Err(host("invalid PlayableGraph")); }
-            t.next += 1;
-            let h = t.next;
-            t.playables.insert(h, Playable {
-                graph: g, script: None, inputs: Vec::new(), outputs: Vec::new(), time: 0.0, previous: 0.0,
-                duration: f64::INFINITY, speed: 1.0, delay: 0.0, lead: 0.0, done: false, playing: true,
-                wrap: 0, traversal: 0, propagate: false,
-            });
-            t.graphs.get_mut(&g).unwrap().playables.push(h);
-            h
-        };
+        let h = create_playable(g)?;
         put_handle(vm, &a[1], h)?;
         Ok(None)
     });
@@ -232,7 +289,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, GRAPH, &["CreateScriptOutputInternal_Injected"], 3, true, |_, vm, a| {
         let g = handle(vm, &a[0])?;
         let name = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
-        let h = { let mut t = tables()?; t.next += 1; let h = t.next; match t.graphs.get_mut(&g) { Some(gr) => gr.outputs.push((h, name)), None => return Ok(boolean(false)) } h };
+        let Some(h) = outputs::create(g, name, outputs::OutputKind::Script)? else { return Ok(boolean(false)) };
         put_handle(vm, &a[2], h)?;
         Ok(boolean(true))
     });
@@ -245,17 +302,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, GRAPH, &["DestroyOutputInternal_Injected"], 2, true, |_, vm, a| {
         let (g, h) = (handle(vm, &a[0])?, handle(vm, &a[1])?);
-        if let Some(g) = tables()?.graphs.get_mut(&g) { g.outputs.retain(|o| o.0 != h); }
+        outputs::destroy(g, h)?;
         Ok(None)
     });
-    // Script outputs are the only kind created through this API.
-    on(vm, e, GRAPH, &["GetOutputCountByTypeInternal_Injected"], 2, true, |_, vm, a| Ok(Some(Value::I32(tables()?.graphs.get(&handle(vm, &a[0])?).map_or(0, |g| g.outputs.len() as i32)))));
+    on(vm, e, GRAPH, &["GetOutputCountByTypeInternal_Injected"], 2, true, |_, vm, a| {
+        let g = handle(vm, &a[0])?;
+        let kind = outputs::kind_of_type(vm, &a[1])?;
+        Ok(Some(Value::I32(outputs::of_kind(g, kind)?.len() as i32)))
+    });
     on(vm, e, GRAPH, &["GetOutputByTypeInternal_Injected"], 4, true, |_, vm, a| {
         let (g, i) = (handle(vm, &a[0])?, a[2].as_i32()?.max(0) as usize);
-        let h = tables()?.graphs.get(&g).and_then(|g| g.outputs.get(i)).map(|o| o.0);
+        let kind = outputs::kind_of_type(vm, &a[1])?;
+        let h = outputs::of_kind(g, kind)?.get(i).copied();
         put_handle(vm, &a[3], h.unwrap_or(0))?;
         Ok(boolean(h.is_some()))
     });
+    outputs::install(vm, e);
+    kinds::install(vm, e);
 
     // ---- PlayableHandle ----
     on(vm, e, HANDLE, &["IsValid_Injected"], 1, true, |_, vm, a| Ok(boolean(tables()?.playables.contains_key(&handle(vm, &a[0])?))));
@@ -337,12 +400,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     // ScriptPlayable<T> for a script instance of type T; otherwise Playable.
     on(vm, e, HANDLE, &["GetPlayableType_Injected"], 1, true, |e, vm, a| {
-        let script = playable(vm, &a[0], |p| p.script.clone())?;
+        let (script, kind) = playable(vm, &a[0], |p| (p.script.clone(), p.kind))?;
+        if let Some(kind) = kind {
+            return kinds::kind_type(e, vm, kind).map(Some);
+        }
         let ty = match script {
             Some(r) => {
                 let inner = vm.runtime_type(&Value::Object(r.object()))?;
                 let mut t = e.managed_type(vm, "UnityEngine.Playables.ScriptPlayable`1")?;
-                t.generic_args = vec![inner];
+                t.generic_args = (vec![inner]).into();
                 t
             }
             None => e.managed_type(vm, "UnityEngine.Playables.Playable")?,

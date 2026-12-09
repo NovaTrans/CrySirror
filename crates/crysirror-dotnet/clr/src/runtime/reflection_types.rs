@@ -204,10 +204,10 @@ impl Runtime {
                 .ok_or_else(|| invalid("intrinsic metadata generic parameter outside owner"))?,
             Descriptor::Generic(name, parameters) => {
                 let mut ty = self.builtin_type(name);
-                ty.generic_args = parameters
+                ty.generic_args = (parameters
                     .iter()
                     .map(|p| self.type_descriptor(*p, args, depth + 1))
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?).into();
                 ty
             }
             Descriptor::Vector(element)

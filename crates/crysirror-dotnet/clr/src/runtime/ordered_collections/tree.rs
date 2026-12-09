@@ -426,9 +426,9 @@ impl Runtime {
         let source_object = source.as_object()?;
         let _source_root = self.heap.root(source_object)?;
         if let ObjectData::Array { elements, .. } = self.heap.get(source_object)? {
-            let values = elements.clone();
+            let values = elements.to_vec();
             return self
-                .make_array(element.clone(), values)
+                .make_array(element.clone(), values.to_vec())
                 .map(Value::Object)
                 .map_err(Into::into);
         }
@@ -496,7 +496,7 @@ impl Runtime {
             elements
                 .try_reserve(1)
                 .map_err(|_| managed("System.OutOfMemoryException", "ordered source buffer"))?;
-            elements.push(value);
+            elements.push(value)?;
             lengths[0] = elements.len();
             Ok(true)
         })?;

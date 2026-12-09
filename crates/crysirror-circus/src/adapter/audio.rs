@@ -9,7 +9,7 @@ pub(super) struct AudioMetadata {
     pub loops:BTreeMap<String,[u64;2]>,
     pub sfx_prefixes:Vec<String>,
 }
-pub(super) fn load_music_loops(storage: &dyn ClientStorage) -> Result<AudioMetadata> {
+pub(super) fn load_music_loops(storage: &dyn ClientStorage, native_profile: Option<crate::Profile>) -> Result<AudioMetadata> {
     // The loop table is native data, not code.43C390 converts these decoded
     // frame indices into byte offsets with channels*bits_per_sample/8.
     const BUILD_SHA: &str = "178ee9a5e34356b11942213e2e32a34afe4933c90d563bf5a3d6402250f54ab7";
@@ -87,6 +87,20 @@ pub(super) fn load_music_loops(storage: &dyn ClientStorage) -> Result<AudioMetad
             );
         }
         bail!("Circus native music loop metadata lacks terminator");
+    }
+    if matches!(
+        native_profile,
+        Some(
+            crate::Profile::Dc4
+                | crate::Profile::Adv32A9f9a
+                | crate::Profile::Adv32A6b9
+                | crate::Profile::Adv32A9e97
+        )
+    ) {
+        return Ok(AudioMetadata {
+            loops: BTreeMap::new(),
+            sfx_prefixes: Vec::new(),
+        });
     }
     bail!(
         "Circus native music loop profile requires a recognized original executable as read-only data"
@@ -459,10 +473,16 @@ impl Bridge<'_> {
             let prepared = self.host.audio_preparation(self.client, ticket)?;
             match prepared.phase {
                 AudioPreparePhase::Pending => return Ok(false),
-                AudioPreparePhase::Failed => bail!(
-                    "Circus audio preparation: {}",
-                    prepared.error.unwrap_or("unknown error".into())
-                ),
+                AudioPreparePhase::Failed => {
+                    let error = prepared
+                        .error
+                        .unwrap_or_else(|| "audio preparation failed".into());
+                    self.host.release_audio(self.client, ticket)?;
+                    self.services.audio = None;
+                    self.services.balance_tracks.remove(&channel);
+                    log::warn!("circus: sound '{name}' unavailable, continuing without it: {error}");
+                    return Ok(true);
+                }
                 AudioPreparePhase::Ready => {
                     //43C390 applies43B630 to the entire voice pool only after
                     //the new buffer has actually been published by its owner.
@@ -474,11 +494,18 @@ impl Bridge<'_> {
                 }
             }
         }
-        let Some(Prepared::Audio(bytes, archive)) = self
+        let prepared = match self
             .services
             .prepare(Work::Audio(name.into(), voice), self.client)?
-        else {
-            return Ok(false);
+        {
+            Some(prepared) => prepared,
+            None => return Ok(false),
+        };
+        let (bytes, archive) = match prepared {
+            Prepared::Audio(bytes, archive) => (bytes, archive),
+            //The worker already warned; the sound counts as finished.
+            Prepared::AudioUnavailable => return Ok(true),
+            _ => bail!("Circus audio worker type"),
         };
         if let Some(archive) = archive {
             self.services.voice_archive = Some(archive);
@@ -500,7 +527,13 @@ impl Bridge<'_> {
         let parameters=AudioParameters{bus:if voice{PcmBus::Voice}else if channel==0{PcmBus::Music}else{PcmBus::Sfx},mix_group:Some(GROUPS[kind].into()),looping,loop_start,loop_end,..Default::default()};
         let request=if resident {AudioRequest::PlayResident{channel,source,intro:None,parameters}}else{AudioRequest::Play{channel,source,intro:None,parameters}};
         self.services.resident_next_music=false;
-        let ticket=self.host.begin_audio(self.client,request)?;
+        let ticket=match self.host.begin_audio(self.client,request) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("circus: sound '{name}' unavailable, continuing without it: {error:#}");
+                return Ok(true);
+            }
+        };
         self.services.audio = Some((channel, name.into(), ticket));
         Ok(false)
     }

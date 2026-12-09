@@ -9,6 +9,7 @@ description = "WillPlus/AdvHD native script and scoped resource initialization"
 
 [dependencies]
 anyhow.workspace = true
+log = "0.4"
 encoding_rs = "0.8"
 serde.workspace = true
 crysirror-core.workspace = true

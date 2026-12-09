@@ -18,9 +18,11 @@ crysirror-resource.workspace = true
 crysirror-vfx.workspace = true
 crysirror-tasks.workspace = true
 serde_json.workspace = true
+log = "0.4"
 
 [features]
 runtime = ["dep:crysirror-runtime"]
+validation-bypass-license = []
 
 [[example]]
 name = "headless_boot"

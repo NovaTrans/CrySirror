@@ -23,10 +23,15 @@ impl QlieVm {
                 return Ok(false);
             }
         }
-        let bundle = self.objects[&eff]
-            .bundle
-            .as_ref()
-            .context("QLIE animated transition resource")?;
+        let Some(bundle) = self.objects[&eff].bundle.as_ref() else {
+            // An unavailable animation bundle skips only the animated fade;
+            // the scene change itself still happens.
+            self.degrade_asset("transition", path, "animation bundle unavailable");
+            self.animated_fade = None;
+            self.capture_waiting = false;
+            self.effect_priority = priority;
+            return Ok(true);
+        };
         let slot = bundle
             .images
             .first()

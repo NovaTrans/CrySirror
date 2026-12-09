@@ -98,7 +98,7 @@ fn json_value(e: &Engine, vm: &mut Runtime, v: &Value, ty: &TypeHandle, depth: u
                 ObjectData::String(s) => Json::String(String::from_utf16_lossy(&s)),
                 ObjectData::Array { element_type, elements, .. } => {
                     let mut out = Vec::new();
-                    for x in elements {
+                    for x in elements.iter() {
                         out.push(json_value(e, vm, &x, &element_type, depth + 1)?);
                     }
                     Json::Array(out)

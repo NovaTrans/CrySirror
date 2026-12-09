@@ -274,8 +274,8 @@ impl Capture {
                 require_vector(runtime, &ty)?;
                 permitted_type(runtime, &element_type, 0)?;
                 let mut values = Vec::with_capacity(elements.len());
-                for value in &elements {
-                    values.push(self.value(runtime, &element_type, value, depth + 1)?);
+                for value in elements.iter() {
+                    values.push(self.value(runtime, &element_type, &value, depth + 1)?);
                 }
                 Ok(GraphNode::Array {
                     element_type: type_id(runtime, &element_type)?,
@@ -525,7 +525,7 @@ fn resolve_id(runtime: &mut Runtime, input: &SerializedType) -> Result<TypeHandl
         )?
     } else if input.assembly == "<intrinsic>" {
         let mut ty = runtime.builtin_type(&input.name);
-        ty.generic_args = arguments;
+        ty.generic_args = (arguments).into();
         ty
     } else {
         let mut matched = None;
@@ -549,7 +549,7 @@ fn resolve_id(runtime: &mut Runtime, input: &SerializedType) -> Result<TypeHandl
             ))
         })?;
         let mut ty = runtime.find_type(assembly, &input.name)?;
-        ty.generic_args = arguments;
+        ty.generic_args = (arguments).into();
         ty
     };
     if type_id(runtime, &ty)? != *input {
@@ -715,7 +715,7 @@ pub fn restore_graph(
                         element_type,
                         lengths: vec![0],
                         lower_bounds: vec![0],
-                        elements: Vec::new(),
+                        elements: Vec::new().into(),
                     })?
                 }
                 GraphNode::List { .. } => runtime.heap.allocate(ObjectData::Instance {
@@ -773,7 +773,7 @@ pub fn restore_graph(
                     element_type: element,
                     lengths: vec![values.len()],
                     lower_bounds: vec![0],
-                    elements: values,
+                    elements: values.into(),
                 }
             }
             GraphNode::List { elements, .. } => {

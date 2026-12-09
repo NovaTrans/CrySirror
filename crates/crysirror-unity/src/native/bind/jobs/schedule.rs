@@ -140,7 +140,7 @@ fn producer_invoke(vm: &mut Runtime, reflection: &Reflection) -> R<(Value, Metho
         .find(|&t| asm.method(t).is_ok_and(|m| m.name == "Invoke" && m.signature.params.len() == 5))
         .ok_or_else(|| host("job producer lacks ExecuteJobFunction.Invoke"))?;
     let mut invoke = MethodHandle::new(ty.assembly, token);
-    invoke.type_args = ty.generic_args;
+    invoke.type_args = (ty.generic_args).into();
     Ok((delegate, invoke))
 }
 
@@ -256,7 +256,7 @@ fn execute(e: &Engine, vm: &mut Runtime, group: isize, job: Job) -> R<()> {
             })
             .ok_or_else(|| host("transform job producer lacks ExecuteJobFunction.Invoke"))?;
         let mut invoke = MethodHandle::new(ty.assembly, token);
-        invoke.type_args = ty.generic_args;
+        invoke.type_args = (ty.generic_args).into();
         let ids = order.into_iter().map(|(_, _, _, tr)| tr).collect();
         lock(&e.transform_arrays, "transform arrays")?
             .scheduler

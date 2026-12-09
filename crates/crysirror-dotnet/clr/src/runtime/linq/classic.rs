@@ -4,7 +4,7 @@ use super::*;
 
 fn closed(vm: &mut Runtime, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
     let mut ty = vm.builtin_type(name);
-    ty.generic_args = arguments.to_vec();
+    ty.generic_args = (arguments.to_vec()).into();
     ty
 }
 

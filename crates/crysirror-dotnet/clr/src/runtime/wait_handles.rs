@@ -449,7 +449,7 @@ impl Runtime {
                 "at most 64 wait handles may participate in an operation",
             ));
         }
-        Ok(elements.clone())
+        Ok(elements.to_vec())
     }
 
     fn wait_many_objects(&self, values: &[Value], all: bool) -> Result<Vec<ObjectRef>> {
@@ -820,7 +820,7 @@ impl Runtime {
         if method.signature.generic_arity != 0 || !method.method_args.is_empty() {
             return Err(unsupported(method));
         }
-        let params = self.external_key(method)?.parameter_types;
+        let params = self.external_key(method)?.parameter_types.clone();
         if method.name == ".ctor" {
             return self.wait_handle_constructor(method, args, name, &params);
         }

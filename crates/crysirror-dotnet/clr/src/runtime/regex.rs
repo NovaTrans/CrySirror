@@ -457,7 +457,7 @@ pub(crate) fn parents(
             if ty.generic_args.len() == 1 {
                 parents.push((
                     "System.Collections.Generic.IEnumerator`1",
-                    ty.generic_args.clone(),
+                    (ty.generic_args.clone()).into(),
                 ))
             }
             parents
@@ -951,7 +951,7 @@ pub(crate) fn call(
                     for parent in [REGEX, runner_tables::TABLE] {
                         let parent_type = vm.builtin_type(parent);
                         if vm.type_assignable(&ty, &parent_type).unwrap_or(false) {
-                            actual = Some(parent.to_string());
+                            actual = Some((parent.to_string()).into());
                             break;
                         }
                     }
@@ -1224,7 +1224,7 @@ fn dispatch(
                 ("get_Length", "System.Int32") => return Ok(Some(get(vm, &args[0], LENGTH)?)),
                 ("get_ValueSpan", CHAR_SPAN) => {
                     let mut ty = vm.builtin_type("System.ReadOnlySpan`1");
-                    ty.generic_args = vec![TypeHandle::builtin(3)];
+                    ty.generic_args = (vec![TypeHandle::builtin(3)]).into();
                     let input = get(vm, &args[0], INPUT)?;
                     let index = number(vm, &args[0], INDEX)?;
                     let length = number(vm, &args[0], LENGTH)?;

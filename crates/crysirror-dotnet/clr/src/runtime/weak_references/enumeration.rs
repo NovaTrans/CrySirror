@@ -81,7 +81,7 @@ impl Runtime {
                         "System.Collections.Generic.IEnumerator`1"
                     });
                     if !nongeneric {
-                        ty.generic_args = vec![pair.clone()];
+                        ty.generic_args = (vec![pair.clone()]).into();
                     }
                     Shape::Type(ty)
                 }

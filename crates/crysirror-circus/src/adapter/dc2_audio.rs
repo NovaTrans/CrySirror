@@ -94,10 +94,18 @@ impl Bridge<'_> {
             let prepared = self.host.audio_preparation(self.client, ticket)?;
             match prepared.phase {
                 AudioPreparePhase::Pending => return Ok(false),
-                AudioPreparePhase::Failed => bail!(
-                    "DC2 shared audio preparation: {}",
-                    prepared.error.unwrap_or_else(|| "unknown error".into())
-                ),
+                AudioPreparePhase::Failed => {
+                    let error = prepared
+                        .error
+                        .unwrap_or_else(|| "unknown error".into());
+                    self.host.release_audio(self.client, ticket)?;
+                    self.services.dc2_audio.pending = None;
+                    log::warn!(
+                        "circus: sound '{}' unavailable, continuing without it: {error}",
+                        request.name
+                    );
+                    return Ok(true);
+                }
                 AudioPreparePhase::Ready => {
                     self.host.submit_audio(
                         self.client,
@@ -165,10 +173,18 @@ impl Bridge<'_> {
             let path = match receiver.try_recv() {
                 Err(TryRecvError::Empty) => return Ok(false),
                 Err(TryRecvError::Disconnected) => bail!("DC2 streamed path worker disconnected"),
-                Ok(path) => path.map_err(anyhow::Error::msg)?,
+                Ok(Ok(path)) => path,
+                Ok(Err(error)) => {
+                    self.services.dc2_audio.stream_path = None;
+                    log::warn!(
+                        "circus: music '{}' unavailable, continuing without it: {error}",
+                        request.name
+                    );
+                    return Ok(true);
+                }
             };
             self.services.dc2_audio.stream_path = None;
-            let ticket = self.host.begin_audio(
+            let ticket = match self.host.begin_audio(
                 self.client,
                 AudioRequest::PlayAsset {
                     channel: 0,
@@ -179,16 +195,31 @@ impl Bridge<'_> {
                     intro: None,
                     parameters,
                 },
-            )?;
+            ) {
+                Ok(ticket) => ticket,
+                Err(error) => {
+                    log::warn!(
+                        "circus: music '{}' unavailable, continuing without it: {error:#}",
+                        request.name
+                    );
+                    return Ok(true);
+                }
+            };
             self.services.dc2_audio.pending = Some((request.clone(), ticket));
             return Ok(false);
         }
-        let Some(Prepared::Audio(bytes, archive)) = self.services.prepare(
+        let prepared = match self.services.prepare(
             Work::Audio(request.name.clone(), request.voice),
             self.client,
-        )?
-        else {
-            return Ok(false);
+        )? {
+            Some(prepared) => prepared,
+            None => return Ok(false),
+        };
+        let (bytes, archive) = match prepared {
+            Prepared::Audio(bytes, archive) => (bytes, archive),
+            //The worker already warned; the sound counts as finished.
+            Prepared::AudioUnavailable => return Ok(true),
+            _ => bail!("Circus audio worker type"),
         };
         if let Some(archive) = archive {
             self.services.voice_archive = Some(archive)
@@ -197,7 +228,7 @@ impl Bridge<'_> {
             bytes,
             frame_limit: None,
         };
-        let ticket = self.host.begin_audio(
+        let ticket = match self.host.begin_audio(
             self.client,
             AudioRequest::PlayResident {
                 channel: request.channel,
@@ -205,7 +236,16 @@ impl Bridge<'_> {
                 intro: None,
                 parameters,
             },
-        )?;
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!(
+                    "circus: sound '{}' unavailable, continuing without it: {error:#}",
+                    request.name
+                );
+                return Ok(true);
+            }
+        };
         self.services.dc2_audio.pending = Some((request.clone(), ticket));
         Ok(false)
     }

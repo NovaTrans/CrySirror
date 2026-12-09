@@ -193,6 +193,12 @@ pub struct QlieVm {
     game_pause_ms: Option<u64>,
     /// Monotonic engine tick index for structured load instrumentation.
     frame_counter: u64,
+    /// Monotonic presentation tick. The frame fingerprint salts a pending
+    /// hit-mask job with it, so a frame waiting for that worker stays hot.
+    frame_tick: u64,
+    /// Last presented frame's input fingerprint: a matching sample skips the
+    /// object traversal, the collision pass and the bar republication.
+    frame_inputs: Option<u64>,
     paused_random: Option<animation_clock::RandomTable>,
     client: ClientId,
     config: Config,
@@ -320,6 +326,8 @@ impl QlieVm {
             system_input_active: false,
             game_pause_ms: None,
             frame_counter: 0,
+            frame_tick: 0,
+            frame_inputs: None,
             paused_random: None,
             client,
             config,
@@ -412,17 +420,34 @@ impl QlieVm {
         self.api_calls += 1;
         Ok(())
     }
+    /// Absorb a failed asset acquisition or decode: the native object keeps its
+    /// identity but stays empty, the story continues, and the gap is reported
+    /// once in the engine log and retained for `diagnostics`.
+    pub(super) fn degrade_asset(&mut self, kind: &str, path: &str, error: impl std::fmt::Display) {
+        let gap = format!("{kind}/{path}");
+        if self.unavailable.insert(gap) {
+            log::warn!("QLIE {kind} '{path}' unavailable, continuing without it: {error}");
+        }
+    }
+    /// Asset loads keep the requested name when the packed catalog has no
+    /// stored spelling for it: the worker reports the absence and the caller
+    /// degrades the object locally instead of ending the run.
     fn resolve(&self, m: &Machine, name: &str) -> Result<String> {
+        if let Some(actual) = self.resolve_catalog(m, name)? {
+            return Ok(actual);
+        }
+        crate::program::canonical(name)
+            .with_context(|| format!("QLIE resource name {name} at {}", m.frame.path))
+    }
+    /// Catalog mapping only (composed kana, case or storage spelling). `fexs`
+    /// needs this strict form to answer whether the pack owns the name.
+    fn resolve_catalog(&self, m: &Machine, name: &str) -> Result<Option<String>> {
         for logical in self.resource_candidates(m, name)? {
             if let Some(actual) = self.config.assets.get(&logical) {
-                return Ok(actual.clone());
+                return Ok(Some(actual.clone()));
             }
         }
-        bail!(
-            "QLIE resource absent: {} relative to {}",
-            name,
-            m.frame.path
-        )
+        Ok(None)
     }
     fn resolve_movie(&self, m: &Machine, name: &str) -> Result<String> {
         // Native standalone movie loaders (BIMAN 513464/517F14) search the
@@ -437,7 +462,8 @@ impl QlieVm {
                 return Ok(actual.clone());
             }
         }
-        bail!("QLIE movie resource absent: {name} relative to {}", m.frame.path)
+        crate::program::canonical(name)
+            .with_context(|| format!("QLIE movie name {name} at {}", m.frame.path))
     }
     /// A process halt ends any System reader too: reset the input owner and
     /// the paused game clocks so a later boot in the same host starts clean
@@ -1084,7 +1110,9 @@ impl QlieVm {
                 let name = m
                     .eval(a.first().context("QLIE file-existence path")?)?
                     .text();
-                if self.resolve(m, &name).is_ok() {
+                // An unset variable name answers "not present", as the native
+                // file manager does; invalid paths still fail visibly below.
+                if self.resolve_catalog(m, &name).is_ok_and(|actual| actual.is_some()) {
                     m.result(0, Value::Int(1));
                 } else {
                     let path = crate::program::canonical(&name)?;

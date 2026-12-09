@@ -507,35 +507,7 @@ pub(in super::super) fn install(vm: &mut Runtime, e: &Shared) {
             let go = e.world()?.id(&a[0])?;
             let cl = e.world()?.id(&a[1])?;
             let mode = a[3].as_i32()?;
-            let (fields, _) = props::component_fields(e, cl)?;
-            if !fields.bool("m_Legacy").unwrap_or(false) {
-                let src = {
-                    let w = e.world()?;
-                    match &w.obj(cl)?.kind {
-                        Kind::Asset(asset) => asset.source,
-                        _ => None,
-                    }
-                }
-                .ok_or_else(|| host("non-legacy AnimationClip has no serialized data"))?;
-                let mut types = Vec::new();
-                let mut clip = read_clip(&mut *e.files()?, src, &mut HashMap::new(), &mut types)?;
-                let t = wrapped(
-                    f32_arg(&a[2])? - clip.start,
-                    clip.duration(),
-                    if mode == 0 && clip.looping { 2 } else { mode },
-                );
-                clip.looping = false;
-                pose::apply(e, vm, go, &types, &clip.bound_pose(t))?;
-                return Ok(None);
-            }
-            let c = data(e, cl)?;
-            let t = c.start
-                + wrapped(
-                    f32_arg(&a[2])? - c.start,
-                    c.end - c.start,
-                    if mode == 0 { c.wrap } else { mode },
-                );
-            pose::apply(e, vm, go, &[], &c.values(t)?)?;
+            sample_clip(e,vm,go,cl,f32_arg(&a[2])?,mode)?;
             Ok(None)
         },
     );

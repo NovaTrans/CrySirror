@@ -309,7 +309,7 @@ impl Runtime {
                 },
             },
         };
-        let target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         let mut values = vec![receiver];
         values.extend_from_slice(arguments);
         self.invoke_target(target, values)
@@ -358,7 +358,7 @@ impl Runtime {
                 .unwrap_or_default();
             let name_object = self.string(&name)?;
             let _name = self.heap.root(name_object)?;
-            let newline = if cfg!(windows) { "\r\n" } else { "\n" };
+            let newline = crate::runtime::environment::newline(self);
             let message = if name.is_empty() {
                 "Cannot access a disposed object.".to_string()
             } else {
@@ -519,7 +519,7 @@ impl Runtime {
             )
         {
             let mut forwarded = method.clone();
-            forwarded.owner = actual_base.clone();
+            std::sync::Arc::make_mut(&mut forwarded).owner = actual_base.clone();
             return Ok(Some(CallTarget::External(forwarded)));
         }
         Ok(None)

@@ -3,6 +3,7 @@
 //! representation does not inherit the host's integer endianness.
 //! Parsing compatibility was checked against the MIT-licensed .NET 8.0.22
 //! source retained in validation/dev27/guid-source, and independent CLR runs.
+pub(super) mod utf8;
 use super::*;
 use std::cmp::Ordering;
 
@@ -315,7 +316,7 @@ fn compare(left: &[u8; 16], right: &[u8; 16]) -> i32 {
 fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
     FieldHandle::new(usize::MAX, token, ty.clone())
 }
-fn value(ty: TypeHandle, bytes: &[u8; 16]) -> Value {
+pub(super) fn value(ty: TypeHandle, bytes: &[u8; 16]) -> Value {
     let mut record = StructValue::new(ty);
     for (index, bytes) in bytes.chunks_exact(4).enumerate() {
         record.fields.insert(
@@ -611,17 +612,19 @@ pub(crate) fn call(
                 bytes[8] = (bytes[8] & 63) | 0x80;
                 return Ok(Some(value(ty, &bytes)));
             }
-            if matches!(e.name.as_str(), "op_Equality" | "op_Inequality")
-                && p == [GUID, GUID]
-                && ret == BOOL
-            {
-                let eq = data(vm, &args[0])?.ok_or_else(|| invalid("Guid lhs"))?
-                    == data(vm, &args[1])?.ok_or_else(|| invalid("Guid rhs"))?;
-                return Ok(Some(Value::I32(i32::from(if e.name == "op_Equality" {
-                    eq
-                } else {
-                    !eq
-                }))));
+            if p == [GUID, GUID] && ret == BOOL {
+                let left = data(vm, &args[0])?.ok_or_else(|| invalid("Guid lhs"))?;
+                let right = data(vm, &args[1])?.ok_or_else(|| invalid("Guid rhs"))?;
+                let ordered = match e.name.as_str() {
+                    "op_Equality" => left == right,
+                    "op_Inequality" => left != right,
+                    "op_LessThan" => compare(&left, &right) < 0,
+                    "op_LessThanOrEqual" => compare(&left, &right) <= 0,
+                    "op_GreaterThan" => compare(&left, &right) > 0,
+                    "op_GreaterThanOrEqual" => compare(&left, &right) >= 0,
+                    _ => return Err(unsupported(e)),
+                };
+                return Ok(Some(Value::I32(i32::from(ordered))));
             }
             let is_try = matches!(e.name.as_str(), "TryParse" | "TryParseExact");
             let exact = matches!(e.name.as_str(), "ParseExact" | "TryParseExact");

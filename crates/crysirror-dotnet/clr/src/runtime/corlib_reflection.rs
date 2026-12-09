@@ -117,8 +117,7 @@ impl Runtime {
         let corlib = self.corlib_il?;
         let name = self.base_type_name(ty).ok()?;
         let assembly = self.assembly(corlib).ok()?;
-        let definition = assembly.types.iter().find(|t| assembly.type_name(t.token).is_ok_and(|n| n == name))?;
-        Some((corlib, definition.token))
+        Some((corlib, assembly.type_def_by_name(&name)?))
     }
 
     /// The base class of an intrinsic type per its core-library definition.
@@ -126,7 +125,7 @@ impl Runtime {
         let corlib = self.corlib_il?;
         let name = self.base_type_name(ty).ok()?;
         let assembly = self.assembly_arc(corlib).ok()?;
-        let definition = assembly.types.iter().find(|t| assembly.type_name(t.token).is_ok_and(|n| n == name))?;
+        let definition = assembly.type_def(assembly.type_def_by_name(&name)?).ok()?;
         let Some(extends) = definition.extends else { return Some(Ok(None)) };
         let sig = if extends >> 24 == 0x1b {
             assembly.type_specs.get(((extends & 0x00ff_ffff) as usize).checked_sub(1)?)?.clone()
@@ -156,7 +155,7 @@ impl Runtime {
         let Some(corlib) = self.corlib_il else { return Ok(None) };
         let name = self.base_type_name(owner)?;
         let assembly = self.assembly_arc(corlib)?;
-        let Some(definition) = assembly.types.iter().find(|t| assembly.type_name(t.token).is_ok_and(|n| n == name)) else {
+        let Some(definition) = assembly.type_def_by_name(&name).and_then(|t| assembly.type_def(t).ok()) else {
             return Ok(None);
         };
         let mut tokens = Vec::new();

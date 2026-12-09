@@ -1,0 +1,28 @@
+[package]
+name = "crysirror-cmvs-native"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+rust-version.workspace = true
+publish = false
+description = "Maintained CMVS/CVNS native runtime (VM, archives, decoders, font, pull-PCM audio mixer, video, GPU renderer) for CrySirror integrated mode"
+
+[features]
+default = ["std-fs", "mixer", "wgpu-renderer"]
+std-fs = []
+encode = []
+bench = []
+mixer = ["dep:rodio"]
+wgpu-renderer = ["dep:wgpu", "dep:pollster"]
+webgpu = ["wgpu-renderer", "wgpu/webgpu"]
+
+[dependencies]
+ab_glyph.workspace = true
+encoding_rs = "0.8"
+lewton = "0.10.2"
+ogg = "=0.9.2"
+rodio = { version = "=0.23.0", default-features = false, optional = true }
+wgpu = { workspace = true, optional = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+pollster = { workspace = true, optional = true }

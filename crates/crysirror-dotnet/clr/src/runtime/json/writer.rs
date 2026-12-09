@@ -466,7 +466,7 @@ pub(super) fn encode(
                         if element == TypeHandle::builtin(5) {
                             let mut bytes = Vec::new();
                             reserve(&mut bytes, elements.len())?;
-                            for item in elements {
+                            for item in elements.iter() {
                                 bytes.push(item.as_i32()? as u8);
                             }
                             // The byte-array converter writes the Base64 alphabet
@@ -739,7 +739,7 @@ pub(super) fn encode(
                     };
                     let value = elements
                         .get(at)
-                        .cloned()
+                        
                         .ok_or_else(|| invalid("JSON array changed length"))?;
                     root(vm, &value);
                     if at != 0 {

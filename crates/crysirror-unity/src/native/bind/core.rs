@@ -2,6 +2,7 @@
 //! Object, GameObject, Component, Behaviour, MonoBehaviour, ScriptableObject,
 //! Transform and RectTransform.
 mod primitive;
+mod remaining;
 use super::on;
 use crate::native::{
     Engine, R, Shared, classes, host, lifecycle, loader,
@@ -267,7 +268,7 @@ pub(super) fn set_active(e: &Engine, vm: &mut Runtime, go: i32, active: bool) ->
 
 /// Clone for `Instantiate`: GameObjects/components clone their hierarchy,
 /// ScriptableObjects copy serialized fields, other assets share the source.
-fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, parent: Option<i32>) -> R<Value> {
+pub(crate) fn clone_object(e: &Engine, vm: &mut Runtime, original: &Value, parent: Option<i32>) -> R<Value> {
     let oid = id(e, original)?;
     let (class, is_go_part) = {
         let w = e.world()?;
@@ -358,7 +359,7 @@ fn send_message(e: &Engine, vm: &mut Runtime, go: i32, method: &str, arg: &Value
                     let m = assembly.method(t)?;
                     if m.name == method && m.signature.has_this && m.signature.generic_arity == 0 && m.signature.params.len() <= 1 {
                         let mut h = crysirror_dotnet::clr::MethodHandle::new(current.assembly, t);
-                        h.type_args = current.generic_args.clone();
+                        h.type_args = (current.generic_args.clone()).into();
                         let n = m.signature.params.len();
                         if found.as_ref().is_none_or(|(_, k)| n == usize::from(!arg.is_null()) && *k != n) {
                             found = Some((h, n));
@@ -391,6 +392,7 @@ pub(crate) fn screen_size(e: &Engine) -> Vec2 {
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     primitive::install(vm,e);
+    remaining::install(vm, e);
     // 2019+ reads the id from the native object at m_CachedPtr; the cached
     // pointer is the instance id here.
     vm.bind(
@@ -809,7 +811,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 let m = asm.method(t)?;
                 if m.name == name && m.signature.has_this && m.signature.params.len() <= 1 {
                     let mut h = crysirror_dotnet::clr::MethodHandle::new(current.assembly, t);
-                    h.type_args = current.generic_args.clone();
+                    h.type_args = (current.generic_args.clone()).into();
                     method = Some((h, m.signature.params.len()));
                     break;
                 }

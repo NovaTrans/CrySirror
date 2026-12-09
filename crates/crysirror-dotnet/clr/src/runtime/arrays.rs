@@ -268,7 +268,7 @@ impl Runtime {
 
     fn arr_type(&mut self, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
         let mut result = self.builtin_type(name);
-        result.generic_args = arguments.to_vec();
+        result.generic_args = (arguments.to_vec()).into();
         result
     }
     fn arr_signature(
@@ -399,7 +399,7 @@ impl Runtime {
     fn arr_get(&mut self, array: ObjectRef, index: usize, element: &TypeHandle) -> Result<Value> {
         let value = match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => {
-                elements.get(index).cloned().ok_or_else(bounds)?
+                elements.get(index).ok_or_else(bounds)?
             }
             _ => return Err(argument()),
         };
@@ -419,7 +419,8 @@ impl Runtime {
         }
         let value = self.array_reinterpret_value(value, &element)?;
         if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-            *elements.get_mut(index).ok_or_else(bounds)? = value;
+            elements.set(index, value).map_err(|_| bounds())?;
+
         }
         Ok(())
     }

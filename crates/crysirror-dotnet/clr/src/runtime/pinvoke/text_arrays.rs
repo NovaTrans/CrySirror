@@ -459,7 +459,7 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get(object)? else {
             return Err(invalid("native array input"));
         };
-        Ok(Some((object, elements.clone())))
+        Ok(Some((object, elements.to_vec())))
     }
     pub(super) fn native_array_count(&self, count: Count, args: &[Value]) -> Result<usize> {
         let value = if let Some(index) = count.parameter {

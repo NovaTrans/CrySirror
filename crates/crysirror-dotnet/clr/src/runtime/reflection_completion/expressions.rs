@@ -175,7 +175,7 @@ impl Runtime {
         fields: Vec<(u32, Value)>,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = generic.to_vec();
+        ty.generic_args = (generic.to_vec()).into();
         self.validate_constructed_type(&ty)?;
         let fields = fields
             .into_iter()
@@ -331,8 +331,8 @@ impl Runtime {
                 method: MethodHandle {
                     assembly: usize::MAX,
                     token: DELEGATE_TOKEN,
-                    type_args: vec![delegate_type],
-                    method_args: Vec::new(),
+                    type_args: (vec![delegate_type]).into(),
+                    method_args: (Vec::new()).into(),
                 },
                 target: closure,
             }],
@@ -381,7 +381,7 @@ impl Runtime {
             };
             let mut values = vec![invocation.target.clone()];
             values.extend_from_slice(args);
-            Ok((CallTarget::External(call), values))
+            Ok((CallTarget::External(std::sync::Arc::new(call)), values))
         })())
     }
 

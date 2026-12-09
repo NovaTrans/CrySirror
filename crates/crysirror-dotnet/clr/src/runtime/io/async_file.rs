@@ -2,7 +2,7 @@
 use super::*;
 
 pub(in crate::runtime) struct NativeFileOperation {
-    file: File,
+    file: FileData,
     path: PathBuf,
     gate: std::sync::Arc<std::sync::Mutex<()>>,
     kind: i32,
@@ -72,10 +72,7 @@ impl Runtime {
         if kind == 1 && resource.access & 2 == 0 {
             return Err(not_supported("stream is not writable"));
         }
-        let file = resource
-            .file
-            .try_clone()
-            .map_err(|error| io_error(error, Some(&resource.path)))?;
+        let file = resource.file.clone();
         if kind == 0 {
             bytes
                 .try_reserve_exact(count)

@@ -122,7 +122,7 @@ pub(super) fn convert_name(vm: &mut Runtime, policy: &Value, input: &str) -> VmR
     };
     let value = ascii(vm, input)?;
     vm.transient_roots.push(value.clone());
-    let target = vm.virtual_target(CallTarget::External(method), policy)?;
+    let target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), policy)?;
     let converted = vm
         .invoke_target(target, vec![policy.clone(), value])?
         .ok_or_else(|| invalid("JSON naming policy returned void"))?;

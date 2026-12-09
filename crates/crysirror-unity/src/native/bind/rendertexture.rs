@@ -108,7 +108,17 @@ pub(super) fn ensure_pixels(e: &Engine, id: i32) -> R<()> {
     rgba.try_reserve_exact(len).map_err(|err| host(format!("RenderTexture {w}x{h}: {err}")))?;
     rgba.resize(len, 0);
     let revision = g.revision();
-    g.textures.insert(id, Pixels { width: w, height: h, rgba, revision });
+    g.textures.insert(id, Pixels { width: w, height: h, rgba: rgba.into(), revision });
+    Ok(())
+}
+
+/// A newly constructed or released target allocates its color storage on its
+/// first binding. Publish the binding only after allocation succeeds.
+pub(super) fn bind_target(e: &Engine, target: Option<i32>) -> R<()> {
+    if let Some(id) = target && !e.gfx()?.textures.contains_key(&id) {
+        ensure_pixels(e, id)?;
+    }
+    e.gfx()?.active_render_texture = target;
     Ok(())
 }
 
@@ -120,7 +130,7 @@ pub(crate) fn clear_color(e: &Engine, id: i32, color: [f32; 4]) -> R<()> {
     let mut g = e.gfx()?;
     let revision = g.revision();
     let target = g.textures.get_mut(&id).ok_or_else(|| host("missing render texture pixels"))?;
-    for texel in target.rgba.chunks_exact_mut(4) {
+    for texel in std::sync::Arc::make_mut(&mut target.rgba).chunks_exact_mut(4) {
         texel.copy_from_slice(&rgba);
     }
     target.revision = revision;
@@ -229,6 +239,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let id = e.world()?.id(&a[0])?;
             let mut g = e.gfx()?;
             g.textures.remove(&id);
+            g.offscreen_depth.remove(&id);
+            g.mip_chains.remove(&id);
+            if g.offscreen_mips.as_ref().is_some_and(|(texture, _)| *texture == id) {
+                g.offscreen_mips = None;
+            }
             if let Some((_, path)) = g.uploads.remove(&id) {
                 g.retired_uploads.insert(path);
             }
@@ -339,7 +354,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, RT, &["set_active", "SetActive"], 1, true, |e, _, a| {
         let id = e.world()?.try_id(&a[0]);
-        e.gfx()?.active_render_texture = id;
+        bind_target(e, id)?;
         Ok(None)
     });
     const TX: &str = "UnityEngine.Texture";

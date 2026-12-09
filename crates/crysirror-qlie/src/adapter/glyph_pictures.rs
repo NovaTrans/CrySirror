@@ -131,16 +131,23 @@ pub(super) struct SheetJob {
     load: Option<Task<resources::Loaded>>,
     decode: Option<crysirror_core::image_processing::ImageJob>,
 }
+/// A picture-glyph sheet that is missing or undecodable stays part of the
+/// message state but publishes no image, so its characters fall back to text.
+enum SheetLoad {
+    Pending,
+    Ready((String, [u32; 2])),
+    Unavailable,
+}
 
 impl QlieVm {
-    /// Loads and publishes one sheet; None while pending.
+    /// Loads and publishes one sheet; `Pending` until its workers finish.
     fn poll_sheet(
         &mut self,
         h: &mut dyn HostServices,
         id: &str,
         sheet: i32,
         path: &str,
-    ) -> Result<Option<(String, [u32; 2])>> {
+    ) -> Result<SheetLoad> {
         let owner = (id.to_owned(), sheet, path.to_owned());
         if self.glyph_sheet.is_none() {
             let storage = h.storage(self.client)?;
@@ -155,25 +162,44 @@ impl QlieVm {
         let job = self.glyph_sheet.as_mut().unwrap();
         ensure!(job.owner == owner, "QLIE glyph picture completion owner");
         if let Some(load) = &mut job.load {
-            let Some(loaded) = load.try_take()? else {
-                return Ok(None);
+            let loaded = match load.try_take() {
+                Ok(Some(loaded)) => loaded,
+                Ok(None) => return Ok(SheetLoad::Pending),
+                Err(error) => {
+                    self.glyph_sheet = None;
+                    self.degrade_asset("glyph sheet", path, format!("{error:#}"));
+                    return Ok(SheetLoad::Unavailable);
+                }
             };
             job.load = None;
             let resources::Loaded::Blob(bytes) = loaded else {
-                bail!("QLIE glyph picture sheet is an animation: {path}");
+                self.glyph_sheet = None;
+                self.degrade_asset("glyph sheet", path, "sheet is an animation bundle");
+                return Ok(SheetLoad::Unavailable);
             };
-            job.decode = Some(h.image_metadata(self.client)?.begin_encoded(path, bytes)?);
+            match h.image_metadata(self.client)?.begin_encoded(path, bytes) {
+                Ok(decode) => job.decode = Some(decode),
+                Err(error) => {
+                    self.glyph_sheet = None;
+                    self.degrade_asset("glyph sheet", path, format!("{error:#}"));
+                    return Ok(SheetLoad::Unavailable);
+                }
+            }
         }
         let decode = job.decode.as_mut().context("QLIE glyph picture decode")?;
         let image = match decode.poll()? {
-            ImageProcessState::Pending => return Ok(None),
-            ImageProcessState::Failed(e) => bail!("QLIE glyph picture sheet {path}: {e}"),
+            ImageProcessState::Pending => return Ok(SheetLoad::Pending),
+            ImageProcessState::Failed(error) => {
+                self.glyph_sheet = None;
+                self.degrade_asset("glyph sheet", path, error);
+                return Ok(SheetLoad::Unavailable);
+            }
             ImageProcessState::Ready(image) => image,
         };
         self.glyph_sheet = None;
         self.next_image = self.next_image.checked_add(1).context("QLIE image id exhausted")?;
         let published = h.publish_image_resource(self.client, self.next_image, image)?;
-        Ok(Some((published.path.relative().to_owned(), published.size)))
+        Ok(SheetLoad::Ready((published.path.relative().to_owned(), published.size)))
     }
     /// After a restore: republish every saved sheet and re-point the stashed
     /// picture glyphs. False while a sheet is loading.
@@ -190,8 +216,14 @@ impl QlieVm {
             else {
                 break;
             };
-            let Some(image) = self.poll_sheet(h, id, sheet, &path)? else {
-                return Ok(false);
+            let image = match self.poll_sheet(h, id, sheet, &path)? {
+                SheetLoad::Pending => return Ok(false),
+                SheetLoad::Ready(image) => image,
+                SheetLoad::Unavailable => {
+                    let message = self.objects.get_mut(id).unwrap().message.as_mut().unwrap();
+                    message.pictures.sheets[index].live = true;
+                    continue;
+                }
             };
             let message = self.objects.get_mut(id).unwrap().message.as_mut().unwrap();
             let entry = &mut message.pictures.sheets[index];
@@ -280,8 +312,9 @@ impl QlieVm {
                     None
                 } else {
                     match self.poll_sheet(h, id, sheet, &path)? {
-                        Some(image) => Some(image),
-                        None => return Ok(Some(false)),
+                        SheetLoad::Pending => return Ok(Some(false)),
+                        SheetLoad::Ready(image) => Some(image),
+                        SheetLoad::Unavailable => None,
                     }
                 };
                 let entry = Sheet { id: sheet, source, path, live: true, image };
@@ -311,8 +344,13 @@ impl QlieVm {
                 let size = p
                     .sheet(sheet)
                     .and_then(|s| s.image.as_ref())
-                    .map(|(_, size)| [size[0] as i32, size[1] as i32])
-                    .context("QLIE glyph picture sheet absent")?;
+                    .map(|(_, size)| [size[0] as i32, size[1] as i32]);
+                let Some(size) = size else {
+                    log::warn!(
+                        "QLIE glyph picture sheet {sheet} is unavailable; its characters stay text"
+                    );
+                    return Ok(Some(true));
+                };
                 ensure!(size[0] >= 2 && size[1] >= 2, "QLIE glyph picture sheet size");
                 ensure!(p.cells.len() <= 65536, "QLIE glyph picture budget");
                 let mut code = u32::from(first);

@@ -68,3 +68,12 @@ for 0x42 attributes and 0x46 groups 10/11. WSC execution is not connected.
 WS2 operand layouts follow [VNTranslationTools](https://github.com/arcusmaximus/VNTranslationTools/tree/main/VNTextPatch.Shared/Scripts/AdvHd).
 Its MIT notice is retained in LICENSE. These are decoding layouts, not evidence
 of implemented opcode behavior.
+
+WS2 string operands are strict CP932. A game patched by VNTextPatch ships
+`sjis_ext.bin` beside its executable; while it is present, string operands
+decode VNTextPatch's SJIS tunnel pairs (a CP932 lead byte followed by a trail
+byte below 0x40) through that table and keep every other byte strict CP932,
+following `SjisTunnelEncoding` in VNTranslationTools. The table is read once
+before the first script loads. No table leaves CP932 unchanged; a malformed
+table, an unknown tunnel code or a truncated pair fails visibly. Save-data
+names and the Lua-side SJIS conversions keep strict CP932.

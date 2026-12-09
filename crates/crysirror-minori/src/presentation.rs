@@ -145,7 +145,7 @@ pub struct Presentation {
     pub auto_advance_message: bool,
     panel: Vec<Sprite>,
     fade: Option<PanelFade>,
-    movie: Option<(u32, bool)>,
+    movie: Option<(u32, bool, String)>,
     movie_soundtrack: bool,
     choices: Vec<SelectOption>,
     selected: usize,
@@ -405,7 +405,7 @@ impl Presentation {
     pub fn leave_story(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
         if self.zoom.take().is_some_and(|z| z.published) { h.release_surface(c, ZOOM_PIXELS)?; }
         if self.tile_transition.is_some() { self.end_tile_transition(h, c)?; }
-        if let Some((id, _)) = self.movie {
+        if let Some((id, _, _)) = self.movie {
             h.media_request(c, MediaRequest::Stop { id })?;
         }
         for (slot,item) in self.breaths.iter().enumerate() {
@@ -1710,10 +1710,17 @@ impl Presentation {
         c: ClientId,
         activate: bool,
     ) -> Result<bool> {
-        let (id, skippable) = self.movie.context("missing minori movie")?;
+        let (id, skippable, name) = self.movie.clone().context("missing minori movie")?;
         let phase = h.media_info(c, id)?.phase;
-        ensure!(phase != MediaPhase::Failed, "minori movie decode failed");
-        if (skippable && activate) || matches!(phase, MediaPhase::Ended | MediaPhase::Stopped) {
+        if phase == MediaPhase::Failed {
+            //A movie that cannot be decoded is treated as ended: its layer
+            //is removed, the soundtrack stops and the script continues.
+            log::warn!("minori: movie '{name}' unavailable, continuing without it: decode failed");
+        }
+        if phase == MediaPhase::Failed
+            || (skippable && activate)
+            || matches!(phase, MediaPhase::Ended | MediaPhase::Stopped)
+        {
             h.media_request(c, MediaRequest::Stop { id })?;
             submit(&mut self.published, h, c, vec![remove(MOVIE)])?;
             if self.movie_soundtrack {
@@ -1906,7 +1913,7 @@ impl Presentation {
                         255,
                     )],
                 )?;
-                self.movie = Some((id, m.skippable));
+                self.movie = Some((id, m.skippable, m.name));
             }
             VmEvent::ApplyChar(req) => {
                 let mut ops = Vec::new();

@@ -107,7 +107,7 @@ impl Runtime {
         }
         let culture = self.builtin_type(CULTURE);
         let mut ty = self.builtin_type("System.Threading.AsyncLocal`1");
-        ty.generic_args = vec![culture];
+        ty.generic_args = (vec![culture]).into();
         let value = Value::Object(self.heap.allocate(ObjectData::Instance {
             ty,
             fields: crate::value::FieldMap::new(),

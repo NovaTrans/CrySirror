@@ -387,11 +387,11 @@ fn installed_kks_apply_publishes_edits_and_releases_cpu_access() -> Result<()> {
             std::slice::from_ref(&wrapper)
         )? == Some(Value::I32(255))
     );
-    ensure!(pixels(engine, id)?.context("presentation pixels")?.rgba == [0; 8]);
+    ensure!(pixels(engine, id)?.context("presentation pixels")?.rgba[..] == [0; 8]);
     let apply = vm.find_method(ty.assembly, "UnityEngine.Texture2D", "Apply", 2)?;
     vm.invoke(apply, &[wrapper.clone(), Value::I32(0), Value::I32(1)])?;
     ensure!(
-        pixels(engine, id)?.context("published pixels")?.rgba == [0, 0, 255, 255, 255, 0, 0, 255]
+        pixels(engine, id)?.context("published pixels")?.rgba[..] == [0, 0, 255, 255, 255, 0, 0, 255]
     );
     let get = vm.find_method(ty.assembly, "UnityEngine.Texture2D", "get_isReadable", 0)?;
     ensure!(vm.invoke(get, std::slice::from_ref(&wrapper))? == Some(Value::I32(0)));

@@ -307,7 +307,7 @@ impl Runtime {
                 && self.is_value_type(&returned)?
             {
                 let mut ty = self.builtin_type("System.Nullable`1");
-                ty.generic_args = vec![returned];
+                ty.generic_args = (vec![returned]).into();
                 returned = ty;
             }
         } else {
@@ -554,8 +554,8 @@ impl Runtime {
                         constructor = Some(MethodHandle {
                             assembly: ty.assembly,
                             token,
-                            type_args: ty.generic_args.clone(),
-                            method_args: Vec::new(),
+                            type_args: (ty.generic_args.clone()).into(),
+                            method_args: (Vec::new()).into(),
                         });
                         break;
                     }

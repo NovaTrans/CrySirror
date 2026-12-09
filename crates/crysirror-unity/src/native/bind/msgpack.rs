@@ -5,7 +5,10 @@
 //! index (gaps are nil), `[Key(string)]` maps, `[IgnoreMember]` and
 //! `[IgnoreDataMember]` skip, serialization callbacks run, Unity vectors and
 //! colors are float arrays, enums use the underlying integer, DateTime is the
-//! timestamp extension. Formatters are not emitted at run time.
+//! timestamp extension (UTC), TimeSpan its ticks, HashSet/Queue/Stack arrays
+//! in enumeration order, Version its string, multidimensional arrays their
+//! lengths and row-major elements. Formatters are not emitted at
+//! run time.
 use crate::msgpack::{self as mp, Value as M};
 use crate::native::{Engine, R, Shared, host, math::f32_arg};
 use crysirror_dotnet::clr::{
@@ -154,10 +157,10 @@ fn info(e: &Engine, vm: &mut Runtime, ty: &TypeHandle) -> R<Arc<ObjInfo>> {
             }
             let Some(key) = key_of(p.token, &p.name) else { continue };
             let mut gh = MethodHandle::new(t.assembly, get);
-            gh.type_args = t.generic_args.clone();
+            gh.type_args = (t.generic_args.clone()).into();
             let sh = set.map(|s| {
                 let mut h = MethodHandle::new(t.assembly, s);
-                h.type_args = t.generic_args.clone();
+                h.type_args = (t.generic_args.clone()).into();
                 h
             });
             let ret = g.signature.return_type.clone();
@@ -240,15 +243,33 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                 other => return Err(err(format!("expected string, got {other:?}"))),
             },
             "System.Decimal" => vm.default_value(ty)?,
-            "System.DateTime" => {
-                let ticks = match v {
-                    M::Ext(-1, b) => timestamp_ticks(b),
-                    other => int(other),
-                };
-                let dt = vm.default_value(ty)?;
-                let _ = ticks;
-                dt
-            }
+            // VersionFormatter: the Version.ToString() text.
+            "System.Version" => match v {
+                M::Nil => Value::Null,
+                M::Str(t) => vm.parse_version(t)?,
+                other => return Err(err(format!("expected version string, got {other:?}"))),
+            },
+            // DateTimeFormatter: the timestamp extension, read as UTC.
+            "System.DateTime" => match v {
+                M::Ext(-1, b) => vm.new_time_value("System.DateTime", timestamp_ticks(b), 1),
+                other => return Err(err(format!("expected a timestamp, got {:.120}", format!("{other:?}")))),
+            },
+            // TimeSpanFormatter: ticks.
+            "System.TimeSpan" => vm.new_time_value("System.TimeSpan", int(v), 0),
+            "System.Collections.Generic.HashSet" | "System.Collections.Generic.Queue" | "System.Collections.Generic.Stack" => match v {
+                M::Nil => Value::Null,
+                M::Array(items) => {
+                    let elem = ty.generic_args.first().cloned().ok_or_else(|| host("collection without T"))?;
+                    let mut values = Vec::with_capacity(items.len());
+                    for it in items {
+                        let x = read(e, vm, it, &elem, depth + 1)?;
+                        e.keep(vm, &x)?;
+                        values.push(x);
+                    }
+                    Value::Object(vm.new_collection(ty, values)?.ok_or_else(|| host(format!("{name} is not a collection")))?)
+                }
+                other => return Err(err(format!("expected array, got {other:?}"))),
+            },
             "System.Nullable" => match v {
                 M::Nil => Value::Null,
                 other => {
@@ -289,7 +310,25 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
                 other => return Err(err(format!("expected map, got {other:?}"))),
             },
             _ => {
-                if let Some(elem) = vm.array_element_type(ty) {
+                let rank = vm.array_rank(ty).unwrap_or(1);
+                if let Some(elem) = vm.array_element_type(ty).filter(|_| (2..=4).contains(&rank)) {
+                    // Two- to four-dimensional formatters: [lengths..., [row-major elements]].
+                    match v {
+                        M::Nil => Value::Null,
+                        M::Array(h) if h.len() == rank + 1 => {
+                            let lengths: Vec<usize> = h[..rank].iter().map(|x| usize::try_from(int(x)).map_err(|_| err("negative array length"))).collect::<R<_>>()?;
+                            let M::Array(items) = &h[rank] else { return Err(err("multidimensional array elements expected")) };
+                            let mut values = Vec::with_capacity(items.len());
+                            for it in items {
+                                let x = read(e, vm, it, &elem, depth + 1)?;
+                                e.keep(vm, &x)?;
+                                values.push(x);
+                            }
+                            Value::Object(vm.new_md_array(elem, &lengths, values)?)
+                        }
+                        other => return Err(err(format!("expected a {rank}-dimensional array header, got {:.120}", format!("{other:?}")))),
+                    }
+                } else if let Some(elem) = vm.array_element_type(ty) {
                     match v {
                         M::Nil => Value::Null,
                         M::Bin(b) => Value::Object(vm.new_array(elem, b.iter().map(|&x| Value::I32(i32::from(x))).collect())?),
@@ -318,7 +357,7 @@ fn read(e: &Engine, vm: &mut Runtime, v: &M, ty: &TypeHandle, depth: usize) -> R
         });
     }
     if let Some(&(_, layout, n)) = UNITY_FLOATS.iter().find(|(t, _, _)| *t == name) {
-        let M::Array(items) = v else { return Err(err(format!("{name} expects an array"))) };
+        let M::Array(items) = v else { return Err(err(format!("{name} expects an array, got {:.200}", format!("{v:?}")))) };
         let f: Vec<f32> = items.iter().take(n).map(|x| num(x) as f32).collect();
         return e.layouts.make(vm, layout, &f);
     }
@@ -411,6 +450,28 @@ fn timestamp_ticks(b: &[u8]) -> i64 {
 
 // ---- writer ----
 
+/// The timestamp extension (type -1) of UTC ticks: 32-bit seconds, 64-bit
+/// nanoseconds and seconds, or 96-bit, as MessagePack-CSharp writes it.
+fn w_timestamp(out: &mut Vec<u8>, ticks: i64) {
+    const UNIX_TICKS: i64 = 621_355_968_000_000_000;
+    let since = ticks - UNIX_TICKS;
+    let (secs, nanos) = (since.div_euclid(10_000_000), since.rem_euclid(10_000_000) * 100);
+    if secs >> 34 == 0 {
+        let data = ((nanos as u64) << 34) | secs as u64;
+        if data & 0xffff_ffff_0000_0000 == 0 {
+            out.extend_from_slice(&[0xd6, 0xff]);
+            out.extend_from_slice(&(data as u32).to_be_bytes());
+        } else {
+            out.extend_from_slice(&[0xd7, 0xff]);
+            out.extend_from_slice(&data.to_be_bytes());
+        }
+    } else {
+        out.extend_from_slice(&[0xc7, 12, 0xff]);
+        out.extend_from_slice(&(nanos as u32).to_be_bytes());
+        out.extend_from_slice(&secs.to_be_bytes());
+    }
+}
+
 fn w_int(out: &mut Vec<u8>, v: i64) {
     match v {
         0..=0x7f => out.push(v as u8),
@@ -488,7 +549,7 @@ fn w_bin(out: &mut Vec<u8>, b: &[u8]) {
 fn items(vm: &Runtime, v: &Value) -> R<Vec<Value>> {
     match v {
         Value::Object(o) => match vm.heap.get(*o)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => vm.list_values(*o),
         },
         _ => Ok(Vec::new()),
@@ -522,6 +583,17 @@ fn write(e: &Engine, vm: &mut Runtime, out: &mut Vec<u8>, v: &Value, ty: &TypeHa
                 out.extend_from_slice(&f.to_be_bytes());
             }
             ("System.String", s) => w_str(out, &String::from_utf16_lossy(&vm.string_value(s)?)),
+            ("System.Version", x) => w_str(out, &vm.version_string(x)?),
+            ("System.DateTime", x) => w_timestamp(out, vm.datetime_utc_ticks(x)?),
+            ("System.TimeSpan", x) => w_int(out, vm.time_value_parts(x)?.0),
+            ("System.Collections.Generic.HashSet" | "System.Collections.Generic.Queue" | "System.Collections.Generic.Stack", x) => {
+                let elem = ty.generic_args.first().cloned().ok_or_else(|| host("collection without T"))?;
+                let list = vm.collection_values(x)?.ok_or_else(|| host(format!("{name} is not a collection")))?;
+                w_header(out, list.len(), 0x90, 15, 0xdc, 0xdd);
+                for x in list {
+                    write(e, vm, out, &x, &elem, depth + 1)?;
+                }
+            }
             ("System.Nullable", Value::Object(o)) => {
                 let inner = ty.generic_args.first().cloned().ok_or_else(|| host("Nullable without T"))?;
                 let value = match vm.heap.get(*o)? {
@@ -548,7 +620,18 @@ fn write(e: &Engine, vm: &mut Runtime, out: &mut Vec<u8>, v: &Value, ty: &TypeHa
                 }
             }
             _ => {
-                if let Some(elem) = vm.array_element_type(ty) {
+                let rank = vm.array_rank(ty).unwrap_or(1);
+                if let Some(elem) = vm.array_element_type(ty).filter(|_| (2..=4).contains(&rank)) {
+                    let (lengths, values) = vm.array_dims(v)?;
+                    w_header(out, rank + 1, 0x90, 15, 0xdc, 0xdd);
+                    for l in &lengths {
+                        w_int(out, *l as i64);
+                    }
+                    w_header(out, values.len(), 0x90, 15, 0xdc, 0xdd);
+                    for x in values {
+                        write(e, vm, out, &x, &elem, depth + 1)?;
+                    }
+                } else if let Some(elem) = vm.array_element_type(ty) {
                     let list = items(vm, v)?;
                     if vm.type_name(&elem)? == "System.Byte" {
                         let b: Vec<u8> = list.iter().map(|x| x.as_i32().unwrap_or(0) as u8).collect();
@@ -718,4 +801,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     // dynamic assembly.
     vm.bind(MethodKey::new("MessagePack.Internal.DynamicAssembly", ".ctor", &["System.String"], false), |_, _| Ok(None));
     let _ = f32_arg;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timestamps_round_trip_in_each_width() {
+        const UNIX: i64 = 621_355_968_000_000_000;
+        // 32-bit seconds, 64-bit with nanoseconds, 96-bit before 1970.
+        for (ticks, header) in [(UNIX + 1_700_000_000 * 10_000_000, [0xd6u8, 0xff]), (UNIX + 1_700_000_000 * 10_000_000 + 1234, [0xd7, 0xff]), (UNIX - 10_000_000, [0xc7, 12])] {
+            let mut out = Vec::new();
+            w_timestamp(&mut out, ticks);
+            assert_eq!(out[..2], header);
+            let body = if header[0] == 0xc7 { &out[3..] } else { &out[2..] };
+            assert_eq!(timestamp_ticks(body), ticks);
+        }
+    }
 }

@@ -1,0 +1,5 @@
+LIBRARY msvcrt.dll
+EXPORTS
+  _except_handler3
+  __CxxFrameHandler3
+  _CxxThrowException@8

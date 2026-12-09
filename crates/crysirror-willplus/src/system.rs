@@ -202,7 +202,10 @@ impl System {
 /// Run chunk main functions in order.
 pub fn run_chunks(lua: &mut Lua, chunks: &[(String, Vec<u8>)], host: &mut dyn Host) -> Result<()> {
     for (name, bytes) in chunks {
-        let proto = crysirror_lua::chunk::load(bytes).with_context(|| format!("AdvHD Lua chunk {name}"))?;
+        // AdvHD ships Lua 5.1 bytecode; load_any also accepts 5.3/LuaJIT
+        // chunks and source in the 5.1 dialect.
+        let proto = crysirror_lua::loader::load_any(bytes, name, crysirror_lua::Dialect::Lua51)
+            .with_context(|| format!("AdvHD Lua chunk {name}"))?;
         let main = lua.load(proto)?;
         lua.call(&main, vec![], host).with_context(|| format!("AdvHD Lua chunk {name}"))?;
     }

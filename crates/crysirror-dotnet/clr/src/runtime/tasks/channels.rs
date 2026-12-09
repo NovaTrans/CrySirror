@@ -164,23 +164,23 @@ pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<Typ
     let args = &ty.generic_args;
     match name {
         CHANNEL1 if args.len() == 1 => vec![(CHANNEL2, vec![args[0].clone(), args[0].clone()])],
-        BOUNDED | UNBOUNDED | SINGLE if args.len() == 1 => vec![(CHANNEL1, args.clone())],
+        BOUNDED | UNBOUNDED | SINGLE if args.len() == 1 => vec![(CHANNEL1, (args.clone()).into())],
         BOUNDED_READER | UNBOUNDED_READER | SINGLE_READER if args.len() == 1 => {
-            vec![(READER, args.clone())]
+            vec![(READER, (args.clone()).into())]
         }
         BOUNDED_WRITER | UNBOUNDED_WRITER | SINGLE_WRITER if args.len() == 1 => {
-            vec![(WRITER, args.clone())]
+            vec![(WRITER, (args.clone()).into())]
         }
         BOUNDED_OPTIONS | UNBOUNDED_OPTIONS => vec![(OPTIONS, vec![])],
         CLOSED_EXCEPTION => vec![("System.InvalidOperationException", vec![])],
         ITERATOR if args.len() == 1 => vec![
             (
                 "System.Collections.Generic.IAsyncEnumerable`1",
-                args.clone(),
+                (args.clone()).into(),
             ),
             (
                 "System.Collections.Generic.IAsyncEnumerator`1",
-                args.clone(),
+                (args.clone()).into(),
             ),
             ("System.IAsyncDisposable", vec![]),
         ],

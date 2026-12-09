@@ -1,0 +1,55 @@
+The `.asb` read rules and the `.iet` tag grammar in `script.rs` are ported from
+VNTranslationTools (https://github.com/arcusmaximus/VNTranslationTools),
+pinned at commit 36fbe909d02f2e9bb187443e03e2df595f56bfec:
+
+- VNTextPatch.Shared/Scripts/Artemis/ArtemisAsbScript.cs
+  (https://github.com/arcusmaximus/VNTranslationTools/blob/36fbe909d02f2e9bb187443e03e2df595f56bfec/VNTextPatch.Shared/Scripts/Artemis/ArtemisAsbScript.cs)
+  `ReadFile` / `ReadItem` / `ReadString`: the five-byte `ASB\0\0` header
+  (rejected below nine bytes), the i32 item count, type 0 command records
+  (name, i32 line number, i32 attribute count, name/value string pairs), type 1
+  label records, and strings as i32 byte length + UTF-8 payload + NUL, where
+  the declared length must equal the distance to the first NUL. This adapter
+  adds the trailing-byte check and the named failures.
+- VNTextPatch.Shared/Scripts/Artemis/ArtemisTxtScript.cs
+  (https://github.com/arcusmaximus/VNTranslationTools/blob/36fbe909d02f2e9bb187443e03e2df595f56bfec/VNTextPatch.Shared/Scripts/Artemis/ArtemisTxtScript.cs)
+  `CommandRegex`: a command name excludes `]`, `'` and space; an attribute name
+  excludes `]`, `=` and space; `=` may be surrounded by spaces; a value is
+  `"…"`, `'…'` (a backslash escapes the next byte, kept raw) or a bare run
+  excluding `]`, `"`, `'` and space. `RemoveComment` and `IsLabel`: `//`
+  comments and `*name` labels. That class handles `.art`; the same grammar is
+  applied here to `.iet`, which is the container the sample game boots from.
+
+Two deliberate differences from the translation tool's line scanner: a line is
+scanned for a *sequence* of `[…]` groups instead of one anchored group (the
+real `system/first.iet` puts `[calllua …][wt]` on one line and the boot chain
+needs both to fire), and `//` opens a comment only at line start, so a `//`
+inside a quoted value stays data. Text outside a tag, label or `[lua]` block is
+rejected instead of being collected as a message.
+
+Only those reading rules were used; the tool's Lua table parser, text
+extraction and patch writer were not. The rules were re-checked against the
+real `system/first.iet` and `system/{save,script,ui}.asb` bytes of the sample
+game; the counts and the commands that produced them are in
+`docs/validation/artemis.md`.
+
+MIT License
+
+Copyright (c) 2021 arcusmaximus
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

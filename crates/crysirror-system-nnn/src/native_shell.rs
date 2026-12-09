@@ -319,7 +319,7 @@ pub struct NativeLogoPlayer {
     corner_colors: Vec<[bool; 2]>,
     resources: crate::resource_bridge::NativeResources,
     pool: TaskPool,
-    source_task: Option<Task<crate::resource_bridge::NativeImageSource>>,
+    source_task: Option<Task<Option<crate::resource_bridge::NativeImageSource>>>,
     source_job: Option<ImageJob>,
     source: Option<Arc<dyn ImageResource>>,
     frame_job: Option<(LogoFrame, ImageJob)>,
@@ -542,6 +542,17 @@ impl NativeLogoPlayer {
             let Some(source) = task.try_take()? else {
                 return Ok(false);
             };
+            self.source_task = None;
+            //A logo page whose image is absent degrades locally: the page is
+            //skipped and the remaining logo sequence continues.
+            let Some(source) = source else {
+                log::warn!(
+                    "NNN: logo image '{}' unavailable, continuing without it",
+                    self.specs[self.index].source.loose
+                );
+                self.next();
+                return Ok(false);
+            };
             self.source_job = Some(
                 host.image_metadata(self.client)?.begin_process(
                     source.input,
@@ -552,13 +563,18 @@ impl NativeLogoPlayer {
                 )?,
             );
             self.api_calls += 1;
-            self.source_task = None;
         }
         if let Some(job) = &mut self.source_job {
             match job.poll()? {
                 ImageProcessState::Pending => return Ok(false),
                 ImageProcessState::Failed(error) => {
-                    anyhow::bail!("NNN logo shared image decode: {error}")
+                    log::warn!(
+                        "NNN: logo image '{}' unavailable, continuing without it: {error:#}",
+                        self.specs[self.index].source.loose
+                    );
+                    self.source_job = None;
+                    self.next();
+                    return Ok(false);
                 }
                 ImageProcessState::Ready(image) => {
                     ensure!(image.client() == self.client, "NNN logo image client");
@@ -636,8 +652,9 @@ impl NativeLogoPlayer {
                 let spec = self.specs[self.index].source.clone();
                 let resources = self.resources.clone();
                 self.source_task = Some(
-                    self.pool
-                        .spawn(move |cancel| resources.image_source(&spec, &cancel))?,
+                    self.pool.spawn(move |cancel| {
+                        resources.optional_image_source(&spec, &cancel)
+                    })?,
                 );
             }
             return Ok(false);

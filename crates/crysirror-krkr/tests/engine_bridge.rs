@@ -1273,3 +1273,62 @@ fn prerendered_font_binding_uses_async_engine_face_and_retained_text_nodes() {
     let canvas=r.host.engine.canvases.surface(ClientId(1),1).unwrap();let nodes=serde_json::to_string(&canvas.nodes).unwrap();assert!(nodes.contains("__font/1/"),"{nodes}");assert!(nodes.contains("AA"),"{nodes}");
     assert!(native["error"].is_null());
 }
+
+#[test]
+fn bookmark_offset_modes_append_and_read_the_struct_behind_the_thumbnail() {
+    let (d, mut r) = fixture(
+        r#"
+ var data=%[id:'SAVEID',number:42,text:'保存'];
+ (Dictionary.saveStruct incontextof data)(System.dataPath+'bookmark.ksd','o6');
+ var read=Scripts.evalStorage(System.dataPath+'bookmark.ksd','o6');
+ if(read.id!='SAVEID'||read.number!=42||read.text!='保存')throw new Exception('offset evalStorage');
+ var denied=false;try{Scripts.evalStorage(System.dataPath+'bookmark.ksd','o999999');}catch(e){denied=true;}
+ if(!denied)throw new Exception('offset past end admitted');
+ Debug.message('bookmark-offset-ready');
+ "#,
+        &[],
+    );
+    let save = d.path().join("state/krkr/synthetic/save");
+    std::fs::create_dir_all(&save).unwrap();
+    std::fs::write(save.join("bookmark.ksd"), b"BM0000").unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    loop {
+        r.tick(0, InputFrame::default()).unwrap();
+        if r.inspect()["sessions"][0]["native"]["log_tail"]
+            .to_string()
+            .contains("bookmark-offset-ready")
+        {
+            break;
+        }
+        assert!(std::time::Instant::now() < end, "{}", r.inspect());
+        std::thread::yield_now();
+    }
+    let storage = r.host.storage(ClientId(1)).unwrap();
+    let b = storage
+        .read(
+            &crysirror_core::path::VfsPath::new(
+                crysirror_core::path::Mount::Save,
+                "bookmark.ksd",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(&b[..6], b"BM0000");
+    assert_eq!(&b[6..8], &[0xff, 0xfe]);
+}
+
+#[test]
+fn eval_storage_probes_binary_struct_at_the_requested_offset() {
+    let (_dir, mut runtime) = fixture(
+        r#"
+        if (Scripts.evalStorage('plain.bin') != 42) throw new Exception('binary value');
+        if (Scripts.evalStorage('bookmark.bin', 'o6') != 42) throw new Exception('prefixed binary value');
+        var rejected = false;
+        try { Scripts.evalStorage('plain.bin', 'o999999'); } catch (e) { rejected = true; }
+        if (!rejected) throw new Exception('binary offset past EOF accepted');
+        Debug.message('binary-offset-ready');
+        "#,
+        &[("plain.bin", "KBAD100\0*"), ("bookmark.bin", "BM0000KBAD100\0*")],
+    );
+    wait_for_startup_log(&mut runtime, InputFrame::default(), "binary-offset-ready");
+}

@@ -249,7 +249,7 @@ impl SceneAudio {
                 let workers = pool.clone();
                 let work = move |cancel: Cancellation| -> Result<PreparedChannel> {
                     cancel.check()?;
-                    let mut ready = prepare(asset(input, 1., authority.as_ref())?, None, p)?;
+                    let mut ready = prepare(asset(input, 1., authority.as_ref(), None)?, None, p)?;
                     if nonblocking {
                         let mut src = BufferedSource::prepare_cancellable(
                             ready.source,

@@ -11,6 +11,10 @@ mod tyrano;
 mod flash;
 mod minori;
 mod exhibit;
+#[cfg(not(target_arch = "wasm32"))]
+mod rgss;
+mod rpg2k;
+mod rmmv;
 mod renpy;
 mod amanatsu;
 #[cfg(feature = "unity-player")]
@@ -30,6 +34,10 @@ mod n2system;
 mod malie;
 mod rscript;
 mod willplus;
+mod aoi;
+mod srpgstudio;
+mod artemis;
+mod bishop;
 mod pasture;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
@@ -245,6 +253,11 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = cocos2d::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = tyrano::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = exhibit::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plan) = rgss::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = rpg2k::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plan) = rmmv::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = amanatsu::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = naughty_dog::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = system4::detect(dir, &names, &name)? { return Ok(plan); }
@@ -261,6 +274,10 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = n2system::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = rscript::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = willplus::detect(dir,&names,&name)? {return Ok(plan);}
+    if let Some(plan) = aoi::detect(dir,&names,&name)? {return Ok(plan);}
+    if let Some(plan) = srpgstudio::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = artemis::detect(dir,&names,&name)? {return Ok(plan);}
+    if let Some(plan) = bishop::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = pasture::detect(dir, &names, &name)? { return Ok(plan); }
     if find(&names, "data.xp3").is_some() || find(&names, "arc").is_some() {
         let archives = krkr_probe::with_archive_directory(dir, &names)?;
@@ -329,10 +346,13 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
                                 [0xb6, 0xab, 0] => Some("dc4ph / 0xabb6"),
                                 [0x9f, 0xa0, 0] => Some("dc3wy / 0xa09f"),
                                 [0x71, 0x8a, 0] => Some("dc3 / 0x8a71"),
+                                [0xb9, 0xa6, 0] => Some("adv32 / 0xa6b9"),
+                                [0x9a, 0x9f, 0] => Some("adv32 / 0x9f9a"),
+                                [0x97, 0x9e, 0] => Some("adv32 / 0x9e97"),
                                 _ => None,
                             };
                             if let Some(abi) = abi {
-                                if matches!(version,[0xb6,0xab,0]|[0x9f,0xa0,0]|[0x71,0x8a,0]) {
+                                if matches!(version,[0xb6,0xaa,0]|[0xb6,0xab,0]|[0x9f,0xa0,0]|[0x71,0x8a,0]|[0xb9,0xa6,0]|[0x9a,0x9f,0]|[0x97,0x9e,0]) {
                                     {
                                         let program=crysirror_circus::Program::parse(&bytes)?;
                                         let (canvas,config)=match program.profile {
@@ -341,6 +361,10 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
                                             //D.C.III runs on the DC3WY interpreter through
                                             //crysirror_circus::dc3_original's opcode translation.
                                             crysirror_circus::Profile::Dc3=>([1024,576],json!({"script":"start","font":"default","abi":"dc3-8a71","installation_policy":"mounted-resources"})),
+                                            crysirror_circus::Profile::Adv32A6b9=>([1280,720],json!({"script":"start","font":"default","abi":"adv32-a6b9"})),
+                                            crysirror_circus::Profile::Adv32A9f9a=>([1280,720],json!({"script":"start","font":"default","abi":"adv32-a9f9a"})),
+                                            crysirror_circus::Profile::Dc4=>([1280,720],json!({"script":"start","font":"default","abi":"dc4-aab6"})),
+                                            crysirror_circus::Profile::Adv32A9e97=>([1280,720],json!({"script":"start","font":"default","abi":"adv32-9e97"})),
                                             _=>bail!("Circus execution/header profile mismatch"),
                                         };
                                         return Ok(Plan {
@@ -355,7 +379,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
                             }
                             if version[2]==0 {
                                 let abi=u16::from_le_bytes([version[0],version[1]]);
-                                bail!("recognized Circus MES ABI {abi:#06x} in {}; this script version has no native interpreter yet (the player currently executes DC4 Plus Harmony / 0xabb6)",dir.display());
+                                bail!("recognized Circus MES ABI {abi:#06x} in {}; this script version has no native interpreter yet",dir.display());
                             }
                         }
                     }
@@ -1566,38 +1590,62 @@ mod tests {
         assert!(detect(dir.path()).unwrap_err().to_string().contains("escapes client capability root"));
     }
 
-    #[test]
-    fn circus_recognition_selects_only_the_available_native_profile() {
-        let dir = tempfile::tempdir().unwrap();
-        let scripts = dir.path().join("Advdata/MES");
+    fn install_circus_start(root: &Path, version: u16, suffix: u8) {
+        let scripts = root.join("Advdata/MES");
         std::fs::create_dir_all(&scripts).unwrap();
         let mut bytes = Vec::new();
         bytes.extend(2u32.to_le_bytes());
         bytes.extend(3u32.to_le_bytes());
         bytes.extend([0; 8]);
-        bytes.extend([0xb6, 0xab, 0, 0, 0, 0]);
-        std::fs::write(scripts.join("start.mes"), &bytes).unwrap();
-        {
-            let plan = detect(dir.path()).unwrap();
+        bytes.extend(version.to_le_bytes());
+        bytes.extend([suffix, 0, 0, 0]);
+        std::fs::write(scripts.join("start.mes"), bytes).unwrap();
+    }
+
+    #[test]
+    fn circus_detected_mes_profiles_create_a_runtime() -> anyhow::Result<()> {
+        for (version, abi, canvas) in [
+            (0xabb6, None, [1280, 720]),
+            (0xa09f, Some("dc3wy-a09f"), [1024, 576]),
+            (0x8a71, Some("dc3-8a71"), [1024, 576]),
+            (0xaab6, Some("dc4-aab6"), [1280, 720]),
+            (0xa6b9, Some("adv32-a6b9"), [1280, 720]),
+            (0x9f9a, Some("adv32-a9f9a"), [1280, 720]),
+            (0x9e97, Some("adv32-9e97"), [1280, 720]),
+        ] {
+            let game = tempfile::tempdir()?;
+            let saves = tempfile::tempdir()?;
+            install_circus_start(game.path(), version, 0);
+            let plan = detect(game.path())?;
             assert_eq!(plan.engine, "circus");
-            assert_eq!(plan.project["canvas"], json!([1280, 720]));
-            assert_eq!(
-                plan.project["clients"][0]["config"],
-                json!({"script":"start","font":"default"})
-            );
+            assert_eq!(plan.project["canvas"], json!(canvas));
+            let mut config = json!({"script":"start","font":"default"});
+            if let Some(abi) = abi {
+                config["abi"] = json!(abi);
+            }
+            if matches!(version, 0xa09f | 0x8a71) {
+                config["installation_policy"] = json!("mounted-resources");
+            }
+            assert_eq!(plan.project["clients"][0]["config"], config);
+            crysirror_runtime::Runtime::with_asset_root(
+                serde_json::from_value(plan.project)?,
+                game.path(),
+                saves.path(),
+                crate::core::adapter_registry()?,
+            ).with_context(|| format!("creating Circus VM for MES {version:#06x}"))?;
         }
-        bytes[17] = 0xaa;
-        std::fs::write(scripts.join("start.mes"), &bytes).unwrap();
-        assert!(detect(dir.path())
-            .unwrap_err()
-            .to_string()
-            .contains("this ABI is not implemented"));
-        bytes[16] = 0;
-        std::fs::write(scripts.join("start.mes"), &bytes).unwrap();
-        assert!(detect(dir.path())
-            .unwrap_err()
-            .to_string()
-            .contains("no supported game engine"));
+        Ok(())
+    }
+
+    #[test]
+    fn circus_rejects_unknown_versions_and_invalid_signatures() {
+        let game = tempfile::tempdir().unwrap();
+        install_circus_start(game.path(), 0xffff, 0);
+        let error = detect(game.path()).unwrap_err().to_string();
+        assert!(error.contains("recognized Circus MES ABI 0xffff"), "{error}");
+        install_circus_start(game.path(), 0xabb6, 1);
+        let error = detect(game.path()).unwrap_err().to_string();
+        assert!(error.contains("no supported game engine"), "{error}");
     }
 
     #[test]

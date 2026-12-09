@@ -76,12 +76,9 @@ impl crate::TextSystem {
         );
         let font = self.font(&spec.font)?;
         for glyph in &spec.glyphs {
-            ensure!(
-                glyph.character.is_whitespace() || font.glyph_id(glyph.character).0 != 0,
-                "font {} lacks glyph {}",
-                spec.font,
-                glyph.character
-            );
+            if !glyph.character.is_whitespace() && font.glyph_id(glyph.character).0 == 0 {
+                crate::report_missing_glyph(&spec.font, glyph.character);
+            }
         }
         let size = f32::from(spec.size);
         let size = size.max(1.0);

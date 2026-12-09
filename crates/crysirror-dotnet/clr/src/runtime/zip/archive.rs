@@ -192,7 +192,7 @@ pub(super) fn ensure_entries(vm: &mut Runtime, archive: &Value) -> VmResult<()> 
     // Publish the complete validated directory in one operation.
     let mut list_ty = vm.builtin_type("System.Collections.Generic.List`1");
     let item = vm.builtin_type(ENTRY);
-    list_ty.generic_args = vec![item.clone()];
+    list_ty.generic_args = (vec![item.clone()]).into();
     let list = vm.list_new_values(&list_ty, values, count)?;
     root(vm, Value::Object(list));
     let view = vm.list_readonly_view(list, &item)?;
@@ -287,7 +287,7 @@ fn initialize(vm: &mut Runtime, args: &[Value]) -> VmResult<()> {
         set_number(vm, archive, POSITION, position as u64)?;
         let item = vm.builtin_type(ENTRY);
         let mut ty = vm.builtin_type("System.Collections.Generic.List`1");
-        ty.generic_args = vec![item.clone()];
+        ty.generic_args = (vec![item.clone()]).into();
         let list = vm.list_new_values(&ty, Vec::new(), 0)?;
         root(vm, Value::Object(list));
         let view = vm.list_readonly_view(list, &item)?;

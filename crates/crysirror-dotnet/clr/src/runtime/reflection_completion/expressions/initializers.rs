@@ -310,7 +310,7 @@ impl Runtime {
     fn expr_init_accessor(&mut self, receiver: &Value, member: &Member, setter: bool, values: Vec<Value>) -> VmResult<Option<Value>> {
         let property = member.property.as_ref().ok_or_else(|| invalid("initializer property required"))?;
         let token = if setter { property.setter } else { property.getter }.ok_or_else(|| invalid("initializer property accessor missing"))?;
-        let method = MethodHandle { assembly: member.owner.assembly, token, type_args: member.owner.generic_args.clone(), method_args: Vec::new() };
+        let method = MethodHandle { assembly: member.owner.assembly, token, type_args: (member.owner.generic_args.clone()).into(), method_args: (Vec::new()).into() };
         self.expr_execute_method(&method, if member.is_static { Value::Null } else { receiver.clone() }, values)
     }
 

@@ -21,6 +21,61 @@ impl Runtime {
         self.native_value_layout(ty, &mut HashSet::default(), false, true)
     }
 
+    /// The packed array-element layout of a reference-free value type: its
+    /// sequential native layout with each field's type, so packed bytes are
+    /// the CLI element image. `None` for references, explicit layouts,
+    /// padded/fixed-size layouts and builtin non-primitive value types.
+    pub(crate) fn packed_value_layout(&mut self, ty: &TypeHandle) -> Result<Option<std::sync::Arc<PackedLayout>>> {
+        let native = match self.native_value_layout(ty, &mut HashSet::default(), false, false) {
+            Ok(layout) => layout,
+            Err(Error::Managed { .. } | Error::Unsupported(_) | Error::TypeLoad(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        self.packed_from_native(ty, &native)
+    }
+
+    fn packed_from_native(&mut self, ty: &TypeHandle, native: &NativeValueLayout) -> Result<Option<std::sync::Arc<PackedLayout>>> {
+        let kind = match &native.kind {
+            NativeValueKind::Scalar(s) => PackedKind::Scalar(match s {
+                NativeScalar::I8 => PackedScalar::I8,
+                NativeScalar::U8 => PackedScalar::U8,
+                NativeScalar::I16 => PackedScalar::I16,
+                NativeScalar::U16 => PackedScalar::U16,
+                NativeScalar::I32 | NativeScalar::U32 => PackedScalar::I32,
+                NativeScalar::I64 => PackedScalar::I64,
+                NativeScalar::F32 => PackedScalar::F32,
+                NativeScalar::F64 => PackedScalar::F64,
+                NativeScalar::NativeInt => PackedScalar::NativeInt,
+            }),
+            NativeValueKind::Fields(fields) => {
+                if fields.is_empty() || ty.is_builtin() {
+                    return Ok(None);
+                }
+                let mut out = Vec::with_capacity(fields.len());
+                let mut end = 0usize;
+                for (field, offset, layout) in fields {
+                    let metadata = self.assembly(field.assembly)?.field(field.token)?.clone();
+                    if matches!(metadata.ty, TypeSig::Ptr(_) | TypeSig::FnPtr(_)) {
+                        return Ok(None);
+                    }
+                    let field_ty = self.resolve_sig(field.assembly, &metadata.ty, &ty.generic_args, &[])?;
+                    let Some(inner) = self.packed_from_native(&field_ty, layout)? else {
+                        return Ok(None);
+                    };
+                    end = end.max(offset + layout.size);
+                    out.push((field.clone(), *offset, inner));
+                }
+                // Trailing class-size padding (fixed buffers) lives outside
+                // the declared fields; such types stay unpacked.
+                if native.size != end.next_multiple_of(native.align) {
+                    return Ok(None);
+                }
+                PackedKind::Fields(out)
+            }
+        };
+        Ok(Some(std::sync::Arc::new(PackedLayout { ty: ty.clone(), size: native.size, kind })))
+    }
+
     pub(in crate::runtime) fn gc_object_layout(&mut self, object: ObjectRef) -> Result<NativeObjectLayout> {
         enum Shape {
             Array(TypeHandle, usize),

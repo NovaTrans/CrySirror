@@ -58,13 +58,12 @@ fn impossible_component(relative: &str) -> bool {
 /// each component is matched ASCII-case-insensitively. An exact name wins, and
 /// two case-folded matches in one directory resolve to nothing rather than
 /// to an arbitrary file.
-fn fold_asset_case(dir: &Dir, relative: &str) -> Option<String> {
+fn fold_asset_case(dir: &Dir, folds: &FoldCache, relative: &str) -> Option<String> {
     let mut resolved = String::new();
     for part in relative.split('/').filter(|p| !p.is_empty()) {
-        let entries = if resolved.is_empty() { dir.entries() } else { dir.read_dir(&resolved) }.ok()?;
-        let mut found: Option<String> = None;
-        for entry in entries.flatten().take(MAX_DIRECTORY_ENTRIES + 1) {
-            let Ok(name) = entry.file_name().into_string() else { continue };
+        let names = folds.names(dir, &resolved)?;
+        let mut found: Option<&str> = None;
+        for name in names.iter() {
             if name == part {
                 found = Some(name);
                 break;
@@ -79,17 +78,53 @@ fn fold_asset_case(dir: &Dir, relative: &str) -> Option<String> {
         if !resolved.is_empty() {
             resolved.push('/');
         }
-        resolved.push_str(&found?);
+        resolved.push_str(found?);
     }
     Some(resolved)
 }
-/// The on-disk spelling of an asset path: the path itself when it exists,
-/// else its case-folded match.
-fn asset_spelling<'a>(dir: &Dir, relative: &'a str) -> std::borrow::Cow<'a, str> {
-    if relative.is_empty() || dir.symlink_metadata(relative).is_ok() {
-        return relative.into();
+/// Directory listings used for case folding, by resolved directory. The
+/// asset mount is read-only to the engine, so a listing is read once instead
+/// of on every missed lookup (a miss in a directory of thousands of files
+/// would otherwise read all of them each time). Bounded by directory count.
+#[derive(Default)]
+struct FoldCache(Mutex<std::collections::HashMap<String, Arc<Vec<String>>>>);
+impl FoldCache {
+    fn names(&self, dir: &Dir, resolved: &str) -> Option<Arc<Vec<String>>> {
+        if let Some(names) = self.0.lock().ok()?.get(resolved) {
+            return Some(names.clone());
+        }
+        let entries = if resolved.is_empty() { dir.entries() } else { dir.read_dir(resolved) }.ok()?;
+        let names: Vec<String> = entries
+            .flatten()
+            .take(MAX_DIRECTORY_ENTRIES + 1)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        let names = Arc::new(names);
+        let mut map = self.0.lock().ok()?;
+        if map.len() >= 256 {
+            map.clear();
+        }
+        map.insert(resolved.to_owned(), names.clone());
+        Some(names)
     }
-    fold_asset_case(dir, relative).map_or(relative.into(), Into::into)
+}
+/// Run `op` on an asset path, retrying with its case-folded spelling only
+/// when the exact path is missing: an existing path costs one lookup.
+fn on_asset_spelling<T>(
+    dir: &Dir,
+    folds: &FoldCache,
+    relative: &str,
+    mut op: impl FnMut(&str) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    match op(relative) {
+        Err(e) if !relative.is_empty() && matches!(e.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+            match fold_asset_case(dir, folds, relative) {
+                Some(spelled) if spelled != relative => op(&spelled),
+                _ => Err(e),
+            }
+        }
+        other => other,
+    }
 }
 fn read_limited_virtual(dir:&Dir,path:impl AsRef<Path>,virtual_directory:bool)->Result<Vec<u8>> {
     let file=dir.open(path).map_err(|e|if virtual_directory&&e.kind()==std::io::ErrorKind::NotADirectory {Error::NotFound}else{io(e)})?;
@@ -339,6 +374,7 @@ impl DiskVfs {
             asset: m.asset.try_clone().map_err(io)?,
             save: m.save.try_clone().map_err(io)?,
             cache: m.cache.try_clone().map_err(io)?,
+            folds: FoldCache::default(),
             providers: self
                 .providers
                 .get(&client)
@@ -397,6 +433,7 @@ struct CapStorage {
     save: Dir,
     cache: Dir,
     providers: ProviderMounts,
+    folds: FoldCache,
 }
 struct CapAssetReader {
     file: Mutex<crysirror_capfs::fs::File>,
@@ -493,8 +530,9 @@ impl ClientStorage for CapStorage {
         if impossible_component(relative) {
             return Ok(None);
         }
-        let spelled = if mount == Mount::Asset { asset_spelling(self.dir(mount), relative) } else { relative.into() };
-        let metadata = match self.dir(mount).metadata(if spelled.is_empty() { "." } else { spelled.as_ref() }) {
+        let dir = self.dir(mount);
+        let lookup = |p: &str| dir.metadata(if p.is_empty() { "." } else { p });
+        let metadata = match if mount == Mount::Asset { on_asset_spelling(dir, &self.folds, relative, lookup) } else { lookup(relative) } {
             Ok(m) => m,
             Err(e) if e.kind()==std::io::ErrorKind::NotFound || virtual_directory&&e.kind()==std::io::ErrorKind::NotADirectory=>return Ok(None),
             Err(e) => return Err(io(e)),
@@ -647,7 +685,7 @@ impl ClientStorage for CapStorage {
         if impossible_component(path.relative()) {
             return Err(Error::NotFound);
         }
-        let file = self.asset.open(asset_spelling(&self.asset, path.relative()).as_ref()).map_err(|e|if virtual_directory&&e.kind()==std::io::ErrorKind::NotADirectory {Error::NotFound}else{io(e)})?;
+        let file = on_asset_spelling(&self.asset, &self.folds, path.relative(), |p| self.asset.open(p)).map_err(|e|if virtual_directory&&e.kind()==std::io::ErrorKind::NotADirectory {Error::NotFound}else{io(e)})?;
         let metadata = file.metadata().map_err(io)?;
         if !metadata.is_file() {
             return Err(Error::Invalid("asset stream must be a file"));
@@ -677,12 +715,11 @@ impl ClientStorage for CapStorage {
             return false;
         }
         let dir = self.dir(path.mount());
-        let relative = if path.mount() == Mount::Asset {
-            asset_spelling(dir, path.relative())
+        if path.mount() == Mount::Asset {
+            on_asset_spelling(dir, &self.folds, path.relative(), |p| dir.metadata(p)).is_ok_and(|m| m.is_file())
         } else {
-            path.relative().into()
-        };
-        dir.metadata(relative.as_ref()).is_ok_and(|m| m.is_file())
+            dir.metadata(path.relative()).is_ok_and(|m| m.is_file())
+        }
     }
     fn read(&self, path: &VfsPath) -> Result<Vec<u8>> {
         let mut virtual_directory=false;
@@ -703,8 +740,34 @@ impl ClientStorage for CapStorage {
             return Err(Error::NotFound);
         }
         let dir = self.dir(path.mount());
-        let relative = if path.mount() == Mount::Asset { asset_spelling(dir, path.relative()) } else { path.relative().into() };
-        read_limited_virtual(dir, relative.as_ref(), virtual_directory)
+        if path.mount() == Mount::Asset {
+            // The folded spelling of a path whose exact form is missing.
+            let spelled = on_asset_spelling(dir, &self.folds, path.relative(), |p| dir.symlink_metadata(p).map(|_| p.to_owned()));
+            if let Ok(spelled) = spelled {
+                return read_limited_virtual(dir, spelled, virtual_directory);
+            }
+        }
+        read_limited_virtual(dir, path.relative(), virtual_directory)
+    }
+    fn create_file_new(&self, path: &VfsPath) -> Result<bool> {
+        if path.mount() == Mount::Asset { return Err(Error::ReadOnly); }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        match self.dir(path.mount()).open_with(path.relative(), &options) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn flush_file(&self, path: &VfsPath) -> Result<()> {
+        if path.mount() == Mount::Asset { return Err(Error::ReadOnly); }
+        let mut options = OpenOptions::new();
+        options.write(true);
+        let file = self.dir(path.mount()).open_with(path.relative(), &options).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(Error::Invalid("flush requires a regular file"));
+        }
+        file.sync_all().map_err(io)
     }
     fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> Result<()> {
         if path.mount() == Mount::Asset {
@@ -716,6 +779,14 @@ impl ClientStorage for CapStorage {
         if source.mount()==Mount::Asset||target.mount()==Mount::Asset{return Err(Error::ReadOnly);}
         if source==target{self.dir(source.mount()).symlink_metadata(source.relative()).map_err(io)?;return Ok(());}
         no_replace::rename(self.dir(source.mount()),source.relative(),self.dir(target.mount()),target.relative())
+    }
+    fn rename_replace(&self, source: &VfsPath, target: &VfsPath) -> Result<()> {
+        if source.mount() == Mount::Asset || target.mount() == Mount::Asset {
+            return Err(Error::ReadOnly);
+        }
+        self.dir(source.mount())
+            .rename(source.relative(), self.dir(target.mount()), target.relative())
+            .map_err(io)
     }
     fn write_atomic_existing_parent(&self,path:&VfsPath,data:&[u8])->Result<()>{
         if path.mount()==Mount::Asset{return Err(Error::ReadOnly);}
@@ -773,7 +844,7 @@ impl ClientStorage for CapStorage {
         let entries = if rel.is_empty() {
             d.entries()
         } else if mount == Mount::Asset {
-            d.read_dir(asset_spelling(d, &rel).as_ref())
+            on_asset_spelling(d, &self.folds, &rel, |p| d.read_dir(p))
         } else {
             d.read_dir(&rel)
         };
@@ -884,6 +955,36 @@ mod tests {
         one.write_atomic(&save, b"private").unwrap();
         assert_eq!(one.metadata(Mount::Save, "private.bin").unwrap().unwrap().size, Some(7));
         assert!(fs.storage(ClientId(2)).unwrap().metadata(Mount::Save, "private.bin").unwrap().is_none());
+    }
+    #[test]
+    fn exclusive_creation_and_flush_are_scoped_to_the_writable_file() {
+        let assets = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut fs = DiskVfs::new(assets.path(), state.path()).unwrap();
+        fs.register(ClientId(1), "rgss", "one").unwrap();
+        fs.register(ClientId(2), "rgss", "two").unwrap();
+        let storage = fs.storage(ClientId(1)).unwrap();
+        let path = VfsPath::new(Mount::Save, "contended.bin").unwrap();
+        let start = std::sync::Barrier::new(4);
+        let wins = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+                start.wait();
+                storage.create_file_new(&path).unwrap()
+            })).collect();
+            threads.into_iter().filter_map(|worker|worker.join().unwrap().then_some(())).count()
+        });
+        assert_eq!(wins, 1);
+        storage.write_atomic(&path, b"published").unwrap();
+        assert!(!storage.create_file_new(&path).unwrap());
+        storage.flush_file(&path).unwrap();
+        assert_eq!(storage.read(&path).unwrap(), b"published");
+        let other = fs.storage(ClientId(2)).unwrap();
+        assert!(other.flush_file(&path).is_err());
+        assert!(other.create_file_new(&path).unwrap());
+        assert!(other.read(&path).unwrap().is_empty());
+        let asset = VfsPath::new(Mount::Asset, "original").unwrap();
+        assert!(matches!(storage.create_file_new(&asset), Err(Error::ReadOnly)));
+        assert!(matches!(storage.flush_file(&asset), Err(Error::ReadOnly)));
     }
     #[test]
     fn read_streams_cover_scoped_save_and_cache_without_reading_foreign_clients() {

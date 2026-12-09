@@ -409,7 +409,7 @@ mod tests {
         let ObjectData::Array { elements, .. } = vm.heap.get(all.as_object()?)? else {
             anyhow::bail!("array expected")
         };
-        assert_eq!(elements, std::slice::from_ref(&first));
+        assert_eq!(elements.to_vec(), std::slice::from_ref(&first));
         let on = vm.find_method(rx, trigger_name, "get_IsActivated", 0)?;
         let destroyed = vm.find_method(rx, trigger_name, "get_IsCalledOnDestroy", 0)?;
         let component = [first];

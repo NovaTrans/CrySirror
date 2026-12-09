@@ -10,6 +10,30 @@ use crysirror_core::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
+/// A platform font's coverage gap must not stop the game: missing text glyphs
+/// render as the face's missing-glyph box (U+FFFD or .notdef, else a space
+/// advance). Each font/character pair logs once, up to a bounded set.
+pub(crate) fn report_missing_glyph(font: &str, ch: char) {
+    use std::sync::{Mutex, OnceLock};
+    static SEEN: OnceLock<Mutex<std::collections::HashSet<(String, u32)>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Default::default);
+    let mut seen = seen.lock().unwrap_or_else(|error| error.into_inner());
+    if seen.len() < 256 && seen.insert((font.to_owned(), ch as u32)) {
+        log::warn!(
+            "font '{font}' has no glyph for U+{:04X}; drawing its missing-glyph box",
+            ch as u32
+        );
+    }
+}
+fn replacement_glyph(font: &FontArc) -> GlyphId {
+    let replacement = font.glyph_id('\u{FFFD}');
+    if replacement.0 != 0 {
+        replacement
+    } else {
+        font.glyph_id(' ')
+    }
+}
+
 pub mod dynamic;
 pub mod legacy_width;
 pub mod precomputed_font;
@@ -108,11 +132,12 @@ impl TextSystem {
                 continue;
             }
             let id = font.glyph_id(ch);
-            ensure!(
-                id.0 != 0,
-                "font '{alias}' has no glyph for U+{:04X}",
-                ch as u32
-            );
+            let id = if id.0 == 0 && !ch.is_control() && !ch.is_whitespace() {
+                report_missing_glyph(alias, ch);
+                replacement_glyph(&font)
+            } else {
+                id
+            };
             advance += previous.map_or(0., |p| scaled.kern(p, id)) + scaled.h_advance(id);
             previous = Some(id);
         }
@@ -186,6 +211,11 @@ impl TextSystem {
     }
     /// Load a face in a TTC/OTC collection. No font bytes are bundled by the engine.
     pub fn add_font_face(&mut self, alias: &str, bytes: Vec<u8>, face_index: u32) -> Result<()> {
+        // WOFF/WOFF2 project fonts install as their sfnt.
+        let bytes = match webfont::decode(&bytes)? {
+            Some(sfnt) => sfnt,
+            None => bytes,
+        };
         ensure!(
             !alias.is_empty()
                 && !alias.starts_with("__font/")
@@ -423,12 +453,12 @@ impl TextSystem {
                 continue;
             }
             let id = font.glyph_id(ch);
-            ensure!(
-                id.0 != 0,
-                "font '{}' has no glyph for U+{:04X}",
-                text.font,
-                ch as u32
-            );
+            let id = if id.0 == 0 && !ch.is_control() && !ch.is_whitespace() {
+                report_missing_glyph(&text.font, ch);
+                replacement_glyph(&font)
+            } else {
+                id
+            };
             let kern = previous.map(|p| scaled.kern(p, id)).unwrap_or(0.);
             let advance = scaled.h_advance(id);
             if text.layout_profile == SIMPLE_TEXT_LAYOUT
@@ -629,6 +659,37 @@ mod tests {
                 .add_font("bad", vec![0, 1, 2])
                 .is_err()
         );
+    }
+    #[test]
+    #[ignore = "requires licensed runtime font in CRYSIRROR_TEST_FONT; no font bundled"]
+    fn missing_glyphs_render_the_missing_glyph_box_instead_of_failing() {
+        let mut system = TextSystem::default();
+        system
+            .add_font(
+                "fixture",
+                std::fs::read(std::env::var_os("CRYSIRROR_TEST_FONT").unwrap()).unwrap(),
+            )
+            .unwrap();
+        // U+10FFFF is a Unicode noncharacter no face maps.
+        let missing = '\u{10FFFF}';
+        let text = format!("a{missing}b");
+        let measured = system.measure_simple("fixture", 24., &text).unwrap();
+        assert!(measured.advance > 0.);
+        let run = TextRun {
+            text,
+            font: "fixture".into(),
+            size_px: 24,
+            bounds: crysirror_core::state::Rect {
+                x: 0,
+                y: 0,
+                width: 256,
+                height: 64,
+            },
+            color: crysirror_core::state::Color([255; 4]),
+            layout_profile: SIMPLE_TEXT_LAYOUT.into(),
+        };
+        assert_eq!(system.positioned(&run).unwrap().len(), 3);
+        assert_eq!(system.glyph_id("fixture", missing).unwrap(), 0);
     }
     #[test]
     fn legacy_layout_is_not_silently_approximated() {

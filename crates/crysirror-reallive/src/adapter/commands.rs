@@ -614,7 +614,17 @@ impl RealLiveVm {
         match c.op.opcode {
             0 | 1 | 2 | 20 => {
                 let name = m.str_param(c, 0)?;
-                let path = self.resource(m, "movie", &name)?;
+                let path = match self.resource(m, "movie", &name) {
+                    Ok(path) => path,
+                    // A movie that cannot be acquired is treated as ended: the
+                    // script continues without playback or a wait.
+                    Err(error) => {
+                        log::warn!(
+                            "RealLive movie '{name}' unavailable, continuing without it: {error:#}"
+                        );
+                        return Ok(());
+                    }
+                };
                 let texture = h
                     .media_request(
                         self.client,
@@ -701,7 +711,18 @@ impl RealLiveVm {
                         }
                     }
                 }
-                let asset = self.resource(m, if module == 20 { "bgm" } else { "wav" }, &name)?;
+                let asset = match self.resource(m, if module == 20 { "bgm" } else { "wav" }, &name) {
+                    Ok(asset) => asset,
+                    // A sound that cannot be acquired never starts; the
+                    // command completes as if it had finished.
+                    Err(error) => {
+                        log::warn!(
+                            "RealLive {} '{name}' unavailable, continuing without it: {error:#}",
+                            if module == 20 { "music" } else { "sound effect" }
+                        );
+                        return Ok(());
+                    }
+                };
                 let fade = m
                     .int_param_or(c, if module == 20 { 1 } else { 2 }, 0)?
                     .max(0) as f32;
@@ -869,17 +890,36 @@ impl RealLiveVm {
                 })?;
                 let names = storage.list(Mount::Asset, &point).map_err(err)?;
                 let stem = format!("sample{sample:05}");
-                let name = names
+                let name = match names
                     .iter()
                     .find(|n| n.split('.').next() == Some(stem.as_str()))
-                    .with_context(|| format!("reallive: voice {id} is not in {archive}"))?;
+                {
+                    Some(name) => name,
+                    // The voice is absent from the mounted archive: it never
+                    // starts, so the command completes as if it had ended.
+                    None => {
+                        log::warn!(
+                            "RealLive voice '{id}' unavailable, continuing without it: not in {archive}"
+                        );
+                        return Ok(());
+                    }
+                };
                 format!("{point}/{name}")
             }
             None => {
                 let loose = format!("z{file:04}{sample:05}");
-                self.resource(m, "koe", &loose)
+                match self
+                    .resource(m, "koe", &loose)
                     .or_else(|_| self.resource(m, "koe", &format!("{file:04}/{loose}")))
-                    .with_context(|| format!("reallive: voice {id} not found"))?
+                {
+                    Ok(asset) => asset,
+                    Err(error) => {
+                        log::warn!(
+                            "RealLive voice '{id}' unavailable, continuing without it: {error:#}"
+                        );
+                        return Ok(());
+                    }
+                }
             }
         };
         let volume = settings_volume(&m.sys.settings, crate::vm::settings::channel::KOE)
@@ -1007,7 +1047,17 @@ impl RealLiveVm {
                 if file.is_empty() || m.sys.should_fast_forward() {
                     return Ok(());
                 }
-                let asset = self.resource(m, "wav", &file)?;
+                let asset = match self.resource(m, "wav", &file) {
+                    Ok(asset) => asset,
+                    // A numbered SE that cannot be acquired is skipped; the
+                    // script continues without the one-shot sound.
+                    Err(error) => {
+                        log::warn!(
+                            "RealLive sound effect '{file}' unavailable, continuing without it: {error:#}"
+                        );
+                        return Ok(());
+                    }
+                };
                 let slot = 32 + (self.se_serial % 16);
                 self.se_serial = self.se_serial.wrapping_add(1);
                 let gain = settings_volume(&m.sys.settings, crate::vm::settings::channel::SE);

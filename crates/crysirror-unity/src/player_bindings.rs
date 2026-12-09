@@ -173,7 +173,7 @@ pub(crate) fn string_array(
         element_type: TypeHandle::builtin(14),
         lengths: vec![elements.len()],
         lower_bounds: vec![0],
-        elements,
+        elements: elements.into(),
     })?))
 }
 

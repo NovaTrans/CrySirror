@@ -80,7 +80,7 @@ impl Runtime {
     }
     fn ser_array_values(&self, array: &Value) -> Result<Vec<Value>> {
         match self.heap.get(array.as_object()?)? {
-            ObjectData::Array { elements, .. } => Ok(elements.clone()),
+            ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
             _ => Err(invalid("serialization metadata requires an array")),
         }
     }
@@ -88,7 +88,7 @@ impl Runtime {
         match self.heap.get(array.as_object()?)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("serialization metadata index")),
             _ => Err(invalid("serialization metadata requires an array")),
         }
@@ -96,9 +96,7 @@ impl Runtime {
     fn ser_array_set(&mut self, array: &Value, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(array.as_object()?)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("serialization metadata index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("serialization metadata index"))?;
                 Ok(())
             }
             _ => Err(invalid("serialization metadata requires an array")),

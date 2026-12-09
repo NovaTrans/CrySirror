@@ -11,9 +11,12 @@ use crate::{
     load_emote_static_scene, EmoteSceneBounds, EmoteSchemaError, EmoteStaticScene,
     EmoteStereovisionControl, PsbFile, PsbValue,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::Arc;
 
-const PHYSICS_MAX_SUBSTEP_TICKS: f32 = 1.0;
+// Native bust and pendulum controllers subdivide the input delta at 1.1
+// SDK ticks. A 17 ms update advances once; a 24 ms update uses 1.1 + 0.34.
+const PHYSICS_MAX_SUBSTEP_TICKS: f32 = 1.1;
 const PHYSICS_EPSILON_TICKS: f32 = 0.00000011920929;
 // sub_10268A30 clamps each controller-loop iteration with std::min(remaining, 1.1).
 const CONTROL_STEP_CAP_TICKS: f32 = 1.1;
@@ -93,8 +96,10 @@ struct ActiveTimelineState {
     elapsed_ticks: f32,
     /// Native TimelineVariable keeps one current frame cursor per variable.
     frame_indices: Vec<usize>,
-    /// Timeline runtime +36. sub_10270340 initializes this to 1.0.
+    /// Current value of the blend transition, including immediate writes.
     blend_ratio: f32,
+    /// Timeline runtime +36. The DIFFERENCE update publishes the transition here.
+    published_blend_ratio: f32,
     blend_target: Option<TimelineBlendTarget>,
     /// EPTransitionControl queues SetTimelineBlendRatio commands when the
     /// player's global queuing flag is enabled.
@@ -291,14 +296,13 @@ pub struct ElunaPlayer {
     elapsed_ticks: f32,
     pub paused: bool,
     pub physics_enabled: bool,
-    scene: EmoteStaticScene,
+    scene: Arc<EmoteStaticScene>,
     variables: BTreeMap<String, EmoteVariableState>,
     timelines: BTreeMap<String, EmoteTimeline>,
     pending_writes: Vec<VariableWrite>,
     active_timelines: BTreeMap<String, TimelinePlayMode>,
     active_timeline_states: BTreeMap<String, ActiveTimelineState>,
     timeline_diff_variables: BTreeMap<String, BTreeMap<String, EmoteVariableState>>,
-    timeline_blend_ratios: BTreeMap<String, f32>,
     /// Values of physics-output variables immediately before the native
     /// post-control physics stage ran on the most recent Progress/Pass.  The
     /// DLL applies Difference -> controller chain -> Mirror/Clamp -> physics;
@@ -344,7 +348,12 @@ pub struct ElunaPlayer {
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct EmoteRuntimePipeline {
+    /// Authored model units per secondary-physics unit (PSB metadata.scale).
+    pub physics_model_scale: Option<f32>,
     pub instant_variables: Vec<String>,
+    /// The older E-mote format distinguishes an authored empty list from
+    /// metadata that omits this routing table.
+    pub has_explicit_instant_variables: bool,
     /// metadata.mirror (+390). The player combines this with its runtime/user
     /// mirror toggle (+389) to recover the active mirror byte (+388).
     pub mirror_enabled: bool,
@@ -613,18 +622,27 @@ impl ElunaPlayer {
         &self.scene
     }
 
-    pub fn replace_scene(&mut self, scene: EmoteStaticScene) {
-        self.swap_scene(scene);
+    /// Immutable drawable geometry, retained independently of subsequent commands.
+    pub fn shared_scene(&self) -> Arc<EmoteStaticScene> {
+        Arc::clone(&self.scene)
     }
 
-    /// Install a scene and retain the preceding frame without copying it.
+    pub fn replace_scene(&mut self, scene: EmoteStaticScene) {
+        self.install_scene(scene);
+    }
+
+    /// Transfer the preceding geometry to the caller, reusing it when uniquely owned.
     pub fn swap_scene(&mut self, scene: EmoteStaticScene) -> EmoteStaticScene {
+        Arc::unwrap_or_clone(self.install_scene(scene))
+    }
+
+    fn install_scene(&mut self, scene: EmoteStaticScene) -> Arc<EmoteStaticScene> {
         // Camera StepFrame writes the active camera fov into the player's
         // stereovision coefficient input (+500 in this driver build).
         if let Some(camera) = scene.camera_runtime.as_ref() {
             self.stereovision_fov = camera.fov;
         }
-        std::mem::replace(&mut self.scene, scene)
+        std::mem::replace(&mut self.scene, Arc::new(scene))
     }
 
     pub fn bounds(&self) -> Option<EmoteSceneBounds> {
@@ -731,6 +749,15 @@ impl ElunaPlayer {
         self.evaluated_variable_values_for_screen(self.stereovision_screen_index)
     }
 
+    /// Draw inputs retain the native endpoint choice when a weighted transition
+    /// has a negative, fractional-power sample on the wrap update. Numeric
+    /// SDK queries remain finite while the pose also carries its missing samples.
+    pub fn drawable_variable_values(&self) -> crate::emote::EmoteDrawVariables {
+        let mut restarted = BTreeSet::new();
+        let values = self.screen_variable_values(self.stereovision_screen_index, Some(&mut restarted));
+        crate::emote::EmoteDrawVariables { values, restarted }
+    }
+
     /// Evaluate the variable reference image for one physical stereovision
     /// screen.  Native sub_10277100 stores one resolved reference image per
     /// screen; exposing that image explicitly lets a host render the screens
@@ -739,7 +766,15 @@ impl ElunaPlayer {
         &self,
         screen_index: usize,
     ) -> BTreeMap<String, f32> {
-        let mut values = self.evaluated_variable_states();
+        self.screen_variable_values(screen_index, None)
+    }
+
+    fn screen_variable_values(
+        &self,
+        screen_index: usize,
+        restarted: Option<&mut BTreeSet<String>>,
+    ) -> BTreeMap<String, f32> {
+        let mut values = self.evaluated_variable_states(restarted);
         if self.stereovision_enabled {
             apply_stereovision_screen_projection(
                 &self.runtime_pipeline,
@@ -757,7 +792,7 @@ impl ElunaPlayer {
             .collect()
     }
 
-    fn evaluated_variable_states(&self) -> BTreeMap<String, EmoteVariableState> {
+    fn evaluated_variable_states(&self, mut restarted: Option<&mut BTreeSet<String>>) -> BTreeMap<String, EmoteVariableState> {
         // Native sub_10268A30 order is:
         //   Timeline -> Difference -> Eye/Eyebrow/Mouth/Selector/Transition/
         //   Loop/Wind -> Mirror/Clamp -> Bust/Hair/Parts physics.
@@ -782,12 +817,7 @@ impl ElunaPlayer {
         // later overwrite their output reference, so an earlier difference
         // contribution to those labels must not be re-added after the fact.
         for (timeline_name, diff_values) in &self.timeline_diff_variables {
-            let blend = self
-                .active_timeline_states
-                .get(timeline_name)
-                .map(|state| state.blend_ratio)
-                .or_else(|| self.timeline_blend_ratios.get(timeline_name).copied())
-                .unwrap_or(0.0);
+            let blend = self.timeline_blend_ratio(timeline_name);
             if blend.abs() <= f32::EPSILON {
                 continue;
             }
@@ -803,13 +833,19 @@ impl ElunaPlayer {
                     target: None,
                 });
                 base.value += diff_state.value * blend;
+                if let Some(missing) = restarted.as_deref_mut()
+                    && diff_state.target.as_ref().is_some_and(|target| target.elapsed_ticks < 0.
+                        && native_easing_exponent(target.easing).fract() != 0.)
+                {
+                    missing.insert(name.clone());
+                }
             }
         }
 
         // Native exits the controller loop through sub_10276500, whose tail
         // calls ClampControl. These passes happen before the physics groups.
         let pipeline = self.pipeline_with_active_mirror();
-        apply_post_control_variable_passes(&pipeline, &mut values);
+        apply_post_control_variable_passes(&pipeline, &mut values, restarted.as_deref_mut());
 
         // Finally publish the solver outputs produced after Mirror/Clamp. This
         // is especially important for mirrored characters: the native bust /
@@ -818,6 +854,7 @@ impl ElunaPlayer {
         for name in self.pre_physics_output_values.keys() {
             if let Some(final_state) = final_variables.get(name) {
                 values.insert(name.clone(), final_state.clone());
+                if let Some(missing) = restarted.as_deref_mut() { missing.remove(name); }
             }
         }
         values
@@ -979,8 +1016,7 @@ impl ElunaPlayer {
     pub fn timeline_blend_ratio(&self, name: &str) -> f32 {
         self.active_timeline_states
             .get(name)
-            .map(|state| state.blend_ratio)
-            .or_else(|| self.timeline_blend_ratios.get(name).copied())
+            .map(|state| state.published_blend_ratio)
             .unwrap_or(0.0)
     }
 
@@ -1160,14 +1196,13 @@ impl ElunaPlayer {
             elapsed_ticks: 0.0,
             paused: false,
             physics_enabled: true,
-            scene,
+            scene: Arc::new(scene),
             variables,
             timelines: timeline_map,
             pending_writes: Vec::new(),
             active_timelines,
             active_timeline_states,
             timeline_diff_variables: BTreeMap::new(),
-            timeline_blend_ratios: BTreeMap::new(),
             pre_physics_output_values: BTreeMap::new(),
             runtime_pipeline,
             eye_states,
@@ -1309,7 +1344,6 @@ impl ElunaPlayer {
             state.elapsed_ticks = local_time;
             state.frame_indices = vec![usize::MAX; timeline.variables.len()];
         } else {
-            self.timeline_blend_ratios.insert(name.to_owned(), 1.0);
             self.active_timeline_states.insert(
                 name.to_owned(),
                 ActiveTimelineState {
@@ -1317,6 +1351,7 @@ impl ElunaPlayer {
                     elapsed_ticks: local_time,
                     frame_indices: vec![usize::MAX; timeline.variables.len()],
                     blend_ratio: 1.0,
+                    published_blend_ratio: 1.0,
                     blend_target: None,
                     blend_queue: VecDeque::new(),
                     stop_when_blend_idle: false,
@@ -1718,6 +1753,12 @@ impl ElunaPlayer {
     }
 
     fn is_timeline_control_variable(&self, name: &str) -> bool {
+        // With instantVariableList the timeline decoder looks up this label in
+        // the file's set. An ordinary transition control can still receive a
+        // weighted difference track, independent of its base transition.
+        if self.runtime_pipeline.has_explicit_instant_variables {
+            return self.runtime_pipeline.instant_variables.iter().any(|s| s == name);
+        }
         // TimelineVariable::special (+28), set by sub_1026FA30 from
         // MEmotePlayer::timelinePlayingVariableLabelSet.  These labels resolve
         // to controller-backed variable references (types 4..8 in
@@ -1841,6 +1882,15 @@ impl ElunaPlayer {
             state.value = target_value;
             state.target = None;
         } else {
+            // Each weighted track owns a scalar transition, just like the
+            // timeline blend controller. A repeated key cannot postpone an
+            // already scheduled arrival, even with a different easing curve.
+            if let Some(active) = &state.target
+                && active.target_value == target_value
+                && time_ticks > active.duration_ticks - active.elapsed_ticks
+            {
+                return;
+            }
             state.target = Some(EmoteVariableTarget {
                 start_value: state.value,
                 target_value,
@@ -1969,6 +2019,7 @@ impl ElunaPlayer {
             };
 
             let mut remaining = delta_ticks;
+            let mut transition_ticks = delta_ticks;
             let mut current = self
                 .active_timeline_states
                 .get(&name)
@@ -2001,9 +2052,9 @@ impl ElunaPlayer {
 
             if authored_loop || compat_loop {
                 while remaining > 0.0 && loop_end > loop_begin {
-                    let to_end = (loop_end - current).max(0.0);
-                    if remaining < to_end {
-                        current += remaining;
+                    let target = current + remaining;
+                    if target < loop_end {
+                        current = target;
                         self.advance_active_timeline_to(&name, current, true);
                         remaining = 0.0;
                     } else {
@@ -2011,13 +2062,20 @@ impl ElunaPlayer {
                         // non-inclusive boundary mode, seek loopBegin, then
                         // consume the residual delta.
                         self.advance_active_timeline_to(&name, loop_end, false);
-                        remaining -= to_end;
+                        // Crossing compares the rounded target above. Carry the
+                        // unused delta by subtracting the distance actually
+                        // traveled; (current + remaining) - loop_end can lose
+                        // the sign or round across a key in the new iteration.
+                        let tail = remaining - (loop_end - current);
+                        if current == loop_begin && tail >= remaining {
+                            break; // A sub-ULP loop cannot consume this delta.
+                        }
+                        if authored_loop {
+                            transition_ticks = tail;
+                        }
+                        remaining = tail;
                         current = loop_begin;
                         self.seek_active_timeline(&name, loop_begin);
-                        if to_end <= f32::EPSILON && remaining > 0.0 {
-                            // Degenerate authored loop guard.
-                            remaining = 0.0;
-                        }
                     }
                 }
             } else {
@@ -2038,10 +2096,9 @@ impl ElunaPlayer {
                 .unwrap_or(false);
             if difference_mode {
                 if let Some(state) = self.active_timeline_states.get_mut(&name) {
-                    let ratio = advance_timeline_blend(state, delta_ticks);
-                    self.timeline_blend_ratios.insert(name.clone(), ratio);
+                    state.published_blend_ratio = advance_timeline_blend(state, transition_ticks);
                 }
-                self.progress_difference_timeline_targets_for(&name, delta_ticks);
+                self.progress_difference_timeline_targets_for(&name, transition_ticks);
             }
 
             // Runtime +40 is checked after sub_10275810. Native erases the
@@ -2062,7 +2119,6 @@ impl ElunaPlayer {
         for name in finished {
             self.active_timelines.remove(&name);
             self.active_timeline_states.remove(&name);
-            self.timeline_blend_ratios.remove(&name);
             self.timeline_diff_variables.remove(&name);
         }
     }
@@ -2162,30 +2218,9 @@ impl ElunaPlayer {
         }
     }
 
-    fn physics_anchor_with_player_transform(&self, mut anchor: [f32; 3]) -> [f32; 3] {
-        // IEmotePlayer::transform_order_mask_t uses an independent high-byte
-        // ordering for the coordinates fed into Bust/Hair/Parts. Keep the
-        // same two affine orderings as the public position half:
-        //   0x100: translate first, then scale => (p + coord) * scale
-        //   0x200: scale first, then translate => p * scale + coord
-        // The player rotation is intentionally NOT folded into the point here;
-        // native physics receives effective rotation separately as an angle.
-        let scale = self.scale;
-        if (self.transform_order_mask
-            & crate::api::transform_order_mask::PHYSICS_TRANSLATE_TO_SCALE)
-            != 0
-        {
-            anchor[0] = (anchor[0] + self.coord[0]) * scale;
-            anchor[1] = (anchor[1] + self.coord[1]) * scale;
-        } else {
-            // SDK default and 0x200 both select SCALE_TO_TRANSLATE. If a caller
-            // supplies neither bit, preserve this native/default branch rather
-            // than silently dropping scale from soft-body anchors.
-            anchor[0] = anchor[0] * scale + self.coord[0];
-            anchor[1] = anchor[1] * scale + self.coord[1];
-        }
-        anchor[2] *= scale;
-        anchor
+    fn physics_anchor_with_player_transform(&self, anchor: [f32; 3]) -> [f32; 3] {
+        physics_anchor_in_model_space(anchor, self.coord, self.scale, self.transform_order_mask,
+            self.runtime_pipeline.physics_model_scale.unwrap_or(1.0))
     }
 
     fn capture_pre_physics_output_values(&mut self) {
@@ -2295,7 +2330,7 @@ impl ElunaPlayer {
     }
 
     fn progress_difference_timeline_targets_for(&mut self, timeline_name: &str, delta_ticks: f32) {
-        if !delta_ticks.is_finite() || delta_ticks <= 0.0 {
+        if !delta_ticks.is_finite() || delta_ticks == 0.0 {
             return;
         }
         let Some(variables) = self.timeline_diff_variables.get_mut(timeline_name) else {
@@ -2310,11 +2345,12 @@ impl ElunaPlayer {
             let t = if target.duration_ticks <= 0.0 {
                 1.0
             } else {
-                (target.elapsed_ticks / target.duration_ticks).clamp(0.0, 1.0)
+                target.elapsed_ticks / target.duration_ticks
             };
-            let eased = native_control_easing(t, target.easing);
-            state.value = target.start_value
-                + (target.target_value - target.start_value) * eased;
+            let eased = t.powf(native_easing_exponent(target.easing));
+            if eased.is_finite() {
+                state.value = target.start_value + (target.target_value - target.start_value) * eased;
+            }
             if t < 1.0 {
                 state.target = Some(target);
             }
@@ -2322,13 +2358,19 @@ impl ElunaPlayer {
     }
 
     fn progress_ticks_internal(&mut self, delta_ticks: f32, include_physics: bool) {
-        if !delta_ticks.is_finite() || delta_ticks <= 0.0 {
+        if !delta_ticks.is_finite() || delta_ticks < 0.0 {
             return;
         }
         // Native pause freezes MMotionPlayer effective time and all timed
         // control transitions.  The old Rust path advanced elapsed_ticks before
         // checking pause, so ordinary motion continued while the UI said Pause.
         if self.paused {
+            return;
+        }
+        if delta_ticks == 0.0 {
+            // Update(0) publishes controller targets without stepping timeline
+            // transitions, including the independently reported Difference weight.
+            self.evaluate_runtime_pipeline(0.0);
             return;
         }
         self.elapsed_ticks += delta_ticks;
@@ -2596,7 +2638,6 @@ impl EmotePlayerControl for ElunaPlayer {
             for old in old_main {
                 self.active_timelines.remove(&old);
                 self.active_timeline_states.remove(&old);
-                self.timeline_blend_ratios.remove(&old);
                 self.timeline_diff_variables.remove(&old);
             }
         }
@@ -2610,7 +2651,6 @@ impl EmotePlayerControl for ElunaPlayer {
         // sub_10270340 reinitializes an existing Timeline runtime as well as a
         // newly allocated one: blend output +36 = 1.0, stop flag +40 = 0, and
         // every ordinary DIFFERENCE variable transition is reset to zero.
-        self.timeline_blend_ratios.insert(name.to_owned(), 1.0);
         self.timeline_diff_variables.remove(name);
         self.active_timeline_states.insert(
             name.to_owned(),
@@ -2619,6 +2659,7 @@ impl EmotePlayerControl for ElunaPlayer {
                 elapsed_ticks: 0.0,
                 frame_indices: vec![usize::MAX; variable_count],
                 blend_ratio: 1.0,
+                published_blend_ratio: 1.0,
                 blend_target: None,
                 blend_queue: VecDeque::new(),
                 stop_when_blend_idle: false,
@@ -2626,7 +2667,6 @@ impl EmotePlayerControl for ElunaPlayer {
         );
         // Native PlayTimeline initializes the runtime and seeks it to zero.
         self.seek_active_timeline(name, 0.0);
-        self.evaluate_runtime_pipeline(0.0);
         self.modified = true;
         self.record_api_call(
             "PlayTimeline",
@@ -2638,17 +2678,14 @@ impl EmotePlayerControl for ElunaPlayer {
         if name.is_empty() {
             self.active_timelines.clear();
             self.active_timeline_states.clear();
-            self.timeline_blend_ratios.clear();
             self.timeline_diff_variables.clear();
         } else {
             self.active_timelines.remove(name);
             self.active_timeline_states.remove(name);
-            self.timeline_blend_ratios.remove(name);
             self.timeline_diff_variables.remove(name);
         }
         // Native StopTimeline removes runtime state; it does not reset every
         // variable touched by any timeline back to metadata defaults.
-        self.evaluate_runtime_pipeline(0.0);
         self.modified = true;
         self.record_api_call("StopTimeline", vec![name.to_owned()]);
     }
@@ -2678,9 +2715,6 @@ impl EmotePlayerControl for ElunaPlayer {
         // It means "erase this timeline when the blend transition is idle",
         // not "stop only if the target ratio eventually reaches zero".
         entry.stop_when_blend_idle = stop_when_done;
-        let next_ratio = entry.blend_ratio;
-        self.timeline_blend_ratios
-            .insert(name.to_owned(), next_ratio);
         self.modified = true;
         self.record_api_call(
             "SetTimelineBlendRatio",
@@ -3290,6 +3324,9 @@ pub fn collect_emote_runtime_pipeline(psb: &PsbFile) -> EmoteRuntimePipeline {
     // mirrorControl.  sub_10271C20 returns false immediately when this flag is
     // clear, so the pattern list alone never enables mirroring.
     pipeline.mirror_enabled = metadata.field_i64("mirror").unwrap_or(0) != 0;
+    pipeline.physics_model_scale = metadata.field_f32("scale").filter(|v| v.is_finite() && *v > 0.);
+    pipeline.has_explicit_instant_variables =
+        metadata.field("instantVariableList").and_then(PsbValue::as_list).is_some();
     pipeline.instant_variables = metadata
         .field("instantVariableList")
         .and_then(PsbValue::as_list)
@@ -3923,18 +3960,22 @@ fn evaluate_clamp_control(
     control: &ClampControl,
     pipeline: &EmoteRuntimePipeline,
     variables: &mut BTreeMap<String, EmoteVariableState>,
+    restarted: Option<&mut BTreeSet<String>>,
 ) {
     if !control.enabled {
         return;
     }
-    let lr = variables
-        .get(&control.var_lr)
-        .map(|state| state.value)
-        .unwrap_or(0.0);
-    let ud = variables
-        .get(&control.var_ud)
-        .map(|state| state.value)
-        .unwrap_or(0.0);
+    let input = |name: &str| {
+        if restarted.as_ref().is_some_and(|set| set.contains(name)) {
+            // The native clamp operates on the projected inputs. An undefined
+            // axis can affect its partner during the square-to-disc conversion.
+            f32::NAN
+        } else {
+            variables.get(name).map_or(0., |state| state.value)
+        }
+    };
+    let lr = input(&control.var_lr);
+    let ud = input(&control.var_ud);
     let span = control.max - control.min;
     if !span.is_finite() || span.abs() <= f32::EPSILON {
         return;
@@ -3985,6 +4026,11 @@ fn evaluate_clamp_control(
     // before writing it.  var_ud is never sign-flipped here.
     if variable_is_mirrored(pipeline, &control.var_lr) {
         next_lr = -next_lr;
+    }
+    if let Some(missing) = restarted {
+        for (name, value) in [(&control.var_lr, next_lr), (&control.var_ud, next_ud)] {
+            if value.is_nan() { missing.insert(name.clone()); }
+        }
     }
     set_evaluated_variable(variables, &control.var_lr, next_lr);
     set_evaluated_variable(variables, &control.var_ud, next_ud);
@@ -4208,6 +4254,11 @@ fn build_ep_graph_route(
         cursor = from;
     }
     reverse_segments.reverse();
+    // A junction can end a path on a different numerical frame of the
+    // same node. Publish that destination without spending another tick.
+    if reverse_segments.last().is_none_or(|segment| segment[1] != goal) {
+        reverse_segments.push([goal, goal]);
+    }
     GraphRoute {
         segments: reverse_segments,
         total_distance: distance[goal_vertex],
@@ -4869,13 +4920,14 @@ fn evaluate_mirror_control(
 fn apply_post_control_variable_passes(
     pipeline: &EmoteRuntimePipeline,
     variables: &mut BTreeMap<String, EmoteVariableState>,
+    mut restarted: Option<&mut BTreeSet<String>>,
 ) {
     // Exact native order: sub_10268A30 exits its fixed controller loop and
     // calls sub_10276500.  sub_10276500 performs Mirror and its tail-call is
     // sub_10275CC0 (ClampControl).
     evaluate_mirror_control(pipeline, variables);
     for control in &pipeline.clamp_controls {
-        evaluate_clamp_control(control, pipeline, variables);
+        evaluate_clamp_control(control, pipeline, variables, restarted.as_deref_mut());
     }
 }
 
@@ -5189,22 +5241,21 @@ fn step_hair_physics_once(
         let hinge = if j == 0 { root } else { state.bob[0] };
         let hinge_to_bob = sub_vec3(state.bob[j], hinge);
         let dist = vec3_len(hinge_to_bob);
-        let seg_len = lengths[j].max(f32::EPSILON);
-        if dist > seg_len && dist > f32::EPSILON {
-            let outward = scale_vec3(hinge_to_bob, 1.0 / dist);
-            let inward = scale_vec3(outward, -1.0);
+        let seg_len = lengths[j].max(0.0);
+        // The native normalization guard tests the direction's length. A
+        // full-size segment must respond even to a subpixel excess.
+        if dist > seg_len && dist > 0.015625 {
+            let inward = scale_vec3(hinge_to_bob, -1.0 / dist);
             let excess = dist - seg_len;
-            if excess > 0.015625 {
-                if j == 1 {
-                    state.bob[j] = add_vec3(state.bob[j], scale_vec3(inward, excess));
-                    let radial_velocity = dot_vec3(state.vel[j], inward);
-                    state.vel[j] = add_vec3(
-                        state.vel[j],
-                        scale_vec3(inward, -radial_velocity * v_bound * dt),
-                    );
-                } else {
-                    state.vel[j] = add_vec3(state.vel[j], scale_vec3(inward, excess * b_rate * dt));
-                }
+            if j == 1 {
+                state.bob[j] = add_vec3(state.bob[j], scale_vec3(inward, excess));
+                let radial_velocity = dot_vec3(state.vel[j], inward);
+                state.vel[j] = add_vec3(
+                    state.vel[j],
+                    scale_vec3(inward, -radial_velocity * v_bound * dt),
+                );
+            } else {
+                state.vel[j] = add_vec3(state.vel[j], scale_vec3(inward, excess * b_rate * dt));
             }
         }
 
@@ -5232,47 +5283,44 @@ fn step_hair_physics_once(
     let d1 = sub_vec3(rest[1], state.bob[1]);
     // EPPendControl::step applies sub_1021A4F0 to each output first; the bend
     // post-process (sub_10202260) then offsets the already-shaped LR/LRM pair.
-    let mut var_lr = physics_output_response(-d0[0] * scale_x[0] * output_scale);
-    let mut var_lrm = physics_output_response(-d1[0] * scale_x[1] * output_scale);
     let ud_disp = if ud_eft == 0 { d0[1] } else { d1[1] };
     let var_ud = physics_output_response(
         (state.ofs - ud_disp) * scale_y[ud_eft] * output_scale,
     );
 
-    apply_pend_bend(state, bend_spd, bend_vol, dt, &mut var_lr, &mut var_lrm);
-
-    if let Some(name) = &def.var_lr {
-        set_evaluated_variable(variables, name, var_lr);
+    let bend = pendulum_bend(state, bend_spd, bend_vol, dt, var_ud);
+    let tip = physics_output_response(-d1[0] * scale_x[1] * output_scale) + bend;
+    let middle = physics_output_response(-d0[0] * scale_x[0] * output_scale) - bend;
+    let mut outputs = [tip, middle, var_ud];
+    // Hair and parts publish the three components as a group. Even an
+    // unbound component can keep its smaller siblings above the quiet gate.
+    if outputs.iter().all(|value| value.abs() <= 0.01) {
+        outputs = [0.; 3];
     }
-    if let Some(name) = &def.var_lrm {
-        set_evaluated_variable(variables, name, var_lrm);
-    }
-    if let Some(name) = &def.var_ud {
-        set_evaluated_variable(variables, name, var_ud);
+    for (binding, value) in [&def.var_lr, &def.var_lrm, &def.var_ud].into_iter().zip(outputs) {
+        if let Some(name) = binding {
+            set_evaluated_variable(variables, name, value);
+        }
     }
 }
 
-fn apply_pend_bend(
+fn pendulum_bend(
     state: &mut HairPhysicsState,
     bend_spd: f32,
     bend_vol: f32,
     dt: f32,
-    var_lr: &mut f32,
-    var_lrm: &mut f32,
-) {
+    vertical: f32,
+) -> f32 {
     if bend_spd == 0.0 || bend_vol == 0.0 {
-        return;
+        return 0.0;
     }
-    let trigger = var_lr.abs();
-    if trigger <= PEND_BEND_TRIGGER_VALUE {
+    if vertical.abs() <= PEND_BEND_TRIGGER_VALUE {
         state.bend_power = (state.bend_power - PEND_BEND_POWER_STEP * dt).max(0.0);
     } else {
         state.bend_power = (state.bend_power + PEND_BEND_POWER_STEP * dt).min(1.0);
     }
     state.bend_phase = (state.bend_phase + bend_spd * state.bend_power * dt).rem_euclid(TAU);
-    let bend = state.bend_phase.sin() * state.bend_power * bend_vol;
-    *var_lrm += bend;
-    *var_lr -= bend;
+    state.bend_phase.sin() * state.bend_power * bend_vol
 }
 
 fn rotated_down(angle_radians: f32) -> [f32; 3] {
@@ -5383,20 +5431,19 @@ fn set_evaluated_variable(
 }
 
 pub fn collect_emote_timelines(psb: &PsbFile) -> Vec<EmoteTimeline> {
-    let mut out = Vec::new();
-    if let Some(timeline_root) = psb
-        .root
-        .field("metadata")
+    psb.root.field("metadata")
         .and_then(|metadata| metadata.field("timelineControl"))
-    {
-        // MEmotePlayer timelineControl parser (sub_10270070) iterates the
-        // top-level array directly.  Each entry is keyed by its authored
-        // `label`; array indices are never part of the public timeline name.
-        collect_timeline_nodes(timeline_root, &mut out);
-    }
+        .map(collect_timeline_table)
+        .unwrap_or_default()
+}
 
-    out.sort_by(|a, b| a.name.cmp(&b.name));
-    out.dedup_by(|a, b| a.name.as_str() == b.name.as_str());
+fn collect_timeline_table(root: &PsbValue) -> Vec<EmoteTimeline> {
+    let mut out = Vec::new();
+    collect_timeline_nodes(root, &mut out);
+    // Native indexed playback enumerates each class in authored order.
+    // Preserve the first definition of a repeated label for named playback.
+    let mut seen = std::collections::BTreeSet::new();
+    out.retain(|timeline| seen.insert(timeline.name.clone()));
     out
 }
 
@@ -5422,7 +5469,7 @@ fn collect_timeline_nodes(value: &PsbValue, out: &mut Vec<EmoteTimeline>) {
             let mut variables = Vec::new();
             // Native Timeline parser sub_1026FA30 stores three independent
             // boundaries. loopBegin < 0 means one-shot; lastTime is the
-            // terminal authored time (or the last parsed frame when absent).
+            // terminal authored time, with an implicit end shared by all tracks.
             let loop_begin_ticks = value.field_f32("loopBegin").unwrap_or(-1.0);
             let loop_end_ticks = value.field_f32("loopEnd").unwrap_or(-1.0);
             let authored_last_time = value.field_f32("lastTime").unwrap_or(-1.0);
@@ -5439,7 +5486,6 @@ fn collect_timeline_nodes(value: &PsbValue, out: &mut Vec<EmoteTimeline>) {
                 let mut frames = Vec::new();
                 for frame in frame_list {
                     let time = frame.field_f32("time").unwrap_or(0.0);
-                    parsed_last_time = time;
                     let hold = frame.field_i64("type").unwrap_or(0) == 0;
                     // TimelineVariableFrame::type == 0 has no content in the
                     // native parser. Preserve the cursor marker but do not
@@ -5463,8 +5509,11 @@ fn collect_timeline_nodes(value: &PsbValue, out: &mut Vec<EmoteTimeline>) {
                         });
                     }
                 }
-                // sub_1026FA30 preserves frameList order.  Cursor walking and
-                // the lastTime<0 fallback both use that authored order.
+                // Each track keeps its serialized order. A shorter track
+                // cannot end the other variables in the same timeline.
+                if let Some(last) = frames.last() {
+                    parsed_last_time = parsed_last_time.max(last.time_ticks);
+                }
                 variables.push(EmoteTimelineVariable {
                     name: var_name.to_owned(),
                     frames,
@@ -5472,8 +5521,6 @@ fn collect_timeline_nodes(value: &PsbValue, out: &mut Vec<EmoteTimeline>) {
             }
 
             let last_time_ticks = if authored_last_time >= 0.0 {
-                // sub_1026FA30 only falls back to the last parsed frame when
-                // metadata.lastTime itself is negative.
                 authored_last_time
             } else {
                 parsed_last_time
@@ -5510,7 +5557,10 @@ pub fn collect_emote_variables(psb: &PsbFile) -> Vec<EmoteVariableInfo> {
     collect_variable_list(psb.root.field("parameters"), &mut out);
     collect_parameter_variables_recursive(&psb.root, &mut out);
     collect_mesh_combinator_variables(&psb.root, &mut out);
-    for timeline in collect_emote_timelines(psb) {
+    // Keep the established tie order for metadata inferred from named tracks.
+    let mut timelines = collect_emote_timelines(psb);
+    timelines.sort_by(|a, b| a.name.cmp(&b.name));
+    for timeline in timelines {
         for variable in &timeline.variables {
             merge_timeline_variable_info(variable, &mut out);
         }
@@ -5971,9 +6021,40 @@ fn variable_object_name(obj: &PsbValue) -> Option<String> {
 }
 
 
+/// Soft-body lengths, gravity and anchors are expressed in model units.
+/// A translation applied after display scaling therefore enters the solver
+/// divided by that scale. A translation applied before scaling is already local.
+fn physics_anchor_in_model_space(anchor: [f32; 3], coord: [f32; 2], scale: f32, order: u32, model_scale: f32) -> [f32; 3] {
+    let divisor = if order & transform_order_mask::PHYSICS_TRANSLATE_TO_SCALE != 0 {
+        1.0
+    } else {
+        scale
+    };
+    [anchor[0] + coord[0] / divisor, anchor[1] + coord[1] / divisor, anchor[2]]
+        .map(|component| component / model_scale)
+}
+
 #[cfg(test)]
 mod reverse_parity_tests {
     use super::*;
+
+    #[test]
+    fn physics_zoom_only_converts_the_screen_translation_to_model_units() {
+        let joint = [10., -70., 5.];
+        for scale in [0.5, 1., 2.] {
+            assert_eq!(physics_anchor_in_model_space(joint, [0.; 2], scale, transform_order_mask::DEFAULT, 1.), joint);
+        }
+        let coord = [12., 20.];
+        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::DEFAULT, 1.), [34., -30., 5.]);
+        assert_eq!(physics_anchor_in_model_space(joint, coord, 0.5, transform_order_mask::TRANSLATE_TO_SCALE, 1.), [22., -50., 5.]);
+    }
+
+    #[test]
+    fn authored_physics_scale_converts_the_combined_layer_and_player_anchor() {
+        let anchor = [32., 24., 8.];
+        let moved = physics_anchor_in_model_space(anchor, [8., -4.], 0.5, transform_order_mask::DEFAULT, 2.);
+        assert_eq!(moved, [24., 8., 4.]);
+    }
 
     #[test]
     fn outer_rotation_uses_shortest_branch() {
@@ -6101,7 +6182,7 @@ mod reverse_parity_tests {
             },
         );
         let mut evaluated = logical.clone();
-        apply_post_control_variable_passes(&pipeline, &mut evaluated);
+        apply_post_control_variable_passes(&pipeline, &mut evaluated, None);
         assert_eq!(logical["char/face_lr_main"].value, 3.0);
         assert_eq!(evaluated["char/face_lr_main"].value, -3.0);
         assert_eq!(evaluated["char/face_ud_main"].value, 4.0);
@@ -6148,6 +6229,138 @@ mod reverse_parity_tests {
         assert_eq!(state.bob, [1.0, 2.0, 3.0]);
         assert_eq!(state.root_delta, [-95.0, -186.0]);
         assert_eq!(state.last_anchor, Some([100.0, 200.0, 9.0]));
+    }
+
+    #[test]
+    fn pendulum_writes_tip_to_lr_and_first_segment_to_lrm() {
+        let pair = |a, b| PsbValue::List(vec![PsbValue::Float(a), PsbValue::Float(b)]);
+        let def = PhysicsControlDefinition {
+            enabled: true, label: "sway".into(), base_layer: None, parameter: None,
+            var_lr: Some("end".into()), var_lrm: Some("mid".into()), var_ud: None,
+            fields: BTreeMap::from([
+                ("length".into(), pair(10., 10.)),
+                ("scale_x".into(), pair(2., 3.)),
+            ]),
+        };
+        let mut state = HairPhysicsState {
+            bob: [[-2., 1., 0.], [4., 2., 0.]], vel: [[0.; 3]; 2],
+            ofs: 0., first_tick: false, root_offset: [0.; 3], last_anchor: None,
+            bend_phase: 0., bend_power: 0.,
+        };
+        let mut values = BTreeMap::new();
+        step_hair_physics_once(&mut state, &def, 0., [0.; 3], 0., [0.; 2], None, 1., &mut values);
+        assert_eq!(values["end"].value, physics_output_response(12.));
+        assert_eq!(values["mid"].value, physics_output_response(-4.));
+    }
+
+    #[test]
+    fn pendulum_projects_small_stretch_but_keeps_a_near_zero_direction() {
+        for (length, endpoint, expected) in [
+            (48., 48.0078125, 48.), (0.001, 0.002, 0.002), (0.001, 0.02, 0.001),
+        ] {
+            let def = PhysicsControlDefinition {
+                enabled: true, label: "pendulum".into(), base_layer: None, parameter: None,
+                var_lr: None, var_lrm: None, var_ud: None,
+                fields: BTreeMap::from([("length".into(),
+                    PsbValue::List(vec![PsbValue::Float(64.), PsbValue::Float(length)]))]),
+            };
+            let mut state = HairPhysicsState {
+                bob: [[0.; 3], [endpoint, 0., 0.]], vel: [[0.; 3]; 2],
+                ofs: 0., first_tick: false, root_offset: [0.; 3], last_anchor: None,
+                bend_phase: 0., bend_power: 0.,
+            };
+            step_hair_physics_once(&mut state, &def, 0., [0.; 3], 0., [0.; 2], None, 1., &mut BTreeMap::new());
+            assert!((state.bob[1][0] - expected).abs() < 1e-6, "length {length}, endpoint {endpoint}");
+        }
+    }
+
+    #[test]
+    fn quiet_pendulum_outputs_are_zeroed_together_after_bend() {
+        let pair = |a, b| PsbValue::List(vec![PsbValue::Float(a), PsbValue::Float(b)]);
+        let mut def = PhysicsControlDefinition {
+            enabled: true, label: "pendulum".into(), base_layer: None, parameter: None,
+            var_lr: Some("tip".into()), var_lrm: None, var_ud: Some("rise".into()),
+            fields: BTreeMap::from([
+                ("length".into(), pair(10., 10.)), ("scale_x".into(), pair(1., 0.)),
+                ("scale_y".into(), pair(1., 1.)), ("bend_spd".into(), PsbValue::Float(1.)),
+            ]),
+        };
+        let mut state = HairPhysicsState {
+            bob: [[0., 10., 0.], [0., 20., 0.]], vel: [[0.; 3]; 2], ofs: 0.005,
+            first_tick: false, root_offset: [0.; 3], last_anchor: None,
+            bend_phase: std::f32::consts::FRAC_PI_2, bend_power: 1.,
+        };
+        let mut vars = BTreeMap::new();
+        for (bend_volume, expected_tip) in [(0.010001, 0.010001), (0.01, 0.)] {
+            def.fields.insert("bend_vol".into(), PsbValue::Float(bend_volume));
+            step_hair_physics_once(&mut state, &def, 0., [0.; 3], 0., [0.; 2], None, 1., &mut vars);
+            assert_eq!(vars["tip"].value, expected_tip);
+            let expected_rise = if expected_tip == 0. { 0. } else { physics_output_response(state.ofs) };
+            assert_eq!(vars["rise"].value, expected_rise);
+        }
+        // The middle output participates even without a bound variable.
+        state.bob[0][0] = -1.;
+        step_hair_physics_once(&mut state, &def, 0., [0.; 3], 0., [0.; 2], None, 1., &mut vars);
+        assert_eq!(vars["tip"].value, 0.01);
+        assert_eq!(vars["rise"].value, physics_output_response(state.ofs));
+    }
+
+    #[test]
+    fn vertical_pendulum_output_drives_the_horizontal_bend_pair() {
+        let pair = |a, b| PsbValue::List(vec![PsbValue::Float(a), PsbValue::Float(b)]);
+        let def = PhysicsControlDefinition {
+            enabled: true, label: "sway".into(), base_layer: None, parameter: None,
+            var_lr: Some("tip".into()), var_lrm: Some("mid".into()), var_ud: None,
+            fields: BTreeMap::from([
+                ("length".into(), pair(100., 100.)),
+                ("scale_x".into(), pair(1., 1.)),
+                ("scale_y".into(), pair(1., 1.)),
+                ("bend_spd".into(), PsbValue::Float(0.4)),
+                ("bend_vol".into(), PsbValue::Float(3.)),
+            ]),
+        };
+        for (x, ofs, expected_power) in [(60., 0., 0.), (0., 60., 0.03125), (0., -60., 0.03125)] {
+            let mut state = HairPhysicsState {
+                bob: [[x, 100., 0.], [x, 200., 0.]], vel: [[0.; 3]; 2],
+                ofs, first_tick: false, root_offset: [0.; 3], last_anchor: None,
+                bend_phase: std::f32::consts::FRAC_PI_2, bend_power: 0.,
+            };
+            let mut values = BTreeMap::new();
+            step_hair_physics_once(&mut state, &def, 1., [0.; 3], 0., [0.; 2], None, 1., &mut values);
+            assert_eq!(state.bend_power, expected_power, "x={x} ofs={ofs}");
+            let bend = 3. * expected_power * (std::f32::consts::FRAC_PI_2 + 0.4 * expected_power).sin();
+            assert!((values["tip"].value - (physics_output_response(x) + bend)).abs() < 1e-5);
+            assert!((values["mid"].value - (physics_output_response(x) - bend)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn bust_interpolates_a_coordinate_step_at_native_substep_intervals() {
+        let def = PhysicsControlDefinition {
+            enabled: true, label: "bust".into(), base_layer: None, parameter: None,
+            var_lr: Some("x".into()), var_lrm: None, var_ud: None,
+            fields: BTreeMap::from([
+                ("spring".into(), PsbValue::Float(0.03125)),
+                ("friction".into(), PsbValue::Float(0.125)),
+                ("scale_x".into(), PsbValue::Float(1.)),
+            ]),
+        };
+        for (ms, measured) in [
+            (17., [-18.34211, -17.64627, -16.63829]),
+            (24., [-18.24706, -17.12408, -15.38971]),
+            (50., [-17.58565, -13.86823, -8.10640]),
+        ] {
+            let mut state = BustPhysicsState {
+                root: [0.; 3], bob: [0.; 3], vel: [0.; 3], ofs: 0.,
+                group_first_tick: true, controller_first_tick: true, root_delta: [0.; 2],
+                last_anchor: None,
+            };
+            let mut values = BTreeMap::new();
+            for (x, expected) in [0., 20., 20., 20.].into_iter().zip([0., measured[0], measured[1], measured[2]]) {
+                step_bust_physics(&mut state, &def, ms * 0.06, [x, 0., 0.], 0., [0.; 2], 1., &mut values);
+                assert!((values["x"].value - expected).abs() < 0.00002, "{ms}ms: {:?}", values["x"].value);
+            }
+        }
     }
 
     #[test]
@@ -6222,6 +6435,24 @@ mod reverse_parity_tests {
         let route = build_ep_graph_route(&edges, &nodes, 2.0, 28.0);
         assert_eq!(route.segments, vec![[2.0, 10.0], [20.0, 28.0]]);
         assert!((route.total_distance - 16.0).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn graph_arrival_publishes_the_requested_member_of_a_zero_cost_junction() {
+        let edges = [[0., 5.], [6., 10.], [16., 20.]];
+        let nodes = [vec![0., 6., 16.]];
+        for goal in [0., 6., 16.] {
+            let mut state = GraphControlState::new(10.);
+            set_graph_control_target(&mut state, goal, 4., 0., false);
+            for expected in [9., 8., 7., goal] {
+                advance_graph_control(&edges, &nodes, &mut state, 1.);
+                assert_eq!(state.current, expected);
+            }
+        }
+        let mut state = GraphControlState::new(6.);
+        set_graph_control_target(&mut state, 16., 4., 0., false);
+        advance_graph_control(&edges, &nodes, &mut state, 0.);
+        assert_eq!(state.current, 16.);
     }
 
     #[test]
@@ -6373,6 +6604,83 @@ mod reverse_parity_tests {
     }
 
     #[test]
+    fn a_loop_tail_just_below_the_first_key_does_not_issue_it_early() {
+        let timeline = EmoteTimeline {
+            name: "main".into(), path: None, loop_begin_ticks: 0., loop_end_ticks: 44.,
+            last_time_ticks: 53., duration_ticks: 53., is_difference: false,
+            variables: vec![EmoteTimelineVariable { name: "pose".into(), frames: vec![
+                EmoteTimelineFrame { time_ticks: 0., value: 0., easing: 0., hold: false },
+                EmoteTimelineFrame { time_ticks: 1., value: 1., easing: 0., hold: false },
+                EmoteTimelineFrame { time_ticks: 4., value: 0., easing: 0., hold: true },
+            ] }],
+        };
+        let info = EmoteVariableInfo { name: "pose".into(), default_value: 0.,
+            min_value: None, max_value: None, frames: Vec::new() };
+        let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+            empty_test_scene(), vec![info], vec![timeline], EmoteRuntimePipeline::default());
+        player.play_timeline("main", TimelinePlayMode::PARALLEL_DIFFERENCE);
+        for frame in 1..=45 {
+            let ms = frame * 1000 / 60 - (frame - 1) * 1000 / 60;
+            player.progress_ticks(ms as f32 * 0.06);
+        }
+        assert_eq!(player.active_timeline_states["main"].frame_indices, [0]);
+        player.progress_ticks(0.96);
+        assert_eq!(player.active_timeline_states["main"].frame_indices, [1]);
+    }
+
+    #[test]
+    fn weighted_loop_draw_uses_the_signed_residual_before_axis_clamping() {
+        let weighted = TimelinePlayMode::PARALLEL_DIFFERENCE;
+        for (mode, penultimate_ms, easing, first_end, lr_target, clamp, mark_ud, mark_lr) in [
+            (weighted, 602, -0.5, 8., -15., true, true, true),
+            (weighted, 602, -0.5, 8., 0., true, true, false),
+            (weighted, 602, -0.5, 8., -15., false, true, false),
+            (weighted, 602, 1., 8., -15., true, false, false),
+            (weighted, 602, -0.5, 1., -15., true, false, false),
+            (weighted, 614, -0.5, 8., -15., true, false, false),
+            (weighted, 601, -0.5, 8., -15., true, false, false),
+            (TimelinePlayMode::PARALLEL, 602, -0.5, 8., -15., true, false, false),
+        ] {
+            let channel = |name: &str, first, easing, next| EmoteTimelineVariable {
+                name: name.into(),
+                frames: vec![
+                    EmoteTimelineFrame { time_ticks: 0., value: first, easing, hold: false },
+                    EmoteTimelineFrame { time_ticks: next, value: 0., easing: 0., hold: false },
+                    EmoteTimelineFrame { time_ticks: 22., value: 0., easing: 0., hold: true },
+                ],
+            };
+            let timeline = EmoteTimeline {
+                name: "main".into(), path: None, loop_begin_ticks: 0., loop_end_ticks: 39.,
+                last_time_ticks: 39., duration_ticks: 39., is_difference: false,
+                variables: vec![channel("ud", 0., easing, first_end), channel("lr", lr_target, 0., 8.)],
+            };
+            let info = |name: &str| EmoteVariableInfo {
+                name: name.into(), default_value: 0., min_value: Some(-30.), max_value: Some(30.),
+                frames: Vec::new(),
+            };
+            let pipeline = EmoteRuntimePipeline {
+                clamp_controls: vec![ClampControl {label: "axes".into(), enabled: clamp, kind: 0,
+                    var_lr: "lr".into(), var_ud: "ud".into(), min: -30., max: 30.}],
+                ..Default::default()
+            };
+            let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+                empty_test_scene(), vec![info("ud"), info("lr")], vec![timeline], pipeline,
+            );
+            player.play_timeline("main", mode);
+            for _ in 0..12 { player.progress_ticks(3.); }
+            player.progress_ticks((penultimate_ms - 600) as f32 * 0.06);
+            assert!(player.drawable_variable_values().restarted.is_empty());
+            player.progress_ticks((650 - penultimate_ms) as f32 * 0.06);
+            let pose = player.drawable_variable_values();
+            assert_eq!((pose.restarted.contains("ud"), pose.restarted.contains("lr")),
+                (mark_ud, mark_lr), "ms={penultimate_ms} easing={easing} lr={lr_target} clamp={clamp}");
+            assert!(player.evaluated_variable_values().values().all(|v| v.is_finite()));
+            player.progress_ticks(1.);
+            assert!(player.drawable_variable_values().restarted.is_empty());
+        }
+    }
+
+    #[test]
     fn ordinary_timeline_frames_are_not_scaled_by_difference_blend_ratio() {
         let info = EmoteVariableInfo {
             name: "pose".to_owned(),
@@ -6512,6 +6820,57 @@ mod reverse_parity_tests {
     }
 
     #[test]
+    fn blend_controller_publishes_on_difference_updates_only() {
+        let timeline = EmoteTimeline {
+            name: "pose".into(), path: None, loop_begin_ticks: -1., loop_end_ticks: -1.,
+            last_time_ticks: 100., duration_ticks: 100., variables: vec![], is_difference: false,
+        };
+        let mut player = ElunaPlayer::from_scene_variables_timelines(
+            empty_test_scene(), vec![], vec![timeline],
+        );
+        player.fade_in_timeline("pose", 4., 0.);
+        assert_eq!(player.timeline_blend_ratio("pose"), 1.);
+        player.progress_ticks_without_physics(1.);
+        assert_eq!(player.timeline_blend_ratio("pose"), 0.25);
+        player.set_timeline_blend_ratio("pose", 0.5, 0., 0., false);
+        player.progress_ticks_without_physics(0.);
+        assert_eq!(player.timeline_blend_ratio("pose"), 0.25);
+        player.progress_ticks_without_physics(1.);
+        assert_eq!(player.timeline_blend_ratio("pose"), 0.5);
+        player.play_timeline("pose", TimelinePlayMode::PARALLEL);
+        player.set_timeline_blend_ratio("pose", 0.125, 0., 0., false);
+        player.progress_ticks_without_physics(3.);
+        assert_eq!(player.timeline_blend_ratio("pose"), 1.);
+    }
+
+    #[test]
+    fn difference_fade_consumes_only_the_tail_after_an_authored_loop_seek() {
+        let timeline = EmoteTimeline {
+            name: "hold".into(), path: None, loop_begin_ticks: 30., loop_end_ticks: 31.,
+            last_time_ticks: 31., duration_ticks: 31., variables: Vec::new(), is_difference: false,
+        };
+        let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+            empty_test_scene(), Vec::new(), vec![timeline], EmoteRuntimePipeline::default(),
+        );
+        player.fade_in_timeline("hold", 0., 0.);
+        player.progress_ticks_without_physics(30.75);
+        player.fade_out_timeline("hold", 4., 0.);
+        player.progress_ticks_without_physics(0.75);
+        assert_eq!(player.timeline_elapsed_ticks("hold"), 30.5);
+        assert!((player.timeline_blend_ratio("hold") - 0.875).abs() < 1e-6);
+        player.progress_ticks_without_physics(0.5);
+        assert_eq!(player.timeline_elapsed_ticks("hold"), 30.);
+        assert!((player.timeline_blend_ratio("hold") - 0.875).abs() < 1e-6);
+        player.set_timeline_blend_ratio("hold", 1., 0., 0., false);
+        player.fade_out_timeline("hold", 24., 1.);
+        for tick in 1..=30 {
+            let ms = tick * 1000 / 60 - (tick - 1) * 1000 / 60;
+            player.progress_ticks_without_physics(crate::milliseconds_to_emote_ticks(ms as f32));
+        }
+        assert!((player.timeline_blend_ratio("hold") - 0.34659797).abs() < 1e-5);
+    }
+
+    #[test]
     fn queued_timeline_blend_commands_share_the_native_step_delta() {
         let timeline = EmoteTimeline {
             name: "diff".to_owned(),
@@ -6579,8 +6938,73 @@ mod reverse_parity_tests {
             pipeline,
         );
         player.play_timeline("diff", TimelinePlayMode::PARALLEL_DIFFERENCE);
+        // The seek issues the scalar controller command immediately. Its
+        // public output is sampled by Update, even when no time elapses.
+        assert_eq!(player.transition_states[0].current, 1.0);
+        assert_eq!(player.variable_value("fade"), Some(0.0));
+        player.progress_ticks_without_physics(0.0);
         assert_eq!(player.variable_value("fade"), Some(1.0));
+        assert_eq!(player.elapsed_ticks, 0.0);
         assert!(player.timeline_diff_variables.get("diff").map_or(true, BTreeMap::is_empty));
+    }
+
+    #[test]
+    fn authored_instant_list_keeps_other_transition_controls_relative() {
+        let labels = ["gaze", "expression"];
+        let pipeline = EmoteRuntimePipeline {
+            has_explicit_instant_variables: true,
+            instant_variables: vec![labels[1].to_owned()],
+            transition_controls: labels.map(|name| TransitionControl {
+                label: name.to_owned(),
+                enabled: true,
+            }).to_vec(),
+            ..Default::default()
+        };
+        let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+            empty_test_scene(),
+            Vec::new(),
+            vec![EmoteTimeline {
+                name: "pose".to_owned(), path: None, loop_begin_ticks: 0.,
+                loop_end_ticks: 15., last_time_ticks: 15., duration_ticks: 15.,
+                is_difference: false,
+                variables: labels.map(|label| EmoteTimelineVariable {
+                    name: label.to_owned(),
+                    frames: vec![EmoteTimelineFrame {
+                        time_ticks: 0., hold: false, value: 12., easing: 0.,
+                    }],
+                }).to_vec(),
+            }],
+            pipeline,
+        );
+        player.set_variable_immediate("gaze", 3.);
+        player.fade_in_timeline("pose", 4., 0.);
+        player.progress_ticks_without_physics(6.);
+        assert_eq!(player.evaluated_variable_values()["gaze"], 15.);
+        assert_eq!(player.evaluated_variable_values()["expression"], 12.);
+        player.fade_out_timeline("pose", 4., 0.);
+        player.progress_ticks_without_physics(6.);
+        assert_eq!(player.evaluated_variable_values()["gaze"], 3.);
+        assert_eq!(player.evaluated_variable_values()["expression"], 12.);
+    }
+
+    #[test]
+    fn repeated_difference_key_preserves_the_earlier_arrival() {
+        let mut player = ElunaPlayer::from_scene_variables_timelines_runtime(
+            empty_test_scene(), vec![], vec![], EmoteRuntimePipeline::default(),
+        );
+        player.set_difference_timeline_target("motion", "pose", -25., 14., 0.);
+        player.progress_difference_timeline_targets_for("motion", 13.98);
+        player.set_difference_timeline_target("motion", "pose", -25., 85., 0.);
+        player.progress_difference_timeline_targets_for("motion", 1.);
+        let pose = &player.timeline_diff_variables["motion"]["pose"];
+        assert_eq!(pose.value, -25.);
+        assert!(pose.target.is_none());
+
+        player.set_difference_timeline_target("motion", "pose", 5., 10., 0.);
+        player.progress_difference_timeline_targets_for("motion", 2.);
+        player.set_difference_timeline_target("motion", "pose", 5., 2., 0.);
+        player.progress_difference_timeline_targets_for("motion", 2.);
+        assert_eq!(player.timeline_diff_variables["motion"]["pose"].value, 5.);
     }
 
     #[test]
@@ -6836,6 +7260,22 @@ mod reverse_parity_tests {
     }
 
     #[test]
+    fn indexed_timelines_preserve_source_order_within_each_class() {
+        let track = |name: &str, diff| PsbValue::Object(vec![
+            ("label".into(), PsbValue::String(name.into())),
+            ("diff".into(), PsbValue::Int(diff)),
+            ("variableList".into(), PsbValue::List(vec![])),
+        ]);
+        let table = collect_timeline_table(&PsbValue::List(vec![
+            track("face", 1), track("pose", 0), track("arm", 1), track("act", 0), track("face", 1),
+        ]));
+        let names = |diff| table.iter().filter(|t| t.is_difference == diff)
+            .map(|t| t.name.as_str()).collect::<Vec<_>>();
+        assert_eq!(names(true), ["face", "arm"]);
+        assert_eq!(names(false), ["pose", "act"]);
+    }
+
+    #[test]
     fn native_timeline_parser_preserves_frame_list_order() {
         let frame = |time: f32, value: f32| {
             PsbValue::Object(vec![
@@ -6866,6 +7306,31 @@ mod reverse_parity_tests {
         assert_eq!(out[0].variables[0].frames[0].time_ticks, 5.0);
         assert_eq!(out[0].variables[0].frames[1].time_ticks, 2.0);
         assert_eq!(out[0].last_time_ticks, 2.0);
+    }
+
+    #[test]
+    fn implicit_timeline_end_covers_all_variable_tracks() {
+        let track = |label: &str, times: &[i64]| PsbValue::Object(vec![
+            ("label".into(), PsbValue::String(label.into())),
+            ("frameList".into(), PsbValue::List(times.iter().map(|time| PsbValue::Object(vec![
+                ("time".into(), PsbValue::Int(*time)), ("value".into(), PsbValue::Int(1)),
+            ])).collect())),
+        ]);
+        for (end, expected) in [(-1, 80.), (40, 40.)] {
+            for reverse in [false, true] {
+                let mut tracks = vec![track("body", &[0, 55, 80]), track("pose", &[0, 55])];
+                if reverse { tracks.reverse(); }
+                tracks.push(track("unused", &[]));
+                let data = PsbValue::Object(vec![
+                    ("label".into(), PsbValue::String("turn".into())),
+                    ("lastTime".into(), PsbValue::Int(end)),
+                    ("variableList".into(), PsbValue::List(tracks)),
+                ]);
+                let mut timelines = Vec::new();
+                collect_timeline_nodes(&data, &mut timelines);
+                assert_eq!(timelines[0].last_time_ticks, expected);
+            }
+        }
     }
 
     #[test]

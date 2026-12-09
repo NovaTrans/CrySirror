@@ -20,6 +20,7 @@ mod custom;
 #[cfg(all(test, target_os = "linux", target_arch = "x86_64"))]
 mod dev26r_tests;
 mod fixed;
+pub(super) use fixed::inline_descriptor;
 mod last_error;
 mod layout;
 mod marshaling;

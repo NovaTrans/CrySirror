@@ -93,7 +93,12 @@ fn morph_name(channel: usize, frame: usize) -> String {
 /// Interpolate authored frame deltas, including the zero-delta neutral
 /// pose at weight 0. Standalone frame deltas (glTF targets) combine linearly.
 fn morph_weights(shapes: &[BlendShape], weights: &[f32]) -> Result<BTreeMap<String, f32>> {
-    let mut out = BTreeMap::new();
+    Ok(frame_weights(shapes, weights)?.into_iter().map(|(c, f, w)| (morph_name(c, f), w)).collect())
+}
+
+/// Nonzero (channel, frame, weight) of [`morph_weights`].
+pub(super) fn frame_weights(shapes: &[BlendShape], weights: &[f32]) -> Result<Vec<(usize, usize, f32)>> {
+    let mut out = Vec::new();
     for (i, s) in shapes.iter().enumerate() {
         let w = weights.get(i).copied().unwrap_or(0.);
         ensure!(w.is_finite(), "nonfinite blend shape weight");
@@ -115,7 +120,7 @@ fn morph_weights(shapes: &[BlendShape], weights: &[f32]) -> Result<BTreeMap<Stri
             if let Some(id) = id
                 && f != 0.
             {
-                out.insert(morph_name(i, id), f);
+                out.push((i, id, f));
             }
         }
     }
@@ -225,6 +230,24 @@ mod tests {
         );
         assert!(morph_weights(&shapes, &[0.]).unwrap().is_empty());
     }
+}
+
+/// The bone palette of a renderer into the space of `root` (world matrix):
+/// `root⁻¹ · bone · bindpose`, zero for a missing bone.
+pub(super) fn palette(e: &Engine, rig: &Rig, skin: &MeshSkin, root: glam::Mat4) -> Result<Vec<[f32; 16]>> {
+    let w = e.world()?;
+    let from_root = root.inverse();
+    ensure!(from_root.is_finite(), "singular skinned renderer root");
+    rig.bones
+        .iter()
+        .zip(&skin.bind_poses)
+        .map(|(joint, bind)| {
+            Ok(match joint {
+                Some(id) => (from_root * w.world_matrix(*id)? * glam::Mat4::from_cols_array(bind)).to_cols_array(),
+                None => [0.; 16],
+            })
+        })
+        .collect()
 }
 
 /// Snapshot in renderer-local coordinates, including blend shapes before
@@ -395,7 +418,7 @@ mod pose_tests {
     #[test]
     fn skinned_glb_palette_and_morph_match_cpu_bake_and_respond_to_pose_changes() {
         let (mut d, g, a) = fixture();
-        let bytes = model::build("mesh", &d, &g, Some(&a), |_| unreachable!())
+        let bytes = model::build("mesh", &d, &g, Some(&a), |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default()))
             .unwrap()
             .unwrap();
         let pbr = crysirror_asset::pbr::load_pbr(&bytes, |_| unreachable!()).unwrap();
@@ -501,7 +524,7 @@ mod pose_tests {
         let (d, mut g, a) = fixture();
         g.rig.as_mut().unwrap().bones[1] = None;
         assert!(
-            model::build("missing-joint", &d, &g, Some(&a), |_| unreachable!())
+            model::build("missing-joint", &d, &g, Some(&a), |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default()))
                 .unwrap_err()
                 .to_string()
                 .contains("missing bone")

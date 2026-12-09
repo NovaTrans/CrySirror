@@ -75,7 +75,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = e.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
 }

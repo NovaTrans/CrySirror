@@ -175,7 +175,7 @@ fn byte_slice(vm: &Runtime, array: &Value, start: usize, count: usize) -> Result
         return Err(invalid("ZIP buffer requires byte[]"));
     }
     let values = elements
-        .get(
+        .get_range(
             start
                 ..start
                     .checked_add(count)
@@ -437,7 +437,7 @@ fn list_values(vm: &Runtime, archive: &Value) -> Result<Vec<Value>> {
     let list = get(vm, archive, ENTRIES)?.as_object()?;
     let (data, size) = vm.list_storage(list)?;
     match vm.heap.get(data)? {
-        ObjectData::Array { elements, .. } => Ok(elements[..size].to_vec()),
+        ObjectData::Array { elements, .. } => Ok(elements.slice_vec(..size)?),
         _ => Err(invalid("ZIP entry list backing array")),
     }
 }
@@ -502,7 +502,7 @@ fn signature(
     if args.len() != e.signature.params.len() + usize::from(e.signature.has_this) {
         return Err(unsupported(e));
     }
-    let p = vm.external_key(e)?.parameter_types;
+    let p = vm.external_key(e)?.parameter_types.clone();
     let ret_type = vm.resolve_sig(
         e.assembly,
         &e.signature.return_type,

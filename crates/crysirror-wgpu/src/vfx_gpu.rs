@@ -257,6 +257,9 @@ impl PackedProgram {
                         0.,
                     ]);
                 }
+                Module::Velocity { .. } | Module::LimitSpeed { .. } | Module::VelocityOverLife { .. } | Module::AccelerationOverLife { .. } | Module::TintOverLife { .. } | Module::RotateOverLife { .. } | Module::ScaleBirthSizeOverLife { .. } => {
+                    anyhow::bail!("GPU VFX has no velocity or speed-limit module; choose CPU explicitly")
+                }
             }
         }
         Ok(Self {

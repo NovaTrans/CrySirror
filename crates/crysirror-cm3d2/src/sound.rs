@@ -4,7 +4,7 @@
 //! (`SetVolumeAll(50)`, BGM 30, SE 60, System 60, Env 30, Voice 100), as
 //! `AudioListener.volume × AudioSource.volume`.
 use crate::files::GameFiles;
-use anyhow::{bail, Context, Result};
+use anyhow::Result;
 use crysirror_core::{
     path::{Mount, VfsPath},
     service::{AudioAsset, AudioParameters, AudioPreparePhase, AudioRequest, HostServices},
@@ -146,7 +146,14 @@ impl Sound {
     }
 
     pub(crate) fn play_profile(&mut self, host:&mut dyn HostServices, client:ClientId,files:&GameFiles,kind:Kind,name:&str,fade_s:f32,looping:bool,legacy:bool)->Result<()>{
-        let path = files.path(name).with_context(|| format!("SoundMgr: {name} is not in the archives"))?;
+        //A sound that is missing from the archives is treated as finished;
+        //the previous channel state is left untouched.
+        let Some(path) = files.path(name) else {
+            log::warn!(
+                "CM3D2: sound '{name}' unavailable, continuing without it: not in the game archives"
+            );
+            return Ok(());
+        };
         if kind == Kind::Bgm {
             if self.bgm_legacy==legacy && self.current_bgm.as_deref().is_some_and(|b| b.eq_ignore_ascii_case(name)) {
                 return Ok(());
@@ -224,7 +231,8 @@ impl Sound {
         Ok(())
     }
 
-    /// Consume preparation receipts; a failed decode is a visible error.
+    /// Consume preparation receipts; a failed decode is reported and the
+    /// sound is treated as finished.
     pub fn poll(&mut self, host: &mut dyn HostServices, client: ClientId) -> Result<()> {
         let mut keep = Vec::new();
         for (kind, name, ticket) in std::mem::take(&mut self.pending) {
@@ -238,7 +246,13 @@ impl Sound {
                     })?;
                     host.release_audio(client, ticket)?;
                 }
-                AudioPreparePhase::Failed => bail!("SoundMgr {kind:?} {name}: {}", p.error.unwrap_or_default()),
+                AudioPreparePhase::Failed => {
+                    host.release_audio(client, ticket)?;
+                    log::warn!(
+                        "CM3D2: sound '{name}' unavailable, continuing without it: {}",
+                        p.error.unwrap_or_else(|| "audio preparation failed".into())
+                    );
+                }
             }
         }
         self.pending = keep;

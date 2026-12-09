@@ -865,11 +865,16 @@ impl Runtime {
                     self.site_method(serial, &method, token)?;
                 let (param_count, has_this, returns) = self.target_shape(&target)?;
                 let n = param_count + usize::from(has_this);
-                let mut args = Vec::with_capacity(n);
-                for _ in 0..n {
-                    args.push(self.pop(id)?);
-                }
-                args.reverse();
+                let mut args = if n == 0 {
+                    Vec::new()
+                } else {
+                    let mut args = self.pooled_values();
+                    let stack = &mut self.frame_mut(id)?.stack;
+                    let first = stack.len().checked_sub(n)
+                        .ok_or_else(|| invalid("evaluation stack underflow"))?;
+                    args.extend(stack.drain(first..));
+                    args
+                };
                 let constraint = prefix
                     .constrained
                     .map(|token| {
@@ -890,6 +895,8 @@ impl Runtime {
                     };
                     target = if let Some(scalar) = scalar {
                         scalar
+                    } else if constraint.is_none() {
+                        self.virtual_target_at(serial, token, target, receiver)?
                     } else {
                         self.virtual_target(target, receiver)?
                     };
@@ -1122,7 +1129,24 @@ impl Runtime {
             0x58..=0x64 | 0xd6..=0xdb => {
                 let b = self.pop(id)?;
                 let x = self.pop(id)?;
-                self.push(id, numeric::binary(op, x, b)?)?;
+                let result = match (op, x, b) {
+                    (0x58 | 0x59, Value::ByRef(address), Value::I32(n))
+                    | (0x58, Value::I32(n), Value::ByRef(address)) => {
+                        self.offset_managed_pointer(address, n as isize, op == 0x59)?
+                    }
+                    (0x58 | 0x59, Value::ByRef(address), Value::NativeInt(n))
+                    | (0x58, Value::NativeInt(n), Value::ByRef(address)) => {
+                        self.offset_managed_pointer(address, n, op == 0x59)?
+                    }
+                    (0x59, Value::ByRef(a), Value::ByRef(b)) => {
+                        let (a_base, a_offset) = self.address_identity(&a)?;
+                        let (b_base, b_offset) = self.address_identity(&b)?;
+                        if a_base != b_base { return Err(invalid("managed pointer subtraction across owners").into()); }
+                        Value::NativeInt(a_offset.wrapping_sub(b_offset))
+                    }
+                    (op, a, b) => numeric::binary(op, a, b)?,
+                };
+                self.push(id, result)?;
             }
             0x65 | 0x66 => {
                 let v = self.pop(id)?;
@@ -1367,19 +1391,29 @@ impl Runtime {
                 let token = self.u32(id)?;
                 let ty = self.site_type(serial, &method, token)?;
                 let len = as_length(self.pop(id)?)?;
+                self.note_array_elements(&ty)?;
                 let value = self.default_value(&ty)?;
                 self.heap
                     .check_array_allocation_for_type(&ty, len, 1, &value)?;
-                let mut elements = Vec::new();
-                elements.try_reserve_exact(len).map_err(|_| {
-                    managed("System.OutOfMemoryException", "array allocation failed")
-                })?;
-                elements.resize(len, value);
+                let elements = match self.heap.packed_layout(&ty) {
+                    Some(layout) => Elements::zeroed(layout, len).map_err(|_| {
+                        managed("System.OutOfMemoryException", "array allocation failed")
+                    })?,
+                    None => {
+                        let mut elements = Vec::new();
+                        elements.try_reserve_exact(len).map_err(|_| {
+                            managed("System.OutOfMemoryException", "array allocation failed")
+                        })?;
+                        elements.resize(len, value);
+                        elements.into()
+                    }
+                };
                 let object = self.heap.allocate(ObjectData::Array {
+
                     element_type: ty,
                     lengths: vec![len],
                     lower_bounds: vec![0],
-                    elements,
+                    elements: elements.into(),
                 })?;
                 self.push(id, Value::Object(object))?;
             }
@@ -1687,6 +1721,12 @@ impl Runtime {
             )),
             _ => Err(invalid("array instruction on non-array")),
         }
+    }
+    pub(crate) fn read_instance_field_value(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
+        self.read_instance_field(receiver, field)
+    }
+    pub(crate) fn field_address_value(&self, receiver: &Value, field: FieldHandle) -> Result<ManagedByRef> {
+        self.field_address(receiver, field)
     }
     fn read_instance_field(&self, receiver: &Value, field: &FieldHandle) -> Result<Value> {
         // A struct reached through plain storage is read in place.
