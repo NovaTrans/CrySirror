@@ -77,7 +77,7 @@ fn not_supported() -> Error {
 impl Runtime {
     fn cc_generic(&mut self, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = arguments.to_vec();
+        ty.generic_args = (arguments.to_vec()).into();
         ty
     }
     fn cc_instance(&mut self, ty: TypeHandle, values: Vec<(u32, Value)>) -> Result<ObjectRef> {
@@ -326,7 +326,7 @@ impl Runtime {
                 lengths,
                 lower_bounds,
             } if lengths.len() == 1 && lower_bounds == &[0] => {
-                Ok((element_type.clone(), elements.clone()))
+                Ok((element_type.clone(), elements.to_vec()))
             }
             _ => Err(argument(
                 "array must be one-dimensional with zero lower bound",
@@ -337,7 +337,7 @@ impl Runtime {
         match self.heap.get(object)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("concurrent storage index")),
             _ => Err(invalid("concurrent storage is not an array")),
         }
@@ -345,9 +345,7 @@ impl Runtime {
     fn cc_array_set(&mut self, object: ObjectRef, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(object)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("concurrent storage index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("concurrent storage index"))?;
                 Ok(())
             }
             _ => Err(invalid("concurrent storage is not an array")),

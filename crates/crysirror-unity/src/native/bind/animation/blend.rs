@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! One-dimensional Mecanim motions sample adjacent child thresholds at a
 //! shared normalized cycle. The compiled leaf duration scales its clip length.
-use super::{Motion, Shared, on, prepare};
+use super::{Motion, Shared, prepare};
 use crate::{
     animator::{Binding, Controller, crc32, items},
     managed::{Fields, Value as Field},
@@ -299,10 +299,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         ("SetFloatIDDamp", true, true),
         ("SetFloatStringDamp", true, true),
     ] {
-        on(
+        super::on_twin(
             vm,
             e,
-            "UnityEngine.Animator",
             &[name],
             if damped {
                 4
@@ -311,9 +310,9 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             } else {
                 1
             },
-            false,
+            if damped { &[] } else { std::slice::from_ref(&name) },
             move |e, vm, a| {
-                let id = e.world()?.id(&a[0])?;
+                let id = super::subject(e, vm, &a[0])?;
                 let hash = match &a[1] {
                     Value::I32(i) => *i as u32,
                     v => crc32(&text(vm, v)?),

@@ -141,7 +141,7 @@ fn mapped_ns(attr: Option<&MappingAttribute>, fallback: &str) -> VmResult<String
     Ok(attr.and_then(|a|a.ns.clone()).unwrap_or_else(||fallback.into()))
 }
 fn method(ty: &TypeHandle, token: u32) -> MethodHandle {
-    MethodHandle {assembly:ty.assembly,token,type_args:ty.generic_args.clone(),method_args:Vec::new()}
+    MethodHandle {assembly:ty.assembly,token,type_args:(ty.generic_args.clone()).into(),method_args:(Vec::new()).into()}
 }
 fn scalar_name(vm: &Runtime, ty: &TypeHandle) -> Result<Option<&'static str>> {
     if !ty.is_builtin() { return Ok(None); }

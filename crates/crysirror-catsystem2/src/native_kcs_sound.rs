@@ -160,7 +160,17 @@ impl KcsSound {
         let result = host.audio_resource_preparation(client, ticket)?;
         match result.phase {
             AudioPreparePhase::Pending => Ok(Progress::Pending),
-            AudioPreparePhase::Failed => anyhow::bail!("CatSystem2 KCS sound resource: {}", result.error.unwrap_or_default()),
+            AudioPreparePhase::Failed => {
+                // An undecodable resource leaves the channel unset, like the
+                // native missing-file path above.
+                log::warn!(
+                    "catsystem2: KCS sound unavailable, continuing without it: {}",
+                    result.error.unwrap_or_default()
+                );
+                host.release_audio_resource_preparation(client, ticket)?;
+                self.load = None;
+                Ok(Progress::Done(u32::MAX))
+            }
             AudioPreparePhase::Ready => {
                 let resource = result.resource.context("CatSystem2 KCS sound preparation has no resource")?;
                 let load = self.load.take().unwrap();
@@ -178,7 +188,16 @@ impl KcsSound {
             let result = host.audio_preparation(client, ticket)?;
             return match result.phase {
                 AudioPreparePhase::Pending => Ok(Progress::Pending),
-                AudioPreparePhase::Failed => anyhow::bail!("CatSystem2 KCS sound playback: {}", result.error.unwrap_or_default()),
+                AudioPreparePhase::Failed => {
+                    // An undecodable voice is treated as finished.
+                    log::warn!(
+                        "catsystem2: KCS sound playback unavailable, continuing without it: {}",
+                        result.error.unwrap_or_default()
+                    );
+                    host.release_audio(client, ticket)?;
+                    self.play = None;
+                    Ok(Progress::Done(()))
+                }
                 AudioPreparePhase::Ready => {
                     host.release_audio(client, ticket)?;
                     self.play = None;

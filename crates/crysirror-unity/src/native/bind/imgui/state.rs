@@ -21,6 +21,18 @@ pub(crate) struct Gui {
     pub clips: Vec<[f32; 4]>,
     pub copy_buffer: String,
     pub frame: i32,
+    /// `GUI.matrix` (GUIClip user matrix).
+    pub matrix: glam::Mat4,
+    /// Inside an OnGUI pass, and whether that pass is a Repaint.
+    pub in_gui: bool,
+    pub repaint: bool,
+    /// `GUI.blendMaterial`/`blitMaterial` was read for the next draw.
+    pub gui_material: bool,
+    /// Draws of the running Repaint pass, then of the last finished one.
+    pub draws: Vec<super::draw::Draw>,
+    pub presented: Vec<super::draw::Draw>,
+    /// `GUI.depth` of each OnGUI script after its last pass.
+    pub depths: std::collections::HashMap<i32, i32>,
 }
 
 impl Default for Gui {
@@ -38,11 +50,18 @@ impl Default for Gui {
             clips: Vec::new(),
             copy_buffer: String::new(),
             frame: 0,
+            matrix: glam::Mat4::IDENTITY,
+            in_gui: false,
+            repaint: false,
+            gui_material: false,
+            draws: Vec::new(),
+            presented: Vec::new(),
+            depths: Default::default(),
         }
     }
 }
 
-pub(super) fn gui(e: &Engine) -> R<std::sync::MutexGuard<'static, Gui>> {
+pub(crate) fn gui(e: &Engine) -> R<std::sync::MutexGuard<'static, Gui>> {
     static GUI: std::sync::OnceLock<std::sync::Mutex<Gui>> = std::sync::OnceLock::new();
     let mut g = GUI.get_or_init(Default::default).lock().map_err(|_| host("IMGUI state lock"))?;
     // Control ids restart every frame, as each OnGUI pass reassigns them.
@@ -91,7 +110,7 @@ fn click(e: &Engine, id: i32, rect: [f32; 4]) -> R<bool> {
 }
 
 /// Invoke a one-argument delegate; guest exceptions are reported.
-fn invoke(e: &Engine, vm: &mut Runtime, d: &Value, arg: Value) -> R<()> {
+pub(super) fn invoke(e: &Engine, vm: &mut Runtime, d: &Value, arg: Value) -> R<()> {
     let ty = vm.runtime_type(d)?;
     let token = {
         let asm = vm.assembly(ty.assembly)?;
@@ -99,7 +118,7 @@ fn invoke(e: &Engine, vm: &mut Runtime, d: &Value, arg: Value) -> R<()> {
     };
     let Some(t) = token else { return Err(host("delegate without Invoke")) };
     let mut m = crysirror_dotnet::clr::MethodHandle::new(ty.assembly, t);
-    m.type_args = ty.generic_args.clone();
+    m.type_args = (ty.generic_args.clone()).into();
     crate::native::lifecycle::guarded(e, vm, "GUI.Window function", |vm| vm.invoke(m, &[d.clone(), arg]))?;
     Ok(())
 }
@@ -133,8 +152,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, G, &["set_changed"], 1, true, |e, _, a| { gui(e)?.changed = bool_arg(&a[0])?; Ok(None) });
     on(vm, e, G, &["set_depth"], 1, true, |e, _, a| { gui(e)?.depth = a[0].as_i32()?; Ok(None) });
     on(vm, e, G, &["get_usePageScrollbars"], 0, true, |_, _, _| Ok(boolean(true)));
+    on(vm, e, G, &["get_depth"], 0, true, |e, _, _| Ok(Some(Value::I32(gui(e)?.depth))));
+    // No material objects exist for the GUI shaders; reading one marks the
+    // next DrawTexture as a GUI draw (unit colour), unlike Graphics.DrawTexture.
     for name in ["get_blendMaterial", "get_blitMaterial", "get_roundedRectMaterial", "get_roundedRectWithColorPerBorderMaterial"] {
-        on(vm, e, G, &[name], 0, true, |_, _, _| Ok(Some(Value::Null)));
+        on(vm, e, G, &[name], 0, true, |e, _, _| {
+            gui(e)?.gui_material = true;
+            Ok(Some(Value::Null))
+        });
     }
     on(vm, e, G, &["InternalRepaintEditorWindow"], 0, true, |_, _, _| Ok(None));
     on(vm, e, G, &["GrabMouseControl"], 1, true, |e, _, a| { gui(e)?.hot = a[0].as_i32()?; Ok(None) });
@@ -142,32 +167,32 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, G, &["ReleaseMouseControl"], 0, true, |e, _, _| { gui(e)?.hot = 0; Ok(None) });
     on(vm, e, G, &["FocusWindow"], 1, true, |_, _, _| Ok(None));
     on(vm, e, G, &["DragWindow_Injected"], 1, true, |_, _, _| Ok(None));
+    // Native controls: hit-test, then draw with the control's state in Repaint.
     on(vm, e, G, &["DoButton_Injected", "INTERNAL_CALL_DoButton"], 3, true, |e, vm, a| {
         let r = e.layouts.rect(vm, &a[0])?;
         let id = next_id(e)?;
-        Ok(boolean(click(e, id, r)?))
+        let clicked = click(e, id, r)?;
+        let (hover, active, focus) = super::draw::control_flags(e, r, id)?;
+        let style = a[2].as_native_int()?;
+        super::draw::draw_style(e, vm, style, &a[1], super::draw::StyleDraw { rect: r, hover, active, on: false, focus })?;
+        Ok(boolean(clicked))
     });
-    on(vm, e, G, &["DoLabel_Injected", "INTERNAL_CALL_DoLabel"], 3, true, |_, _, _| Ok(None));
+    on(vm, e, G, &["DoLabel_Injected", "INTERNAL_CALL_DoLabel"], 3, true, |e, vm, a| {
+        let r = e.layouts.rect(vm, &a[0])?;
+        let style = a[2].as_native_int()?;
+        super::draw::draw_style(e, vm, style, &a[1], super::draw::StyleDraw { rect: r, hover: false, active: false, on: false, focus: false })?;
+        Ok(None)
+    });
     on(vm, e, G, &["DoToggle_Injected", "INTERNAL_CALL_DoToggle"], 5, true, |e, vm, a| {
         let r = e.layouts.rect(vm, &a[0])?;
         let id = a[1].as_i32()?;
         let value = bool_arg(&a[2])?;
-        Ok(boolean(if click(e, id, r)? { !value } else { value }))
+        let next = if click(e, id, r)? { !value } else { value };
+        let (hover, active, focus) = super::draw::control_flags(e, r, id)?;
+        let style = a[4].as_native_int()?;
+        super::draw::draw_style(e, vm, style, &a[3], super::draw::StyleDraw { rect: r, hover, active, on: value, focus })?;
+        Ok(boolean(next))
     });
-    // A window runs its function immediately inside its own clip.
-    on(vm, e, G, &["Internal_DoWindow_Injected"], 9, true, |e, vm, a| {
-        let id = a[0].as_i32()?;
-        let r = e.layouts.rect(vm, &a[2])?;
-        if let Value::Object(f) = &a[3] {
-            gui(e)?.clips.push(r);
-            let result = invoke(e, vm, &Value::Object(*f), Value::I32(id));
-            gui(e)?.clips.pop();
-            result?;
-        }
-        e.layouts.put_rect(vm, &a[a.len() - 1], r)?;
-        Ok(None)
-    });
-
     const C: &str = "UnityEngine.GUIClip";
     on(vm, e, C, &["Internal_Push_Injected", "INTERNAL_CALL_Internal_Push"], 4, true, |e, vm, a| {
         let r = e.layouts.rect(vm, &a[0])?;
@@ -192,12 +217,10 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, U, &["Internal_SetHotControl"], 1, true, |e, _, a| { gui(e)?.hot = a[0].as_i32()?; Ok(None) });
     on(vm, e, U, &["Internal_GetKeyboardControl"], 0, true, |e, _, _| Ok(Some(Value::I32(gui(e)?.keyboard))));
     on(vm, e, U, &["Internal_SetKeyboardControl"], 1, true, |e, _, a| { gui(e)?.keyboard = a[0].as_i32()?; Ok(None) });
-    on(vm, e, U, &["Internal_GetGUIDepth", "get_guiDepth"], 0, true, |e, _, _| Ok(Some(Value::I32(i32::from(!gui(e)?.clips.is_empty())))));
+    // One while an OnGUI pass runs (GUI functions check it).
+    on(vm, e, U, &["Internal_GetGUIDepth", "get_guiDepth"], 0, true, |e, _, _| Ok(Some(Value::I32(i32::from(gui(e)?.in_gui)))));
     on(vm, e, U, &["get_pixelsPerPoint"], 0, true, |_, _, _| Ok(Some(Value::F32(1.0))));
-    on(vm, e, U, &["get_compositionString"], 0, true, |e, vm, _| e.string(vm, ""));
-    on(vm, e, U, &["set_compositionCursorPos_Injected"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["set_mouseUsed"], 1, true, |_, _, _| Ok(None));
-    on(vm, e, U, &["set_textFieldInput"], 1, true, |_, _, _| Ok(None));
     on(vm, e, U, &["get_systemCopyBuffer"], 0, true, |e, vm, _| {
         let t = gui(e)?.copy_buffer.clone();
         e.string(vm, &t)

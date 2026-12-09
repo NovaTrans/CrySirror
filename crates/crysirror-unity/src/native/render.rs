@@ -3,8 +3,10 @@
 //! ordered ProjectedMesh layers. Canvas renderers are drawn in hierarchy
 //! order per sorting group (root canvases and nested canvases that override
 //! sorting), with CanvasGroup alpha, RectMask2D clip rects and stencil
-//! `Mask` regions applied on the CPU. Textures are referenced by instance id;
+//! `Mask` regions applied on the CPU, then the last IMGUI Repaint on top.
+//! Textures are referenced by instance id;
 //! the player uploads changed pixels before submitting the batch.
+mod canvas_geometry;
 pub(crate) mod static_world;
 pub(crate) mod skybox;
 
@@ -53,7 +55,7 @@ fn canvas_num(e: &Engine, c: i32, field: &str, default: f64) -> f64 {
 }
 
 /// A screen-space clip rect (x0, y0, x1, y1 in bottom-left pixels).
-type Clip = [f32; 4];
+pub(crate) type Clip = [f32; 4];
 
 fn intersect(a: Option<Clip>, b: Clip) -> Clip {
     match a {
@@ -62,18 +64,19 @@ fn intersect(a: Option<Clip>, b: Clip) -> Clip {
     }
 }
 
-struct Corner {
-    p: Vec2,
-    uv: Vec2,
-    color: Vec4,
+#[derive(Clone, Copy)]
+pub(crate) struct Corner {
+    pub p: Vec2,
+    pub uv: Vec2,
+    pub color: Vec4,
 }
 
 fn lerp(a: &Corner, b: &Corner, t: f32) -> Corner {
     Corner { p: a.p.lerp(b.p, t), uv: a.uv.lerp(b.uv, t), color: a.color.lerp(b.color, t) }
 }
 
-/// Clip a triangle to an axis-aligned rect.
-fn clip_polygon(poly: Vec<Corner>, clip: Clip) -> Vec<Corner> {
+/// Clip a convex polygon to an axis-aligned rect.
+pub(crate) fn clip_polygon(poly: Vec<Corner>, clip: Clip) -> Vec<Corner> {
     let mut poly = poly;
     for edge in 0..4 {
         if poly.is_empty() {
@@ -154,32 +157,16 @@ impl Walk<'_> {
         if hidden || base.w <= 0.0 && !writes_stencil {
             return Ok(region);
         }
-        let mut part = Part { vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
-        let h = self.screen.y;
-        let mut push = |poly: Vec<Corner>, part: &mut Part| {
-            if poly.len() < 3 {
-                return;
-            }
-            let start = part.vertices.len() as u32;
-            for c in &poly {
-                part.vertices.push(Vertex { position: [c.p.x, h - c.p.y, 0.5, 1.0], uv: [c.uv.x, 1.0 - c.uv.y], color: c.color.to_array() });
-            }
-            for k in 1..poly.len() as u32 - 1 {
-                part.indices.extend([start, start + k, start + k + 1]);
-            }
-        };
+        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        let mut geometry = canvas_geometry::Geometry::new(&mut part, self.screen.y);
         for sub in &mesh.submeshes {
             for tri in sub.indices.chunks_exact(3) {
-                let idx = [tri[0], tri[1], tri[2]].map(|i| (i + sub.base_vertex) as usize);
-                if idx.iter().any(|&i| i >= corners.len()) {
+                let [Some(a), Some(b), Some(c)] = [tri[0], tri[1], tri[2]].map(|index| {
+                    index.checked_add(sub.base_vertex).and_then(|i| corners.get(i as usize)).copied()
+                }) else {
                     continue;
-                }
-                let poly: Vec<Corner> = idx.iter().map(|&i| Corner { p: corners[i].p, uv: corners[i].uv, color: corners[i].color }).collect();
-                let poly = match clip {
-                    Some(c) => clip_polygon(poly, c),
-                    None => poly,
                 };
-                push(poly, &mut part);
+                geometry.triangle([a, b, c], clip);
             }
         }
         if !part.indices.is_empty() {
@@ -314,13 +301,13 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     }
     let roots: Vec<(i32, i32)> = {
         let w = e.world()?;
-        w.order
+        w.component_ids(CLASS_CANVAS)
             .iter()
             .copied()
             .filter_map(|id| {
                 let o = w.objects.get(&id)?;
                 let Kind::Component(c) = &o.kind else { return None };
-                if o.class != CLASS_CANVAS || !c.enabled || !w.active_in_hierarchy(c.go) {
+                if !c.enabled || !w.active_in_hierarchy(c.go) {
                     return None;
                 }
                 (root_canvas_go(&w, c.go) == Some(c.go)).then_some((id, c.go))
@@ -341,6 +328,11 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
     let mut groups = walk.groups;
     groups.retain(|g| !g.parts.is_empty());
     groups.sort_by_key(|g| g.key);
+    // The last IMGUI Repaint draws above every canvas.
+    let gui = super::bind::imgui::presented(e, screen)?;
+    if !gui.is_empty() {
+        groups.push(Group { key: (2, 0, 0, usize::MAX), parts: gui });
+    }
     // Immediate submissions last one frame.
     {
         let mut g = e.gfx()?;

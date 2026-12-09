@@ -406,7 +406,90 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     }
 
+    // CreateScene: an empty loaded scene with no path or build index.
+    for (name, arity) in [("CreateScene_Injected", 2usize), ("INTERNAL_CALL_CreateScene", 2), ("CreateScene_Injected", 3)] {
+        on(vm, e, SM, &[name], arity, true, move |e, vm, a| {
+            let scene_name = if a[0].is_null() { String::new() } else { text(vm, &a[0])? };
+            if scene_name.is_empty() {
+                return Err(crysirror_dotnet::clr::Error::Managed { type_name: "System.ArgumentException".into(), message: "sceneName is null or empty".into(), stack_trace: Vec::new() });
+            }
+            let handle = {
+                let mut w = e.world()?;
+                if w.scenes.iter().any(|s| s.loaded && s.name == scene_name) {
+                    return Err(crysirror_dotnet::clr::Error::Managed {
+                        type_name: "System.ArgumentException".into(),
+                        message: format!("A scene with the name {scene_name} already exists"),
+                        stack_trace: Vec::new(),
+                    });
+                }
+                let h = w.new_scene(&scene_name, "", -1);
+                if let Some(s) = w.scene_mut(h) {
+                    s.loaded = true;
+                }
+                h
+            };
+            let v = scene_value(e, vm, handle)?;
+            put(vm, &a[arity - 1], v)?;
+            Ok(None)
+        });
+    }
+    // MergeScenes moves the source roots into the destination and removes
+    // the source scene; the destination becomes active if the source was.
+    on(vm, e, SM, &["MergeScenes_Injected", "INTERNAL_CALL_MergeScenes"], 2, true, |e, vm, a| {
+        let (src, dst) = (handle_arg(e, vm, &a[0])?, handle_arg(e, vm, &a[1])?);
+        let mut w = e.world()?;
+        let valid = |w: &crate::native::world::World, h: i32| w.scene(h).is_some_and(|s| s.loaded);
+        if src == dst || !valid(&w, src) || !valid(&w, dst) {
+            return Err(crysirror_dotnet::clr::Error::Managed { type_name: "System.ArgumentException".into(), message: "MergeScenes requires two different loaded scenes".into(), stack_trace: Vec::new() });
+        }
+        let roots = w.roots(src);
+        for go in roots {
+            if let Some(r) = w.roots_mut(dst) {
+                r.push(go);
+            }
+            w.set_scene_recursive(go, dst)?;
+        }
+        w.scenes.retain(|s| s.handle != src);
+        if w.active_scene == src {
+            w.active_scene = dst;
+        }
+        drop(w);
+        super::auto::scene_changed(e);
+        Ok(None)
+    });
+    // Obsolete synchronous UnloadScene.
+    for (name, arity) in [("UnloadSceneInternal_Injected", 1usize), ("UnloadSceneInternal_Injected", 2), ("INTERNAL_CALL_UnloadSceneInternal", 1)] {
+        on(vm, e, SM, &[name], arity, true, |e, vm, a| {
+            let h = handle_arg(e, vm, &a[0])?;
+            let r = request_unload(e, vm, h, true)?;
+            Ok(boolean(r.is_some_and(|v| !v.is_null())))
+        });
+    }
+
     const SC: &str = "UnityEngine.SceneManagement.Scene";
+    on(vm, e, SC, &["GetLoadingStateInternal"], 1, true, |e, _, a| {
+        let h = a[0].as_i32()?;
+        let loading = e.scene_requests.lock().map_err(|_| host("scene requests"))?.iter().any(|r| matches!(r.action, SceneAction::Load { handle, .. } if handle == h));
+        let unloading = e.scene_requests.lock().map_err(|_| host("scene requests"))?.iter().any(|r| matches!(r.action, SceneAction::Unload(x) if x == h));
+        let loaded = e.world()?.scene(h).is_some_and(|s| s.loaded);
+        Ok(Some(Value::I32(if unloading { 3 } else if loaded { 2 } else if loading { 1 } else { 0 })))
+    });
+    on(vm, e, SC, &["SetNameInternal"], 2, true, |e, vm, a| {
+        let name = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
+        if let Some(s) = e.world()?.scene_mut(a[0].as_i32()?) {
+            s.name = name;
+        }
+        Ok(None)
+    });
+    // Sub-scene marks (an editor workflow flag) are kept per handle.
+    static SUBSCENES: std::sync::Mutex<std::collections::BTreeSet<i32>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+    on(vm, e, SC, &["IsSubScene"], 1, true, |_, _, a| Ok(boolean(SUBSCENES.lock().map_err(|_| host("subscene lock"))?.contains(&a[0].as_i32()?))));
+    on(vm, e, SC, &["SetIsSubScene"], 2, true, |_, _, a| {
+        let h = a[0].as_i32()?;
+        let mut set = SUBSCENES.lock().map_err(|_| host("subscene lock"))?;
+        if bool_arg(&a[1])? { set.insert(h); } else { set.remove(&h); }
+        Ok(None)
+    });
     on(vm, e, SC, &["IsValidInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some())));
     on(vm, e, SC, &["GetIsLoadedInternal"], 1, true, |e, _, a| Ok(boolean(e.world()?.scene(a[0].as_i32()?).is_some_and(|s| s.loaded))));
     on(vm, e, SC, &["GetNameInternal"], 1, true, |e, vm, a| {

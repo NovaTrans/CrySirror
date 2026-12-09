@@ -326,7 +326,7 @@ pub(crate) fn message(
                 && method.signature.params.is_empty()
             {
                 let mut handle = MethodHandle::new(current.assembly, token);
-                handle.type_args = current.generic_args.clone();
+                handle.type_args = (current.generic_args.clone()).into();
                 return Ok(Some(handle));
             }
         }
@@ -427,7 +427,7 @@ fn scalar_array(vm: &mut Runtime, sig: &TypeSig, r: &mut Reader<'_>) -> Result<V
         element_type: ty,
         lengths: vec![count],
         lower_bounds: vec![0],
-        elements: values,
+        elements: values.into(),
     })?))
 }
 
@@ -646,7 +646,7 @@ fn scene_field(
         element_type: expected,
         lengths: vec![count],
         lower_bounds: vec![0],
-        elements: values,
+        elements: values.into(),
     })?))
 }
 
@@ -905,7 +905,7 @@ mod tests {
         else {
             bail!("array expected")
         };
-        assert_eq!(elements, &[Value::I32(-1), Value::I32(0), Value::I32(127)]);
+        assert_eq!(elements.to_vec(), [Value::I32(-1), Value::I32(0), Value::I32(127)]);
         assert_eq!(element_type, &TypeHandle::builtin(4));
         assert_eq!(r.i32()?, 12);
         let mut truncated = Reader::new(&[2, 0, 0, 0, 1, 0]);

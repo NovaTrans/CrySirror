@@ -197,7 +197,7 @@ fn array(vm: &mut Runtime, values: Vec<Value>) -> Result<Value> {
         element_type: ty,
         lengths: vec![values.len()],
         lower_bounds: vec![0],
-        elements: values,
+        elements: values.into(),
     })?);
     vm.transient_roots.push(value.clone());
     Ok(value)
@@ -207,7 +207,7 @@ fn values(vm: &Runtime, value: &Value) -> Result<Vec<Value>> {
         return Ok(Vec::new());
     }
     match vm.heap.get(value.as_object()?)? {
-        ObjectData::Array { elements, .. } => Ok(elements.clone()),
+        ObjectData::Array { elements, .. } => Ok(elements.to_vec()),
         _ => Err(invalid("XML list state is not an array")),
     }
 }
@@ -269,7 +269,7 @@ fn initialize_settings(vm: &mut Runtime, r: &Value, writing: bool) -> Result<()>
     if writing {
         let indent = string(vm, "  ")?;
         set(vm, r, INDENT_CHARS, indent)?;
-        let newline = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+        let newline = string(vm, crate::runtime::environment::newline(vm))?;
         set(vm, r, NEWLINE, newline)?;
     }
     Ok(())

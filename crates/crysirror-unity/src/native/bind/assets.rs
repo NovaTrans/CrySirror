@@ -261,6 +261,77 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::Object(obj)))
         });
     }
+    // Memory and stream bundles are published like downloaded ones, named
+    // by their content CRC and length; identical content already loaded fails
+    // (null), as with files.
+    let load_bytes = |e: &Engine, vm: &mut Runtime, bytes: Vec<u8>, crc: u32| -> R<Value> {
+        let path = VfsPath::new(crysirror_core::path::Mount::Asset, &format!("memory/bundle-{:08x}-{}", crc32fast::hash(&bytes), bytes.len())).map_err(|err| host(err.to_string()))?;
+        let already = {
+            let b = e.bundles()?;
+            let files = e.files()?;
+            b.live.values().any(|lb| files.bundles[lb.index].path == path.relative())
+        };
+        if already {
+            e.warn("AssetBundle from memory: another AssetBundle with the same content is already loaded");
+            return Ok(Value::Null);
+        }
+        let source = std::sync::Arc::new(crysirror_core::service::MemoryAssetReader(bytes.into()));
+        let bundle = match crate::bundle::Bundle::open(source) {
+            Ok(b) if crc == 0 || b.content_crc().map_err(anyhow_err)? == crc => b,
+            Ok(_) => { e.warn("AssetBundle from memory: CRC mismatch"); return Ok(Value::Null) }
+            Err(err) => { e.warn(format!("AssetBundle from memory: {err:#}")); return Ok(Value::Null) }
+        };
+        Ok(publish_bundle(e, vm, &path, bundle)?.map_or(Value::Null, Value::Object))
+    };
+    let from_memory = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Value> {
+        if a[0].is_null() {
+            return Err(crysirror_dotnet::clr::Error::Managed { type_name: "System.ArgumentNullException".into(), message: "binary".into(), stack_trace: Vec::new() });
+        }
+        let bytes = vm.byte_array(a[0].as_object()?)?;
+        load_bytes(e, vm, bytes, a[1].as_i32()? as u32)
+    };
+    // Streams are read to the end with Stream.Read in managedReadBufferSize chunks.
+    let from_stream = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Value> {
+        if a[0].is_null() {
+            return Err(crysirror_dotnet::clr::Error::Managed { type_name: "System.ArgumentNullException".into(), message: "stream".into(), stack_trace: Vec::new() });
+        }
+        let chunk = (a[2].as_i32()? as u32).clamp(1024, 1 << 20) as usize;
+        let stream_ty = vm.builtin("System.IO.Stream");
+        let byte_ty = vm.builtin("System.Byte");
+        let int_ty = vm.builtin("System.Int32");
+        let byte_array_ty = vm.sz_array_type(&byte_ty)?;
+        let read = vm.find_method_by_signature(&stream_ty, "Read", &[byte_array_ty, int_ty.clone(), int_ty])?;
+        let read = vm.virtual_method(read, &a[0])?;
+        let buffer = vm.new_byte_array(vec![0u8; chunk])?;
+        let mut bytes = Vec::new();
+        loop {
+            let n = vm.invoke(read.clone(), &[a[0].clone(), Value::Object(buffer), Value::I32(0), Value::I32(chunk as i32)])?.map_or(Ok(0), |v| v.as_i32())?;
+            if n <= 0 {
+                break;
+            }
+            let data = vm.byte_array(buffer)?;
+            bytes.extend_from_slice(&data[..n as usize]);
+            if bytes.len() > 2 << 30 {
+                return Err(host("AssetBundle stream exceeds 2 GiB"));
+            }
+        }
+        load_bytes(e, vm, bytes, a[1].as_i32()? as u32)
+    };
+    let request = |e: &Engine, vm: &mut Runtime, bundle: Value| -> R<Option<Value>> {
+        let rooted = match &bundle { Value::Object(o) => Some(vm.root(*o)?), _ => None };
+        let (obj, id) = e.new_operation(vm, "UnityEngine.AssetBundleCreateRequest", Operation { result: rooted, ..Operation::default() })?;
+        e.defer_op(id)?;
+        Ok(Some(Value::Object(obj)))
+    };
+    on(vm, e, AB, &["LoadFromMemory_Internal", "LoadFromMemory"], 2, true, move |e, vm, a| from_memory(e, vm, a).map(Some));
+    on(vm, e, AB, &["LoadFromMemoryAsync_Internal", "LoadFromMemoryAsync"], 2, true, move |e, vm, a| { let b = from_memory(e, vm, a)?; request(e, vm, b) });
+    on(vm, e, AB, &["LoadFromStreamInternal"], 3, true, move |e, vm, a| from_stream(e, vm, a).map(Some));
+    on(vm, e, AB, &["LoadFromStreamAsyncInternal"], 3, true, move |e, vm, a| { let b = from_stream(e, vm, a)?; request(e, vm, b) });
+    on(vm, e, AB, &["GetAllLoadedAssetBundles_Internal"], 0, true, |e, vm, _| {
+        let values: Vec<Value> = e.bundles()?.live.keys().map(|o| Value::Object(*o)).collect();
+        let ty = e.managed_type(vm, "UnityEngine.AssetBundle")?;
+        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+    });
     on(vm, e, "UnityEngine.AssetBundleCreateRequest", &["get_assetBundle"], 0, false, |e, vm, a| {
         let id = match vm.get_field(a[0].as_object()?, "m_Ptr")? {
             Value::NativeInt(p) => p,
@@ -371,8 +442,12 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                     crate::native::world::Kind::Script(s) => s.go.is_none(),
                     _ => w.owner(id).is_ok_and(|g| w.go(g).is_ok_and(|g| g.scene == loader::ASSET_SCENE)),
                 });
-                if is_asset && w.forget(vm, id)?.is_some_and(|o| matches!(o.class, super::material::CLASS_TEXTURE_2D | super::material::volume::CLASS)) {
-                    e.gfx()?.forget_texture(id);
+                if is_asset && let Some(obj) = w.forget(vm,id)? {
+                    match obj.class {
+                        super::mesh::CLASS_MESH => e.gfx()?.forget_mesh(id),
+                        super::material::CLASS_TEXTURE_2D | super::material::volume::CLASS => e.gfx()?.forget_texture(id),
+                        _ => {}
+                    }
                 }
             }
         }

@@ -328,6 +328,28 @@ fn parse_span(text: &str, exact: Option<&str>) -> Result<i64> {
 }
 
 impl Runtime {
+    /// A `System.DateTime` (`kind`: 0 unspecified, 1 UTC, 2 local) or
+    /// `System.TimeSpan` (`kind` 0) value of `ticks`.
+    pub fn new_time_value(&mut self, name: &str, ticks: i64, kind: i32) -> Value {
+        self.time_value(name, ticks, kind, 0)
+    }
+
+    /// (ticks, kind) of a DateTime or TimeSpan value.
+    pub fn time_value_parts(&self, value: &Value) -> Result<(i64, i32)> {
+        Ok((self.time_get(value, TICKS)?, self.time_get(value, KIND)? as i32))
+    }
+
+    /// `DateTime.ToUniversalTime().Ticks`: local and unspecified values are
+    /// wall times of the local zone.
+    pub fn datetime_utc_ticks(&mut self, value: &Value) -> Result<i64> {
+        let (ticks, kind) = self.time_value_parts(value)?;
+        if kind == 1 {
+            return Ok(ticks);
+        }
+        let minutes = self.local_offset_for_wall(ticks)?;
+        Ok(ticks - i64::from(minutes) * 600_000_000)
+    }
+
     /// Allocate a managed box containing one System.TimeSpan with the given tick count.
     pub fn boxed_timespan_ticks(&mut self, ticks: i64) -> Result<Value> {
         let ty = self.builtin_type("System.TimeSpan");
@@ -545,7 +567,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = e.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
     pub(crate) fn time_equal(&self, left: &Value, right: &Value) -> Result<Option<bool>> {
@@ -677,6 +699,27 @@ impl Runtime {
                     Ok(n) => n,
                     Err(x) => return Some(Err(x.into())),
                 };
+                // The generic interfaces over the receiver's own type:
+                // IComparable<T>.CompareTo(T) and IEquatable<T>.Equals(T).
+                if matches!(name.as_str(), "System.IComparable`1" | "System.IEquatable`1") {
+                    if e.owner.generic_args.first() != Some(&r.ty) || args.len() != 2 || e.signature.params.len() != 1 {
+                        return None;
+                    }
+                    return Some((|| {
+                        if e.name == "Equals" {
+                            return Ok(Some(Value::I32(i32::from(self.time_equal(&args[0], &args[1])?.unwrap_or(false)))));
+                        }
+                        if e.name != "CompareTo" {
+                            return Err(unsupported(e));
+                        }
+                        let order = if actual == "System.TimeSpan" {
+                            self.timespan_ticks(&args[0])?.cmp(&self.timespan_ticks(&args[1])?)
+                        } else {
+                            self.time_comparison_ticks(&args[0])?.cmp(&self.time_comparison_ticks(&args[1])?)
+                        };
+                        Ok(Some(Value::I32(order as i32)))
+                    })());
+                }
                 return Some(self.time_dispatch(e, args, &actual));
             }
         }
@@ -698,7 +741,7 @@ impl Runtime {
         if matches!(n, "ToString" | "TryFormat" | "Parse" | "TryParse" | "ParseExact" | "TryParseExact") {
             return self.timespan_text_call(e, args);
         }
-        let p = self.external_key(e)?.parameter_types;
+        let p = self.external_key(e)?.parameter_types.clone();
         let this = if e.signature.has_this && n != ".ctor" {
             self.timespan_ticks(&args[0])?
         } else {
@@ -1065,7 +1108,7 @@ impl Runtime {
         if let Some(result) = self.datetime_local_call(e, args, offset_type) {
             return result;
         }
-        let p = self.external_key(e)?.parameter_types;
+        let p = self.external_key(e)?.parameter_types.clone();
         let calendar_constructor = n == ".ctor" && !offset_type
             && p.iter().any(|part| part == "System.Globalization.Calendar");
         if e.signature.explicit_this || e.signature.generic_arity != 0

@@ -825,7 +825,7 @@ impl Runtime {
         if let Some(parameter) = parameter {
             args.push(parameter);
         }
-        self.invoke_target(CallTarget::External(method), args)
+        self.invoke_target(CallTarget::External(std::sync::Arc::new(method)), args)
             .map(|_| ())
             .map_err(|error| {
                 let error = self.public_error(error);
@@ -888,7 +888,7 @@ impl Runtime {
             return result;
         }
         self.thread_classic_signature(method, args)?;
-        let parameters = self.external_key(method)?.parameter_types;
+        let parameters = self.external_key(method)?.parameter_types.clone();
         let unsupported =
             || Error::Unsupported(format!("Thread::{} {:?}", method.name, method.signature));
         match (method.name.as_str(), args.len()) {

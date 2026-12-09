@@ -57,6 +57,19 @@ fn ignored_pairs() -> R<MutexGuard<'static, std::collections::BTreeSet<(i32, i32
     PAIRS.get_or_init(Default::default).lock().map_err(|_| host("ignored collider pairs lock"))
 }
 
+/// The rigidbody a collider belongs to (its own or an ancestor's).
+pub(super) fn body_of(e: &Engine, collider: i32) -> R<Option<i32>> {
+    let w = e.world()?;
+    let tr = w.transform_of(w.owner(collider)?)?;
+    scene::owning_body(&w, tr)
+}
+
+/// Layers the given layer collides with (the layer collision matrix row).
+pub(super) fn collision_mask(e: &Engine, layer: u32) -> R<u32> {
+    let (f, _) = auto::static_fields(e, "UnityEngine.Physics")?;
+    Ok(scene::layer_filter(&f, layer))
+}
+
 pub(super) fn ignore_collision(e: &Engine, a: i32, b: i32, ignore: bool) -> R<()> {
     let pair = (a.min(b), a.max(b));
     if ignore { ignored_pairs()?.insert(pair); } else { ignored_pairs()?.remove(&pair); }
@@ -226,6 +239,7 @@ fn simulate(e: &Engine, vm: &mut Runtime, dt: f32) -> R<()> {
     if sim.bodies.is_empty() {
         return Ok(());
     }
+    constant_forces(e, sim)?;
     sim.step(dt)?;
     let mut w = e.world()?;
     let mut poses = Vec::new();
@@ -251,6 +265,40 @@ fn simulate(e: &Engine, vm: &mut Runtime, dt: f32) -> R<()> {
     for (_, tr, pose) in poses {
         w.set_world_position(tr, pose.translation)?;
         w.set_world_rotation(tr, pose.rotation)?;
+    }
+    Ok(())
+}
+
+const CLASS_CONSTANT_FORCE: i32 = 75;
+
+/// ConstantForce components push their force, relative force, torque and
+/// relative torque (ForceMode.Force) onto the Rigidbody of their
+/// GameObject before each simulation step.
+fn constant_forces(e: &Engine, sim: &mut Dynamics) -> R<()> {
+    let found: Vec<(i32, [Vec3; 4])> = {
+        let w = e.world()?;
+        let v3 = |f: &crate::managed::Fields, n: &str| f.components(n).filter(|c| c.len() == 3).map_or(Vec3::ZERO, |c| Vec3::new(c[0] as f32, c[1] as f32, c[2] as f32));
+        w.order.iter().filter_map(|&id| {
+            let o = w.objects.get(&id)?;
+            if o.class != CLASS_CONSTANT_FORCE {
+                return None;
+            }
+            let crate::native::world::Kind::Component(c) = &o.kind else { return None };
+            if !c.fields.bool("m_Enabled").unwrap_or(c.enabled) || !w.active_in_hierarchy(c.go) {
+                return None;
+            }
+            let body = w.go(c.go).ok()?.components.iter().copied().find(|b| w.objects.get(b).is_some_and(|o| o.class == 54))?;
+            Some((body, [v3(&c.fields, "m_Force"), v3(&c.fields, "m_RelativeForce"), v3(&c.fields, "m_Torque"), v3(&c.fields, "m_RelativeTorque")]))
+        }).collect()
+    };
+    for (body, [force, relative_force, torque, relative_torque]) in found {
+        let Some(b) = sim.bodies.get(&body) else { continue };
+        let rotation = sim.world.state(b.handle).map_err(anyhow_err)?.pose.rotation;
+        for (vector, is_torque) in [(force, false), (rotation * relative_force, false), (torque, true), (rotation * relative_torque, true)] {
+            if vector != Vec3::ZERO && vector.is_finite() {
+                sim.pending.push((body, Effort { vector, mode: 0, torque: is_torque, position: None }));
+            }
+        }
     }
     Ok(())
 }

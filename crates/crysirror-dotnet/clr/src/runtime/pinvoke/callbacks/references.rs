@@ -146,7 +146,7 @@ impl Runtime {
                 element_type: plan.element.clone(),
                 lengths: vec![length],
                 lower_bounds: vec![0],
-                elements: values,
+                elements: values.into(),
             })?)
         } else if part.kind == NativeKind::Delegate {
             if part.input {
@@ -170,7 +170,7 @@ impl Runtime {
                 element_type: part.ty.clone(),
                 lengths: vec![1],
                 lower_bounds: vec![0],
-                elements: vec![value],
+                elements: vec![value].into(),
             })?;
             value = Value::ByRef(ManagedByRef::ArrayElement { array, index: 0 });
             self.transient_roots.push(value.clone());

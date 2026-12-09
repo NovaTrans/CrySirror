@@ -242,14 +242,13 @@ impl Heap {
                 continue;
             }
             marked[index] = true;
-            self.slots[index]
-                .data
-                .as_ref()
-                .expect("validated occupied slot")
-                .visit_object_refs(|child| pending.push(child));
+            self.visit_children(
+                self.slots[index].data.as_ref().expect("validated occupied slot"),
+                |child| pending.push(child),
+            );
             metadata.object_roots(object,
                 self.slots[index].data.as_ref().expect("validated occupied slot"), pending);
-            if let Some(edges) = dependencies.get(&object) {
+            if let Some(edges) = (!dependencies.is_empty()).then(|| dependencies.get(&object)).flatten() {
                 for &(owner, key, value) in edges {
                     let owner_index = self.index(owner)?;
                     let key_index = self.index(key)?;

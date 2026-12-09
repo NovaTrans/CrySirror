@@ -435,7 +435,7 @@ impl Dc1Vm {
             paused: true,
             ..Default::default()
         };
-        let ticket = host.begin_audio(
+        let ticket = match host.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
                 channel,
@@ -446,7 +446,14 @@ impl Dc1Vm {
                 intro: None,
                 parameters,
             },
-        )?;
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("circus: sound '{path}' unavailable, continuing without it: {error:#}");
+                state.channels[channel as usize].playing = false;
+                return Ok(());
+            }
+        };
         state.channels[channel as usize].ticket = Some(ticket);
         state.channels[channel as usize].playing = true;
         Ok(())
@@ -520,7 +527,7 @@ impl Dc1Vm {
         }
         //42A690: BA9E2C (-300) + 153A4B8 - BA9E38.
         let gain = state.story.settings.voice.1 - state.attenuation[2];
-        let ticket = host.begin_audio(
+        let ticket = match host.begin_audio(
             self.client,
             AudioRequest::PlayResident {
                 channel: 2,
@@ -533,7 +540,14 @@ impl Dc1Vm {
                     ..Default::default()
                 },
             },
-        )?;
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("circus: voice unavailable, continuing without it: {error:#}");
+                state.channels[2].playing = false;
+                return Ok(());
+            }
+        };
         state.channels[2].ticket = Some(ticket);
         state.channels[2].playing = true;
         Ok(())
@@ -547,10 +561,17 @@ impl Dc1Vm {
             let prepared = host.audio_preparation(self.client, ticket)?;
             match prepared.phase {
                 AudioPreparePhase::Pending => {}
-                AudioPreparePhase::Failed => bail!(
-                    "DC1 audio preparation: {}",
-                    prepared.error.unwrap_or_else(|| "unknown error".into())
-                ),
+                AudioPreparePhase::Failed => {
+                    let error = prepared
+                        .error
+                        .unwrap_or_else(|| "unknown error".into());
+                    host.release_audio(self.client, ticket)?;
+                    state.channels[channel as usize].ticket = None;
+                    state.channels[channel as usize].playing = false;
+                    log::warn!(
+                        "circus: channel {channel} sound unavailable, continuing without it: {error}"
+                    );
+                }
                 AudioPreparePhase::Ready => {
                     host.submit_audio(
                         self.client,

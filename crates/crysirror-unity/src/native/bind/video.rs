@@ -5,8 +5,20 @@
 //! `playbackSpeed`; decoded frames are published to the RenderTexture target
 //! (and to `texture`). Unity's managed event hooks are raised for prepare
 //! completion, start, frame-ready, loop point and errors.
-//! Camera-plane and material-override targets receive no picture, and
-//! embedded audio tracks are not played; both are reported once.
+//! Other render modes publish to a player-owned Texture2D (the `texture`
+//! property): MaterialOverride sets it on the target renderer's
+//! `targetMaterialProperty` through the renderer property block, and the
+//! camera planes are presented as screen layers just behind (far) or in
+//! front of (near) the target camera's world view, fitted by `aspectRatio`
+//! and faded by `targetCameraAlpha`.
+//!
+//! The first embedded audio track (decoded by crysirror-audio on a worker
+//! when the player prepares) plays as a runtime AudioClip: on the track's
+//! target AudioSource (`AudioSource` output) or on a player-owned source
+//! (`Direct` output, with the direct volume and mute). It starts at the
+//! video time when both are ready and follows Play/Pause/Stop. Other tracks
+//! and the APIOnly sample provider are not played; tracks over ten minutes
+//! are refused (reported).
 use super::{on, props};
 use crate::managed;
 use crate::native::gfx::Pixels;
@@ -27,6 +39,221 @@ struct Playback {
     started: bool,
     time: f64,
     reported: bool,
+    /// The player-owned texture of non-RenderTexture modes.
+    texture: Option<(i32, crysirror_dotnet::clr::heap::RootedObject)>,
+    audio: Audio,
+}
+
+/// Embedded audio of one player.
+#[derive(Default)]
+enum Audio {
+    #[default]
+    None,
+    Decoding(std::thread::JoinHandle<Result<(u32, Vec<[f32; 2]>), String>>),
+    /// Runtime clip and the AudioSource playing it (owned for Direct output).
+    Ready { clip: crysirror_dotnet::clr::heap::RootedObject, source: Option<Value>, owned: Option<crysirror_dotnet::clr::heap::RootedObject>, playing: bool },
+    Failed,
+}
+
+const MAX_AUDIO_SECONDS: usize = 600;
+
+fn decode_audio(bytes: Vec<u8>) -> Result<(u32, Vec<[f32; 2]>), String> {
+    let mut source = crysirror_audio::decoder::open_memory(bytes.into(), Some("mp4")).map_err(|e| format!("{e:#}"))?;
+    let rate = source.sample_rate();
+    let limit = rate as usize * MAX_AUDIO_SECONDS;
+    let mut frames = Vec::new();
+    let mut block = [[0.0f32; 2]; 4096];
+    loop {
+        let n = source.read(&mut block).map_err(|e| format!("{e:#}"))?;
+        if n == 0 {
+            break;
+        }
+        if frames.len() + n > limit {
+            return Err(format!("audio track exceeds {MAX_AUDIO_SECONDS} s"));
+        }
+        frames.extend_from_slice(&block[..n]);
+    }
+    Ok((rate, frames))
+}
+
+fn audio_source_call(e: &Engine, vm: &mut Runtime, source: &Value, name: &str, args: &[Value]) -> R<()> {
+    let ty = e.managed_type(vm, "UnityEngine.AudioSource")?;
+    let method = vm.find_method(ty.assembly, "UnityEngine.AudioSource", name, args.len())?;
+    let mut all = vec![source.clone()];
+    all.extend_from_slice(args);
+    vm.invoke(method, &all)?;
+    Ok(())
+}
+
+/// Start, resume or pause the embedded audio of `id` to match playback.
+fn sync_audio(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+    let mode = props::get_num(e, id, "m_AudioOutputMode", 2.0)? as i32;
+    let enabled = props::get_num(e, id, &format!("crysirror:audio{id}:0:enabled"), 1.0)? != 0.0;
+    let (want, time) = {
+        let p = players()?;
+        let Some(p) = p.get(&id) else { return Ok(()) };
+        (p.playing && !p.paused && enabled && matches!(mode, 1 | 2), p.time)
+    };
+    // A finished decode becomes a clip on its source.
+    let finished = {
+        let mut p = players()?;
+        let Some(state) = p.get_mut(&id) else { return Ok(()) };
+        match &state.audio {
+            Audio::Decoding(job) if job.is_finished() => match std::mem::replace(&mut state.audio, Audio::Failed) {
+                Audio::Decoding(job) => Some(job.join().unwrap_or_else(|_| Err("decoder panicked".into()))),
+                _ => None,
+            },
+            _ => None,
+        }
+    };
+    match finished {
+        Some(Ok((rate, frames))) if !frames.is_empty() => {
+            let ty = e.managed_type(vm, "UnityEngine.AudioClip")?;
+            let int = crysirror_dotnet::clr::TypeHandle::builtin(8);
+            let create = vm.find_method_by_signature(&ty, "Create", &[crysirror_dotnet::clr::TypeHandle::builtin(14), int.clone(), int.clone(), int, crysirror_dotnet::clr::TypeHandle::builtin(2)])?;
+            let name = Value::Object(vm.string("VideoPlayer audio")?);
+            let clip = vm.invoke(create, &[name, Value::I32(frames.len() as i32), Value::I32(2), Value::I32(rate as i32), Value::I32(0)])?.ok_or_else(|| host("AudioClip.Create"))?;
+            let clip_root = vm.root(clip.as_object()?)?;
+            crate::native::bind::audio::set_runtime_stereo(e, e.world()?.id(&clip)?, rate, frames)?;
+            let (source, owned) = if mode == 1 {
+                let target = props::object_id(e, vm, id, &format!("crysirror:audio{id}:0:source"))?;
+                (target.map(|t| e.world()?.wrapper(t)).transpose()?, None)
+            } else {
+                let go = e.managed_type(vm, "UnityEngine.GameObject")?;
+                let holder = vm.new_object(&go)?;
+                let root = vm.root(holder)?;
+                let ctor = vm.find_method_by_signature(&go, ".ctor", &[crysirror_dotnet::clr::TypeHandle::builtin(14)])?;
+                let label = Value::Object(vm.string("VideoPlayer direct audio")?);
+                vm.invoke(ctor, &[Value::Object(holder), label])?;
+                let source_ty = e.managed_type(vm, "UnityEngine.AudioSource")?;
+                let t = vm.type_object(&source_ty)?;
+                let add = vm.find_method(go.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+                let source = vm.invoke(add, &[Value::Object(holder), Value::Object(t)])?.ok_or_else(|| host("AddComponent AudioSource"))?;
+                let volume = props::get_num(e, id, &format!("crysirror:audio{id}:0:volume"), 1.0)? as f32;
+                let mute = props::get_num(e, id, &format!("crysirror:audio{id}:0:mute"), 0.0)? != 0.0;
+                audio_source_call(e, vm, &source, "set_volume", &[Value::F32(volume)])?;
+                audio_source_call(e, vm, &source, "set_mute", &[Value::I32(i32::from(mute))])?;
+                (Some(source), Some(root))
+            };
+            if let Some(source) = &source {
+                audio_source_call(e, vm, source, "set_clip", &[clip])?;
+            }
+            if let Some(p) = players()?.get_mut(&id) {
+                p.audio = Audio::Ready { clip: clip_root, source, owned, playing: false };
+            }
+        }
+        Some(Ok(_)) => {}
+        Some(Err(message)) => {
+            if !message.contains("no audio track") {
+                e.warn(format!("VideoPlayer {id} audio: {message}"));
+            }
+        }
+        None => {}
+    }
+    let action = {
+        let mut p = players()?;
+        let Some(state) = p.get_mut(&id) else { return Ok(()) };
+        match &mut state.audio {
+            Audio::Ready { source: Some(source), playing, .. } if *playing != want => {
+                *playing = want;
+                Some((source.clone(), want))
+            }
+            _ => None,
+        }
+    };
+    if let Some((source, play)) = action {
+        if play {
+            audio_source_call(e, vm, &source, "set_time", &[Value::F32(time as f32)])?;
+            audio_source_call(e, vm, &source, "Play", &[])?;
+        } else {
+            audio_source_call(e, vm, &source, "Pause", &[])?;
+        }
+    }
+    Ok(())
+}
+
+fn stop_audio(e: &Engine, vm: &mut Runtime, audio: Audio) -> R<()> {
+    if let Audio::Ready { source: Some(source), owned, .. } = audio {
+        audio_source_call(e, vm, &source, "Stop", &[])?;
+        if owned.is_some() {
+            let ty = e.managed_type(vm, "UnityEngine.Object")?;
+            let destroy = vm.find_method(ty.assembly, "UnityEngine.Object", "Destroy", 1)?;
+            let go = e.world()?.owner(e.world()?.id(&source)?)?;
+            let go = e.world()?.wrapper(go)?;
+            vm.invoke(destroy, &[go])?;
+        }
+    }
+    Ok(())
+}
+
+/// A camera-plane picture for the presenter.
+pub(crate) struct CameraPlane {
+    pub camera: i32,
+    pub near: bool,
+    pub texture: i32,
+    pub alpha: f32,
+    pub aspect: i32,
+    pub size: (u32, u32),
+}
+
+/// Playing camera-plane players with a published picture.
+pub(crate) fn camera_planes(e: &Engine, vm: &mut Runtime) -> R<Vec<CameraPlane>> {
+    let ids: Vec<(i32, i32)> = players()?.iter().filter_map(|(&id, p)| Some((id, p.texture.as_ref()?.0))).collect();
+    let mut out = Vec::new();
+    for (id, texture) in ids {
+        if e.world()?.obj(id).is_err() {
+            continue;
+        }
+        let mode = props::get_num(e, id, "m_RenderMode", 0.0)? as i32;
+        if mode > 1 {
+            continue;
+        }
+        let Some(camera) = props::object_id(e, vm, id, "m_TargetCamera")? else { continue };
+        let Some(size) = e.gfx()?.textures.get(&texture).map(|p| (p.width, p.height)) else { continue };
+        out.push(CameraPlane {
+            camera,
+            near: mode == 1,
+            texture,
+            alpha: props::get_num(e, id, "m_TargetCameraAlpha", 1.0)?.clamp(0.0, 1.0) as f32,
+            aspect: props::get_num(e, id, "m_AspectRatio", 2.0)? as i32,
+            size,
+        });
+    }
+    Ok(out)
+}
+
+/// The rectangle of a `size` picture in `area` ([x, y, w, h]) by Unity's
+/// VideoAspectRatio (NoScaling, FitVertically, FitHorizontally, FitInside,
+/// FitOutside, Stretch).
+pub(crate) fn fit(area: [f32; 4], size: (u32, u32), aspect: i32) -> [f32; 4] {
+    let (w, h) = (size.0.max(1) as f32, size.1.max(1) as f32);
+    let scale = match aspect {
+        0 => 1.0,
+        1 => area[3] / h,
+        2 => area[2] / w,
+        3 => (area[2] / w).min(area[3] / h),
+        4 => (area[2] / w).max(area[3] / h),
+        _ => return area,
+    };
+    let (sw, sh) = (w * scale, h * scale);
+    [area[0] + (area[2] - sw) * 0.5, area[1] + (area[3] - sh) * 0.5, sw, sh]
+}
+
+/// The player-owned Texture2D of `id`, created on first use.
+fn own_texture(e: &Engine, vm: &mut Runtime, id: i32, width: u32, height: u32) -> R<i32> {
+    if let Some(t) = players()?.get(&id).and_then(|p| p.texture.as_ref()).map(|t| t.0) {
+        return Ok(t);
+    }
+    let ty = e.managed_type(vm, "UnityEngine.Texture2D")?;
+    let object = vm.new_object(&ty)?;
+    let root = vm.root(object)?;
+    let ctor = vm.find_method_by_signature(&ty, ".ctor", &[crysirror_dotnet::clr::TypeHandle::builtin(8), crysirror_dotnet::clr::TypeHandle::builtin(8)])?;
+    vm.invoke(ctor, &[Value::Object(object), Value::I32(width as i32), Value::I32(height as i32)])?;
+    let texture = e.world()?.id(&Value::Object(object))?;
+    if let Some(p) = players()?.get_mut(&id) {
+        p.texture = Some((texture, root));
+    }
+    Ok(texture)
 }
 
 fn players() -> R<std::sync::MutexGuard<'static, HashMap<i32, Playback>>> {
@@ -88,7 +315,14 @@ fn prepare(e: &Engine, vm: &mut Runtime, id: i32) -> R<bool> {
     });
     match opened {
         Ok(player) => {
-            players()?.insert(id, Playback { player: Some(player), prepared: true, playing: false, paused: false, started: false, time: 0.0, reported: false });
+            let texture = players()?.remove(&id).and_then(|p| p.texture);
+            let audio = if matches!(props::get_num(e, id, "m_AudioOutputMode", 2.0)? as i32, 1 | 2) {
+                let bytes = source_bytes(e, vm, id)?;
+                Audio::Decoding(std::thread::Builder::new().name("unity-video-audio".into()).spawn(move || decode_audio(bytes)).map_err(|err| host(err.to_string()))?)
+            } else {
+                Audio::None
+            };
+            players()?.insert(id, Playback { player: Some(player), prepared: true, playing: false, paused: false, started: false, time: 0.0, reported: false, texture, audio });
             invoke_hook(e, vm, id, "InvokePrepareCompletedCallback_Internal", None)?;
             Ok(true)
         }
@@ -109,26 +343,55 @@ fn publish(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     };
     let Some(frame) = frame else { return Ok(()) };
     let mode = props::get_num(e, id, "m_RenderMode", 0.0)? as i32;
-    let target = if mode == 2 { props::object_id(e, vm, id, "m_TargetTexture")? } else { None };
-    match target {
-        Some(rt) => {
-            let mut g = e.gfx()?;
-            let revision = g.revision();
-            g.textures.insert(rt, Pixels { width: frame.width, height: frame.height, rgba: frame.rgba, revision });
+    let target = match mode {
+        2 => props::object_id(e, vm, id, "m_TargetTexture")?,
+        _ => Some(own_texture(e, vm, id, frame.width, frame.height)?),
+    };
+    let Some(target) = target else {
+        let mut p = players()?;
+        if let Some(state) = p.get_mut(&id) && !state.reported {
+            state.reported = true;
+            e.warn("VideoPlayer RenderTexture mode without a target texture");
         }
-        None => {
-            let mut p = players()?;
-            if let Some(state) = p.get_mut(&id) && !state.reported {
-                state.reported = true;
-                e.warn(format!("VideoPlayer render mode {mode} receives no picture in this player"));
-            }
+        return Ok(());
+    };
+    {
+        let mut g = e.gfx()?;
+        let revision = g.revision();
+        g.textures.insert(target, Pixels { width: frame.width, height: frame.height, rgba: std::sync::Arc::new(frame.rgba), revision });
+    }
+    if mode == 3 && let Some(renderer) = props::object_id(e, vm, id, "m_TargetMaterialRenderer")? {
+        let property = material_property(e, id)?;
+        let mut g = e.gfx()?;
+        let mut block = g.property_blocks.get(&(renderer, -1)).map(|b| (**b).clone()).unwrap_or_default();
+        let current = block.textures.get(&property).and_then(|t| t.texture);
+        if current != Some(target) {
+            block.textures.insert(property, crate::native::gfx::TexEnv { texture: Some(target), scale: glam::Vec2::ONE, offset: glam::Vec2::ZERO });
+            g.property_blocks.insert((renderer, -1), std::sync::Arc::new(block));
+            drop(g);
+            // The renderer's presented materials change.
+            e.world()?.obj_mut(renderer)?;
         }
     }
     Ok(())
 }
 
+fn material_property(e: &Engine, id: i32) -> R<String> {
+    let (f, _) = props::component_fields(e, id)?;
+    Ok(match props::field(&f, "m_TargetMaterialProperty") {
+        Some(managed::Value::String(s)) if !s.is_empty() => s.clone(),
+        _ => "_MainTex".into(),
+    })
+}
+
 /// Advance every playing VideoPlayer by the frame's game time.
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
+    let pending: Vec<i32> = players()?.iter().filter(|(_, p)| !matches!(p.audio, Audio::None | Audio::Failed)).map(|(&id, _)| id).collect();
+    for id in pending {
+        if e.world()?.obj(id).is_ok() {
+            sync_audio(e, vm, id)?;
+        }
+    }
     let delta = f64::from(e.clock()?.delta);
     let ids: Vec<i32> = players()?.iter().filter(|(_, p)| p.playing && !p.paused).map(|(&id, _)| id).collect();
     for id in ids {
@@ -162,6 +425,9 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
         if ended && let Some(state) = players()?.get_mut(&id) {
             state.playing = false;
         }
+        if ended {
+            sync_audio(e, vm, id)?;
+        }
     }
     Ok(())
 }
@@ -194,20 +460,24 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 p.paused = false;
             }
             publish(e, vm, id)?;
+            sync_audio(e, vm, id)?;
             Ok(None)
         });
     }
     for (names, arity, is_static) in [(&["Pause"][..], 0, false), (&["INTERNAL_CALL_Pause"][..], 1, true)] {
-        on(vm, e, VP, names, arity, is_static, |e, _, a| {
+        on(vm, e, VP, names, arity, is_static, |e, vm, a| {
             let id = me(e, a)?;
             if let Some(p) = players()?.get_mut(&id) { p.paused = true; }
+            sync_audio(e, vm, id)?;
             Ok(None)
         });
     }
     for (names, arity, is_static) in [(&["Stop"][..], 0, false), (&["INTERNAL_CALL_Stop"][..], 1, true)] {
-        on(vm, e, VP, names, arity, is_static, |e, _, a| {
+        on(vm, e, VP, names, arity, is_static, |e, vm, a| {
             let id = me(e, a)?;
-            players()?.remove(&id);
+            if let Some(p) = players()?.remove(&id) {
+                stop_audio(e, vm, p.audio)?;
+            }
             Ok(None)
         });
     }
@@ -239,8 +509,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, VP, &["get_height"], 0, false, |e, vm, a| { let id = me(e, a)?; Ok(Some(Value::I32(info(e, vm, id)?.4 as i32))) });
     on(vm, e, VP, &["get_texture"], 0, false, |e, vm, a| {
         let id = me(e, a)?;
-        let target = props::object_id(e, vm, id, "m_TargetTexture")?;
+        let target = if props::get_num(e, id, "m_RenderMode", 0.0)? as i32 == 2 {
+            props::object_id(e, vm, id, "m_TargetTexture")?
+        } else {
+            players()?.get(&id).and_then(|p| p.texture.as_ref()).map(|t| t.0)
+        };
         Ok(Some(e.world()?.wrapper_opt(target)))
+    });
+    on(vm, e, VP, &["get_targetMaterialProperty"], 0, false, |e, vm, a| {
+        let property = material_property(e, me(e, a)?)?;
+        e.string(vm, &property)
+    });
+    on(vm, e, VP, &["set_targetMaterialProperty"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let value = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
+        props::update_fields(e, id, |f| props::set_field(f, "m_TargetMaterialProperty", managed::Value::String(value)))?;
+        Ok(None)
     });
     for name in ["get_canSetTime", "get_canSetPlaybackSpeed", "get_canStep", "get_canSetSkipOnDrop", "get_canSetTimeSource", "get_canSetDirectAudioVolume"] {
         on(vm, e, VP, &[name], 0, false, |e, _, a| Ok(boolean(players()?.get(&me(e, a)?).is_some_and(|p| p.prepared))));
@@ -283,7 +567,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 let url = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
                 props::update_fields(e, id, |f| props::set_field(f, field, managed::Value::String(url)))?;
             }
-            players()?.remove(&id);
+            if let Some(p) = players()?.remove(&id) {
+                stop_audio(e, vm, p.audio)?;
+            }
             Ok(None)
         });
     }
@@ -422,4 +708,18 @@ fn track_channels(e: &Engine, clip: i32, track: i32) -> R<Option<Value>> {
 }
 fn track_rate(e: &Engine, clip: i32, track: i32) -> R<Option<Value>> {
     Ok(Some(Value::I32(track_list(e, clip, "m_AudioSampleRate", track)?)))
+}
+
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use super::*;
+    /// Whether `id`'s audio decode is still running, and its playing source.
+    pub fn audio(id: i32) -> R<(bool, Option<Value>)> {
+        let p = players()?;
+        Ok(match p.get(&id).map(|p| &p.audio) {
+            Some(Audio::Decoding(_)) => (true, None),
+            Some(Audio::Ready { source, playing: true, .. }) => (false, source.clone()),
+            _ => (false, None),
+        })
+    }
 }

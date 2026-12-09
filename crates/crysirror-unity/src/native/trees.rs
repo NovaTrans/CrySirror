@@ -13,7 +13,7 @@ use std::collections::{HashSet, VecDeque};
 
 const MAX_SCANNED_FILES: usize = 200_000;
 
-fn player_file_names(storage: &dyn ClientStorage, data_dir: &str) -> Result<Vec<String>> {
+pub(crate) fn player_file_names(storage: &dyn ClientStorage, data_dir: &str) -> Result<Vec<String>> {
     let mut names: Vec<String> = storage
         .list(Mount::Asset, data_dir)?
         .into_iter()
@@ -27,6 +27,17 @@ fn player_file_names(storage: &dyn ClientStorage, data_dir: &str) -> Result<Vec<
         .collect();
     names.sort();
     Ok(names)
+}
+
+const BUILTIN_RESOURCES: &str = "Resources/unity default resources";
+
+/// A serialized file's external reference as a data-directory path: the
+/// player names its built-in resources `library/…`, stored under `Resources/`.
+fn external_path(name: &str) -> String {
+    match name.get(..8) {
+        Some(prefix) if prefix.eq_ignore_ascii_case("library/") => format!("Resources/{}", &name[8..]),
+        _ => name.to_owned(),
+    }
 }
 
 struct Wanted {
@@ -50,12 +61,21 @@ pub(crate) fn build(
         let p = VfsPath::new(Mount::Asset, &format!("{data_dir}/{name}"))?;
         SerializedFile::open(storage.open_asset(&p)?).with_context(|| format!("Unity file {name}"))
     };
-    for name in player_file_names(storage, data_dir)? {
+    // The built-in resources contribute only their MonoBehaviours (the
+    // IMGUI `GameSkin` GUISkin); their engine classes have fixed layouts.
+    let mut sources: Vec<(String, bool)> = player_file_names(storage, data_dir)?.into_iter().map(|n| (n, false)).collect();
+    sources.push((BUILTIN_RESOURCES.to_owned(), true));
+    for (name, builtin) in sources {
         cancel()?;
         let Ok(file) = open(&name) else { continue };
-        registry.add(&file);
+        if !builtin {
+            registry.add(&file);
+        }
         for info in &file.objects {
             if file.tree(info).is_some() {
+                continue;
+            }
+            if builtin && info.class_id != class_id::MONO_BEHAVIOUR {
                 continue;
             }
             if info.class_id != class_id::MONO_BEHAVIOUR {
@@ -211,7 +231,7 @@ pub(crate) fn build(
         let target = if w.script_file_id == 0 {
             Some(file)
         } else {
-            file.external(w.script_file_id).ok().map(str::to_owned).and_then(|ext| open(&ext).ok())
+            file.external(w.script_file_id).ok().map(external_path).and_then(|ext| open(&ext).ok())
         };
         let Some(target) = target else { continue };
         let Some(info) = target.object(w.script_path_id).copied() else { continue };

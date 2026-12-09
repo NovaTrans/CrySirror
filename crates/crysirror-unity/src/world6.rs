@@ -62,6 +62,7 @@ fn xy(v: Option<&Value>, default: [f32; 2]) -> [f32; 2] {
 fn rgba(v: Option<&Value>) -> Option<[f32; 4]> {
     match v {
         Some(Value::Struct(s)) => Some(["r", "g", "b", "a"].map(|k| s.float(k).unwrap_or(0.) as f32)),
+        Some(Value::Floats(c)) if c.len() >= 4 => Some([c[0], c[1], c[2], c[3]]),
         _ => None,
     }
 }

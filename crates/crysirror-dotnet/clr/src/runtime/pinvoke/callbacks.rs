@@ -758,7 +758,7 @@ impl Runtime {
                         element_type: part.ty.clone(),
                         lengths: vec![1],
                         lower_bounds: vec![0],
-                        elements: vec![value],
+                        elements: vec![value].into(),
                     })?;
                     value = Value::ByRef(ManagedByRef::ArrayElement { array, index: 0 });
                     self.transient_roots.push(value.clone());
@@ -813,7 +813,7 @@ impl Runtime {
                         element_type: part.ty.clone(),
                         lengths: vec![1],
                         lower_bounds: vec![0],
-                        elements: vec![value],
+                        elements: vec![value].into(),
                     })?;
                     let reference = ManagedByRef::ArrayElement { array, index: 0 };
                     homes.push(OutputHome::Converted(RefHome {
@@ -1209,7 +1209,7 @@ impl Runtime {
             };
             let mut args = vec![invocation.target.clone()];
             args.extend_from_slice(arguments);
-            Ok((CallTarget::External(target), args))
+            Ok((CallTarget::External(std::sync::Arc::new(target)), args))
         })())
     }
 }

@@ -17,6 +17,8 @@ pub(crate) struct SubMesh {
 pub(crate) struct MeshData {
     pub revision: u64,
     pub skin: Option<std::sync::Arc<MeshSkin>>,
+    pub index_format: i32,
+    pub index_starts: Vec<u32>,
     pub positions: Vec<Vec3>,
     pub normals: Vec<Vec3>,
     pub tangents: Vec<Vec4>,
@@ -36,6 +38,10 @@ pub(crate) struct MeshSkin {
 }
 
 impl MeshData {
+    pub(crate) fn index_start(&self, i: usize) -> u32 {
+        self.index_starts.get(i).copied().unwrap_or_else(|| self.submeshes[..i].iter().map(|s|s.indices.len() as u32).sum())
+    }
+
     pub fn recalculate_bounds(&mut self) {
         if self.positions.is_empty() {
             self.bounds = (Vec3::ZERO, Vec3::ZERO);
@@ -75,14 +81,15 @@ pub(crate) struct MaterialData {
 pub(crate) struct Pixels {
     pub width: u32,
     pub height: u32,
-    pub rgba: Vec<u8>,
+    /// Shared between texture readers; writers copy on write (`Arc::make_mut`).
+    pub rgba: std::sync::Arc<Vec<u8>>,
     /// Revision bumped on every change (uploads are cached per revision).
     pub revision: u64,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) struct CanvasRendererState {
-    pub mesh: Option<MeshData>,
+    pub mesh: Option<std::sync::Arc<MeshData>>,
     pub materials: Vec<Option<i32>>,
     pub pop_materials: Vec<Option<i32>>,
     pub texture: Option<i32>,
@@ -115,13 +122,17 @@ impl Default for CanvasRendererState {
 
 #[derive(Default)]
 pub(crate) struct Gfx {
-    pub meshes: HashMap<i32, MeshData>,
-    pub materials: HashMap<i32, MaterialData>,
+    pub mesh_buffers: HashMap<i32, super::bind::mesh::Buffers>,
+    pub meshes: HashMap<i32, std::sync::Arc<MeshData>>,
+    pub materials: HashMap<i32, std::sync::Arc<MaterialData>>,
     pub textures: HashMap<i32, Pixels>,
     pub temporary_textures: HashMap<i32, crate::native::bind::rendertexture::Temporary>,
     pub retired_uploads: std::collections::BTreeSet<String>,
     /// CPU edits that have not yet been uploaded by Texture2D.Apply.
     pub texture_edits: HashMap<i32, Pixels>,
+    pub texture_updates: HashMap<i32,u32>,
+    pub texture_settings: crate::native::bind::material::textures::State,
+    pub mip_chains: HashMap<i32, crate::native::bind::material::mips::Chain>,
     pub volumes: HashMap<i32, crate::native::bind::material::volume::Volume>,
     pub renderers: HashMap<i32, CanvasRendererState>,
     pub canvas_depths: HashMap<i32, (i32, i32)>,
@@ -129,6 +140,7 @@ pub(crate) struct Gfx {
     pub property_ids: HashMap<String, i32>,
     pub property_names: Vec<String>,
     pub shader_names: HashMap<i32, String>,
+    pub parsed_shaders: HashMap<i32, std::sync::Arc<crate::shader::ShaderInfo>>,
     /// Signature checks for encountered Enviro weather shader variants.
     pub weather_programs: HashMap<i32, bool>,
     pub skybox_programs: HashMap<i32, bool>,
@@ -138,6 +150,9 @@ pub(crate) struct Gfx {
     pub global_floats: HashMap<String, f32>,
     pub global_vectors: HashMap<String, Vec4>,
     pub global_textures: HashMap<String, i32>,
+    pub global_matrices: HashMap<String, glam::Mat4>,
+    /// Global float/vector/matrix arrays as flat components.
+    pub global_arrays: HashMap<String, Vec<f32>>,
     pub global_keywords: Vec<String>,
     pub next_revision: u64,
     /// Uploaded image paths by (texture id, revision).
@@ -147,8 +162,9 @@ pub(crate) struct Gfx {
     pub default_ui_material: Option<i32>,
     /// Material instances created by `Renderer.material(s)`.
     pub renderer_instances: HashMap<i32, Vec<Option<i32>>>,
-    /// Property blocks by (renderer, material index or -1).
-    pub property_blocks: HashMap<(i32, i32), MaterialData>,
+    /// Property blocks by (renderer, material index or -1); each
+    /// `SetPropertyBlock` stores a new instance.
+    pub property_blocks: HashMap<(i32, i32), std::sync::Arc<MaterialData>>,
     /// Meshes created by `MeshFilter.mesh` (already instances).
     pub mesh_instances: std::collections::HashSet<i32>,
     pub active_render_texture: Option<i32>,
@@ -158,6 +174,10 @@ pub(crate) struct Gfx {
 }
 
 impl Gfx {
+    pub(crate) fn texture_updated(&mut self, id: i32) {
+        let count = self.texture_updates.entry(id).or_default();
+        *count = count.wrapping_add(1);
+    }
     pub(crate) fn forget_texture(&mut self, id: i32) {
         self.offscreen_depth.remove(&id);
         if self.offscreen_mips.as_ref().is_some_and(|(tex, _)| *tex == id) {
@@ -165,6 +185,9 @@ impl Gfx {
         }
         self.volumes.remove(&id);
         self.texture_edits.remove(&id);
+        self.mip_chains.remove(&id);
+        self.texture_updates.remove(&id);
+        self.texture_settings.remove(id);
         self.textures.remove(&id);
         self.temporary_textures.remove(&id);
         if self.active_render_texture == Some(id) {
@@ -175,8 +198,13 @@ impl Gfx {
         }
     }
 
-    pub(crate) fn store_mesh(&mut self, id: i32, mut mesh: MeshData) {
-        mesh.revision = self.revision();
+    pub(crate) fn forget_mesh(&mut self, id: i32) {
+        self.meshes.remove(&id);
+        self.mesh_buffers.remove(&id);
+    }
+    pub(crate) fn store_mesh(&mut self, id: i32, mesh: impl Into<std::sync::Arc<MeshData>>) {
+        let mut mesh = mesh.into();
+        std::sync::Arc::make_mut(&mut mesh).revision = self.revision();
         self.meshes.insert(id, mesh);
     }
 

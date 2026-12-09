@@ -52,7 +52,7 @@ fn stream_bytes(vm: &mut Runtime, stream: &Value) -> VmResult<Vec<u8>> {
         let ObjectData::Array { elements, .. } = vm.heap.get(buffer.as_object()?)? else {
             return Err(invalid("JSON stream buffer").into());
         };
-        for value in &elements[..result as usize] {
+        for value in elements.slice_vec(..result as usize)? {
             bytes.push(value.as_i32()? as u8);
         }
     }

@@ -21,6 +21,7 @@ crysirror-image.workspace = true
 crysirror-audio.workspace = true
 crysirror-vfx.workspace = true
 crysirror-text-legacy = { workspace = true, optional = true }
+log = "0.4"
 serde_json.workspace = true
 
 serde.workspace = true

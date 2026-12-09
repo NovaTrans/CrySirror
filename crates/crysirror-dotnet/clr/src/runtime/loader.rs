@@ -51,7 +51,7 @@ impl Runtime {
             .checked_add(1)
             .ok_or_else(|| Error::TypeLoad("intrinsic type identity space exhausted".into()))?;
         let ty = TypeHandle::builtin(token);
-        self.builtin_names.insert(token, name);
+        self.builtin_names.insert(token, (name).into());
         if let CompoundTypeKind::Vector | CompoundTypeKind::Array(_) = kind {
             let rank = match kind {
                 CompoundTypeKind::Array(rank) => rank,
@@ -73,10 +73,10 @@ impl Runtime {
                 .cloned()
                 .ok_or_else(|| Error::TypeLoad(format!("unknown built-in type {}", ty.token)))?
         } else {
-            self.assembly(ty.assembly)?.type_name(ty.token)?
+            (self.assembly(ty.assembly)?.type_name(ty.token)?).into()
         };
         if ty.generic_args.is_empty() {
-            Ok(name)
+            Ok((name).into())
         } else {
             Ok(format!(
                 "{}[{}]",
@@ -89,9 +89,14 @@ impl Runtime {
             ))
         }
     }
-    pub(crate) fn base_type_name(&self, ty: &TypeHandle) -> Result<String> {
-        if let Some(parameter) = self.generic_parameter_info(ty)? {
-            return Ok(parameter.name);
+    pub(crate) fn base_type_name(&self, ty: &TypeHandle) -> Result<crate::value::TypeName> {
+        // An intrinsic (builtin) generic parameter identity is registered in
+        // `builtin_names` under its parameter name, so only metadata generic
+        // parameters need the parameter lookup.
+        if !ty.is_builtin() && ty.token >> 24 == 0x2a {
+            if let Some(parameter) = self.generic_parameter_info(ty)? {
+                return Ok(parameter.name.into());
+            }
         }
         if ty.is_builtin() {
             self.builtin_names
@@ -99,15 +104,13 @@ impl Runtime {
                 .cloned()
                 .ok_or_else(|| Error::TypeLoad("unknown builtin".into()))
         } else {
-            self.assembly(ty.assembly)?.type_name(ty.token)
+            self.assembly(ty.assembly)?.type_name_shared(ty.token).map(Into::into)
         }
     }
     pub fn find_type(&self, assembly: usize, name: &str) -> Result<TypeHandle> {
         let a = self.assembly(assembly)?;
-        a.types
-            .iter()
-            .find(|t| a.type_name(t.token).is_ok_and(|n| n == name))
-            .map(|t| TypeHandle::new(assembly, t.token))
+        a.type_def_by_name(name)
+            .map(|t| TypeHandle::new(assembly, t))
             .ok_or_else(|| Error::TypeLoad(format!("{name} in {}", a.name)))
     }
     pub fn find_method(
@@ -183,8 +186,8 @@ impl Runtime {
                 return Ok(MethodHandle {
                     assembly: ty.assembly,
                     token,
-                    type_args: ty.generic_args.clone(),
-                    method_args: vec![],
+                    type_args: (ty.generic_args.clone()).into(),
+                    method_args: (vec![]).into(),
                 });
             }
         }
@@ -363,10 +366,10 @@ impl Runtime {
                 .ok_or_else(|| invalid(format!("unbound method generic !!{i}"))),
             TypeSig::GenericInst { base, args, .. } => {
                 let mut t = self.resolve_type(a, *base, &[], ma)?;
-                t.generic_args = args
+                t.generic_args = (args
                     .iter()
                     .map(|s| self.resolve_sig(a, s, ta, ma))
-                    .collect::<Result<Vec<_>>>()?;
+                    .collect::<Result<Vec<_>>>()?).into();
                 self.validate_constructed_type(&t)?;
                 Ok(t)
             }
@@ -434,16 +437,16 @@ impl Runtime {
                 let owner_name = self.assembly(a)?.type_name(0x0200_0000 | (m.owner & 0x00ff_ffff))?;
                 let mut owner = self.builtin_type(&owner_name);
                 if generic {
-                    owner.generic_args = ta.to_vec();
+                    owner.generic_args = (ta.to_vec()).into();
                 }
-                Ok(CallTarget::External(ExternalMethod {
+                Ok(CallTarget::External(std::sync::Arc::new(ExternalMethod {
                     owner,
                     name: m.name.clone(),
                     signature: m.signature.clone(),
                     assembly: a,
                     method_args: vec![],
                     method_token: None,
-                }))
+                })))
             }
             6 => {
                 let m = self.assembly(a)?.method(token)?;
@@ -460,8 +463,8 @@ impl Runtime {
                 Ok(CallTarget::Managed(MethodHandle {
                     assembly: a,
                     token,
-                    type_args,
-                    method_args: Vec::new(),
+                    type_args: (type_args).into(),
+                    method_args: (Vec::new()).into(),
                 }))
             }
             43 => {
@@ -479,12 +482,12 @@ impl Runtime {
                     .collect::<Result<Vec<_>>>()?;
                 match self.resolve_method(a, spec.method, ta, ma)? {
                     CallTarget::Managed(mut m) => {
-                        m.method_args = args;
+                        m.method_args = (args).into();
                         self.validate_method_constraints(&m)?;
                         Ok(CallTarget::Managed(m))
                     }
                     CallTarget::External(mut e) => {
-                        e.method_args = args;
+                        std::sync::Arc::make_mut(&mut e).method_args = args;
                         Ok(CallTarget::External(e))
                     }
                 }
@@ -530,24 +533,24 @@ impl Runtime {
                                     &MethodHandle {
                                         assembly: t.assembly,
                                         token: mt,
-                                        type_args: declaration_type_context.clone(),
-                                        method_args: Vec::new(),
+                                        type_args: (declaration_type_context.clone()).into(),
+                                        method_args: (Vec::new()).into(),
                                     },
                                 )?
                             {
                                 return Ok(CallTarget::Managed(MethodHandle {
                                     assembly: t.assembly,
                                     token: mt,
-                                    type_args: t.generic_args,
-                                    method_args: vec![],
+                                    type_args: (t.generic_args).into(),
+                                    method_args: (vec![]).into(),
                                 }));
                             }
                         }
                         current = match def.extends {
                             Some(b) => {
-                                declaration_type_context = self.resolve_type(
+                                declaration_type_context = (self.resolve_type(
                                     t.assembly, b, &declaration_type_context, &[],
-                                )?.generic_args;
+                                )?.generic_args).into();
                                 Some(self.resolve_type(t.assembly, b, &t.generic_args, ma)?)
                             }
                             None => None,
@@ -560,14 +563,14 @@ impl Runtime {
                         sig.params
                     )));
                 }
-                Ok(CallTarget::External(ExternalMethod {
+                Ok(CallTarget::External(std::sync::Arc::new(ExternalMethod {
                     owner,
                     name: member.name,
                     signature: sig,
                     assembly: a,
                     method_args: vec![],
                     method_token: None,
-                }))
+                })))
             }
             _ => Err(invalid(format!("invalid method token {token:08x}"))),
         }
@@ -989,7 +992,7 @@ impl Runtime {
                 if !ta.is_empty()
                     && self.assembly(a)?.generic_params.iter().any(|p| p.owner == owner_token)
                 {
-                    owner.generic_args = ta.to_vec();
+                    owner.generic_args = (ta.to_vec()).into();
                 }
                 let m = MemberRef { token, parent: 0x0200_0000 | (f.owner & 0x00ff_ffff), name: f.name.clone(), signature: MemberRefSig::Field(f.ty.clone()) };
                 self.resolve_member_field(a, m, owner, ta, ma)
@@ -1005,9 +1008,9 @@ impl Runtime {
                         .iter()
                         .any(|p| p.owner == f.owner)
                     {
-                        ta.to_vec()
+                        (ta.to_vec()).into()
                     } else {
-                        vec![]
+                        (vec![]).into()
                     },
                 };
                 Ok(FieldHandle::new(a, token, owner))
@@ -1020,14 +1023,22 @@ impl Runtime {
             _ => Err(invalid("invalid field token")),
         }
     }
-    pub(crate) fn external_key(&mut self, e: &ExternalMethod) -> Result<MethodKey> {
-        let id = (e.assembly, e.owner.clone(), e.name.clone(), e.signature.clone(), e.method_args.clone());
-        if let Some(key) = self.external_keys.get(&id) {
+    pub(crate) fn external_key(&mut self, e: &ExternalMethod) -> Result<Arc<MethodKey>> {
+        use std::hash::{Hash, Hasher};
+        let mut h = crate::fast_hash::FxHasher::default();
+        (e.assembly, &e.owner, &e.name, &e.signature, &e.method_args).hash(&mut h);
+        let hash = h.finish();
+        if let Some(bucket) = self.external_keys.get(&hash)
+            && let Some((_, key)) = bucket.iter().find(|(id, _)| {
+                id.0 == e.assembly && id.1 == e.owner && id.2 == e.name && id.3 == e.signature && id.4 == e.method_args
+            })
+        {
             return Ok(key.clone());
         }
-        let key = self.external_key_uncached(e)?;
+        let key = Arc::new(self.external_key_uncached(e)?);
         if self.binding_frozen {
-            self.external_keys.insert(id, key.clone());
+            let id = (e.assembly, e.owner.clone(), e.name.clone(), e.signature.clone(), e.method_args.clone());
+            self.external_keys.entry(hash).or_default().push((id, key.clone()));
         }
         Ok(key)
     }
@@ -1042,7 +1053,7 @@ impl Runtime {
             })
             .collect::<Result<Vec<_>>>()?;
         Ok(MethodKey {
-            type_name: self.base_type_name(&e.owner)?,
+            type_name: (self.base_type_name(&e.owner)?).into(),
             name: e.name.clone(),
             parameter_types: parameters,
             is_static: !e.signature.has_this,
@@ -1071,7 +1082,7 @@ impl Runtime {
             CallTarget::Managed(m) => Ok(TypeHandle {
                 assembly: m.assembly,
                 token: self.assembly(m.assembly)?.method(m.token)?.owner,
-                generic_args: m.type_args.clone(),
+                generic_args: (m.type_args.clone()).into(),
             }),
             CallTarget::External(e) => Ok(e.owner.clone()),
         }
@@ -1093,13 +1104,13 @@ impl Runtime {
                     .method(m.token)?
                     .signature
                     .clone(),
-                m.type_args.clone(),
-                m.method_args.clone(),
+                (m.type_args.clone()).into(),
+                (m.method_args.clone()).into(),
             ),
             CallTarget::External(e) => (
                 e.assembly,
                 e.signature.clone(),
-                e.owner.generic_args.clone(),
+                (e.owner.generic_args.clone()).into(),
                 e.method_args.clone(),
             ),
         })
@@ -1211,21 +1222,21 @@ impl Runtime {
                     &MethodHandle {
                         assembly: base.assembly,
                         token,
-                        type_args: base_type_context.clone(),
-                        method_args: Vec::new(),
+                        type_args: (base_type_context.clone()).into(),
+                        method_args: (Vec::new()).into(),
                     },
                 )? {
                     slot = CallTarget::Managed(MethodHandle {
                         assembly: base.assembly,
                         token,
-                        type_args: base.generic_args.clone(),
-                        method_args: slot_ma.clone(),
+                        type_args: (base.generic_args.clone()).into(),
+                        method_args: (slot_ma.clone()).into(),
                     });
-                    slot_type_context = base_type_context.clone();
+                    slot_type_context = (base_type_context.clone()).into();
                     break;
                 }
             }
-            current_type_context = base_type_context;
+            current_type_context = (base_type_context).into();
             current = base;
         }
     }
@@ -1277,7 +1288,7 @@ impl Runtime {
             }
         }
         let mut body = external.clone();
-        body.owner = owner.clone();
+        std::sync::Arc::make_mut(&mut body).owner = owner.clone();
         Ok(Some(CallTarget::External(body)))
     }
     /// Interface maps belong to the class that declares (or re-declares) the
@@ -1407,8 +1418,8 @@ impl Runtime {
         }
         let mut slot = target.clone();
         match &mut slot {
-            CallTarget::Managed(method) => method.type_args = implemented.generic_args.clone(),
-            CallTarget::External(method) => method.owner = implemented.clone(),
+            CallTarget::Managed(method) => method.type_args = (implemented.generic_args.clone()).into(),
+            CallTarget::External(method) => std::sync::Arc::make_mut(method).owner = implemented.clone(),
         }
         Ok(Some(slot))
     }
@@ -1435,16 +1446,16 @@ impl Runtime {
                 owner.assembly, implementation.declaration, &owner.generic_args, method_args,
             )?;
             match &mut declaration {
-                CallTarget::Managed(method) => method.method_args = method_args.to_vec(),
-                CallTarget::External(method) => method.method_args = method_args.to_vec(),
+                CallTarget::Managed(method) => method.method_args = (method_args.to_vec()).into(),
+                CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = method_args.to_vec(),
             }
             if self.same_declared_slot(&declaration, target)? {
                 let mut body = self.resolve_method(
                     owner.assembly, implementation.body, &owner.generic_args, method_args,
                 )?;
                 match &mut body {
-                    CallTarget::Managed(method) => method.method_args = method_args.to_vec(),
-                    CallTarget::External(method) => method.method_args = method_args.to_vec(),
+                    CallTarget::Managed(method) => method.method_args = (method_args.to_vec()).into(),
+                    CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = method_args.to_vec(),
                 }
                 return Ok(Some(body));
             }
@@ -1464,7 +1475,7 @@ impl Runtime {
         let open_owner = TypeHandle {
             assembly: map_owner.assembly,
             token: map_owner.token,
-            generic_args: map_context.to_vec(),
+            generic_args: (map_context.to_vec()).into(),
         };
         let mut pending = vec![(map_owner.clone(), open_owner, 0usize)];
         let mut seen = HashSet::default();
@@ -1473,7 +1484,7 @@ impl Runtime {
                 continue;
             }
             if &closed == declared {
-                return Ok(open.generic_args);
+                return Ok((open.generic_args).into());
             }
             if depth >= 128 {
                 return Err(Error::TypeLoad("interface hierarchy exceeds 128 levels".into()));
@@ -1576,8 +1587,8 @@ impl Runtime {
                         &MethodHandle {
                             assembly: owner.assembly,
                             token,
-                            type_args: owner_type_context.clone(),
-                            method_args: Vec::new(),
+                            type_args: (owner_type_context.clone()).into(),
+                            method_args: (Vec::new()).into(),
                         },
                     )?
                 };
@@ -1585,22 +1596,54 @@ impl Runtime {
                     return Ok(Some(CallTarget::Managed(MethodHandle {
                         assembly: owner.assembly,
                         token,
-                        type_args: owner.generic_args.clone(),
-                        method_args: decl_ma.clone(),
+                        type_args: (owner.generic_args.clone()).into(),
+                        method_args: (decl_ma.clone()).into(),
                     })));
                 }
             }
             current = match definition.extends {
                 Some(token) => {
-                    owner_type_context = self.resolve_type(
+                    owner_type_context = (self.resolve_type(
                         owner.assembly, token, &owner_type_context, &[],
-                    )?.generic_args;
+                    )?.generic_args).into();
                     Some(self.resolve_type(owner.assembly, token, &owner.generic_args, &decl_ma)?)
                 }
                 None => None,
             };
         }
         Ok(None)
+    }
+    /// `callvirt` at one call site: a monomorphic cache keyed by the
+    /// calling method's serial and the call token, checked against the
+    /// receiver's exact type before the general (target, type) cache.
+    pub(crate) fn virtual_target_at(
+        &mut self,
+        serial: u64,
+        token: u32,
+        target: CallTarget,
+        receiver: &Value,
+    ) -> Result<CallTarget> {
+        if !self.binding_frozen {
+            return self.virtual_target(target, receiver);
+        }
+        let actual = match receiver {
+            Value::Object(o) => match self.heap.get(*o)? {
+                ObjectData::Array { .. } => None,
+                data => Some(self.object_type_data(data)),
+            },
+            _ => None,
+        };
+        if let Some(actual) = &actual
+            && let Some((seen, resolved)) = self.virtual_sites.get(&(serial, token))
+            && seen == actual
+        {
+            return Ok(resolved.clone());
+        }
+        let resolved = self.virtual_target(target, receiver)?;
+        if let Some(actual) = actual {
+            self.virtual_sites.insert((serial, token), (actual, resolved.clone()));
+        }
+        Ok(resolved)
     }
     pub(crate) fn virtual_target(
         &mut self,
@@ -1648,7 +1691,7 @@ impl Runtime {
                         && e.signature.calling_convention == 0 && e.signature.sentinel.is_none()
                         && e.signature.generic_arity == 0 && e.method_args.is_empty()
                     {
-                        let mut e=e.clone();e.owner=actual.clone();return Ok(CallTarget::External(e));
+                        let mut e=e.clone();std::sync::Arc::make_mut(&mut e).owner=actual.clone();return Ok(CallTarget::External(e));
                     }
                 }
             }
@@ -1690,7 +1733,7 @@ impl Runtime {
                     }
                 {
                     let mut forwarded = external.clone();
-                    forwarded.owner = actual.clone();
+                    std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
                     return Ok(CallTarget::External(forwarded));
                 }
             }
@@ -1771,8 +1814,8 @@ impl Runtime {
                 let mut decl =
                     self.resolve_method(ty.assembly, mi.declaration, &ty.generic_args, &decl_ma)?;
                 match &mut decl {
-                    CallTarget::Managed(method) => method.method_args = decl_ma.clone(),
-                    CallTarget::External(method) => method.method_args = decl_ma.clone(),
+                    CallTarget::Managed(method) => method.method_args = (decl_ma.clone()).into(),
+                    CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = decl_ma.clone(),
                 }
                 let slot = self.class_virtual_slot(&decl, &target)?;
                 let matches = self.same_declared_slot(&slot, &target_slot)?;
@@ -1780,7 +1823,7 @@ impl Runtime {
                     let mut body =
                         self.resolve_method(ty.assembly, mi.body, &ty.generic_args, &decl_ma)?;
                     if let CallTarget::Managed(m) = &mut body {
-                        m.method_args = decl_ma.clone();
+                        m.method_args = (decl_ma.clone()).into();
                     }
                     return Ok(body);
                 }
@@ -1811,8 +1854,8 @@ impl Runtime {
                 let candidate = CallTarget::Managed(MethodHandle {
                     assembly: ty.assembly,
                     token,
-                    type_args: ty.generic_args.clone(),
-                    method_args: decl_ma.clone(),
+                    type_args: (ty.generic_args.clone()).into(),
+                    method_args: (decl_ma.clone()).into(),
                 });
                 let slot = self.class_virtual_slot(&candidate, &target)?;
                 if !self.same_declared_slot(&slot, &target_slot)? {
@@ -1832,14 +1875,14 @@ impl Runtime {
     pub(crate) fn canonical_corlib_type(&mut self, ty: &TypeHandle) -> Result<TypeHandle> {
         let args = ty.generic_args.iter().map(|a| self.canonical_corlib_type(a)).collect::<Result<Vec<_>>>()?;
         if ty.is_builtin() || self.corlib_il != Some(ty.assembly) || ty.token >> 24 != 2 {
-            return Ok(TypeHandle { generic_args: args, ..ty.clone() });
+            return Ok(TypeHandle { generic_args: (args).into(), ..ty.clone() });
         }
         let name = self.assembly(ty.assembly)?.type_name(ty.token)?;
         if self.corlib_il_allowed(&name) {
-            return Ok(TypeHandle { generic_args: args, ..ty.clone() });
+            return Ok(TypeHandle { generic_args: (args).into(), ..ty.clone() });
         }
         let mut builtin = self.builtin_type(&name);
-        builtin.generic_args = args;
+        builtin.generic_args = (args).into();
         Ok(builtin)
     }
     /// The formal generic parameters of a type definition, in order.
@@ -1877,6 +1920,7 @@ impl Runtime {
                 || tasks::is_task_value_type(&self.base_type_name(ty)?)
                 || time::is_time_value(&self.base_type_name(ty)?)
                 || gc_control::is_value_type(&self.base_type_name(ty)?)
+                || self.base_type_name(ty)? == standard_format::NAME
                 || numeric_types::is_value_type(&self.base_type_name(ty)?)
                 || immutable_collections::is_value_type(&self.base_type_name(ty)?)
                 || regex::is_value_type(&self.base_type_name(ty)?)
@@ -1974,7 +2018,16 @@ impl Runtime {
     }
 
     /// The underlying managed integer type for an enum definition.
+    /// Memoized: the answer depends only on loaded metadata.
     pub fn enum_storage_type(&mut self, ty: &TypeHandle) -> Result<Option<TypeHandle>> {
+        if let Some(v) = self.enum_storage.get(ty) {
+            return Ok(v.clone());
+        }
+        let v = self.enum_storage_type_uncached(ty)?;
+        self.enum_storage.insert(ty.clone(), v.clone());
+        Ok(v)
+    }
+    fn enum_storage_type_uncached(&mut self, ty: &TypeHandle) -> Result<Option<TypeHandle>> {
         if ty.is_builtin() {
             if gc_control::is_enum(&self.base_type_name(ty)?) { return Ok(Some(TypeHandle::builtin(8))); }
             if let Some(storage)=self.reflection_supplemental_enum_storage(ty) {return Ok(Some(storage));}
@@ -2163,6 +2216,7 @@ impl Runtime {
             if let Some(value) = self.linked_priority_default_value(ty)? {
                 return Ok(value);
             }
+            if self.base_type_name(ty)? == standard_format::NAME { return Ok(standard_format::default_value(ty)); }
             if let Some(value) = self.numeric_types_default(ty)? {
                 return Ok(value);
             }
@@ -2535,7 +2589,18 @@ impl Runtime {
         self.type_assignable(&actual, to)
     }
     pub fn type_assignable(&mut self, actual: &TypeHandle, to: &TypeHandle) -> Result<bool> {
-        self.assignable_types_inner(actual, to, &mut HashSet::default(), 0)
+        if actual == to {
+            return Ok(true);
+        }
+        let key = (actual.clone(), to.clone());
+        if let Some(&known) = self.assignable_cache.get(&key) {
+            return Ok(known);
+        }
+        let result = self.assignable_types_inner(actual, to, &mut HashSet::default(), 0)?;
+        if self.binding_frozen {
+            self.assignable_cache.insert(key, result);
+        }
+        Ok(result)
     }
     fn assignable_types_inner(
         &mut self,
@@ -2661,10 +2726,14 @@ impl Runtime {
                             .map(|parent| (parent, hierarchy_depth + 1)),
                     );
                 } else {
-                    let def = self.assembly(t.assembly)?.type_def(t.token)?.clone();
+                    let def = {
+                        let d = self.assembly(t.assembly)?.type_def(t.token)?;
+                        struct Parents { interfaces: Vec<u32>, extends: Option<u32> }
+                        Parents { interfaces: d.interfaces.clone(), extends: d.extends }
+                    };
                     // An open generic definition's parents name its own
                     // formal parameters (List<> implements IList<T>, not IList<>).
-                    let args = if t.generic_args.is_empty() { self.formal_generic_args(&t)? } else { t.generic_args.clone() };
+                    let args = if t.generic_args.is_empty() { self.formal_generic_args(&t)? } else { (t.generic_args.clone()).into() };
                     for interface in def.interfaces {
                         work.push((
                             self.resolve_type(t.assembly, interface, &args, &[])?,
@@ -2999,6 +3068,9 @@ impl Runtime {
                 parents.push(("System.Enum", vec![]))
             }
             "System.Text.Rune" => {
+                parents.push(("System.IFormattable", vec![]));
+                parents.push(("System.ISpanFormattable", vec![]));
+                parents.push(("System.IUtf8SpanFormattable", vec![]));
                 parents.push(("System.ValueType", vec![]));
                 parents.push(("System.IComparable", vec![]));
                 parents.push(("System.IComparable`1", vec![ty.clone()]));
@@ -3033,7 +3105,7 @@ impl Runtime {
                 parents.push(("System.Numerics.INumberBase`1", vec![ty.clone()]));
             }
             "System.ISpanParsable`1" if args.len() == 1 => {
-                parents.push(("System.IParsable`1", args.clone()));
+                parents.push(("System.IParsable`1", (args.clone()).into()));
             }
             "System.Guid" => {
                 parents.push(("System.ValueType", vec![]));
@@ -3054,13 +3126,13 @@ impl Runtime {
                 parents.push(("System.IFormattable", vec![]));
             }
             "UnityClr.LinqOrdered`1" if args.len() == 1 => {
-                parents.push(("System.Linq.IOrderedEnumerable`1", args.clone()));
+                parents.push(("System.Linq.IOrderedEnumerable`1", (args.clone()).into()));
             }
             "System.Linq.IOrderedEnumerable`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()));
             }
             "UnityClr.LinqGrouping`2" if args.len() == 2 => {
-                parents.push(("System.Linq.IGrouping`2", args.clone()));
+                parents.push(("System.Linq.IGrouping`2", (args.clone()).into()));
                 parents.push(("System.Collections.Generic.IList`1", vec![args[1].clone()]));
             }
             "System.Linq.IGrouping`2" if args.len() == 2 => {
@@ -3070,7 +3142,7 @@ impl Runtime {
                 ));
             }
             "UnityClr.LinqLookup`2" if args.len() == 2 => {
-                parents.push(("System.Linq.ILookup`2", args.clone()));
+                parents.push(("System.Linq.ILookup`2", (args.clone()).into()));
             }
             "System.Linq.ILookup`2" if args.len() == 2 => {
                 let mut grouping = self.builtin_type("System.Linq.IGrouping`2");
@@ -3078,14 +3150,14 @@ impl Runtime {
                 parents.push(("System.Collections.Generic.IEnumerable`1", vec![grouping]));
             }
             "UnityClr.LinqComparer`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.Comparer`1", args.clone()));
+                parents.push(("System.Collections.Generic.Comparer`1", (args.clone()).into()));
             }
             "System.Collections.Generic.Comparer`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IComparer`1", args.clone()));
+                parents.push(("System.Collections.Generic.IComparer`1", (args.clone()).into()));
                 parents.push(("System.Collections.IComparer", vec![]));
             }
             "UnityClr.LinqEnumerable`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()))
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()))
             }
             "UnityClr.LoadContextAllIterator" if args.is_empty() => {
                 let element = self.builtin_type("System.Runtime.Loader.AssemblyLoadContext");
@@ -3093,13 +3165,13 @@ impl Runtime {
                 parents.push(("System.Collections.Generic.IEnumerator`1", vec![element]));
             }
             "UnityClr.BlockingAsyncEnumerable`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()))
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()))
             }
             "UnityClr.BlockingAsyncEnumerator`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()))
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()))
             }
             "UnityClr.TypedArrayEnumerator`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()));
             }
             "UnityClr.TypedArrayEnumerator"
             | "System.Runtime.Serialization.SerializationInfoEnumerator" => {
@@ -3125,7 +3197,7 @@ impl Runtime {
                 ));
             }
             "UnityClr.LinqEnumerator`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()))
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()))
             }
             "System.Threading.CancellationTokenRegistration" => {
                 parents.push(("System.ValueType", vec![]));
@@ -3145,10 +3217,10 @@ impl Runtime {
                 parents.push(("System.IAsyncResult", vec![]));
             }
             "System.Collections.Concurrent.BlockingCollection`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyCollection`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.ICollection", vec![]));
                 parents.push(("System.IDisposable", vec![]));
@@ -3156,8 +3228,8 @@ impl Runtime {
             "System.Collections.Concurrent.BlockingCollection`1+<GetConsumingEnumerable>d__68"
                 if args.len() == 1 =>
             {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()));
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()));
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()));
             }
             "System.Runtime.CompilerServices.ICriticalNotifyCompletion" => {
                 parents.push(("System.Runtime.CompilerServices.INotifyCompletion", vec![]));
@@ -3225,30 +3297,30 @@ impl Runtime {
             {
                 parents.push((
                     "System.Collections.Concurrent.IProducerConsumerCollection`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyCollection`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
             }
             "System.Collections.Concurrent.IProducerConsumerCollection`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()));
                 parents.push(("System.Collections.ICollection", vec![]));
             }
             "System.Collections.Concurrent.ConcurrentDictionary`2" if args.len() == 2 => {
-                parents.push(("System.Collections.Generic.IDictionary`2", args.clone()));
+                parents.push(("System.Collections.Generic.IDictionary`2", (args.clone()).into()));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyDictionary`2",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.IDictionary", vec![]));
             }
             "UnityClr.ConcurrentSnapshotEnumerator`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()));
             }
             "System.Collections.Concurrent.ConcurrentBag`1+Enumerator" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()));
             }
             "System.Text.Json.JsonDocument" => parents.push(("System.IDisposable", vec![])),
             "System.Text.Json.JsonValueKind"
@@ -3289,8 +3361,8 @@ impl Runtime {
                 parents.push(("System.Collections.IDictionaryEnumerator", vec![]));
             }
             "UnityClr.ConcurrentSnapshotCollection`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.IList`1", args.clone()));
-                parents.push(("System.Collections.Generic.IReadOnlyList`1", args.clone()));
+                parents.push(("System.Collections.Generic.IList`1", (args.clone()).into()));
+                parents.push(("System.Collections.Generic.IReadOnlyList`1", (args.clone()).into()));
                 parents.push(("System.Collections.IList", vec![]));
             }
             "System.Threading.Tasks.Task`1" => {
@@ -3373,7 +3445,7 @@ impl Runtime {
                     parents.push((
                         name,
                         if name.contains('`') {
-                            args.clone()
+                            (args.clone()).into()
                         } else {
                             vec![]
                         },
@@ -3384,12 +3456,20 @@ impl Runtime {
             | "System.Collections.ObjectModel.ReadOnlyObservableCollection`1" if args.len() == 1 => {
                 parents.push((if name == "System.Collections.ObjectModel.ObservableCollection`1" {
                     "System.Collections.ObjectModel.Collection`1"
-                } else { "System.Collections.ObjectModel.ReadOnlyCollection`1" }, args.clone()));
+                } else { "System.Collections.ObjectModel.ReadOnlyCollection`1" }, (args.clone()).into()));
                 parents.push(("System.Collections.Specialized.INotifyCollectionChanged", vec![]));
                 parents.push(("System.ComponentModel.INotifyPropertyChanged", vec![]));
             }
             "System.Collections.ArrayList" => {
                 parents.push(("System.Collections.IList", vec![]));
+                parents.push(("System.ICloneable", vec![]));
+            }
+            "System.Collections.Stack" | "System.Collections.Queue" => {
+                parents.push(("System.Collections.ICollection", vec![]));
+                parents.push(("System.ICloneable", vec![]));
+            }
+            "System.Collections.Stack+StackEnumerator" | "System.Collections.Queue+QueueEnumerator" => {
+                parents.push(("System.Collections.IEnumerator", vec![]));
                 parents.push(("System.ICloneable", vec![]));
             }
             "System.Collections.ObjectModel.ObservableCollection`1+SimpleMonitor" => {
@@ -3425,34 +3505,34 @@ impl Runtime {
             "System.Collections.Generic.Queue`1" | "System.Collections.Generic.Stack`1"
                 if args.len() == 1 =>
             {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyCollection`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.ICollection", vec![]));
             }
             "System.Collections.Generic.HashSet`1" | "System.Collections.Generic.SortedSet`1"
                 if args.len() == 1 =>
             {
-                parents.push(("System.Collections.Generic.ISet`1", args.clone()));
-                parents.push(("System.Collections.Generic.IReadOnlySet`1", args.clone()));
+                parents.push(("System.Collections.Generic.ISet`1", (args.clone()).into()));
+                parents.push(("System.Collections.Generic.IReadOnlySet`1", (args.clone()).into()));
                 if name == "System.Collections.Generic.SortedSet`1" {
                     parents.push(("System.Collections.ICollection", vec![]));
                 }
             }
             "System.Collections.Generic.ISet`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.ICollection`1", args.clone()))
+                parents.push(("System.Collections.Generic.ICollection`1", (args.clone()).into()))
             }
             "System.Collections.Generic.IReadOnlySet`1" if args.len() == 1 => parents.push((
                 "System.Collections.Generic.IReadOnlyCollection`1",
-                args.clone(),
+                (args.clone()).into(),
             )),
             "System.Collections.Generic.LinkedList`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.ICollection`1", args.clone()));
+                parents.push(("System.Collections.Generic.ICollection`1", (args.clone()).into()));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyCollection`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.ICollection", vec![]));
             }
@@ -3482,12 +3562,12 @@ impl Runtime {
                 if args.len() == 1 =>
             {
                 parents.push(("System.ValueType", vec![]));
-                parents.push(("System.Collections.Generic.IEnumerator`1", args.clone()));
+                parents.push(("System.Collections.Generic.IEnumerator`1", (args.clone()).into()));
             }
             "System.Collections.Generic.EqualityComparer`1" if args.len() == 1 => {
                 parents.push((
                     "System.Collections.Generic.IEqualityComparer`1",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.IEqualityComparer", vec![]));
             }
@@ -3496,10 +3576,10 @@ impl Runtime {
             | "System.Collections.Generic.SortedList`2"
                 if args.len() == 2 =>
             {
-                parents.push(("System.Collections.Generic.IDictionary`2", args.clone()));
+                parents.push(("System.Collections.Generic.IDictionary`2", (args.clone()).into()));
                 parents.push((
                     "System.Collections.Generic.IReadOnlyDictionary`2",
-                    args.clone(),
+                    (args.clone()).into(),
                 ));
                 parents.push(("System.Collections.IDictionary", vec![]));
                 if name == "System.Collections.Generic.Dictionary`2" {
@@ -3550,17 +3630,17 @@ impl Runtime {
                 parents.push(("System.Collections.IEnumerator", vec![]))
             }
             "System.Collections.Generic.IList`1" if args.len() == 1 => {
-                parents.push(("System.Collections.Generic.ICollection`1", args.clone()))
+                parents.push(("System.Collections.Generic.ICollection`1", (args.clone()).into()))
             }
             "System.Collections.Generic.IReadOnlyList`1" if args.len() == 1 => parents.push((
                 "System.Collections.Generic.IReadOnlyCollection`1",
-                args.clone(),
+                (args.clone()).into(),
             )),
             "System.Collections.Generic.ICollection`1"
             | "System.Collections.Generic.IReadOnlyCollection`1"
                 if args.len() == 1 =>
             {
-                parents.push(("System.Collections.Generic.IEnumerable`1", args.clone()))
+                parents.push(("System.Collections.Generic.IEnumerable`1", (args.clone()).into()))
             }
             "System.Collections.Generic.IDictionary`2"
             | "System.Collections.Generic.IReadOnlyDictionary`2"
@@ -3703,7 +3783,7 @@ impl Runtime {
         let mut result = Vec::with_capacity(parents.len());
         for (name, args) in parents {
             let mut parent = self.builtin_type(name);
-            parent.generic_args = args;
+            parent.generic_args = (args).into();
             result.push(parent);
         }
         Ok(result)

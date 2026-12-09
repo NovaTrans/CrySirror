@@ -253,7 +253,7 @@ impl Runtime {
             }
             self.io_set_field(object, ENCODING_OBJECT, encoding_value)?;
             self.io_set_encoding(object, encoding)?;
-            let newline = Value::Object(self.string(if cfg!(windows) { "\r\n" } else { "\n" })?);
+            let newline = Value::Object(self.string(crate::runtime::environment::newline(self))?);
             self.io_set_field(object, NEW_LINE, newline)?;
             for (token, value) in [
                 (POSITION, 0), (LENGTH, 0), (CAPACITY, capacity as i64),
@@ -278,7 +278,7 @@ impl Runtime {
         let array = self.io_field(object, TEXT)?.as_object()?;
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } if start <= elements.len() && count <= elements.len() - start => {
-                elements[start..start + count].iter().map(|v| Ok(v.as_i32()? as u16)).collect()
+                elements.slice_vec(start..start + count)?.into_iter().map(|v| Ok(v.as_i32()? as u16)).collect()
             }
             _ => Err(invalid("text character buffer bounds")),
         }
@@ -288,8 +288,8 @@ impl Runtime {
         let array = self.io_field(object, TEXT)?.as_object()?;
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } if start <= elements.len() && units.len() <= elements.len() - start => {
-                for (to, from) in elements[start..start + units.len()].iter_mut().zip(units) {
-                    *to = Value::I32(i32::from(*from));
+                for (k, from) in units.iter().enumerate() {
+                    elements.set(start + k, Value::I32(i32::from(*from)))?;
                 }
                 Ok(())
             }
@@ -512,7 +512,7 @@ impl Runtime {
                     let part = self.io_text_units(object, position, n)?;
                     self.io_text_work(n)?;
                     if let ObjectData::Array { elements, .. } = self.heap.get_mut(buffer)? {
-                        for (v, unit) in elements[offset + copied..offset + copied + n].iter_mut().zip(part) { *v = Value::I32(i32::from(unit)); }
+                        for (k, unit) in part.into_iter().take(n).enumerate() { elements.set(offset + copied + k, Value::I32(i32::from(unit)))?; }
                     }
                     copied += n;
                     self.io_set_field(object, POSITION, Value::I64((position + n) as i64))?;
@@ -606,7 +606,7 @@ impl Runtime {
             "get_AutoFlush" => return Ok(Some(self.io_field(object, AUTO_FLUSH)?)),
             "get_NewLine" => return Ok(Some(self.io_field(object, NEW_LINE)?)),
             "set_NewLine" => {
-                let value = if matches!(args[1], Value::Null) { Value::Object(self.string(if cfg!(windows) { "\r\n" } else { "\n" })?) }
+                let value = if matches!(args[1], Value::Null) { Value::Object(self.string(crate::runtime::environment::newline(self))?) }
                     else { self.string_value(&args[1])?; args[1].clone() };
                 self.io_set_field(object, NEW_LINE, value)?;
                 return Ok(None);
@@ -635,7 +635,7 @@ impl Runtime {
                                     let n = match self.heap.get(args[1].as_object()?)? { ObjectData::Array { elements, .. } => elements.len(), _ => 0 };
                                     self.io_char_buffer(&args[1], &Value::I32(0), &Value::I32(n as i32))?
                                 };
-                            match self.heap.get(array)? { ObjectData::Array { elements, .. } => elements[start..start + count].iter().map(|v| Ok(v.as_i32()? as u16)).collect::<Result<Vec<_>>>()?, _ => unreachable!() }
+                            match self.heap.get(array)? { ObjectData::Array { elements, .. } => elements.slice_vec(start..start + count)?.into_iter().map(|v| Ok(v.as_i32()? as u16)).collect::<Result<Vec<_>>>()?, _ => unreachable!() }
                         }
                     }
                     _ => return Err(unsupported(e)),

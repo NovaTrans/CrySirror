@@ -140,7 +140,7 @@ impl Runtime {
                     params.len() + usize::from(!void)
                 )
             });
-            ty.generic_args = parameter_types.clone();
+            ty.generic_args = (parameter_types.clone()).into();
             if !void {
                 ty.generic_args.push(body_type.clone());
             }
@@ -174,7 +174,7 @@ impl Runtime {
         }
         let expected = if generic {
             let mut ty = self.builtin_type("System.Linq.Expressions.Expression`1");
-            ty.generic_args = vec![delegate.clone()];
+            ty.generic_args = (vec![delegate.clone()]).into();
             ty
         } else {
             self.builtin_type("System.Linq.Expressions.LambdaExpression")
@@ -357,7 +357,7 @@ impl Runtime {
         let null_result = lifted && (!comparison || lift_to_null);
         if null_result && self.nullable_inner(&returned)?.is_none() {
             let mut ty = self.builtin_type("System.Nullable`1");
-            ty.generic_args = vec![returned];
+            ty.generic_args = (vec![returned]).into();
             returned = ty;
         }
         let class = if kind == ASSIGN {

@@ -70,6 +70,34 @@ fn state() -> R<std::sync::MutexGuard<'static, State>> {
     STATE.get_or_init(Default::default).lock().map_err(|_| host("player extras lock"))
 }
 
+/// Ambient SH from the RenderSettings ambient colours (flat or trilight;
+/// a skybox ambient uses the sky colour), in Unity's premultiplied
+/// SphericalHarmonicsL2 coefficient order (L00, L1-1 = y, L10 = z, L11 = x, ...).
+pub(crate) fn ambient_sh(e: &Engine) -> R<[f32; 27]> {
+    let (f, _) = super::auto::static_fields(e, "UnityEngine.RenderSettings")?;
+    let color = |name: &str, d: [f32; 3]| f.components(name).filter(|c| c.len() >= 3).map_or(d, |c| [c[0], c[1], c[2]]);
+    let intensity = f.float("m_AmbientIntensity").unwrap_or(1.0) as f32;
+    let sky = color("m_AmbientSkyColor", [0.212, 0.227, 0.259]);
+    let equator = color("m_AmbientEquatorColor", [0.114, 0.125, 0.133]);
+    let ground = color("m_AmbientGroundColor", [0.047, 0.043, 0.035]);
+    let mode = f.int("m_AmbientMode").unwrap_or(0);
+    let mut sh = [0f32; 27];
+    for c in 0..3 {
+        if mode == 1 {
+            sh[c * 9] = (sky[c] + 2.0 * equator[c] + ground[c]) * 0.25 * intensity;
+            sh[c * 9 + 1] = (sky[c] - ground[c]) * 0.5 * intensity;
+        } else {
+            sh[c * 9] = sky[c] * intensity;
+        }
+    }
+    Ok(sh)
+}
+
+/// The string a PropertyName id was created from.
+pub(crate) fn property_name_text(id: i32) -> R<Option<String>> {
+    Ok(state()?.property_names.iter().find_map(|(name, &i)| (i == id).then(|| name.clone())))
+}
+
 /// Unity's real SH basis (order matching SphericalHarmonicsL2 coefficients).
 fn sh_basis(d: [f32; 3]) -> [f32; 9] {
     let [x, y, z] = d;
@@ -122,26 +150,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         e.layouts.put_vec2(vm, &a[5], out)?;
         Ok(None)
     });
-    // Ambient SH from the RenderSettings ambient colours (flat or trilight;
-    // a skybox ambient uses the sky colour), in Unity's premultiplied
-    // SphericalHarmonicsL2 coefficient order (L00, L1-1 = y, L10 = z, L11 = x, ...).
     on(vm, e, "UnityEngine.RenderSettings", &["get_ambientProbe_Injected", "INTERNAL_get_ambientProbe"], 1, true, |e, vm, a| {
-        let (f, _) = super::auto::static_fields(e, "UnityEngine.RenderSettings")?;
-        let color = |name: &str, d: [f32; 3]| f.components(name).filter(|c| c.len() >= 3).map_or(d, |c| [c[0], c[1], c[2]]);
-        let intensity = f.float("m_AmbientIntensity").unwrap_or(1.0) as f32;
-        let sky = color("m_AmbientSkyColor", [0.212, 0.227, 0.259]);
-        let equator = color("m_AmbientEquatorColor", [0.114, 0.125, 0.133]);
-        let ground = color("m_AmbientGroundColor", [0.047, 0.043, 0.035]);
-        let mode = f.int("m_AmbientMode").unwrap_or(0);
-        let mut sh = [0f32; 27];
-        for c in 0..3 {
-            if mode == 1 {
-                sh[c * 9] = (sky[c] + 2.0 * equator[c] + ground[c]) * 0.25 * intensity;
-                sh[c * 9 + 1] = (sky[c] - ground[c]) * 0.5 * intensity;
-            } else {
-                sh[c * 9] = sky[c] * intensity;
-            }
-        }
+        let sh = ambient_sh(e)?;
         let v = e.layouts.make(vm, "UnityEngine.Rendering.SphericalHarmonicsL2", &sh)?;
         put(vm, &a[0], v)?;
         Ok(None)
@@ -289,9 +299,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     for arity in [2, 3] {
-        on(vm, e, "UnityEngine.ScreenCapture", &["CaptureScreenshot"], arity, true, |e, vm, a| {
+        on(vm, e, "UnityEngine.ScreenCapture", &["CaptureScreenshot"], arity, true, move |e, vm, a| {
             let name = text(vm, &a[0])?;
-            e.warn(format!("ScreenCapture.CaptureScreenshot({name}): screenshots are not written by this player"));
+            let scale = if arity == 3 { a[1].as_i32().unwrap_or(1).max(1) as u32 } else { 1 };
+            e.captures.lock().map_err(|_| host("capture lock"))?.screenshot(name, scale);
             Ok(None)
         });
     }
@@ -348,8 +359,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         put_fields(vm, &a[1], &[("id", Value::I32(id))])?;
         Ok(None)
     });
-    // HumanBodyBones and HumanTrait bone indices share one order.
-    on(vm, e, "UnityEngine.HumanTrait", &["GetBoneIndexFromMono"], 1, true, |_, _, a| Ok(Some(Value::I32(a[0].as_i32()?))));
     on(vm, e, "UnityEngine.U2D.SpriteAtlas", &["CanBindTo"], 1, false, |e, vm, a| {
         let (Some(atlas), Some(sprite)) = (e.world()?.try_id(&a[0]), e.world()?.try_id(&a[1])) else { return Ok(boolean(false)) };
         let (af, _) = props::component_fields(e, atlas)?;

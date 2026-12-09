@@ -22,4 +22,4 @@ pub use resource_limits::{HeapResourceLimits, HeapResourceUsage, ResourceLimits,
 pub use runtime::{
     BigIntegerFloatMode, FinalizerMode, LinqIntegerSumMode, Runtime, RuntimeConfig, SharedRuntime,
 };
-pub use value::{MethodHandle, ObjectRef, TypeHandle, Value};
+pub use value::{Elements, MethodHandle, ObjectRef, PackedLayout, TypeHandle, Value};

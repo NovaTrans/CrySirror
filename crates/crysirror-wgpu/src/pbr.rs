@@ -827,6 +827,8 @@ pub struct PbrRenderer {
     local_shadows: LocalShadows,
     pipelines: SurfacePipelines,
     custom_pipelines: HashMap<String, SurfacePipelines>,
+    programs: crate::program::ProgramRenderer,
+    program_errors: std::collections::HashSet<String>,
     gpu: Arc<Gpu>,
     frame_bgl: wgpu::BindGroupLayout,
     /// `Geometry::Lines`: depth-tested and overlay pipelines.
@@ -886,6 +888,10 @@ pub struct PbrRenderer {
     defaults: [wgpu::TextureView; 4],
     _owned: Vec<wgpu::Texture>,
     models: HashMap<String, GpuModel>,
+    /// GPU textures of decoded model images by image identity, so models
+    /// sharing an image (`Arc<MipImage>`) share one texture. Entries whose
+    /// image no model holds any more are pruned with the model cache.
+    model_textures: HashMap<usize, (std::sync::Weak<cpu::MipImage>, wgpu::Texture, wgpu::TextureView)>,
     env: Option<GpuEnv>,
     targets: Option<Targets>,
     scene: Option<PbrScene>,
@@ -2094,6 +2100,8 @@ impl PbrRenderer {
             local_shadows: LocalShadows::new(d, &shadow_bgl),
             pipelines,
             custom_pipelines: HashMap::new(),
+            programs: Default::default(),
+            program_errors: Default::default(),
             gpu,
             line_pipelines: lines_pipe,
             frame_bgl,
@@ -2147,6 +2155,7 @@ impl PbrRenderer {
             defaults,
             _owned: owned,
             models: HashMap::new(),
+            model_textures: HashMap::new(),
             env: None,
             targets: None,
             scene: None,
@@ -2177,7 +2186,7 @@ impl PbrRenderer {
             ],
         })
     }
-    fn upload_rgba(
+    pub(crate) fn upload_rgba(
         gpu: &Gpu,
         w: u32,
         h: u32,
@@ -2255,6 +2264,7 @@ impl PbrRenderer {
         if scene.is_none() {
             self.gpu_particles.clear();
             self.models.clear();
+            self.model_textures.clear();
             self.overrides.clear();
             if let Some(rt) = &mut self.hardware_rt {
                 rt.clear();
@@ -2448,6 +2458,11 @@ impl PbrRenderer {
     }
     pub fn live_particles(&self) -> usize {
         self.particles.live()
+    }
+    /// Program draws of the last prepared frame and the distinct errors of
+    /// programs that could not be drawn.
+    pub fn program_stats(&self) -> serde_json::Value {
+        serde_json::json!({"draws": self.programs.draw_count(), "errors": self.program_errors.iter().collect::<Vec<_>>()})
     }
     pub fn vfx_stats(&self) -> serde_json::Value {
         serde_json::json!({"render":self.particles.stats(),"gpu_simulations":self.gpu_particles.values().map(|r|r.sim.stats()).collect::<Vec<_>>(),"resident_gpu_simulation_bytes":self.gpu_particles.values().map(|r|r.sim.draw_particles().size()+r.sim.draw_indices().size()+r.sim.draw_indirect().size()).sum::<u64>(),"live_gpu_particles":null})
@@ -2918,7 +2933,15 @@ impl PbrRenderer {
         let mut textures = Vec::new();
         let mut views = Vec::new();
         for img in &model.images {
-            let (t, v) = Self::upload_rgba(&self.gpu, img.width, img.height, &img.levels, img.srgb);
+            let id = std::sync::Arc::as_ptr(img) as usize;
+            let (t, v) = match self.model_textures.get(&id).filter(|(w, ..)| w.upgrade().is_some_and(|i| std::sync::Arc::ptr_eq(&i, img))) {
+                Some((_, t, v)) => (t.clone(), v.clone()),
+                None => {
+                    let (t, v) = Self::upload_rgba(&self.gpu, img.width, img.height, &img.levels, img.srgb);
+                    self.model_textures.insert(id, (std::sync::Arc::downgrade(img), t.clone(), v.clone()));
+                    (t, v)
+                }
+            };
             textures.push(t);
             views.push(v);
         }
@@ -3301,6 +3324,7 @@ impl PbrRenderer {
             })
             .collect();
         self.models.retain(|key, _| active_models.contains(key));
+        self.model_textures.retain(|_, (image, ..)| image.strong_count() > 0);
         let mut ready_models = std::collections::HashSet::new();
         for inst in &scene.instances {
             match &inst.drawable {
@@ -3313,7 +3337,12 @@ impl PbrRenderer {
                 PbrDrawable::Terrain { client, spec } => {
                     self.load_terrain(assets, *client, spec)?
                 }
-                PbrDrawable::Triangles { .. } | PbrDrawable::Lines { .. } => {}
+                PbrDrawable::Triangles { .. } | PbrDrawable::Lines { .. } | PbrDrawable::Program { .. } => {}
+            }
+        }
+        for error in self.programs.prepare(&self.gpu, assets, &scene, self.quality.samples)? {
+            if self.program_errors.len() < 256 {
+                self.program_errors.insert(error);
             }
         }
         let models_complete = scene
@@ -3516,6 +3545,8 @@ impl PbrRenderer {
         let mut flat_cpu: Vec<Arc<cpu::PbrPrimitive>> = Vec::new();
         struct DrawRef {
             raster: RasterPolicy,
+            /// Camera and shadow-map participation of the instance.
+            casting: crysirror_scene::components::ShadowCasting,
             /// Stable identity across frames (instance and primitive).
             key: u64,
             override_key: Option<String>,
@@ -3575,6 +3606,8 @@ impl PbrRenderer {
                 }
             };
             match &inst.drawable {
+                // Drawn by the program renderer.
+                PbrDrawable::Program { .. } => {}
                 PbrDrawable::Lines { positions, colors, overlay } => {
                     let list = if *overlay { &mut overlay_lines } else { &mut lines };
                     for (p, c) in positions.iter().zip(colors) {
@@ -3597,6 +3630,7 @@ impl PbrRenderer {
                         grow(p.bounds, &mut lo, &mut hi);
                         draws.push(DrawRef {
                             raster: RasterPolicy::default(),
+                            casting: inst.shadow_casting,
                             key: draw_key(inst.key, pi as u64),
                             override_key: override_key.clone(),
                             object: obj,
@@ -3618,6 +3652,7 @@ impl PbrRenderer {
                     grow(p.bounds, &mut lo, &mut hi);
                     draws.push(DrawRef {
                         raster: RasterPolicy::default(),
+                        casting: inst.shadow_casting,
                         key: inst.key,
                         override_key: override_key.clone(),
                         object: obj,
@@ -3752,6 +3787,7 @@ impl PbrRenderer {
                             }
                             draws.push(DrawRef {
                                 raster: RasterPolicy::default(),
+                                casting: inst.shadow_casting,
                                 key: dk,
                                 override_key: if opacity.is_some() || tone_mapped.is_some() {
                                     Some(Self::fade_key(&key, p.material, opacity, tone_mapped))
@@ -3818,6 +3854,7 @@ impl PbrRenderer {
                     ));
                     draws.push(DrawRef {
                         raster: RasterPolicy::default(),
+                        casting: inst.shadow_casting,
                         key: inst.key,
                         override_key: override_key.clone(),
                         object: obj,
@@ -4495,7 +4532,7 @@ impl PbrRenderer {
                 let lc = light_view.transform_point3(c);
                 dirty.push((lc.x, lc.y, r));
             };
-            for d in &draws {
+            for d in draws.iter().filter(|d| d.casting.casts()) {
                 let m = Mat4::from_cols_array_2d(&objects[d.object as usize].model);
                 let b = if d.kind == 0 {
                     self.models[d.model.as_ref().unwrap()].meshes[d.mesh as usize][d.prim].bounds
@@ -4994,7 +5031,7 @@ impl PbrRenderer {
             mat.outline
         };
         let mut transparent_draws: Vec<_> =
-            draws.iter().filter(|r| !r.raster.geometry(get(r).3)).collect();
+            draws.iter().filter(|r| r.casting.visible() && !r.raster.geometry(get(r).3)).collect();
         // Back to front per mesh instance (the centre of all its primitives'
         // bounds), then primitive order inside one mesh: overlapping
         // transparent submeshes (decals, eye highlights) keep their authored
@@ -5019,7 +5056,7 @@ impl PbrRenderer {
                 .then(a.object.cmp(&b.object))
                 .then(a.prim.cmp(&b.prim))
         });
-        let mut geometry_draws: Vec<_> = draws.iter().filter(|r| r.raster.geometry(get(r).3)).collect();
+        let mut geometry_draws: Vec<_> = draws.iter().filter(|r| r.casting.visible() && r.raster.geometry(get(r).3)).collect();
         if geometry_draws.iter().any(|r| r.raster.queue.is_some()) {
             geometry_draws.sort_by_key(|r| r.raster.queue.map_or(2000, |q| q.order));
         }
@@ -5155,7 +5192,7 @@ impl PbrRenderer {
                 pass.set_bind_group(0, &bind, &[]);
                 for r in &draws {
                     let (p, mat, _, alpha, pipelines) = get(r);
-                    if alpha.transparent() && r.raster.queue.is_none() {
+                    if !r.casting.casts() || alpha.transparent() && r.raster.queue.is_none() {
                         continue;
                     }
                     pass.set_bind_group(2, mat, &[]);
@@ -5249,7 +5286,7 @@ impl PbrRenderer {
                             continue;
                         }
                         let (p, mat, _, alpha, pipelines) = get(r);
-                        if alpha.transparent() && r.raster.queue.is_none() {
+                        if !r.casting.casts() || alpha.transparent() && r.raster.queue.is_none() {
                             continue;
                         }
                         pass.set_bind_group(2, mat, &[]);
@@ -5302,7 +5339,7 @@ impl PbrRenderer {
                         continue;
                     }
                     let (p, mat, _, alpha, pipelines) = get(r);
-                    if alpha.transparent() && r.raster.queue.is_none() {
+                    if !r.casting.casts() || alpha.transparent() && r.raster.queue.is_none() {
                         continue;
                     }
                     pass.set_bind_group(2, mat, &[]);
@@ -5451,7 +5488,7 @@ impl PbrRenderer {
                             continue;
                         }
                         let (p, mat, double, alpha, pipelines) = get(r);
-                        if alpha.transparent() {
+                        if alpha.transparent() || !r.casting.visible() {
                             continue;
                         }
                         let aux = (!r.skinned).then_some(p.aux.as_ref()).flatten();
@@ -5686,7 +5723,7 @@ impl PbrRenderer {
             pass.set_bind_group(0, &pre_frame_bind, &[]);
             for r in &draws {
                 let (p, mat, double, alpha, pipelines) = get(r);
-                if !r.raster.geometry(alpha) {
+                if !r.casting.visible() || !r.raster.geometry(alpha) {
                     continue;
                 }
                 pass.set_pipeline(match (r.skinned, double) {
@@ -5707,6 +5744,25 @@ impl PbrRenderer {
                 pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                 draw_prim!(pass, r, p, 0);
             }
+        }
+        // Skinned and blend-shape program draws deform first.
+        self.programs.deform(&self.gpu, encoder);
+        // Opaque program draws join the prepass depth, which later stages
+        // (transparency, screen-space effects) read.
+        if self.programs.has_depth() {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                multiview_mask: None,
+                label: Some("program depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.pre_depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.programs.draw_depth(&mut pass);
         }
         // 2b. Mark the virtual shadow pages this frame's pixels sample.
         if let (Some(cfg), Some((light_view, _, footprint, centers))) = (&vsm_cfg, &vsm_setup) {
@@ -6013,6 +6069,10 @@ impl PbrRenderer {
             });
             simple_pass(encoder, "ssr", &t.ssr, &self.ssr_pipe, &bind);
         }
+        // Program draws that receive sun shadows sample them screen-space.
+        if self.programs.needs_shadow_mask() {
+            self.programs.bind_shadow_mask(&self.gpu, encoder, &self.frame_bgl, &frame_bind, t.pre_depth.texture().size())?;
+        }
         // 4. Opaque + sky, with an HDR resolve when multisampling is enabled.
         self.particles.render_coverage_layer(d, encoder, &t.pre_depth);
         {
@@ -6077,7 +6137,7 @@ impl PbrRenderer {
             // Toon outlines: the opaque hull again, extruded, front faces culled.
             for r in &draws {
                 let (p, mat, _, alpha, pipelines) = get(r);
-                if alpha.transparent() || !outlined(r) {
+                if alpha.transparent() || !r.casting.visible() || !outlined(r) {
                     continue;
                 }
                 pass.set_pipeline(if r.skinned { &pipelines.outline_skin } else { &pipelines.outline });
@@ -6093,6 +6153,7 @@ impl PbrRenderer {
                 pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                 draw_prim!(pass, r, p, 0);
             }
+            self.programs.draw(&mut pass, false);
             if env.show_sky {
                 pass.set_pipeline(&self.sky);
                 pass.set_bind_group(0, &frame_bind, &[]);
@@ -6144,7 +6205,7 @@ impl PbrRenderer {
         } else {
             &t.resolved
         };
-        let hdr_out = if transparent_draws.is_empty() && lines.is_empty() && overlay_lines.is_empty() {
+        let hdr_out = if transparent_draws.is_empty() && lines.is_empty() && overlay_lines.is_empty() && !self.programs.has_transparent() {
             hdr_out
         } else {
             let bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -6172,6 +6233,7 @@ impl PbrRenderer {
                 &self.copy_hdr,
                 &bind,
             );
+            self.programs.bind_scene(&self.gpu, encoder, hdr_out, &t.pre_depth, t.pre_depth.texture().size());
             let depth_attachment = if let Some(writable) = &t.transparency_depth {
                 let source = t.pre_depth.texture();
                 encoder.copy_texture_to_texture(source.as_image_copy(), writable.texture().as_image_copy(), source.size());
@@ -6230,6 +6292,7 @@ impl PbrRenderer {
                     pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                     draw_prim!(pass, r, p, 0);
                 }
+                self.programs.draw(&mut pass, true);
                 // Lines after the blended stage: depth-tested, then overlays.
                 for (list, overlay) in [(&lines, false), (&overlay_lines, true)] {
                     if list.is_empty() {

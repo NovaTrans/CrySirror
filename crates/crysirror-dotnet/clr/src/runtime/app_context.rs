@@ -366,7 +366,7 @@ fn lookup(vm: &mut Runtime, token: u32, name: &[u16]) -> Result<Option<Value>> {
     let ObjectData::Array { elements, .. } = vm.heap.get(*array)? else {
         return Err(invalid("AppContext data store is not an array"));
     };
-    for pair in elements.chunks_exact(2) {
+    for pair in elements.to_vec().chunks_exact(2) {
         if let ObjectData::String(text) = vm.heap.get(pair[0].as_object()?)? {
             if text == name {
                 return Ok(Some(pair[1].clone()));

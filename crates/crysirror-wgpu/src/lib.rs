@@ -12,6 +12,7 @@ pub mod lights;
 pub mod particles;
 pub mod pbr;
 pub mod probes;
+mod program;
 mod profile;
 mod projected_mesh;
 mod stored_blend;
@@ -28,6 +29,7 @@ mod sampling;
 pub mod text;
 mod transition;
 mod render_targets;
+mod layer_program;
 mod rgba_stencil;
 pub mod vfx_gpu;
 pub mod vfx_render;
@@ -152,6 +154,8 @@ impl Gpu {
                 label: Some("CrySirror"),
                 required_features: profile::features(&adapter)
                     | (adapter.features() & wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+                    // Filterable R32Float frame copies for program draws.
+                    | (adapter.features() & wgpu::Features::FLOAT32_FILTERABLE)
                     | if rt {
                         wgpu::Features::EXPERIMENTAL_RAY_QUERY
                     } else {
@@ -212,6 +216,10 @@ struct Draw {
     capture_after: bool,
     /// (mask texture key, tone-curve texture key) when a layer filter applies.
     filter: Option<(String, String)>,
+    /// This frame's layer program draw (`layer_program`).
+    program: Option<usize>,
+    /// A depth-tested mesh program draw into the frame: whether it writes.
+    depth: Option<bool>,
 }
 /// GPU record of `LayerFilter` (see quad.wgsl).
 #[repr(C)]
@@ -322,6 +330,7 @@ fn filter_sampling(record:&mut FilterGpu,sampling:crysirror_scene::layer::ImageS
 /// Render targets, uniforms, texture caches and temporal state stay per renderer.
 struct DrawPipelines {
     camera_layout: wgpu::BindGroupLayout,
+    quad_shader: wgpu::ShaderModule,
     quad_pipelines: Vec<wgpu::RenderPipeline>,
     filtered_pipelines: Vec<wgpu::RenderPipeline>,
     rgba_add_pipeline: wgpu::RenderPipeline,
@@ -335,8 +344,13 @@ struct DrawPipelines {
     coverage_white: wgpu::BindGroup,
     _coverage_white_texture: wgpu::Texture,
 }
+/// Default admissible GPU texture bytes (desktop-class; see
+/// [`Renderer::set_texture_budget`]).
+pub const DEFAULT_TEXTURE_BUDGET: u64 = 256 * 1024 * 1024;
+
 pub struct Renderer {
     draw_pipelines: Arc<DrawPipelines>,
+    programs: layer_program::Programs,
     /// Consecutive-frame capture (movies): temporal history carries over from
     /// the previous capture, so only the first capture accumulates warm-up passes.
     movie_capture: bool,
@@ -360,6 +374,12 @@ pub struct Renderer {
     filter_binds: std::collections::HashMap<(String, String), wgpu::BindGroup>,
     engine_frame: Vec<Primitive>,
     sampler: wgpu::Sampler,
+    /// Admissible GPU texture bytes. Desktop-class hosts keep the 256 MiB
+    /// default; an embedded mobile host may raise it through
+    /// [`Renderer::set_texture_budget`] when a retail frame legitimately
+    /// references more (a scene held 325 textures / 268 MB in the Artemis
+    /// 七人 boot, 2026-12-09).
+    texture_budget: u64,
     textures: BTreeMap<String, Texture>,
     /// Explicit capture-only generations are bounded even in a headless host
     /// that prepares images without submitting a normal display frame.
@@ -380,6 +400,8 @@ pub struct Renderer {
     mesh_buffer: Option<wgpu::Buffer>,
     mesh_count: u32,
     depth: Option<Depth>,
+    /// The frame's layer depth buffer for depth-tested mesh programs.
+    layer_depth: Option<Depth>,
     path: RenderingPath,
     raytracer: Option<raytrace::RayTracer>,
     ray_lite: Option<ray_lite::RayLite>,
@@ -392,12 +414,130 @@ pub struct Renderer {
     puppets: puppet::PuppetRenderer,
 }
 impl Renderer {
+    /// Raises or lowers the admissible GPU texture bytes.
+    ///
+    /// The budget bounds the textures one presented frame may reference; a
+    /// portable host keeps the 256 MiB default, while an embedded mobile
+    /// host may raise it when a retail scene legitimately holds more
+    /// (per-platform memory budgets: console hosts keep the default).
+    pub fn set_texture_budget(&mut self, bytes: u64) {
+        self.texture_budget = bytes;
+    }
+
     /// Captures are consecutive movie frames: keep temporal history between
     /// captures instead of re-accumulating warm-up passes for each one.
     pub fn set_movie_capture(&mut self, enabled: bool) {
         self.movie_capture = enabled;
         self.movie_warmed = false;
     }
+}
+
+/// Colour and alpha blend components of a layer blend for straight (or, for
+/// the premultiplying blends, premultiplied) fragment output.
+fn layer_blend(blend: Blend) -> (wgpu::BlendComponent, wgpu::BlendComponent) {
+    let fixed_blend = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
+    let color = match blend {
+        Blend::Normal => wgpu::BlendState::ALPHA_BLENDING.color,
+        Blend::Add => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+        Blend::Subtract => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::ReverseSubtract,
+        },
+        Blend::Multiply => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Dst,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        Blend::Screen => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
+        },
+        // Premultiplied source-atop: S·Da + D·(1 - Sa).
+        Blend::Atop => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::DstAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        // Premultiplied PS multiply: S·D + D·(1 - Sa) = D·(1 - a + a·s).
+        Blend::AtopMultiply => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Dst,
+            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        },
+        // Premultiplied PS screen: S·Da + D·(1 - S).
+        Blend::AtopScreen => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::DstAlpha,
+            dst_factor: wgpu::BlendFactor::OneMinusSrc,
+            operation: wgpu::BlendOperation::Add,
+        },
+        // Straight colour replaced under the kept alpha: S·Da.
+        Blend::AtopCopy => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::DstAlpha,
+            dst_factor: wgpu::BlendFactor::Zero,
+            operation: wgpu::BlendOperation::Add,
+        },
+        Blend::SourceOver => fixed_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha),
+        Blend::Modulate => fixed_blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::Src),
+        Blend::InverseDestination => fixed_blend(wgpu::BlendFactor::OneMinusDst, wgpu::BlendFactor::Zero),
+        Blend::ModulateAdd => fixed_blend(wgpu::BlendFactor::Dst, wgpu::BlendFactor::One),
+        Blend::DestinationIn => fixed_blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha),
+        Blend::DestinationOut => fixed_blend(wgpu::BlendFactor::Zero, wgpu::BlendFactor::OneMinusSrcAlpha),
+        Blend::Opaque => wgpu::BlendComponent::REPLACE,
+        Blend::StoredByte { .. } => wgpu::BlendComponent::REPLACE,
+    };
+    // Atop keeps destination alpha; destination-in masks the complete
+    // premultiplied destination without introducing source colour.
+    let alpha = match blend {
+        Blend::Atop | Blend::AtopMultiply | Blend::AtopScreen | Blend::AtopCopy => {
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Zero,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            }
+        }
+        Blend::Opaque => wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Max,
+        },
+        Blend::SourceOver | Blend::Modulate | Blend::InverseDestination | Blend::ModulateAdd | Blend::DestinationIn | Blend::DestinationOut | Blend::StoredByte { .. } => color,
+        _ => wgpu::BlendComponent::OVER,
+    };
+    (color, alpha)
+}
+const LAYER_ATTR: [wgpu::VertexAttribute; 6] =
+    wgpu::vertex_attr_array![0=>Float32x4,1=>Float32x2,2=>Float32x4,3=>Float32,4=>Float32x4,5=>Float32x4];
+/// Index of a blend in the per-blend pipeline lists.
+fn blend_slot(blend: Blend) -> usize {
+    match blend {
+        Blend::Normal => 0,
+        Blend::Add => 1,
+        Blend::Subtract => 2,
+        Blend::Multiply => 3,
+        Blend::Screen => 4,
+        Blend::Atop => 5,
+        Blend::AtopMultiply => 6,
+        Blend::AtopScreen => 7,
+        Blend::AtopCopy => 8,
+        Blend::SourceOver => 9,
+        Blend::Modulate => 10,
+        Blend::InverseDestination => 11,
+        Blend::ModulateAdd => 12,
+        Blend::DestinationIn => 13,
+        Blend::DestinationOut => 14,
+        Blend::Opaque => 15,
+        Blend::StoredByte { .. } => 0,
+    }
+}
+/// Blends whose fragment stage emits premultiplied colour.
+fn premultiplied_blend(blend: Blend) -> bool {
+    matches!(blend, Blend::Multiply | Blend::Screen | Blend::Atop | Blend::AtopMultiply | Blend::AtopScreen)
 }
 
 impl DrawPipelines {
@@ -533,76 +673,13 @@ impl DrawPipelines {
             Blend::InverseDestination,
             Blend::ModulateAdd,
             Blend::DestinationIn,
+            Blend::DestinationOut,
+            Blend::Opaque,
         ];
         // Fixed-function factor pairs apply to colour and alpha alike.
         let fixed = |src_factor, dst_factor| wgpu::BlendComponent { src_factor, dst_factor, operation: wgpu::BlendOperation::Add };
         let quad_pipeline = |blend: Blend, filtered: bool, rgba_contribution: bool| {
-            let color = match blend {
-                Blend::Normal => wgpu::BlendState::ALPHA_BLENDING.color,
-                Blend::Add => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::SrcAlpha,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                Blend::Subtract => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::SrcAlpha,
-                    dst_factor: wgpu::BlendFactor::One,
-                    operation: wgpu::BlendOperation::ReverseSubtract,
-                },
-                Blend::Multiply => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Dst,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                Blend::Screen => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::One,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                // Premultiplied source-atop: S·Da + D·(1 - Sa).
-                Blend::Atop => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::DstAlpha,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                // Premultiplied PS multiply: S·D + D·(1 - Sa) = D·(1 - a + a·s).
-                Blend::AtopMultiply => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::Dst,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                // Premultiplied PS screen: S·Da + D·(1 - S).
-                Blend::AtopScreen => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::DstAlpha,
-                    dst_factor: wgpu::BlendFactor::OneMinusSrc,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                // Straight colour replaced under the kept alpha: S·Da.
-                Blend::AtopCopy => wgpu::BlendComponent {
-                    src_factor: wgpu::BlendFactor::DstAlpha,
-                    dst_factor: wgpu::BlendFactor::Zero,
-                    operation: wgpu::BlendOperation::Add,
-                },
-                Blend::SourceOver => fixed(wgpu::BlendFactor::One, wgpu::BlendFactor::OneMinusSrcAlpha),
-                Blend::Modulate => fixed(wgpu::BlendFactor::Zero, wgpu::BlendFactor::Src),
-                Blend::InverseDestination => fixed(wgpu::BlendFactor::OneMinusDst, wgpu::BlendFactor::Zero),
-                Blend::ModulateAdd => fixed(wgpu::BlendFactor::Dst, wgpu::BlendFactor::One),
-                Blend::DestinationIn => fixed(wgpu::BlendFactor::Zero, wgpu::BlendFactor::SrcAlpha),
-                Blend::StoredByte { .. } => wgpu::BlendComponent::REPLACE,
-            };
-            // Atop keeps destination alpha; destination-in masks the complete
-            // premultiplied destination without introducing source colour.
-            let alpha = match blend {
-                Blend::Atop | Blend::AtopMultiply | Blend::AtopScreen | Blend::AtopCopy => {
-                    wgpu::BlendComponent {
-                        src_factor: wgpu::BlendFactor::Zero,
-                        dst_factor: wgpu::BlendFactor::One,
-                        operation: wgpu::BlendOperation::Add,
-                    }
-                }
-                Blend::SourceOver | Blend::Modulate | Blend::InverseDestination | Blend::ModulateAdd | Blend::DestinationIn | Blend::StoredByte { .. } => color,
-                _ => wgpu::BlendComponent::OVER,
-            };
+            let (color, alpha) = layer_blend(blend);
             let (color,alpha)=if rgba_contribution {
                 (wgpu::BlendComponent {src_factor:wgpu::BlendFactor::One,dst_factor:wgpu::BlendFactor::One,
                     operation:if blend==Blend::Subtract {wgpu::BlendOperation::ReverseSubtract}else{wgpu::BlendOperation::Add}},
@@ -735,7 +812,7 @@ impl DrawPipelines {
         });
         Self {
             camera_layout, texture_layout, filter_layout, coverage_layout,
-            quad_pipelines, filtered_pipelines, rgba_add_pipeline, rgba_subtract_pipeline,
+            quad_shader: quad_shader.clone(), quad_pipelines, filtered_pipelines, rgba_add_pipeline, rgba_subtract_pipeline,
             mesh_pipeline, ray_composite_pipeline, stored_pipeline, coverage_white,
             _coverage_white_texture: coverage_white_texture,
         }
@@ -783,6 +860,7 @@ impl Renderer {
             profile_frame: 0,
             puppets,
             format,
+            programs: layer_program::Programs::new(d, &draw_pipelines.texture_layout),
             compositor: None,
             snapshot_plain_images: std::collections::HashMap::new(),
             snapshot_rasterizations: 0,
@@ -793,6 +871,7 @@ impl Renderer {
             filter_binds: std::collections::HashMap::new(),
             engine_frame: Vec::new(),
             sampler,
+            texture_budget: DEFAULT_TEXTURE_BUDGET,
             textures: BTreeMap::new(),
             snapshot_readbacks: Default::default(),
             scene_texture_keys: Default::default(),
@@ -809,6 +888,7 @@ impl Renderer {
             mesh_buffer: None,
             mesh_count: 0,
             depth: None,
+            layer_depth: None,
             path: RenderingPath::Raster,
             raytracer: None,
             ray_lite: None,
@@ -1039,7 +1119,7 @@ impl Renderer {
                 ensure!(allocation.owner == p.owner && allocation.generation != 0, "render target owner/generation");
             }
             ensure!(p.output.is_none() || !stored_blend::uses_stored(p), "stored-byte routed blending requires target-scoped destination capture");
-            ensure!(p.output.is_none() || (p.coverage == crysirror_scene::layer::coverage::Operation::None && p.composite.is_none() && matches!(p.paint, Paint::Solid {..} | Paint::Image {..} | Paint::Text {..} | Paint::GlyphRun {..})), "unsupported routed composition payload");
+            ensure!(p.output.is_none() || (p.coverage == crysirror_scene::layer::coverage::Operation::None && p.composite.is_none() && matches!(p.paint, Paint::Solid {..} | Paint::Image {..} | Paint::Text {..} | Paint::GlyphRun {..} | Paint::ProjectedMesh {..})), "unsupported routed composition payload");
             if let Some(filter) = p.filter.as_ref().filter(|filter| {
                 cfg!(target_os = "vita")
                     && (filter.stencil.is_some()
@@ -1153,9 +1233,14 @@ impl Renderer {
         );
         let bytes = u64::from(width) * u64::from(height) * 4;
         ensure!(bytes == rgba.len() as u64, "invalid RGBA length");
+        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
         ensure!(
-            self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
-            "GPU texture cache exceeds 256 MiB"
+            held + bytes <= self.texture_budget,
+            "GPU texture cache exceeds the budget: `{key}` adds {bytes} bytes ({}x{}) over {held} held of {} and {} textures",
+            width,
+            height,
+            self.texture_budget,
+            self.textures.len()
         );
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&key),
@@ -1228,9 +1313,13 @@ impl Renderer {
     /// An empty sRGB texture the GPU renders into (puppet layers).
     fn render_texture(&mut self, key: String, size: [u32; 2]) -> Result<()> {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
         ensure!(
-            self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
-            "GPU texture cache exceeds 256 MiB"
+            held + bytes <= 256 * 1024 * 1024,
+            "GPU texture cache exceeds 256 MiB: render target `{key}` adds {bytes} bytes ({}x{}) over {held} held and {} textures",
+            size[0],
+            size[1],
+            self.textures.len()
         );
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&key),
@@ -1595,6 +1684,7 @@ impl Renderer {
                 if !self.textures.contains_key(&key) { pending_targets.insert(key); }
             }
         }
+        self.programs.frame.clear();
         let mut coverage_active=BTreeMap::new();
         for (((p, key), fkeys), tex_keys) in
             frame.iter().zip(keys).zip(filter_keys).zip(puppet_textures)
@@ -1609,11 +1699,11 @@ impl Renderer {
             let active=coverage_active.entry(p.owner).or_insert(false);
             let consume=match p.coverage {C::None=>*active && p.output.is_none(),C::Write=>{*active=true;false},C::Reset{value}=>{*active=value!=255;false}};
             if let C::Reset{..}=p.coverage {
-                draws.push(Draw{rgba_contribution:false,output:None,feedback_source:None,owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,capture_after:false,filter:None});
+                draws.push(Draw{rgba_contribution:false,output:None,feedback_source:None,owner:p.owner,coverage:p.coverage,key:"solid:white".into(),range:0..0,clip:None,blend:Blend::Normal,capture_after:false,filter:None,program:None, depth: None});
                 continue;
             }
             if matches!(p.paint,Paint::ProjectedMesh{..}) {
-                self.prepare_projected_mesh(p,assets,canvas,&mut records,&mut vertices,&mut draws,fkeys,consume)?;
+                self.prepare_projected_mesh(p,assets,draw_canvas,output,&mut records,&mut vertices,&mut draws,fkeys,consume)?;
                 continue;
             }
             // The capture exists from the first frame a Backdrop layer has drawn.
@@ -1801,8 +1891,27 @@ impl Renderer {
                     v.filter = index;
                 }
             }
+            let program = match p.filter.as_ref().and_then(|f| f.program.as_ref()) {
+                Some(program) => {
+                    let mut extra_keys = Vec::new();
+                    let mut ready = true;
+                    for asset in &program.images {
+                        let k = Self::image_key(assets, p.owner, asset)?;
+                        ready &= self.ensure_image(assets, p.owner, asset, &k)?;
+                        extra_keys.push(k);
+                    }
+                    if !ready {
+                        if let Some((key,_,_)) = &output { pending_targets.insert(key.clone()); }
+                        continue;
+                    }
+                    let extra: Vec<&wgpu::TextureView> = extra_keys.iter().map(|k| &self.textures[k].view).collect();
+                    Some(self.programs.prepare(&self.gpu.device, &self.draw_pipelines, self.format, &self.sampler, program, p.blend, &self.textures[&key].view, &extra)?)
+                }
+                None => None,
+            };
             vertices.extend_from_slice(&quad);
-            draws.push(Draw {
+            draws.push(Draw { depth: None,
+                program,
                 rgba_contribution:false,
                 output,
                 feedback_source: p.target.as_ref().filter(|t|p.output.as_ref()==Some(*t)).map(|t|Self::target_key(assets,t)),
@@ -1963,6 +2072,21 @@ impl Renderer {
         };
         self.sync_transition_mask(assets)?;
         if !self.flushing_target_writes { self.depth(target.size); }
+        if draws.iter().any(|d| d.depth.is_some()) && self.layer_depth.as_ref().is_none_or(|d| d.size != target.size) {
+            let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("layer depth"),
+                size: wgpu::Extent3d { width: target.size[0], height: target.size[1], depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Depth32Float,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+            });
+            let view = texture.create_view(&Default::default());
+            self.layer_depth = Some(Depth { size: target.size, _texture: texture, view });
+        }
+        let layer_depth = self.layer_depth.as_ref().filter(|_| draws.iter().any(|d| d.depth.is_some())).map(|d| d.view.clone());
         if let Some(s) = self.scene3d.as_ref().filter(|_|!self.flushing_target_writes) {
             self.gpu.queue.write_buffer(
                 &self.camera_buffer,
@@ -2209,7 +2333,9 @@ impl Renderer {
             // Passes end only at ordering fences: coverage clears, backdrop
             // copies and attachment changes. Target key: None = frame view,
             // Some(owner) = that owner's coverage plane.
-            let mut open:Option<(Option<String>,wgpu::RenderPass<'static>)>=None;
+            let mut open:Option<((Option<String>,bool),wgpu::RenderPass<'static>)>=None;
+            // The layer depth buffer is cleared by its first pass of the frame.
+            let mut depth_cleared=false;
             for draw in &draws {
                 let writing=draw.coverage==C::Write;
                 if let C::Reset{value}=draw.coverage {
@@ -2252,12 +2378,17 @@ impl Renderer {
                     }Ok(())
                 };
                 if draw.key==BACKDROP_KEY&&!draw.capture_after||matches!(draw.blend,Blend::StoredByte{..}){open=None;capture(&mut encoder)?;}
-                let target_key=if writing {Some(format!("coverage:{}",draw.owner))}else{draw.output.as_ref().map(|(key,_,_)|key.clone())};
+                let target_key=(if writing {Some(format!("coverage:{}",draw.owner))}else{draw.output.as_ref().map(|(key,_,_)|key.clone())},draw.depth.is_some());
                 if open.as_ref().is_none_or(|(key,_)|*key!=target_key) {
                     open=None;
                     let view=if writing{&self.coverage_planes[&draw.owner].view}else if let Some((key,_,_))=&draw.output{&self.textures[key].view}else{frame_view};
+                    let depth_attachment=if target_key.1 {
+                        let load=if depth_cleared {wgpu::LoadOp::Load} else {wgpu::LoadOp::Clear(1.)};
+                        depth_cleared=true;
+                        Some(wgpu::RenderPassDepthStencilAttachment{view:layer_depth.as_ref().context("layer depth buffer")?,depth_ops:Some(wgpu::Operations{load,store:wgpu::StoreOp::Store}),stencil_ops:None})
+                    } else {None};
                     let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("ordered 2D draws"),multiview_mask:None,
-                        color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None}).forget_lifetime();
+                        color_attachments:&[Some(wgpu::RenderPassColorAttachment{view,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],depth_stencil_attachment:depth_attachment,timestamp_writes:None,occlusion_query_set:None}).forget_lifetime();
                     pass.set_viewport(draw_vp.x,draw_vp.y,draw_vp.width,draw_vp.height,0.,1.);
                     pass.set_vertex_buffer(0,buffer.slice(..));
                     open=Some((target_key,pass));
@@ -2282,23 +2413,26 @@ impl Renderer {
                     continue;
                 }
                 pass.set_scissor_rect(x, y, right - x, bottom - y);
-                let blend_index = match draw.blend {
-                    Blend::Normal => 0,
-                    Blend::Add => 1,
-                    Blend::Subtract => 2,
-                    Blend::Multiply => 3,
-                    Blend::Screen => 4,
-                    Blend::Atop => 5,
-                    Blend::AtopMultiply => 6,
-                    Blend::AtopScreen => 7,
-                    Blend::AtopCopy => 8,
-                    Blend::SourceOver => 9,
-                    Blend::Modulate => 10,
-                    Blend::InverseDestination => 11,
-                    Blend::ModulateAdd => 12,
-                    Blend::DestinationIn => 13,
-                    Blend::StoredByte { .. } => 0,
-                };
+                let blend_index = blend_slot(draw.blend);
+                if let Some(index) = draw.program {
+                    let (pipeline, image, params, varyings) = self.programs.pipeline(index).context("layer program draw")?;
+                    pass.set_pipeline(pipeline);
+                    pass.set_bind_group(0, image, &[]);
+                    pass.set_bind_group(1, &self.programs.empty, &[]);
+                    pass.set_bind_group(2, &self.programs.empty, &[]);
+                    pass.set_bind_group(3, params, &[]);
+                    if let Some(varyings) = varyings {
+                        // The varyings buffer starts at this draw's first vertex.
+                        let stride = std::mem::size_of::<clip_sampling::LayerVertex>() as u64;
+                        pass.set_vertex_buffer(0, buffer.slice(u64::from(draw.range.start) * stride..));
+                        pass.set_vertex_buffer(1, varyings.slice(..));
+                        pass.draw(0..draw.range.len() as u32, 0..1);
+                        pass.set_vertex_buffer(0, buffer.slice(..));
+                    } else {
+                        pass.draw(draw.range.clone(), 0..1);
+                    }
+                    continue;
+                }
                 if draw.rgba_contribution {
                     pass.set_pipeline(if draw.blend==Blend::Subtract {&self.draw_pipelines.rgba_subtract_pipeline}else{&self.draw_pipelines.rgba_add_pipeline});
                     pass.set_bind_group(1,self.filter_binds.get(draw.filter.as_ref().context("component matte filter record")?).context("component matte filter binding")?,&[]);

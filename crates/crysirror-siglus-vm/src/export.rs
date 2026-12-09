@@ -474,6 +474,7 @@ pub(crate) fn object_filter(
         mask: None, stencil: None,
         alpha_test: b.alpha_test != 0,
         distortion: None,
+        program: None,
     };
     // Objects default to alpha test (discard alpha < 1/255). Without depth
     // writes that is invisible for every 2D blend mode (alpha 0 contributes

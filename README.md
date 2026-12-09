@@ -78,6 +78,7 @@ Malie, N2System and codeX RScript were requested in
 | [Malie / MalieSystem](crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI |
 | [WillPlus / AdvHD](crates/crysirror-willplus/README.md) | WS2 V3 scenarios, Will/Pulltop ARC archives, PNA graphics |
 | [CMVS](crates/crysirror-cmvs/README.md) | PS2A scenarios, CPZ6/CPZ7 archives and PB3 graphics for the 2016 and 2021 Windows x64 profiles |
+| [RPG Maker XP / VX / VX Ace](crates/crysirror-rgss/README.md) | RGSS1–3 script packages, tile maps, windows, input, audio and Marshal saves. Knight-Blade, Legionwood and Crysalis reached their titles, saved and resumed on desktop. |
 | [ExHibit](crates/crysirror-exhibit/README.md) | RLD v1 and selected 2011 v3 commands, GYU images, loose voice and AiFS voice banks. Release playback reaches title button setup in Famisupi. |
 | [minori](crates/crysirror-minori/README.md) | SC scenarios and PAZ archives, verified through the title screen on ten Windows releases including eden* |
 | [CVNS](crates/crysirror-cmvs/README.md#cvns) | PSS0 scenarios and CPZ1 archives, with startup support for the 2004 Windows i386 profile |

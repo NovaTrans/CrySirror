@@ -100,6 +100,19 @@ method and statement has a handler. Single-character methods dispatched by
   The authorized test installation contains no original save to work
   from.
 
+## Missing or undecodable assets
+
+An asset that cannot be acquired or decoded degrades only the object that
+asked for it: an image slot stays empty, a voice or sound is skipped, a video
+object ends without a picture, a text file loads as an empty list and a
+picture-glyph sheet falls back to plain text. Each distinct gap is logged once
+and listed under `unavailable_capabilities` in the VM diagnostics; it is not a
+VM-step error and does not end the story. `cfg` reads without a host
+counterpart answer 0 with the same reporting, so a settings query this build
+has not seen cannot abort a run; unknown cfg *commands* and unknown script
+methods remain visible errors. The shared Media service follows the same rule:
+a failed decoder fails only its own resource slot.
+
 Format and syntax references:
 [QLIE analysis](https://habr.com/en/articles/426431/),
 [QlieScript.cs](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/QlieScript.cs),

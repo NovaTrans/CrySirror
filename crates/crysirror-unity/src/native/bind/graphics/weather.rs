@@ -65,12 +65,12 @@ fn paint(pixels: &mut Pixels, m: &crate::native::gfx::MaterialData) {
         std::thread::available_parallelism().map_or(1, |n| n.get()).min(16)
     };
     if workers <= 1 || height < 64 {
-        rows(0, &mut pixels.rgba);
+        rows(0, std::sync::Arc::make_mut(&mut pixels.rgba).as_mut_slice());
         return;
     }
     let band = height.div_ceil(workers);
     std::thread::scope(|scope| {
-        for (index, lines) in pixels.rgba.chunks_mut(band * w * 4).enumerate() {
+        for (index, lines) in std::sync::Arc::make_mut(&mut pixels.rgba).chunks_mut(band * w * 4).enumerate() {
             let rows = &rows;
             scope.spawn(move || rows(index * band, lines));
         }
@@ -145,7 +145,7 @@ mod tests {
         let mut pixels = Pixels {
             width: 4,
             height: 2,
-            rgba: vec![255; 32],
+            rgba: vec![255; 32].into(),
             revision: 1,
         };
         paint(&mut pixels, &m);
@@ -153,10 +153,10 @@ mod tests {
         // the eight pixel centers, including both saturated red values.
         assert_eq!(
             pixels.rgba,
-            [
+            std::sync::Arc::new([
                 255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0, 252, 0,
                 177, 0, 228, 0, 165, 0, 255, 0, 198, 0,
-            ]
+            ].to_vec())
         );
     }
 }

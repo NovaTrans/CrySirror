@@ -75,7 +75,7 @@ pub(super) fn call(
                 return Err(unsupported(e));
             };
             set(vm, r, DATA, builder)?;
-            let nl = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+            let nl = string(vm, crate::runtime::environment::newline(vm))?;
             set(vm, r, NEWLINE, nl)?;
         }
         return Ok(None);
@@ -98,7 +98,7 @@ pub(super) fn call(
         }
         if e.name == "set_NewLine" && p == ["System.String"] {
             let v = if matches!(args[1], Value::Null) {
-                string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?
+                string(vm, crate::runtime::environment::newline(vm))?
             } else {
                 args[1].clone()
             };
@@ -130,8 +130,7 @@ pub(super) fn call(
                     let ObjectData::Array { elements, .. } = vm.heap.get(o)? else {
                         unreachable!()
                     };
-                    elements[start..start + count]
-                        .iter()
+                    elements.slice_vec(start..start + count)?.into_iter()
                         .map(|v| v.as_i32().map(|i| i as u16))
                         .collect::<Result<Vec<_>>>()?
                 }
@@ -193,7 +192,7 @@ pub(super) fn call(
                 let n = count.min(input.len() - pos);
                 if let ObjectData::Array { elements, .. } = vm.heap.get_mut(o)? {
                     for (i, c) in input[pos..pos + n].iter().enumerate() {
-                        elements[start + i] = Value::I32(*c as i32);
+                        elements.set(start + i, Value::I32(*c as i32))?;
                     }
                 }
                 set(vm, r, POSITION, Value::I32((pos + n) as i32))?;
@@ -211,7 +210,7 @@ pub(super) fn base_call(
     args: &[Value],
     writing: bool,
 ) -> VmResult<Option<Value>> {
-    let p = vm.external_key(e)?.parameter_types;
+    let p = vm.external_key(e)?.parameter_types.clone();
     let owner = if writing {
         "System.IO.TextWriter"
     } else {
@@ -221,7 +220,7 @@ pub(super) fn base_call(
     let r = &args[0];
     if e.name == ".ctor" && (p.is_empty() || writing && p == ["System.IFormatProvider"]) {
         if writing {
-            let n = string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?;
+            let n = string(vm, crate::runtime::environment::newline(vm))?;
             set(vm, r, NEWLINE, n)?;
         }
         return Ok(None);
@@ -250,7 +249,7 @@ pub(super) fn base_call(
         }
         if e.name == "set_NewLine" && p == ["System.String"] {
             let v = if matches!(args[1], Value::Null) {
-                string(vm, if cfg!(windows) { "\r\n" } else { "\n" })?
+                string(vm, crate::runtime::environment::newline(vm))?
             } else {
                 args[1].clone()
             };
@@ -275,8 +274,7 @@ pub(super) fn base_call(
                     let ObjectData::Array { elements, .. } = vm.heap.get(o)? else {
                         unreachable!()
                     };
-                    elements[i..i + n]
-                        .iter()
+                    elements.slice_vec(i..i + n)?.into_iter()
                         .map(|v| v.as_i32().map(|i| i as u16))
                         .collect::<Result<Vec<_>>>()?
                 }
@@ -315,7 +313,7 @@ pub(super) fn base_call(
                     break;
                 }
                 if let ObjectData::Array { elements, .. } = vm.heap.get_mut(o)? {
-                    elements[start + read] = Value::I32(ch);
+                    elements.set(start + read, Value::I32(ch))?;
                 }
                 read += 1;
             }
@@ -350,7 +348,7 @@ pub(super) fn base_call(
                 }
                 work(vm, n as usize)?;
                 if let ObjectData::Array { elements, .. } = vm.heap.get(buffer.as_object()?)? {
-                    for c in &elements[..n as usize] {
+                    for c in elements.slice_vec(..n as usize)? {
                         all.push(c.as_i32()? as u16);
                     }
                 }

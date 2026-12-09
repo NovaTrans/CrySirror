@@ -559,8 +559,30 @@ impl SugarPotVm {
         });
         Ok(None)
     }
+    /// A missing or undecodable image keeps the original draw path alive: the
+    /// callers require a real resource, so stand in a transparent one texel.
+    fn missing_image(&mut self, h: &mut dyn HostServices, key: &str) -> Result<Option<UploadedImage>> {
+        let path = h.upload_rgba(self.client, self.next_image, 1, 1, &[0, 0, 0, 0])?;
+        self.next_image = self
+            .next_image
+            .checked_add(1)
+            .context("SugarPot image ID exhausted")?;
+        let image = UploadedImage {
+            path,
+            size: [1, 1],
+            opaque: false,
+        };
+        self.images.insert(key.into(), image.clone());
+        Ok(Some(image))
+    }
     fn image(&mut self, h: &mut dyn HostServices, name: &str) -> Result<Option<UploadedImage>> {
-        let path = self.resolve("grp", name, &["abm", "bmp", "dat"])?;
+        let path = match self.resolve("grp", name, &["abm", "bmp", "dat"]) {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!("sugarpot: image '{name}' unavailable, continuing without it: {error:#}");
+                return self.missing_image(h, name);
+            }
+        };
         if self.animation_load.is_some() {
             return self.load_animation(h, &path);
         }
@@ -613,24 +635,43 @@ impl SugarPotVm {
                     self.images.insert(path, image.clone());
                     return Ok(Some(image));
                 }
-                ImageProcessState::Failed(e) => bail!("SugarPot image preparation failed: {e}"),
+                ImageProcessState::Failed(e) => {
+                    log::warn!("sugarpot: image '{path}' unavailable, continuing without it: {e}");
+                    self.decoded = None;
+                    return self.missing_image(h, &path);
+                },
             }
         }
-        let Some(bytes) = self.read(&path)? else {
-            return Ok(None);
+        let bytes = match self.read(&path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(None),
+            Err(error) => {
+                log::warn!("sugarpot: image '{path}' unavailable, continuing without it: {error:#}");
+                return self.missing_image(h, &path);
+            }
         };
-        let depth = bytes
+        let Some(depth) = bytes
             .get(28..30)
             .map(|v| i16::from_le_bytes(v.try_into().unwrap()))
-            .context("SugarPot image depth header")?;
+        else {
+            log::warn!("sugarpot: image '{path}' unavailable, continuing without it: file too short for the depth header");
+            return self.missing_image(h, &path);
+        };
         self.depths.insert(path.clone(), depth);
         if matches!(depth, 1 | 3) {
             self.begin_animation(path, bytes)?;
             return Ok(None);
         }
+        let job = match h.image_metadata(self.client)?.begin_encoded(&path, bytes) {
+            Ok(job) => job,
+            Err(error) => {
+                log::warn!("sugarpot: image '{path}' unavailable, continuing without it: {error:#}");
+                return self.missing_image(h, &path);
+            }
+        };
         self.decoded = Some(Image {
             path: path.clone(),
-            job: h.image_metadata(self.client)?.begin_encoded(&path, bytes)?,
+            job,
         });
         Ok(None)
     }
@@ -649,7 +690,11 @@ impl SugarPotVm {
             );
             match job.poll()? {
                 ImageProcessState::Pending => return Ok(None),
-                ImageProcessState::Failed(e) => bail!("SugarPot mono preparation: {e}"),
+                ImageProcessState::Failed(e) => {
+                    log::warn!("sugarpot: mono tone for '{path}' unavailable, using the original image: {e}");
+                    self.toning = None;
+                    return Ok(Some(image));
+                }
                 ImageProcessState::Ready(resource) => {
                     let prepared =
                         h.publish_image_resource(self.client, self.next_image, resource)?;
@@ -693,11 +738,17 @@ impl SugarPotVm {
             .published_image_resource(self.client, image.path.relative())?
             .context("SugarPot mono source resource")?;
         let effects = serde_json::to_vec(&crate::tone::effects(self.mono))?.into();
-        self.toning = Some((
-            image.path.relative().into(),
-            h.image_metadata(self.client)?
-                .begin_process(ImageInput::Resource(resource), effects)?,
-        ));
+        let job = match h
+            .image_metadata(self.client)?
+            .begin_process(ImageInput::Resource(resource), effects)
+        {
+            Ok(job) => job,
+            Err(error) => {
+                log::warn!("sugarpot: mono tone for '{}' unavailable, using the original image: {error:#}", image.path.relative());
+                return Ok(Some(image));
+            }
+        };
+        self.toning = Some((image.path.relative().into(), job));
         Ok(None)
     }
     fn mono(&mut self, h: &mut dyn HostServices, args: &[String]) -> Result<bool> {
@@ -1106,10 +1157,15 @@ impl SugarPotVm {
             let state = h.audio_preparation(self.client, ticket)?;
             match state.phase {
                 AudioPreparePhase::Pending => return Ok(false),
-                AudioPreparePhase::Failed => bail!(
-                    "SugarPot shared audio failed: {}",
-                    state.error.unwrap_or_default()
-                ),
+                AudioPreparePhase::Failed => {
+                    let error = state
+                        .error
+                        .unwrap_or_else(|| "audio preparation failed".into());
+                    h.release_audio(self.client, ticket)?;
+                    self.audio = None;
+                    log::warn!("sugarpot: sound '{name}' unavailable, continuing without it: {error}");
+                    return Ok(true);
+                }
                 AudioPreparePhase::Ready => {
                     h.release_audio(self.client, ticket)?;
                     self.audio = None;
@@ -1126,7 +1182,7 @@ impl SugarPotVm {
             return Ok(true);
         }
         let gain = self.native_gain(bus)?;
-        let path = self.resolve(
+        let path = match self.resolve(
             match bus {
                 PcmBus::Music => "bgm",
                 PcmBus::Voice => "cv",
@@ -1134,11 +1190,22 @@ impl SugarPotVm {
             },
             name,
             &["ogg", "wav"],
-        )?;
-        let Some(bytes) = self.read(&path)? else {
-            return Ok(false);
+        ) {
+            Ok(path) => path,
+            Err(error) => {
+                log::warn!("sugarpot: sound '{name}' unavailable, continuing without it: {error:#}");
+                return Ok(true);
+            }
         };
-        self.audio = Some(h.begin_audio(
+        let bytes = match self.read(&path) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => return Ok(false),
+            Err(error) => {
+                log::warn!("sugarpot: sound '{path}' unavailable, continuing without it: {error:#}");
+                return Ok(true);
+            }
+        };
+        let ticket = match h.begin_audio(
             self.client,
             AudioRequest::Play {
                 channel,
@@ -1154,7 +1221,14 @@ impl SugarPotVm {
                     ..Default::default()
                 },
             },
-        )?);
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("sugarpot: sound '{path}' unavailable, continuing without it: {error:#}");
+                return Ok(true);
+            }
+        };
+        self.audio = Some(ticket);
         Ok(false)
     }
     fn declaration(
@@ -2485,7 +2559,14 @@ impl SugarPotVm {
                     MediaPhase::Loading | MediaPhase::Playing => {
                         return Ok(Some(VmYield::BudgetExhausted));
                     }
-                    MediaPhase::Failed => bail!("SugarPot movie shared decoder failed"),
+                    MediaPhase::Failed => {
+                        //A decoder failure ends the movie locally instead of
+                        //ending the script session.
+                        log::warn!("sugarpot: movie unavailable, continuing without it: shared decoder failed");
+                        self.submit(h, vec![json!({"op":"remove","id":65000})], vec![])?;
+                        h.media_request(self.client, MediaRequest::Remove { id: 0 })?;
+                        self.movie = false;
+                    }
                     MediaPhase::Ended | MediaPhase::Stopped => {
                         self.submit(h, vec![json!({"op":"remove","id":65000})], vec![])?;
                         h.media_request(self.client, MediaRequest::Remove { id: 0 })?;
@@ -3089,16 +3170,24 @@ impl SugarPotVm {
                     format!("movie/{native}.mpg")
                 };
                 VfsPath::new(Mount::Asset, &path)?;
-                let texture = h.media_request(
+                let texture = match h.media_request(
                     self.client,
                     MediaRequest::Play {
                         id: 0,
-                        asset: path,
+                        asset: path.clone(),
                         looping: false,
                         audio: true,
                         gain: 1.,
                     },
-                )?;
+                ) {
+                    Ok(texture) => texture,
+                    Err(error) => {
+                        //The original blocks on its own movie window; an
+                        //unavailable movie completes as an already ended one.
+                        log::warn!("sugarpot: movie '{path}' unavailable, continuing without it: {error:#}");
+                        return Ok(true);
+                    }
+                };
                 self.submit(h,vec![json!({"op":"put","layer":{"id":65000,"rect":[0,0,1024,600],"order":[6500,0],"paint":{"kind":"image","asset":texture.relative()}}})],vec![])?;
                 self.movie = true;
                 self.wait = Some(Wait::Movie);

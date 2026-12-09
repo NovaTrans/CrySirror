@@ -41,6 +41,21 @@ use weak::{EphemeronTable, ManagedWeakTarget};
 
 static NEXT_HEAP_ID: Counter64 = Counter64::new(1);
 
+/// Shared packed layouts of the builtin primitive element types.
+fn scalar_layout(token: u32) -> Option<Arc<crate::value::PackedLayout>> {
+    use crate::value::{PackedLayout, PackedScalar, TypeHandle};
+    static LAYOUTS: std::sync::OnceLock<Vec<Option<Arc<PackedLayout>>>> = std::sync::OnceLock::new();
+    LAYOUTS
+        .get_or_init(|| {
+            (0..32)
+                .map(|t| PackedScalar::of_builtin(t).map(|s| Arc::new(PackedLayout::scalar(TypeHandle::builtin(t), s))))
+                .collect()
+        })
+        .get(token as usize)
+        .cloned()
+        .flatten()
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct HeapConfig {
     /// An optional host-selected object limit. No policy limit is imposed by
@@ -75,6 +90,29 @@ struct Slot {
     generation: u32,
     // Slot-vector growth must not relocate an object's storage.
     data: Option<Box<ObjectData>>,
+    /// Survived a collection (old generation).
+    old: bool,
+    /// Old object written since the last collection (in `remembered`).
+    remembered: bool,
+    /// Minor-collection mark; false outside a minor collection.
+    marked: bool,
+    /// Payload charge at allocation (saturating), for promotion accounting.
+    bytes: u32,
+}
+
+/// Generational state: objects allocated since the last collection, and old
+/// objects written since then (every mutable access path records them).
+#[derive(Debug, Default)]
+struct Generations {
+    young: Vec<u32>,
+    remembered: Vec<u32>,
+    /// Payload charge of the old generation: exact after a full collection,
+    /// plus promotions since.
+    old_bytes: u64,
+    /// `old_bytes` and live objects after the last full collection.
+    old_bytes_at_full: u64,
+    live_at_full: usize,
+    minor_collections: u64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -173,6 +211,14 @@ pub struct Heap {
     reclaimed_objects: u64,
     collections: u64,
     gc_control: gc_control::GcControl,
+    generations: Generations,
+    /// Array element types by whether their values hold no references
+    /// (supplied by the runtime, which knows type layouts); elements of a
+    /// reference-free type are not traced.
+    element_types: HashMap<crate::value::TypeHandle, bool>,
+    /// Packed element layouts of reference-free value types (supplied by the
+    /// runtime); primitive scalars are packed without registration.
+    packed_layouts: HashMap<crate::value::TypeHandle, Arc<crate::value::PackedLayout>>,
     // These identities are NOT unconditional GC roots. The collector owns
     // their short/long-weak and conditional-edge phases explicitly.
     weak_targets: HashMap<ObjectRef, ManagedWeakTarget>,
@@ -185,6 +231,38 @@ impl Default for Heap {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Free reclaimed object storage. Large graphs (arrays of boxed values)
+/// take longer to free than to mark, so with native threads a worker frees
+/// them after the collection returns; reclaimed storage is unreachable.
+fn release(garbage: Vec<Box<ObjectData>>) {
+    if garbage.is_empty() {
+        return;
+    }
+    if crate::platform::supports_native_threads() {
+        static RELEASER: std::sync::OnceLock<Option<std::sync::Mutex<std::sync::mpsc::Sender<Vec<Box<ObjectData>>>>>> = std::sync::OnceLock::new();
+        let sender = RELEASER.get_or_init(|| {
+            let (tx, rx) = std::sync::mpsc::channel::<Vec<Box<ObjectData>>>();
+            std::thread::Builder::new()
+                .name("crysirror-clr-release".into())
+                .spawn(move || {
+                    while let Ok(batch) = rx.recv() {
+                        drop(batch);
+                    }
+                })
+                .ok()
+                .map(|_| std::sync::Mutex::new(tx))
+        });
+        if let Some(sender) = sender {
+            let sender = sender.lock().unwrap_or_else(|error| error.into_inner());
+            if let Err(returned) = sender.send(garbage) {
+                drop(returned.0);
+            }
+            return;
+        }
+    }
+    drop(garbage);
 }
 
 impl Heap {
@@ -210,6 +288,9 @@ impl Heap {
             reclaimed_objects: 0,
             collections: 0,
             gc_control: gc_control::GcControl::default(),
+            generations: Generations::default(),
+            element_types: HashMap::default(),
+            packed_layouts: HashMap::default(),
             weak_targets: HashMap::default(),
             ephemerons: HashMap::default(),
             gc_handles: HashMap::default(),
@@ -231,11 +312,12 @@ impl Heap {
                 "host-selected managed object limit reached".into(),
             ));
         }
+        let data = self.pack_elements(data);
         self.validate_shape(&data)?;
         // Reject stale/foreign children before publishing this object. Writes
         // through get_mut are checked again when traced during collection.
         let mut invalid = None;
-        data.visit_object_refs(|object| {
+        self.visit_children(&data, |object| {
             if invalid.is_none() {
                 invalid = self.get(object).err();
             }
@@ -245,11 +327,20 @@ impl Heap {
         }
         self.check_allocation_budget(&data)?;
         let allocation_charge = self.prepare_gc_allocation(&data)?;
+        self.generations
+            .young
+            .try_reserve(1)
+            .map_err(|error| Error::ResourceLimit(error.to_string()))?;
+        let bytes = u32::try_from(allocation_charge).unwrap_or(u32::MAX);
 
         let object = if let Some(index) = self.free.pop() {
             let slot = &mut self.slots[index as usize];
             debug_assert!(slot.data.is_none());
             slot.data = Some(Box::new(data));
+            slot.old = false;
+            slot.remembered = false;
+            slot.marked = false;
+            slot.bytes = bytes;
             ObjectRef {
                 heap_id: self.id,
                 slot: index,
@@ -265,6 +356,10 @@ impl Heap {
             self.slots.push(Slot {
                 generation: 1,
                 data: Some(Box::new(data)),
+                old: false,
+                remembered: false,
+                marked: false,
+                bytes,
             });
             ObjectRef {
                 heap_id: self.id,
@@ -272,6 +367,7 @@ impl Heap {
                 generation: 1,
             }
         };
+        self.generations.young.push(object.slot);
         self.live_objects += 1;
         self.allocated_objects = self.allocated_objects.saturating_add(1);
         self.commit_gc_allocation(allocation_charge);
@@ -299,10 +395,203 @@ impl Heap {
     /// admitted transactionally under the configured heap policy.
     pub fn get_mut(&mut self, object: ObjectRef) -> Result<&mut ObjectData> {
         let index = self.index(object)?;
-        Ok(self.slots[index]
+        Ok(self.data_mut(index))
+    }
+
+    /// Mutable storage of an occupied slot through the write barrier: an old
+    /// object joins the remembered set, so a minor collection scans it for
+    /// references to young objects.
+    pub(super) fn data_mut(&mut self, index: usize) -> &mut ObjectData {
+        self.remember(index);
+        self.slots[index]
             .data
             .as_deref_mut()
-            .expect("validated occupied slot"))
+            .expect("validated occupied slot")
+    }
+
+    /// The write barrier alone, for paths that borrow the slot separately.
+    pub(super) fn remember(&mut self, index: usize) {
+        let slot = &mut self.slots[index];
+        if slot.old && !slot.remembered {
+            slot.remembered = true;
+            self.generations.remembered.push(index as u32);
+        }
+    }
+
+    /// Whether array elements of `ty` are known to hold no references.
+    pub fn element_type_known(&self, ty: &crate::value::TypeHandle) -> bool {
+        ty.is_primitive_scalar() || self.element_types.contains_key(ty)
+    }
+
+    /// The packed layout of an array element type, if its arrays are packed.
+    pub fn packed_layout(&self, ty: &crate::value::TypeHandle) -> Option<Arc<crate::value::PackedLayout>> {
+        if ty.is_primitive_scalar() {
+            return scalar_layout(ty.token);
+        }
+        self.packed_layouts.get(ty).cloned()
+    }
+
+    /// Pack the arrays of a reference-free value type from now on. The
+    /// caller guarantees the layout matches the type's instance fields.
+    pub fn note_packed_layout(&mut self, layout: Arc<crate::value::PackedLayout>) {
+        self.packed_layouts.insert(layout.ty.clone(), layout);
+    }
+
+    /// Store an unpacked array of a packed element type packed. An element
+    /// that does not encode (a host bug) leaves the array unpacked.
+    fn pack_elements(&self, mut data: ObjectData) -> ObjectData {
+        if let ObjectData::Array { element_type, elements: elements @ crate::value::Elements::Values(_), .. } = &mut data
+            && let Some(layout) = self.packed_layout(element_type)
+            && let Ok(packed) = crate::value::Elements::pack(layout, elements.values().expect("unpacked"))
+        {
+            *elements = packed;
+        }
+        data
+    }
+
+    /// Record whether values of an array element type hold no references.
+    /// The caller guarantees the layout fact; tracing relies on it.
+    pub fn note_element_type(&mut self, ty: crate::value::TypeHandle, reference_free: bool) {
+        self.element_types.insert(ty, reference_free);
+    }
+
+    /// The references an object holds, skipping arrays of reference-free
+    /// element types.
+    #[inline]
+    pub(super) fn visit_children(&self, data: &ObjectData, visitor: impl FnMut(ObjectRef)) {
+        if let ObjectData::Array { element_type, .. } = data
+            && self.element_types.get(element_type) == Some(&true)
+        {
+            return;
+        }
+        data.visit_object_refs(visitor);
+    }
+
+    /// Objects allocated since the last collection.
+    pub fn young_object_count(&self) -> usize {
+        self.generations.young.len()
+    }
+
+    /// Whether the old generation grew enough since the last full collection
+    /// (twice the live objects, at least `threshold`; or twice the payload,
+    /// at least `min_bytes`) that a full collection is due.
+    pub fn full_collection_due(&self, threshold: usize, min_bytes: u64) -> bool {
+        let g = &self.generations;
+        self.live_objects - g.young.len() >= threshold.max(g.live_at_full.saturating_mul(2))
+            || g.old_bytes >= min_bytes.max(g.old_bytes_at_full.saturating_mul(2))
+    }
+
+    /// A minor collection with only `vm_roots` (see [`Self::collect_minor`]).
+    pub fn collect_young(&mut self, vm_roots: &[Value]) -> Result<GcStats> {
+        self.collect_minor(vm_roots, &[], &MetadataRoots::default())
+    }
+
+    /// Minor collections since the heap was created.
+    pub fn minor_collections(&self) -> u64 {
+        self.generations.minor_collections
+    }
+
+    /// Collect the young generation: objects allocated since the last
+    /// collection that are unreachable from `vm_roots`, registered roots and
+    /// old objects written since then. Survivors are promoted. Weak targets,
+    /// ephemeron entries, GC handles, native pins, `retained` objects
+    /// (finalization candidates) and metadata-owned values are kept alive;
+    /// only a full collection clears or finalizes them. Invalid reachable
+    /// references abort before any object is reclaimed.
+    pub(crate) fn collect_minor(&mut self, vm_roots: &[Value], retained: &[ObjectRef], metadata: &MetadataRoots) -> Result<GcStats> {
+        let gc_started = crate::platform::instant_now().ok();
+        let mut pending: Vec<ObjectRef> = {
+            let roots = self.roots.lock().unwrap_or_else(|error| error.into_inner());
+            roots.entries.values().map(|entry| entry.object).collect()
+        };
+        for value in vm_roots {
+            value.visit_object_refs(|object| pending.push(object));
+            metadata.value_roots(value, &mut pending);
+        }
+        pending.extend_from_slice(retained);
+        for values in metadata.objects.values() {
+            for value in values {
+                value.visit_object_refs(|object| pending.push(object));
+            }
+        }
+        for (&owner, entry) in &self.weak_targets {
+            pending.push(owner);
+            pending.extend(entry.target);
+        }
+        for (&owner, table) in &self.ephemerons {
+            pending.push(owner);
+            for (&key, entry) in &table.entries {
+                pending.push(key);
+                pending.extend(entry.value);
+            }
+        }
+        pending.extend(self.gc_handles.values().filter_map(|handle| handle.target));
+        pending.extend(self.native_pins.keys().copied());
+        for &index in &self.generations.remembered {
+            let slot = &self.slots[index as usize];
+            if let Some(data) = slot.data.as_deref() {
+                self.visit_children(data, |child| pending.push(child));
+                let object = ObjectRef { heap_id: self.id, slot: index, generation: slot.generation };
+                metadata.object_roots(object, data, &mut pending);
+            }
+        }
+        // Mark young objects; old objects are live and not traversed.
+        let mut marked = Vec::new();
+        let result = (|| -> Result<()> {
+            while let Some(object) = pending.pop() {
+                let index = self.index(object)?;
+                let slot = &mut self.slots[index];
+                if slot.old || slot.marked {
+                    continue;
+                }
+                slot.marked = true;
+                marked.push(index);
+                let data = self.slots[index].data.as_deref().expect("validated occupied slot");
+                self.visit_children(data, |child| pending.push(child));
+                metadata.object_roots(object, data, &mut pending);
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for index in marked {
+                self.slots[index].marked = false;
+            }
+            return Err(error);
+        }
+        let before_objects = self.live_objects;
+        let young = std::mem::take(&mut self.generations.young);
+        let reclaimable = young.len() - marked.len();
+        self.free
+            .try_reserve(reclaimable)
+            .map_err(|error| Error::ResourceLimit(error.to_string()))?;
+        let mut promoted = 0u64;
+        let mut garbage = Vec::with_capacity(reclaimable);
+        for index in young {
+            let slot = &mut self.slots[index as usize];
+            if slot.marked {
+                slot.marked = false;
+                slot.old = true;
+                promoted += u64::from(slot.bytes);
+            } else if slot.data.is_some() && !slot.old {
+                garbage.extend(slot.data.take());
+                if let Some(next) = slot.generation.checked_add(1) {
+                    slot.generation = next;
+                    self.free.push(index);
+                }
+            }
+        }
+        release(garbage);
+        for index in std::mem::take(&mut self.generations.remembered) {
+            self.slots[index as usize].remembered = false;
+        }
+        self.generations.old_bytes = self.generations.old_bytes.saturating_add(promoted);
+        self.generations.minor_collections += 1;
+        self.live_objects -= reclaimable;
+        self.reclaimed_objects = self.reclaimed_objects.saturating_add(reclaimable as u64);
+        self.collections = self.collections.saturating_add(1);
+        let elapsed = gc_started.and_then(|start| crate::platform::instant_now().ok().map(|end| end.saturating_duration_since(start)));
+        self.record_gc_collection(elapsed);
+        Ok(GcStats { before_objects, live_objects: self.live_objects, reclaimed_objects: reclaimable, rooted_objects: 0, pinned_objects: 0 })
     }
 
     pub fn is_live(&self, object: ObjectRef) -> bool {
@@ -570,17 +859,32 @@ impl Heap {
             });
             true
         });
+        // Every survivor of a full collection is old; the young list and the
+        // remembered set start empty.
+        let mut old_bytes = 0u64;
+        let mut garbage = Vec::with_capacity(reclaimable);
         for (index, slot) in self.slots.iter_mut().enumerate() {
             if slot.data.is_some() && !marked[index] {
-                slot.data = None;
+                garbage.extend(slot.data.take());
                 // Retire a slot on generation exhaustion. Wrapping would make
                 // an ancient stale handle alias a newly allocated object.
                 if let Some(next) = slot.generation.checked_add(1) {
                     slot.generation = next;
                     self.free.push(index as u32);
                 }
+            } else if slot.data.is_some() {
+                slot.old = true;
+                old_bytes += u64::from(slot.bytes);
             }
+            slot.remembered = false;
+            slot.marked = false;
         }
+        self.generations.young.clear();
+        self.generations.remembered.clear();
+        release(garbage);
+        self.generations.old_bytes = old_bytes;
+        self.generations.old_bytes_at_full = old_bytes;
+        self.generations.live_at_full = self.live_objects - reclaimable;
         self.live_objects -= reclaimable;
         self.reclaimed_objects = self.reclaimed_objects.saturating_add(reclaimable as u64);
         self.collections = self.collections.saturating_add(1);
@@ -603,6 +907,29 @@ impl Heap {
     pub fn live_object_count(&self) -> usize {
         self.live_objects
     }
+    /// Live objects grouped by representation and type: (kind, type,
+    /// objects, logical payload bytes), largest first. Diagnostic only.
+    pub fn census(&self) -> Vec<(&'static str, crate::value::TypeHandle, usize, usize)> {
+        let mut rows: HashMap<(&'static str, crate::value::TypeHandle), (usize, usize)> = HashMap::default();
+        for data in self.slots.iter().filter_map(|s| s.data.as_deref()) {
+            let (kind, ty) = match data {
+                ObjectData::Instance { ty, .. } => ("instance", ty.clone()),
+                ObjectData::String(_) => ("string", crate::value::TypeHandle::builtin(14)),
+                ObjectData::Array { element_type, .. } => ("array", element_type.clone()),
+                ObjectData::Boxed { ty, .. } => ("boxed", ty.clone()),
+                ObjectData::Delegate { ty, .. } => ("delegate", ty.clone()),
+                ObjectData::Exception { ty, .. } => ("exception", ty.clone()),
+                ObjectData::Reflection { ty, .. } => ("reflection", ty.clone()),
+            };
+            let row = rows.entry((kind, ty)).or_default();
+            row.0 += 1;
+            row.1 += budgets::object_payload_bytes(data).unwrap_or(0);
+        }
+        let mut rows: Vec<_> = rows.into_iter().map(|((k, t), (n, b))| (k, t, n, b)).collect();
+        rows.sort_by(|a, b| b.3.cmp(&a.3));
+        rows
+    }
+
     pub fn stats(&self) -> HeapStats {
         let roots = self.roots.lock().unwrap_or_else(|error| error.into_inner());
         HeapStats {

@@ -25,7 +25,7 @@ pub(super) fn mesh_skin(e: &Engine, id: i32) -> R<(usize, Option<Arc<MeshSkin>>)
         return Ok((m.positions.len(), m.skin.clone()));
     }
     let m = mesh(e, id)?;
-    Ok((m.positions.len(), m.skin))
+    Ok((m.positions.len(), m.skin.clone()))
 }
 fn shape(s: Option<&MeshSkin>, i: i32) -> R<&BlendShape> {
     s.and_then(|s| s.shapes.get(i as usize))
@@ -59,10 +59,11 @@ fn write_array(vm: &mut Runtime, array: &Value, values: Vec<Value>) -> R<()> {
     let ObjectData::Array { elements, .. } = vm.heap.get_mut(array.as_object()?)? else {
         return Err(host("mesh destination must be an array"));
     };
-    let dst = elements
-        .get_mut(..values.len())
-        .ok_or_else(|| host("mesh destination array is too small"))?;
-    dst.clone_from_slice(&values);
+    if values.len() > elements.len() {
+        return Err(host("mesh destination array is too small"));
+    }
+    elements.write_range(0, &values)?;
+
     Ok(())
 }
 
@@ -173,7 +174,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     }
     on(vm, e, M, &["AddBlendShapeFrame"], 5, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
-        let mut m = mesh(e, id)?;
+        let mut m = std::sync::Arc::unwrap_or_clone(mesh(e, id)?);
         let n = m.positions.len();
         let name = text(vm, &a[1])?;
         let weight = f32_arg(&a[2])?;
@@ -275,7 +276,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         false,
         |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
-            let mut m = mesh(e, id)?;
+            let mut m = std::sync::Arc::unwrap_or_clone(mesh(e, id)?);
             let values = vm.array_values(&a[1])?;
             if !values.is_empty() && values.len() != m.positions.len() {
                 return Err(host("bone weight array must match vertexCount"));

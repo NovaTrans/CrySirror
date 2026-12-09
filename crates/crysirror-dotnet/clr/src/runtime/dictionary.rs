@@ -76,7 +76,7 @@ fn count(value: usize) -> Result<i32> {
 impl Runtime {
     fn dict_type(&mut self, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = arguments.to_vec();
+        ty.generic_args = (arguments.to_vec()).into();
         ty
     }
     fn dict_get(&self, object: ObjectRef, token: u32) -> Result<Value> {
@@ -107,7 +107,7 @@ impl Runtime {
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| invalid("Dictionary storage index")),
             _ => Err(invalid("Dictionary storage array")),
         }
@@ -115,9 +115,7 @@ impl Runtime {
     fn dict_set(&mut self, array: ObjectRef, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } => {
-                *elements
-                    .get_mut(index)
-                    .ok_or_else(|| invalid("Dictionary storage index"))? = value;
+                elements.set(index, value).map_err(|_| invalid("Dictionary storage index"))?;
                 Ok(())
             }
             _ => Err(invalid("Dictionary storage array")),

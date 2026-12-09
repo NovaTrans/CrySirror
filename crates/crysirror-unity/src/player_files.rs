@@ -181,7 +181,7 @@ fn encode_lines(vm: &Runtime, array: &Value) -> Result<Vec<u8>, Error> {
         return Err(Error::InvalidProgram("expected string array".into()));
     }
     let mut bytes = Vec::new();
-    for line in elements {
+    for line in elements.iter() {
         let line = if line.is_null() {
             String::new()
         } else {
@@ -551,7 +551,7 @@ mod tests {
                 .map(str::to_owned),
         )?;
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(data.as_object()?)? {
-            elements[3] = Value::Null;
+            elements.set(3, Value::Null)?;
         }
         vm.invoke(write_lines.clone(), &[lines_path.clone(), data])?;
         assert_eq!(

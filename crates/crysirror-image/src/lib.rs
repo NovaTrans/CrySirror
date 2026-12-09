@@ -2,6 +2,8 @@
 //! CPU-only image surfaces and decoder dispatch. No GPU, window or VM policy.
 #![forbid(unsafe_code)]
 pub mod block_compressed;
+pub mod canvas2d;
+pub mod css_color;
 pub mod gradient_noise;
 pub mod clip_triangle;
 pub mod mip_sampler;
@@ -9,10 +11,13 @@ pub mod label_image;
 pub mod matte_span;
 pub mod lens;
 pub mod radial_phase;
+pub mod rotational_blur;
+pub mod scanline_wave;
 pub mod row_shift;
 pub mod streak_field;
 pub mod tile_compose;
 pub mod png_rows;
+pub mod palette_decode;
 pub mod pna;
 pub mod psd;
 pub mod pvr;
@@ -365,14 +370,61 @@ pub fn encode_jpeg(surface: &ImageSurface, quality: u8) -> Result<Vec<u8>> {
 
 /// Encode a checked CPU surface for the shared immutable resource store.
 pub fn encode_png(surface: &ImageSurface) -> Result<Vec<u8>> {
+    encode_png_channels(surface, PngChannels::Rgba)
+}
+
+/// Channels to retain from a top-down RGBA surface in the PNG file.
+#[derive(Clone, Copy)]
+pub enum PngChannels {
+    RedAsGray,
+    Rgb,
+    Rgba,
+}
+
+pub fn encode_png_channels(surface: &ImageSurface, channels: PngChannels) -> Result<Vec<u8>> {
+    use image::{ColorType, ImageEncoder};
+    use std::borrow::Cow;
+    surface.validate()?;
+    let (pixels, color): (Cow<'_, [u8]>, _) = match channels {
+        PngChannels::Rgba => (Cow::Borrowed(&surface.rgba), ColorType::Rgba8),
+        PngChannels::Rgb => (Cow::Owned(surface.rgba.chunks_exact(4)
+            .flat_map(|p| [p[0], p[1], p[2]]).collect()), ColorType::Rgb8),
+        PngChannels::RedAsGray => (Cow::Owned(surface.rgba.chunks_exact(4)
+            .map(|p| p[0]).collect()), ColorType::L8),
+    };
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out).write_image(
+        &pixels, surface.width, surface.height, color,
+    )?;
+    Ok(out)
+}
+
+mod exr;
+pub use exr::encode_exr;
+
+/// Uncompressed 32-bit TGA of an RGBA surface.
+pub fn encode_tga(surface: &ImageSurface) -> Result<Vec<u8>> {
     use image::ImageEncoder;
     surface.validate()?;
     let mut out = Vec::new();
-    image::codecs::png::PngEncoder::new(&mut out).write_image(
+    image::codecs::tga::TgaEncoder::new(&mut out).write_image(&surface.rgba, surface.width, surface.height, image::ColorType::Rgba8)?;
+    Ok(out)
+}
+
+/// PNG encoding for transient engine-to-engine images (for example model
+/// textures handed to the asset importer): fast compression with the single
+/// `Up` row filter instead of per-row adaptive filter selection, trading a
+/// slightly larger file for several times less encoding work.
+pub fn encode_png_quick(surface: &ImageSurface) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    surface.validate()?;
+    let mut out = Vec::new();
+    PngEncoder::new_with_quality(&mut out, CompressionType::Fast, FilterType::Up).write_image(
         &surface.rgba,
         surface.width,
         surface.height,
-        image::ColorType::Rgba8,
+        image::ColorType::Rgba8.into(),
     )?;
     Ok(out)
 }
@@ -430,6 +482,7 @@ pub mod cel_convert;
 pub mod paged;
 
 pub mod packed_pixels;
+pub mod packed_yuv;
 
 /// Header-only allocation hint for built-in image encodings. Unknown custom
 /// formats return None so the caller retains its conservative byte cap.

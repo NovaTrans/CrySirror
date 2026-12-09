@@ -47,7 +47,7 @@ pub(super) struct GenericConstraintState {
     verified_methods: HashSet<MethodHandle>,
     active_methods: HashSet<MethodHandle>,
     intrinsic_parameters: HashMap<(TypeHandle, usize), TypeHandle>,
-    intrinsic_parameter_info: HashMap<TypeHandle, GenericParameterInfo>,
+    pub(crate) intrinsic_parameter_info: HashMap<TypeHandle, GenericParameterInfo>,
 }
 
 fn constraint_error(message: impl Into<String>) -> Error {
@@ -134,8 +134,8 @@ impl Runtime {
                 Some(MethodHandle {
                     assembly: ty.assembly,
                     token: parameter.owner,
-                    type_args: Vec::new(),
-                    method_args: Vec::new(),
+                    type_args: (Vec::new()).into(),
+                    method_args: (Vec::new()).into(),
                 }),
             )
         } else {
@@ -148,7 +148,7 @@ impl Runtime {
             declaring_type: TypeHandle {
                 assembly: ty.assembly,
                 token: owner,
-                generic_args: Vec::new(),
+                generic_args: (Vec::new()).into(),
             },
             declaring_method: method,
         }))
@@ -287,7 +287,7 @@ impl Runtime {
             return Ok(Vec::new());
         }
         if !ty.generic_args.is_empty() {
-            return Ok(ty.generic_args.clone());
+            return Ok((ty.generic_args.clone()).into());
         }
         if !ty.is_builtin() {
             return Ok(self
@@ -349,7 +349,7 @@ impl Runtime {
         let owner = self.reflection_method_owner(method, &definition);
         let type_args = self.reflection_type_context(&owner)?;
         let method_args = if !method.method_args.is_empty() {
-            method.method_args.clone()
+            method.method_args.to_vec()
         } else if method.assembly == usize::MAX {
             Vec::new()
         } else {
@@ -358,7 +358,7 @@ impl Runtime {
                 .map(|p| TypeHandle {
                     assembly: method.assembly,
                     token: p.token,
-                    generic_args: Vec::new(),
+                    generic_args: (Vec::new()).into(),
                 })
                 .collect()
         };
@@ -707,7 +707,7 @@ impl Runtime {
             let owner = TypeHandle {
                 assembly: method.assembly,
                 token: definition.owner,
-                generic_args: method.type_args.clone(),
+                generic_args: (method.type_args.clone()).into(),
             };
             self.validate_constructed_type(&owner)?;
             let parameters = self.generic_parameters_for_owner(method.assembly, method.token)?;

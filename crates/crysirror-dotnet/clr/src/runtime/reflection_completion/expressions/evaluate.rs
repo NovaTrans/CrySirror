@@ -536,7 +536,7 @@ impl Runtime {
                         element_type: element,
                         lower_bounds: vec![0; lengths.len()],
                         lengths,
-                        elements,
+                        elements: elements.into(),
                     })?))
                 }
             }
@@ -799,8 +799,8 @@ impl Runtime {
                         method: MethodHandle {
                             assembly: owner.assembly,
                             token,
-                            type_args: owner.generic_args,
-                            method_args: Vec::new(),
+                            type_args: (owner.generic_args).into(),
+                            method_args: (Vec::new()).into(),
                         },
                     }
                 } else {
@@ -860,8 +860,8 @@ impl Runtime {
                 token: property
                     .getter
                     .ok_or_else(|| argument("property has no getter"))?,
-                type_args: owner.generic_args,
-                method_args: Vec::new(),
+                type_args: (owner.generic_args).into(),
+                method_args: (Vec::new()).into(),
             };
             return Ok(self
                 .expr_execute_method(&method, receiver, Vec::new())?

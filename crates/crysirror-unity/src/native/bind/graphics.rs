@@ -78,9 +78,39 @@ fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec
         Some(d) => d,
         None => return Ok(()),
     };
-    let Some(src) = src.and_then(|s| super::material::pixels(e, s).ok().flatten()) else { return Ok(()) };
-    let Some(target) = super::material::pixels(e, dst)? else { return Ok(()) };
-    let (w, h) = (target.width, target.height);
+    let Some(src_id) = src else { return Ok(()) };
+    if src_id == dst && scale == Vec2::ONE && offset == Vec2::ZERO {
+        return Ok(());
+    }
+    // Load decoded pixels once; afterwards they are read in place.
+    if super::material::pixels(e, src_id)?.is_none() {
+        return Ok(());
+    }
+    let Some((w, h)) = ({
+        if !e.gfx()?.textures.contains_key(&dst) {
+            if e.world()?.obj(dst)?.class == super::rendertexture::CLASS_RENDER_TEXTURE {
+                super::rendertexture::ensure_pixels(e, dst)?;
+            } else {
+                super::material::pixels(e, dst)?;
+            }
+        }
+        e.gfx()?.textures.get(&dst).map(|t| (t.width, t.height))
+    }) else {
+        return Ok(());
+    };
+    // A same-size copy with the identity transform samples each texel at its
+    // own centre: the source pixels unchanged.
+    let copied = {
+        let g = e.gfx()?;
+        g.textures.get(&src_id).filter(|p| p.width == w && p.height == h && scale == Vec2::ONE && offset == Vec2::ZERO).map(|p| p.rgba.clone())
+    };
+    if let Some(rgba) = copied {
+        let mut g = e.gfx()?;
+        let revision = g.revision();
+        g.textures.insert(dst, Pixels { width: w, height: h, rgba, revision });
+        return Ok(());
+    }
+    let Some(src) = super::material::pixels(e, src_id)? else { return Ok(()) };
     let mut out = vec![0u8; (w * h * 4) as usize];
     for y in 0..h {
         for x in 0..w {
@@ -94,8 +124,17 @@ fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec
     }
     let mut g = e.gfx()?;
     let revision = g.revision();
-    g.textures.insert(dst, Pixels { width: w, height: h, rgba: out, revision });
+    g.textures.insert(dst, Pixels { width: w, height: h, rgba: std::sync::Arc::new(out), revision });
     Ok(())
+}
+
+/// Plain Graphics.Blit leaves an explicit destination selected. CopyTexture
+/// and material overloads with a separate setRT flag have other contracts.
+fn blit_target(e: &Engine, src: Option<i32>, dest: Option<i32>, scale: Vec2, offset: Vec2) -> R<()> {
+    if let Some(id) = dest {
+        super::rendertexture::bind_target(e, Some(id))?;
+    }
+    blit(e, src, dest, scale, offset)
 }
 
 fn note_shader(e: &Engine, material: Option<i32>) {
@@ -126,7 +165,7 @@ fn region_copy(e: &Engine, src: i32, sx: i32, sy: i32, sw: i32, sh: i32, dst: i3
             }
             let a = (((s.height as i32 - 1 - y0) * s.width as i32 + x0) * 4) as usize;
             let b = (((d.height as i32 - 1 - y1) * d.width as i32 + x1) * 4) as usize;
-            d.rgba[b..b + 4].copy_from_slice(&s.rgba[a..a + 4]);
+            std::sync::Arc::make_mut(&mut d.rgba)[b..b + 4].copy_from_slice(&s.rgba[a..a + 4]);
         }
     }
     let mut g = e.gfx()?;
@@ -157,17 +196,17 @@ fn queue(e: &Engine, vm: &mut Runtime, mesh: &Value, submesh: i32, matrix: Mat4,
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     const G: &str = "UnityEngine.Graphics";
     on(vm, e, G, &["Blit", "Blit2"], 2, true, |e, _, a| {
-        blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
+        blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(None)
     });
     on(vm, e, G, &["Blit3"], 4, true, |e, _, a| {
-        blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
+        blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, Vec2::ONE, Vec2::ZERO)?;
         Ok(None)
     });
     for (names, arity) in [(&["Blit4_Injected", "INTERNAL_CALL_Blit"][..], 4usize), (&["Blit5_Injected"], 6)] {
         on(vm, e, G, names, arity, true, |e, vm, a| {
             let (s, o) = (e.layouts.vec2(vm, &a[2])?, e.layouts.vec2(vm, &a[3])?);
-            blit(e, id_of(e, &a[0])?, id_of(e, &a[1])?, s, o)?;
+            blit_target(e, id_of(e, &a[0])?, id_of(e, &a[1])?, s, o)?;
             Ok(None)
         });
     }
@@ -224,7 +263,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     on(vm, e, G, &["Internal_SetRTSimple", "Internal_SetRTSimple_Injected"], 5, true, |e, vm, a| {
         let rt = render_buffer_target(vm, &a[0])?;
-        e.gfx()?.active_render_texture = rt;
+        super::rendertexture::bind_target(e, rt)?;
         Ok(None)
     });
     for (names, arity) in [(&["Internal_SetMRTSimple", "Internal_SetMRTSimple_Injected"][..], 5usize), (&["Internal_SetMRTFullSetup", "Internal_SetMRTFullSetup_Injected"], 9)] {
@@ -234,7 +273,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 Some(b) => render_buffer_target(vm, &b)?,
                 None => None,
             };
-            e.gfx()?.active_render_texture = rt;
+            super::rendertexture::bind_target(e, rt)?;
             Ok(None)
         });
     }

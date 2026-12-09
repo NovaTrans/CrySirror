@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-use super::{Engine, R, Shared, on, prepare};
+use super::{Engine, R, Shared, prepare};
 use crate::{
     animator::{Binding, mix_poses},
     managed::{Fields, Value as Field},
@@ -139,15 +139,15 @@ impl Mixer {
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     for (method, write) in [("GetLayerWeight", false), ("SetLayerWeight", true)] {
-        on(
+        let twin: &'static str = if write { "SetLayerWeightInternal" } else { "GetLayerWeightInternal" };
+        super::on_twin(
             vm,
             e,
-            "UnityEngine.Animator",
             &[method],
             if write { 2 } else { 1 },
-            false,
-            move |e, _, a| {
-                let id = e.world()?.id(&a[0])?;
+            &[twin],
+            move |e, vm, a| {
+                let id = super::subject(e, vm, &a[0])?;
                 let layer = a[1].as_i32()? as usize;
                 let ready = prepare(e, id)?;
                 if ready {

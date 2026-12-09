@@ -387,11 +387,14 @@ impl Session {
             let mut images = Vec::with_capacity(loads.len());
             for (target, name, fade) in loads {
                 cancel.check()?;
-                // A missing image leaves the record's target unchanged, as the native loader fails.
+                // A missing or undecodable image leaves the record's target
+                // unchanged, as the native loader fails, and the story continues.
                 match visual::prepare_image(&sources, &name, &context.clone().with_cancellation(cancel.clone())) {
                     Ok(image) => images.push(SequenceImage { target, name, fade, image }),
-                    Err(error) if error.to_string().starts_with("CMVS image missing") => {}
-                    Err(error) => return Err(error),
+                    Err(error) => {
+                        cancel.check()?;
+                        log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                    }
                 }
             }
             Ok(T::from(images))
@@ -1005,8 +1008,11 @@ fn read_scene_image(
     }
     match visual::prepare_image(sources, name, context) {
         Ok(image) => Ok(Some(image)),
-        Err(error) if error.to_string().starts_with("CMVS image missing") => Ok(None),
-        Err(error) => Err(error),
+        Err(error) => {
+            context.check_cancelled()?;
+            log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+            Ok(None)
+        }
     }
 }
 
@@ -3782,16 +3788,22 @@ impl Adapter {
                                 cancel.check()?;
                                 let image = match visual::prepare_image(&sources, &record.name, &context.clone().with_cancellation(cancel.clone())) {
                                     Ok(image) => Some(image),
-                                    Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                                    Err(error) => return Err(error),
+                                    Err(error) => {
+                                        cancel.check()?;
+                                        log::warn!("CMVS: image '{}' unavailable, continuing without it: {error:#}", record.name);
+                                        None
+                                    }
                                 };
                                 effects.push((index, record, image));
                             }
                             let matte = |name: &str| -> Result<Option<visual::DecodedImage>> {
                                 match visual::prepare_image(&sources, name, &context.clone().with_cancellation(cancel.clone())) {
                                     Ok(image) => Ok(Some(image.screen_matte(canvas)?)),
-                                    Err(error) if error.to_string().starts_with("CMVS image missing") => Ok(None),
-                                    Err(error) => Err(error),
+                                    Err(error) => {
+                                        cancel.check()?;
+                                        log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                                        Ok(None)
+                                    }
                                 }
                             };
                             let mut seconds = Vec::new();
@@ -4163,8 +4175,11 @@ impl Adapter {
                             let sources = ScriptSources::prepare(storage, &cpz6_registry()?, &cpz6, sources)?;
                             let image = match visual::prepare_image(&sources, &name, &context.with_cancellation(cancel.clone())) {
                                 Ok(image) => Some(image),
-                                Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                                Err(error) => return Err(error),
+                                Err(error) => {
+                                    cancel.check()?;
+                                    log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                                    None
+                                }
                             };
                             Ok(Completion::EffectImage(opcode, index as usize, name, parameters, image))
                         })?);
@@ -4244,8 +4259,11 @@ impl Adapter {
                             ScriptSources::prepare(storage, &cpz6_registry()?, &cpz6, sources)?;
                         let image = match visual::prepare_image(&sources, &request.name, &context.with_cancellation(cancel.clone())) {
                             Ok(image) => Some(image.invert_rgb()?),
-                            Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                cancel.check()?;
+                                log::warn!("CMVS: image '{}' unavailable, continuing without it: {error:#}", request.name);
+                                None
+                            }
                         };
                         cancel.check()?;
                         Ok(Completion::MaskImage(request, image))
@@ -4286,8 +4304,11 @@ impl Adapter {
                         let sources = ScriptSources::prepare(storage, &cpz6_registry()?, &cpz6, sources)?;
                         let image = match visual::prepare_image_with(&sources, &name, prefetched, &context.with_cancellation(cancel.clone())) {
                             Ok(image) => Some(image.screen_matte(canvas)?),
-                            Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                cancel.check()?;
+                                log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                                None
+                            }
                         };
                         Ok(Completion::FieldMatte(index as usize, name, image))
                     })?);
@@ -4316,12 +4337,11 @@ impl Adapter {
                                 &context.with_cancellation(cancel.clone()),
                             ) {
                                 Ok(image) => Some(image.screen_matte(canvas)?),
-                                Err(error)
-                                    if error.to_string().starts_with("CMVS image missing") =>
-                                {
+                                Err(error) => {
+                                    cancel.check()?;
+                                    log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
                                     None
                                 }
-                                Err(error) => return Err(error),
                             };
                             cancel.check()?;
                             Ok(Completion::SecondTexture(slot as usize, name, image))
@@ -4370,8 +4390,11 @@ impl Adapter {
                                 let sources = ScriptSources::prepare(storage, &cpz6_registry()?, &cpz6, sources)?;
                                 let image = match visual::prepare_image(&sources, &name, &context.with_cancellation(cancel.clone())) {
                                     Ok(image) => Some(image),
-                                    Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                                    Err(error) => return Err(error),
+                                    Err(error) => {
+                                        cancel.check()?;
+                                        log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                                        None
+                                    }
                                 };
                                 Ok(Completion::CompositeLayer(slot, (layer as usize).min(15), [x as i32, y as i32], image))
                             })?);
@@ -4425,8 +4448,11 @@ impl Adapter {
                         let sources = ScriptSources::prepare(storage, &cpz6_registry()?, &cpz6, sources)?;
                         let image = match visual::prepare_image(&sources, &name, &context.with_cancellation(cancel.clone())) {
                             Ok(image) => Some(image),
-                            Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                cancel.check()?;
+                                log::warn!("CMVS: image '{name}' unavailable, continuing without it: {error:#}");
+                                None
+                            }
                         };
                         Ok(Completion::ImageFontSheet(cell, image))
                     })?);
@@ -4639,8 +4665,11 @@ impl Adapter {
                         let image = match visual::prepare_image(&sources, &request.name, &context.with_cancellation(cancel.clone())) {
                             Ok(image) if request.reveal => Some(image),
                             Ok(image) => Some(image.invert_rgb()?),
-                            Err(error) if error.to_string().starts_with("CMVS image missing") => None,
-                            Err(error) => return Err(error),
+                            Err(error) => {
+                                cancel.check()?;
+                                log::warn!("CMVS: image '{}' unavailable, continuing without it: {error:#}", request.name);
+                                None
+                            }
                         };
                         cancel.check()?;
                         Ok(Completion::MaskImage(request, image))

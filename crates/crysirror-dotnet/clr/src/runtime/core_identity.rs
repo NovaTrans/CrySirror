@@ -132,7 +132,7 @@ fn actual(vm: &Runtime, value: &Value) -> Option<String> {
     if !ty.is_builtin() || !ty.generic_args.is_empty() {
         return None;
     }
-    vm.base_type_name(&ty).ok()
+    vm.base_type_name(&ty).ok().map(Into::into)
 }
 fn work(vm: &mut Runtime, count: usize) -> Result<()> {
     vm.steps = vm
@@ -196,7 +196,7 @@ pub(crate) fn call(
     } else {
         None
     };
-    let family = if direct { owner.clone() } else { receiver? };
+    let family = if direct { owner.clone() } else { (receiver?).into() };
     if !matches!(family.as_str(), VERSION | ASSEMBLY_NAME) {
         return None;
     }
@@ -237,6 +237,16 @@ pub(crate) fn call(
     Some(result)
 }
 impl Runtime {
+    /// `new Version(text)`: two to four non-negative components.
+    pub fn parse_version(&mut self, text: &str) -> Result<Value> {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let parts = version::parse(&units).map_err(|_| invalid("invalid version string"))?;
+        version::make(self, parts)
+    }
+    /// `Version.ToString()`.
+    pub fn version_string(&self, value: &Value) -> Result<String> {
+        version_text(self, value)
+    }
     pub(crate) fn core_identity_text(&mut self, value: &Value) -> VmResult<Option<Vec<u16>>> {
         match actual(self, value).as_deref() {
             Some(VERSION) => {

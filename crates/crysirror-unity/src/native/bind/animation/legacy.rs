@@ -12,6 +12,42 @@ use crysirror_dotnet::clr::heap::RootedObject;
 use curves::{Data, wrapped};
 use std::collections::{BTreeMap, HashSet};
 
+pub(super) fn sample_clip(e:&Engine, vm:&mut Runtime, go:i32, cl:i32, time:f32, mode:i32) -> R<()> {
+            let legacy=props::with_fields(e,cl,|f,_| f.bool("m_Legacy").unwrap_or(false))?;
+            if !legacy {
+                let src = {
+                    let w = e.world()?;
+                    match &w.obj(cl)?.kind {
+                        Kind::Asset(asset) => asset.source,
+                        _ => None,
+                    }
+                };
+                let mut types = Vec::new();
+                let mut clip = if let Some(src)=src {
+                    read_clip(&mut *e.files()?,src,&mut HashMap::new(),&mut types)?
+                } else {
+                    props::with_fields(e,cl,|f,_| Clip::decode(f))?.map_err(anyhow_err)?
+                };
+                let t = wrapped(
+                    time - clip.start,
+                    clip.duration(),
+                    if mode == 0 && clip.looping { 2 } else { mode },
+                );
+                clip.looping = false;
+                pose::apply(e, vm, go, &types, &clip.bound_pose(t))?;
+                return Ok(());
+            }
+            let c = data(e, cl)?;
+            let t = c.start
+                + wrapped(
+                    time - c.start,
+                    c.end - c.start,
+                    if mode == 0 { c.wrap } else { mode },
+                );
+            pose::apply(e, vm, go, &[], &c.values(t)?)?;
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct Registry {
     next: isize,
@@ -249,7 +285,7 @@ fn ensure_component(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     }
     created
 }
-fn data(e: &Engine, clip: i32) -> R<Arc<Data>> {
+pub(super) fn data(e: &Engine, clip: i32) -> R<Arc<Data>> {
     if let Some(c) = e.animators()?.legacy.clips.get(&clip) {
         return Ok(c.clone());
     }
@@ -471,13 +507,10 @@ pub(super) fn frame(e: &Engine, vm: &mut Runtime, fixed: bool) -> R<()> {
         );
     }
     let mut entries = Vec::new();
-    for &id in &w.order {
+    for &id in w.component_ids(111) {
         let Some(o) = w.objects.get(&id) else {
             continue;
         };
-        if o.class != 111 {
-            continue;
-        }
         let Kind::Component(c) = &o.kind else {
             continue;
         };

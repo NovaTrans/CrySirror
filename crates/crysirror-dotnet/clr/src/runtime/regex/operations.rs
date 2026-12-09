@@ -372,7 +372,7 @@ fn enumerator(
     mode: i32,
 ) -> Result<Value> {
     let mut ty = vm.builtin_type(ENUMERATOR);
-    ty.generic_args = vec![element];
+    ty.generic_args = (vec![element]).into();
     object_type(
         vm,
         ty,

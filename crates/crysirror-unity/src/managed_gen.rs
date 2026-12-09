@@ -348,6 +348,13 @@ impl<'a> Generator<'a> {
                     self.splice(name, h, level, out);
                     return Ok(true);
                 }
+                // GUIStyle is serialized natively; without a harvested tree
+                // its 2017.4-2019.4 layout is written out here.
+                if full == "UnityEngine.GUIStyle" {
+                    out.push(node("GUIStyle", 0, false));
+                    gui_style_nodes(level + 1, out);
+                    return Ok(true);
+                }
                 if self.is_unity_object(t)? {
                     out.push(node(&format!("PPtr<{}>", full.rsplit(['.', '/']).next().unwrap_or(&full)), 0, false));
                     return Ok(true);
@@ -467,4 +474,45 @@ impl<'a> Generator<'a> {
         }
         Ok(TypeTree { nodes })
     }
+}
+
+/// The native GUIStyle player transfer: name, eight GUIStyleStates
+/// (background and text colour), four RectOffsets, font and text
+/// settings. Bools are packed with alignment after `m_RichText` and
+/// `m_StretchHeight`.
+fn gui_style_nodes(level: u8, out: &mut Vec<TypeNode>) {
+    let leaf = |t: &str, n: &str, l: u8, size: i32, m: u32| TypeNode { type_name: t.into(), name: n.into(), byte_size: size, level: l, is_array: false, meta_flag: m };
+    out.push(leaf("string", "m_Name", level, -1, ALIGN));
+    for state in ["m_Normal", "m_Hover", "m_Active", "m_Focused", "m_OnNormal", "m_OnHover", "m_OnActive", "m_OnFocused"] {
+        out.push(leaf("GUIStyleState", state, level, -1, 0));
+        out.push(leaf("PPtr<Texture2D>", "m_Background", level + 1, 12, 0));
+        out.push(leaf("ColorRGBA", "m_TextColor", level + 1, 16, 0));
+        for c in ["r", "g", "b", "a"] {
+            out.push(leaf("float", c, level + 2, 4, 0));
+        }
+    }
+    for offset in ["m_Border", "m_Margin", "m_Padding", "m_Overflow"] {
+        out.push(leaf("RectOffset", offset, level, -1, 0));
+        for side in ["m_Left", "m_Right", "m_Top", "m_Bottom"] {
+            out.push(leaf("int", side, level + 1, 4, 0));
+        }
+    }
+    out.push(leaf("PPtr<Font>", "m_Font", level, 12, 0));
+    for n in ["m_FontSize", "m_FontStyle", "m_Alignment"] {
+        out.push(leaf("int", n, level, 4, 0));
+    }
+    out.push(leaf("bool", "m_WordWrap", level, 1, 0));
+    out.push(leaf("bool", "m_RichText", level, 1, ALIGN));
+    for n in ["m_TextClipping", "m_ImagePosition"] {
+        out.push(leaf("int", n, level, 4, 0));
+    }
+    out.push(leaf("Vector2f", "m_ContentOffset", level, 8, 0));
+    for c in ["x", "y"] {
+        out.push(leaf("float", c, level + 1, 4, 0));
+    }
+    for n in ["m_FixedWidth", "m_FixedHeight"] {
+        out.push(leaf("float", n, level, 4, 0));
+    }
+    out.push(leaf("bool", "m_StretchWidth", level, 1, 0));
+    out.push(leaf("bool", "m_StretchHeight", level, 1, ALIGN));
 }

@@ -20,7 +20,7 @@ impl Runtime {
         if !e.owner.generic_args.is_empty() {
             return Err(unsupported(e));
         }
-        if e.name == "Compare" && !e.signature.has_this && r == "System.Int32" {
+        if e.name == "Compare" && !e.signature.has_this && r == "System.Int32" && p.get(1) == Some(&"System.String") {
             let (name, flags) = if p == ["System.String", "System.String"] {
                 (self.globalization_current_name(false)?, 0)
             } else if p == ["System.String", "System.String", "System.Boolean"] {
@@ -57,6 +57,55 @@ impl Runtime {
             return Ok(Some(Value::I32(
                 self.global_compare_text(&name, flags, &args[0], &args[1])?,
             )));
+        }
+        // Compare(strA, indexA, strB, indexB, length[, ...]): the substrings
+        // of at most `length` characters from each index.
+        if e.name == "Compare"
+            && !e.signature.has_this
+            && r == "System.Int32"
+            && p.len() >= 5
+            && p[..5] == ["System.String", "System.Int32", "System.String", "System.Int32", "System.Int32"]
+        {
+            let (name, flags) = match &p[5..] {
+                [] => (self.globalization_current_name(false)?, 0),
+                ["System.Boolean"] => (self.globalization_current_name(false)?, i32::from(args[5].as_i32()? != 0)),
+                ["System.StringComparison"] => self.global_comparison_kind(args[5].as_i32()?)?,
+                ["System.Boolean", CULTURE] => {
+                    let name = if matches!(args[6], Value::Null) { self.globalization_current_name(false)? } else { self.global_culture_argument(&args[6])? };
+                    (name, i32::from(args[5].as_i32()? != 0))
+                }
+                [CULTURE, "System.Globalization.CompareOptions"] => {
+                    let name = if matches!(args[5], Value::Null) { self.globalization_current_name(false)? } else { self.global_culture_argument(&args[5])? };
+                    (name, args[6].as_i32()?)
+                }
+                _ => return Err(unsupported(e)),
+            };
+            let (index_a, index_b, length) = (args[1].as_i32()?, args[3].as_i32()?, args[4].as_i32()?);
+            if length < 0 || index_a < 0 || index_b < 0 {
+                return Err(managed("System.ArgumentOutOfRangeException", "length or index is negative").into());
+            }
+            let sub = |vm: &mut Runtime, v: &Value, index: i32| -> VmResult<Value> {
+                if matches!(v, Value::Null) {
+                    return Ok(Value::Null);
+                }
+                let text = vm.string_value(v)?;
+                let start = index as usize;
+                if start > text.len() {
+                    return Err(managed("System.ArgumentOutOfRangeException", "index exceeds the string length").into());
+                }
+                let end = start + (length as usize).min(text.len() - start);
+                let value = Value::Object(vm.string_utf16(text[start..end].to_vec())?);
+                vm.transient_roots.push(value.clone());
+                Ok(value)
+            };
+            let mark = self.transient_roots.len();
+            let result = (|| {
+                let a = sub(self, &args[0], index_a)?;
+                let b = sub(self, &args[2], index_b)?;
+                Ok(Some(Value::I32(self.global_compare_text(&name, flags, &a, &b)?)))
+            })();
+            self.transient_roots.truncate(mark);
+            return result;
         }
         if e.name == "CompareTo"
             && e.signature.has_this

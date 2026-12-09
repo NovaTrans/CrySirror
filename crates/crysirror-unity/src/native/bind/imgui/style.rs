@@ -198,3 +198,79 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
 }
+
+/// Serialized GUIStyleState fields, in GetStyleStatePtr index order, and the
+/// RectOffsets in GetRectOffsetPtr order (both verified in the managed
+/// getters of the 2017.4, 2018.2 and 2019.4 IMGUI modules).
+const STATES: [&str; 8] = ["m_Normal", "m_Hover", "m_Active", "m_Focused", "m_OnNormal", "m_OnHover", "m_OnActive", "m_OnFocused"];
+const OFFSETS: [&str; 4] = ["m_Border", "m_Margin", "m_Padding", "m_Overflow"];
+
+/// Object references of a serialized GUIStyle: "font" and each state's
+/// background by state index.
+pub(crate) fn style_references(f: &crate::managed::Fields) -> Vec<(String, crate::PPtr)> {
+    let mut out = Vec::new();
+    if let Some(p) = f.pptr("m_Font") {
+        out.push(("font".to_owned(), p));
+    }
+    for (i, name) in STATES.iter().enumerate() {
+        if let Some(p) = f.fields(name).and_then(|s| s.pptr("m_Background")) {
+            out.push((i.to_string(), p));
+        }
+    }
+    out
+}
+
+/// Write a deserialized GUIStyle into its style, state and offset bags.
+pub(crate) fn restore_style(e: &Engine, vm: &mut Runtime, obj: crysirror_dotnet::clr::ObjectRef, f: &crate::managed::Fields, refs: Vec<(String, Value)>) -> R<()> {
+    let style = ptr(vm, &Value::Object(obj))?;
+    let put = |e: &Engine, vm: &mut Runtime, owner: isize, name: &str, v: Value| -> R<()> {
+        let root = match &v {
+            Value::Object(o) => Some(vm.root(*o)?),
+            _ => None,
+        };
+        e.bags()?.values.insert((owner, name.to_owned()), (v, root));
+        Ok(())
+    };
+    if let Some(name) = f.string("m_Name") {
+        let v = e.string(vm, name)?.unwrap_or(Value::Null);
+        put(e, vm, style, "name", v.clone())?;
+        put(e, vm, style, "rawName", v)?;
+    }
+    for (field, prop) in [("m_FontSize", "fontSize"), ("m_FontStyle", "fontStyle"), ("m_Alignment", "alignment"), ("m_TextClipping", "clipping"), ("m_ImagePosition", "imagePosition"),
+        ("m_WordWrap", "wordWrap"), ("m_RichText", "richText"), ("m_StretchWidth", "stretchWidth"), ("m_StretchHeight", "stretchHeight")] {
+        if let Some(v) = f.int(field) {
+            put(e, vm, style, prop, Value::I32(v as i32))?;
+        }
+    }
+    for (field, prop) in [("m_FixedWidth", "fixedWidth"), ("m_FixedHeight", "fixedHeight")] {
+        if let Some(v) = f.float(field) {
+            put(e, vm, style, prop, Value::F32(v as f32))?;
+        }
+    }
+    if let Some(c) = f.components("m_ContentOffset") {
+        let v = e.layouts.new_vec2(vm, glam::Vec2::new(c.first().copied().unwrap_or(0.0), c.get(1).copied().unwrap_or(0.0)))?;
+        put(e, vm, style, "contentOffset", v)?;
+    }
+    for (i, name) in STATES.iter().enumerate() {
+        let state = Child::State.get(e, style, i as i32)?;
+        if let Some(c) = f.fields(name).and_then(|s| s.components("m_TextColor")) {
+            let v = e.layouts.new_color(vm, [0, 1, 2, 3].map(|k| c.get(k).copied().unwrap_or(0.0)))?;
+            put(e, vm, state, "textColor", v)?;
+        }
+    }
+    for (i, name) in OFFSETS.iter().enumerate() {
+        let Some(o) = f.fields(name) else { continue };
+        let side = |n: &str| o.int(n).unwrap_or(0) as i32;
+        let p = Child::Offset.get(e, style, i as i32)?;
+        e.native_set(p, NativeValue::Offset([side("m_Left"), side("m_Right"), side("m_Top"), side("m_Bottom")]))?;
+    }
+    for (key, v) in refs {
+        if key == "font" {
+            put(e, vm, style, "font", v)?;
+        } else if let Ok(i) = key.parse::<i32>() {
+            let state = Child::State.get(e, style, i)?;
+            put(e, vm, state, "background", v)?;
+        }
+    }
+    Ok(())
+}

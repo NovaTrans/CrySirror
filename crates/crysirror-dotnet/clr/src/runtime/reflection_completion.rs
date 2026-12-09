@@ -536,7 +536,7 @@ impl Runtime {
                     return_type: TypeSig::MVar(count as u32),
                 },
             };
-            let mut target = self.virtual_target(CallTarget::External(descriptor), &receiver)?;
+            let mut target = self.virtual_target(CallTarget::External(std::sync::Arc::new(descriptor)), &receiver)?;
             if let CallTarget::Managed(method) = &mut target {
                 if self
                     .assembly(method.assembly)?
