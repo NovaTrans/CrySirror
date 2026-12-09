@@ -21,6 +21,7 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
 | SRPG Studio | [srpgstudio](srpgstudio.md) | 157 | 0 |
 | Artemis / pf8 | [artemis](artemis.md) | 218 | 6 |
+| Bishop / BSXX | [bishop](bishop.md) | 638 | — |
 
 The Artemis row is hand-synced: `tools/native_api_inventory.py` fails at the
 upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
@@ -28,8 +29,6 @@ upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
 (146 native tags + 49 `CLua` methods + 23 `.ast` commands); the 6 selector
 rules are the names present in both the native catalogue and `tags.*` whose
 precedence decides execution.
-
-| Bishop / BSXX | [bishop](bishop.md) | 638 | — |
 
 Bishop's row is hand-synced: `tools/native_api_inventory.py` fails at the
 upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
