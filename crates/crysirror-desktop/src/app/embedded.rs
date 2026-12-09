@@ -404,10 +404,13 @@ fn attach_surface(
         // desktop-class 256 MiB default; the Artemis 七人 boot legitimately
         // referenced 325 textures / 268 MB in one scene and the first game
         // frame referenced 540 textures / 534 MB and the Motion opening's
-        // frame sequence peaked at 588 textures / 803 MB — the animation's
-        // frames are live layers until the scene ends (2026-12-09). Console
+        // frame sequence peaked at 588 textures / 803 MB and the tachie
+        // animation reached 1410 textures / 2 GB — the animation's frames are
+        // live layers until the scene ends (2026-12-09). The budget is
+        // host-side GPU memory; the guest CPU lease catalog keeps its 2 GiB
+        // bound inside the 4 GB emulator. Console
         // hosts keep the default through the console player path.
-        next.set_texture_budget(2048 * 1024 * 1024);
+        next.set_texture_budget(6144 * 1024 * 1024);
         core.rt().host.mesh_frame_history = Some(next.mesh_frame_history_provider());
         *renderer = Some((next, config.format));
     }
