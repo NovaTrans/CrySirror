@@ -55,6 +55,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
 | [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
+| [Artemis / pf8](../crates/crysirror-artemis/README.md) | `pf8` volumes with `SHA-1(index)` payload pads, Artemis Script `.iet`/`.asb` tag streams, the Lua 5.1 framework and `CLua` surface, layers, text, audio and native save containers. |
 
 ## KiriKiri
 
@@ -281,6 +282,24 @@ Saves are refused in both directions. See
 [native-api/srpgstudio.md](native-api/srpgstudio.md) for the contract and
 [validation/srpgstudio.md](validation/srpgstudio.md) for what one copy was
 observed doing.
+
+## Artemis
+
+Artemis Engine titles keep everything in `root.pfs` and its `root.pfs.NNN`
+patch volumes: `pf8` archives whose 20-byte payload pad is `SHA-1` of the
+volume's own index, so nothing is hard-coded and a later volume overrides an
+earlier name. The adapter mounts the volumes through the client's asset
+capability (network directories work the same as local ones), reads the pack's
+`system.ini` for the stage and boot script, and executes the original tag
+streams. `CLua` and `tags.*` run on the shared Lua 5.1 engine; the game's own
+Lua framework is data and is never rewritten.
+
+Native saves (`BOWG`/`BOWX`), video frames, custom shaders, network and
+platform calls are explicit refusals rather than silent fallbacks, and the
+static native surface has an unknown denominator. Profile, mounts, gaps and the
+platform matrix are in the
+[adapter README](../crates/crysirror-artemis/README.md); the per-name contract
+is [native-api/artemis.md](native-api/artemis.md).
 
 ## Network storage
 

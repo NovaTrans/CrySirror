@@ -2006,6 +2006,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-artemis"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-lua",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "flate2",
+ "log",
+ "serde",
+ "serde_json",
+ "sha1 0.11.0",
+ "tempfile",
+]
+
+[[package]]
 name = "crysirror-asset"
 version = "0.2.0"
 dependencies = [
@@ -2702,6 +2719,7 @@ dependencies = [
  "core-foundation 0.10.1",
  "crysirror-amanatsu",
  "crysirror-aoi",
+ "crysirror-artemis",
  "crysirror-audio",
  "crysirror-avg32",
  "crysirror-bgi-integrated",
