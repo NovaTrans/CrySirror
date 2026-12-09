@@ -817,8 +817,8 @@ fn call(
             let ObjectData::Array { elements, .. } = vm.heap.get_mut(args[1].as_object()?)? else {
                 unreachable!()
             };
-            for (dest, &byte) in elements[offset..offset + data.len()].iter_mut().zip(&data) {
-                *dest = Value::I32(i32::from(byte));
+            for (k, &byte) in data.iter().enumerate() {
+                elements.set(offset + k, Value::I32(i32::from(byte)))?;
             }
             result.map(|data| Some(Value::I32(data.len() as i32)))
         }
@@ -832,8 +832,7 @@ fn call(
                 let ObjectData::Array { elements, .. } = vm.heap.get(args[1].as_object()?)? else {
                     unreachable!()
                 };
-                let data = elements[start..end]
-                    .iter()
+                let data = elements.slice_vec(start..end)?.into_iter()
                     .map(|v| v.as_i32().map(|b| b as u8))
                     .collect::<Result<Vec<_>>>()?;
                 write(vm, r, &data)?;

@@ -980,9 +980,9 @@ fn installed_override_controller_managed_list_and_sample_replacement() -> Result
     let _keep = vm.root(root)?;
     let controller = Value::Object(root);
     let mut kv = vm.builtin("System.Collections.Generic.KeyValuePair`2");
-    kv.generic_args = vec![clip_type.clone(), clip_type.clone()];
+    kv.generic_args = (vec![clip_type.clone(), clip_type.clone()]).into();
     let mut list = vm.builtin("System.Collections.Generic.List`1");
-    list.generic_args = vec![kv.clone()];
+    list.generic_args = (vec![kv.clone()]).into();
     let mut mono_list = e.managed_type(&vm, "System.Collections.Generic.List`1")?;
     mono_list.generic_args = list.generic_args.clone();
     let original_constructor = vm.find_method_by_signature(&mono_list, ".ctor", &[])?;

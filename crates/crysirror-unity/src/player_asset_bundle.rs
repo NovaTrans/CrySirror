@@ -571,7 +571,7 @@ mod tests {
             })
             .context("generic LoadAsset")?;
         let mut load_asset = crysirror_dotnet::clr::MethodHandle::new(module, *token);
-        load_asset.method_args = vec![manifest_type];
+        load_asset.method_args = (vec![manifest_type]).into();
         let names = vm.find_method(module, MANIFEST, "GetAllAssetBundles", 0)?;
         let unload = vm.find_method(module, TYPE, "Unload", 1)?;
         let path = Value::Object(vm.string("C:/game/bundles/test")?);
@@ -596,7 +596,7 @@ mod tests {
             let ObjectData::Array { elements, .. } = vm.heap.get(list.as_object()?)? else {
                 anyhow::bail!("expected String[]")
             };
-            assert!(elements.iter().all(|v| vm.string_value(v).is_ok()) && !elements.is_empty());
+            assert!(elements.iter().all(|v| vm.string_value(&v).is_ok()) && !elements.is_empty());
             vm.invoke(unload.clone(), &[bundle, Value::I32(i32::from(destroy))])?;
             let query = vm.invoke(names.clone(), std::slice::from_ref(&asset));
             assert_eq!(query.is_err(), destroy);

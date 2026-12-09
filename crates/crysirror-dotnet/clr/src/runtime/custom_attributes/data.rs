@@ -26,7 +26,7 @@ impl Runtime {
                 let owner = TypeHandle {
                     assembly: method.assembly,
                     token: definition.owner,
-                    generic_args: method.type_args.clone(),
+                    generic_args: (method.type_args.clone()).into(),
                 };
                 (
                     owner,
@@ -43,7 +43,7 @@ impl Runtime {
                 external.signature.clone(),
                 external.assembly,
                 external.owner.generic_args.clone(),
-                external.method_args.clone(),
+                external.method_args.clone().into(),
             ),
         };
         if name != ".ctor"

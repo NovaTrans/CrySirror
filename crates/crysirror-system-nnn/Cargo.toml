@@ -17,6 +17,7 @@ serde_json.workspace = true
 serde.workspace = true
 crysirror-runtime = {workspace=true,optional=true}
 encoding_rs = "0.8"
+log = "0.4"
 crysirror-tasks.workspace = true
 crysirror-text.workspace = true
 crysirror-scene.workspace = true

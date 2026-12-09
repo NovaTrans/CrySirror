@@ -1,0 +1,6 @@
+LIBRARY ui.dll
+EXPORTS
+  ui_dde=_ui_dde@0
+  ui_enum=_ui_enum@0
+  ui_dialog=_ui_dialog@0
+  ui_dinput=_ui_dinput@0

@@ -731,7 +731,7 @@ mod tests {
             let ObjectData::Array { elements, .. } = vm.heap.get(array)? else {
                 anyhow::bail!("expected Unity object array")
             };
-            Ok(elements.contains(&behaviour))
+            Ok(elements.iter().any(|v| v == behaviour))
         };
         let get = vm.find_method(module, "UnityEngine.Object", "get_hideFlags", 0)?;
         let set = vm.find_method(module, "UnityEngine.Object", "set_hideFlags", 1)?;

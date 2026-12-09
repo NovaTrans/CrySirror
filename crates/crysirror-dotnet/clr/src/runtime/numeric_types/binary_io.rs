@@ -33,7 +33,7 @@ pub(super) fn buffer(
     } else {
         "System.ReadOnlySpan`1"
     });
-    ty.generic_args = vec![TypeHandle::builtin(5)];
+    ty.generic_args = (vec![TypeHandle::builtin(5)]).into();
     let span = vm.span_from_array(&ty, input.clone(), start, None)?;
     Ok(text::View {
         span,

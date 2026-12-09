@@ -73,6 +73,20 @@ impl GlbBuilder {
         Ok(i)
     }
 
+    /// Like `image`, but the GLB references the image by a relative URI
+    /// (for example a host-registered model image) instead of embedding it.
+    pub fn image_uri(&mut self, key: &str, uri: impl FnOnce() -> Result<(String, &'static str)>) -> Result<usize> {
+        if let Some(i) = self.images.get(key) {
+            return Ok(*i);
+        }
+        let (uri, mime) = uri()?;
+        self.doc.images.push((Vec::new(), mime));
+        let i = self.doc.images.len() - 1;
+        self.doc.image_uris.insert(i, uri);
+        self.images.insert(key.to_owned(), i);
+        Ok(i)
+    }
+
     pub fn material(&mut self, name: &str, engine: PbrMaterial) -> usize {
         self.doc.materials.push(glb::Material {
             name: name.into(),

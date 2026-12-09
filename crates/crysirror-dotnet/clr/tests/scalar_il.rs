@@ -147,3 +147,22 @@ fn conditional_paths_validate_stack_depth_and_branch_boundaries() {
         assert!(vm.define_scalar_il(2, true, 3, bad).is_err());
     }
 }
+
+#[test]
+fn nested_calls_preserve_argument_order_and_the_stack_below_the_arguments() {
+    let mut vm = Runtime::new();
+    let subtract = vm.define_scalar_il(2, true, 2, vec![0x02, 0x03, 0x59, 0x2a]).unwrap();
+    let one = vm.define_scalar_factory(|_| Ok(1)).unwrap();
+
+    // Keep 10 on the caller's stack while subtract(a, b) and one() execute.
+    let mut code = vec![0x1f, 10, 0x02, 0x03, 0x28];
+    code.extend(subtract.token.to_le_bytes());
+    code.push(0x28);
+    code.extend(one.token.to_le_bytes());
+    code.extend([0x58, 0x58, 0x2a]);
+    let caller = vm.define_scalar_il(2, true, 3, code).unwrap();
+    for (a, b) in [(11, 3), (3, 11), (15, 0)] {
+        let value = vm.invoke(caller.clone(), &[Value::I32(a), Value::I32(b)]).unwrap();
+        assert_eq!(value, Some(Value::I32(10 + (a - b) + 1)));
+    }
+}

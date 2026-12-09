@@ -600,7 +600,7 @@ impl NSystemVm {
         Ok(out)
     }
     fn play(&mut self, h: &mut dyn HostServices, channel: u32, path: String, looping: bool) -> Result<()> {
-        let ticket = h.begin_audio(
+        let ticket = match h.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
                 channel,
@@ -617,7 +617,15 @@ impl NSystemVm {
                     ..Default::default()
                 },
             },
-        )?;
+        ) {
+            Ok(ticket) => ticket,
+            // A sound that cannot start is skipped; the command completes as
+            // if it had finished.
+            Err(error) => {
+                log::warn!("N-System sound '{path}' unavailable, continuing without it: {error:#}");
+                return Ok(());
+            }
+        };
         self.audio_pending.push(ticket);
         Ok(())
     }
@@ -630,7 +638,12 @@ impl NSystemVm {
                 AudioPreparePhase::Ready => h.release_audio(self.client, ticket)?,
                 AudioPreparePhase::Failed => {
                     h.release_audio(self.client, ticket)?;
-                    bail!("N-System audio preparation: {}", prepared.error.unwrap_or_default());
+                    // The sound never started, so whatever asked for it
+                    // completes as if it had ended.
+                    log::warn!(
+                        "N-System audio unavailable, continuing without it: {}",
+                        prepared.error.unwrap_or_else(|| "preparation failed".into())
+                    );
                 }
             }
         }
@@ -969,8 +982,13 @@ impl NSystemVm {
             // OnClickVOICEBTN 0x4036C0: replay the current voice.
             0 => {
                 if let Some(name) = self.last_voice.clone() {
-                    let path = self.asset("voice", &name, "ogg")?;
-                    self.play(h, VOICE_CHANNEL, path, false)?;
+                    match self.asset("voice", &name, "ogg") {
+                        Ok(path) => self.play(h, VOICE_CHANNEL, path, false)?,
+                        // A missing voice never starts; the button does nothing.
+                        Err(error) => log::warn!(
+                            "N-System voice '{name}' unavailable, continuing without it: {error:#}"
+                        ),
+                    }
                 }
             }
             // OnClickBLPREVBTN 0x405350 / OnClickBLNEXTBTN 0x405490.
@@ -1259,10 +1277,19 @@ impl NSystemVm {
             BGMPLAY => {
                 Self::arity(c, 4)?;
                 let name = if c.operands[0].is_string() { utf8(&self.string(&c.operands[0])?) } else { bail!("BGMPLAY BGMLIST index is not mapped") };
-                let path = self.asset("bgm", &name, "ogg")?;
-                self.play(h, BGM_CHANNEL, path, true)?;
-                let flag = self.value(&c.operands[2])?.clamp(0, 255) as u8;
-                self.bgm = Some((name, flag));
+                match self.asset("bgm", &name, "ogg") {
+                    Ok(path) => {
+                        self.play(h, BGM_CHANNEL, path, true)?;
+                        let flag = self.value(&c.operands[2])?.clamp(0, 255) as u8;
+                        self.bgm = Some((name, flag));
+                    }
+                    // A missing track leaves the BGM slot empty; the script
+                    // continues without music.
+                    Err(error) => {
+                        log::warn!("N-System music '{name}' unavailable, continuing without it: {error:#}");
+                        self.bgm = None;
+                    }
+                }
                 Flow::Next
             }
             // 0x437FC0: wait flag, fade ms.
@@ -1282,7 +1309,13 @@ impl NSystemVm {
                 Self::arity(c, 2)?;
                 let slot = self.value(&c.operands[0])?;
                 let name = utf8(&self.string(&c.operands[1])?);
-                self.asset("se", &name, "ogg")?;
+                // The slot records the name even when the sound is absent;
+                // SEPLAY reports the same absence once per command.
+                if let Err(error) = self.asset("se", &name, "ogg") {
+                    log::warn!(
+                        "N-System sound effect '{name}' unavailable, continuing without it: {error:#}"
+                    );
+                }
                 self.se.insert(slot, name);
                 if self.phase == 0 {
                     self.phase = 1;
@@ -1296,10 +1329,18 @@ impl NSystemVm {
                 let channel = SE_CHANNEL + u32::try_from(v[0]).ok().filter(|s| *s < 64).context("SE slot")?;
                 if self.phase == 0 {
                     let name = self.se.get(&v[0]).cloned().with_context(|| format!("SEPLAY unread slot {}", v[0]))?;
-                    let path = self.asset("se", &name, "ogg")?;
-                    self.play(h, channel, path, v[3] != 0)?;
-                    if v[3] != 0 {
-                        self.se_loops.insert(v[0]);
+                    match self.asset("se", &name, "ogg") {
+                        Ok(path) => {
+                            self.play(h, channel, path, v[3] != 0)?;
+                            if v[3] != 0 {
+                                self.se_loops.insert(v[0]);
+                            }
+                        }
+                        // A missing sound effect never starts, so the slot
+                        // ends immediately (a wait still observes the end).
+                        Err(error) => log::warn!(
+                            "N-System sound effect '{name}' unavailable, continuing without it: {error:#}"
+                        ),
                     }
                     if v[2] != 0 {
                         self.phase = 1;
@@ -1443,8 +1484,13 @@ impl NSystemVm {
                 }
                 let speaker_on = usize::try_from(self.current_char).map_or(true, |i| self.config_ex.chars.get(i).is_none_or(|c| c.0));
                 if !name.is_empty() && !skipping && !self.force_skip && speaker_on {
-                    let path = self.asset("voice", &name, "ogg")?;
-                    self.play(h, VOICE_CHANNEL, path, false)?;
+                    match self.asset("voice", &name, "ogg") {
+                        Ok(path) => self.play(h, VOICE_CHANNEL, path, false)?,
+                        // A missing voice never starts; the text still shows.
+                        Err(error) => log::warn!(
+                            "N-System voice '{name}' unavailable, continuing without it: {error:#}"
+                        ),
+                    }
                 }
                 self.last_voice = (!name.is_empty()).then_some(name);
                 Flow::Next

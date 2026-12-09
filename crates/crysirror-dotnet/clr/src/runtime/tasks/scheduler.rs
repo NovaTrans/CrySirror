@@ -461,14 +461,14 @@ pub(super) fn continue_with(
     } else {
         "System.Action`1"
     });
-    plain.generic_args = vec![method.owner.clone()];
+    plain.generic_args = (vec![method.owner.clone()]).into();
     plain.generic_args.extend(result_type.clone());
     let mut stateful = vm.builtin_type(if result_type.is_some() {
         "System.Func`3"
     } else {
         "System.Action`2"
     });
-    stateful.generic_args = vec![method.owner.clone(), TypeHandle::builtin(28)];
+    stateful.generic_args = (vec![method.owner.clone(), TypeHandle::builtin(28)]).into();
     stateful.generic_args.extend(result_type.clone());
     let has_state = callback_type == stateful;
     if callback_type != plain && !has_state {
@@ -655,7 +655,7 @@ pub(super) fn remove_registered_work(
             if lengths.len() != 1 {
                 return Err(invalid("Task registration list is not one-dimensional"));
             }
-            elements.retain(|entry| *entry != Value::Object(work));
+            elements.retain(|entry| *entry != Value::Object(work))?;
             lengths[0] = elements.len();
             Ok(elements.is_empty())
         })?;

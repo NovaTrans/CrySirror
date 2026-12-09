@@ -5,6 +5,30 @@
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 
+/// Which passes draw a renderable entity: the camera and shadow maps (`On`),
+/// the camera only (`Off`) or shadow maps only (`Only`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShadowCasting {
+    #[default]
+    On,
+    Off,
+    Only,
+}
+impl ShadowCasting {
+    pub fn is_on(&self) -> bool {
+        *self == Self::On
+    }
+    /// Drawn into shadow maps.
+    pub fn casts(self) -> bool {
+        self != Self::Off
+    }
+    /// Drawn for cameras (and probe captures).
+    pub fn visible(self) -> bool {
+        self != Self::Only
+    }
+}
+
 /// Dynamic diffuse global illumination volume (ADR 0028): a grid of
 /// irradiance probes centred on the entity, refreshed a few per frame by
 /// rendering the lit scene around each probe. Each refresh sees the previous

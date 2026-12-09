@@ -34,6 +34,10 @@ pub struct Assets {
     /// Immutable GLBs with explicit release_model ownership on native 64-bit hosts.
     models: BTreeMap<String, Arc<[u8]>>,
     model_bytes: usize,
+    /// Registered GLBs referencing uploaded model images (by cache key), and
+    /// each image's number of referencing GLBs.
+    model_image_users: BTreeMap<String, Vec<String>>,
+    model_image_refs: BTreeMap<String, usize>,
     limit: usize,
     surfaces: BTreeMap<(ClientId, u32), Surface>,
 }
@@ -62,6 +66,33 @@ impl SurfaceSnapshot {
 }
 pub const SURFACE_PREFIX: &str = "__surface/";
 pub const MAX_SURFACES_PER_CLIENT: usize = crysirror_core::service::MAX_CANVAS_SURFACES_PER_CLIENT;
+/// A content-addressed image uploaded for adapter-built models.
+fn is_model_image(path: &str) -> bool {
+    path.strip_prefix("__crysirror/tex-").is_some_and(|rest| rest.ends_with(".png") || rest.ends_with(".jpg"))
+}
+
+/// Relative image URIs of a GLB's JSON chunk (empty for embedded images or
+/// an unreadable header; the import reports those).
+fn model_image_uris(glb: &[u8]) -> Vec<String> {
+    let Some(len) = glb.get(12..16).map(|b| u32::from_le_bytes(b.try_into().unwrap()) as usize) else {
+        return Vec::new();
+    };
+    let Some(json) = glb.get(20..20 + len).filter(|_| glb.get(16..20) == Some(b"JSON")) else {
+        return Vec::new();
+    };
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(json) else {
+        return Vec::new();
+    };
+    doc.get("images")
+        .and_then(|i| i.as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(|i| i.get("uri")?.as_str())
+        .filter(|uri| !uri.starts_with("data:") && !uri.contains('/') && is_model_image(&format!("__crysirror/{uri}")))
+        .map(str::to_owned)
+        .collect()
+}
+
 impl Assets {
     /// Run a presenter against an admitted capture's immutable dynamic images
     /// and font catalog. Restores live resource lookup even on unwind.
@@ -105,6 +136,8 @@ impl Assets {
             total: 0,
             models: BTreeMap::new(),
             model_bytes: 0,
+            model_image_users: BTreeMap::new(),
+            model_image_refs: BTreeMap::new(),
             limit: 256 * 1024 * 1024,
             surfaces: BTreeMap::new(),
         })
@@ -281,7 +314,19 @@ impl Assets {
             );
             return Ok(());
         }
-        if asynchronous::DEFAULT_PREPARED_BUDGET.is_none() && path.ends_with(".glb") {
+        if path.ends_with(".glb") {
+            let images = model_image_uris(&data)
+                .into_iter()
+                .map(|uri| self.key(client, &format!("__crysirror/{uri}")))
+                .collect::<Result<Vec<_>>>()?;
+            for image in &images {
+                *self.model_image_refs.entry(image.clone()).or_default() += 1;
+            }
+            if !images.is_empty() {
+                self.model_image_users.insert(key.clone(), images);
+            }
+        }
+        if asynchronous::DEFAULT_PREPARED_BUDGET.is_none() && (path.ends_with(".glb") || is_model_image(path)) {
             let total = self.model_bytes.checked_add(data.len()).context("generated model byte count overflow")?;
             if let Some(limit) = self.asynchronous.budget {
                 ensure!(total <= limit, "generated models exceed {} MiB budget (resident={}, incoming={})", limit >> 20, self.model_bytes, data.len());
@@ -305,7 +350,39 @@ impl Assets {
             self.model_bytes -= bytes.len();
         }
         self.release_prepared_path(client, path);
+        // The last model referencing an uploaded image releases it.
+        for image in self.model_image_users.remove(&key).unwrap_or_default() {
+            if let Some(n) = self.model_image_refs.get_mut(&image) {
+                *n -= 1;
+                if *n == 0 {
+                    self.model_image_refs.remove(&image);
+                    self.drop_generated_key(&image);
+                }
+            }
+        }
         Ok(())
+    }
+    /// Drop uploaded model images that no registered model references.
+    pub fn purge_unreferenced_model_images(&mut self) {
+        let orphans: Vec<String> = self
+            .models
+            .keys()
+            .chain(self.bytes.keys())
+            .filter(|k| k.split_once(':').and_then(|(_, rest)| rest.split_once(':')).is_some_and(|(_, p)| is_model_image(p)))
+            .filter(|k| !self.model_image_refs.contains_key(*k))
+            .cloned()
+            .collect();
+        for key in orphans {
+            self.drop_generated_key(&key);
+        }
+    }
+    fn drop_generated_key(&mut self, key: &str) {
+        if let Some(bytes) = self.bytes.remove(key) {
+            self.total -= bytes.len();
+        }
+        if let Some(bytes) = self.models.remove(key) {
+            self.model_bytes -= bytes.len();
+        }
     }
     /// Whether `path` is served by a mounted container for this client (its
     /// bytes cannot change while mounted, unlike plain project files).

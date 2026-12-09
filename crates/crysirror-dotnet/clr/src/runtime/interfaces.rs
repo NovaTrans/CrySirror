@@ -90,7 +90,7 @@ impl Runtime {
         }
         let method_args = match target {
             CallTarget::Managed(method) => method.method_args.clone(),
-            CallTarget::External(method) => method.method_args.clone(),
+            CallTarget::External(method) => (method.method_args.clone()).into(),
         };
         let implementations: Vec<_> = self
             .assembly(owner.assembly)?
@@ -105,7 +105,7 @@ impl Runtime {
             )?;
             match &mut declaration {
                 CallTarget::Managed(method) => method.method_args = method_args.clone(),
-                CallTarget::External(method) => method.method_args = method_args.clone(),
+                CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = (method_args.clone()).into(),
             }
             let mut matches = self.same_declared_slot(&declaration, target)?;
             if !matches && variant_fallback {
@@ -120,7 +120,7 @@ impl Runtime {
                 )?;
                 match &mut body {
                     CallTarget::Managed(method) => method.method_args = method_args.clone(),
-                    CallTarget::External(method) => method.method_args = method_args.clone(),
+                    CallTarget::External(method) => std::sync::Arc::make_mut(method).method_args = (method_args.clone()).into(),
                 }
                 // For variant lookup, one interface may provide multiple
                 // MethodImpls for different constructed forms of this slot.

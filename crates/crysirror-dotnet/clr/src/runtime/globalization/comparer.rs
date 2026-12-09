@@ -103,7 +103,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(e), left)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(e)), left)?;
         let actual = self.value_type(left)?;
         if matches!(&target,CallTarget::External(e) if e.owner==owner)
             && !self.is_value_type(&actual)?
@@ -135,7 +135,7 @@ impl Runtime {
             method_args: vec![],
             method_token: None,
         };
-        let target = self.virtual_target(CallTarget::External(method), value)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), value)?;
         let actual = self.value_type(value)?;
         if matches!(&target,CallTarget::External(e) if e.owner==owner)
             && self.is_value_type(&actual)?

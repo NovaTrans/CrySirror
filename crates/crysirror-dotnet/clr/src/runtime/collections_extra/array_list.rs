@@ -74,7 +74,7 @@ fn source(vm: &Runtime, o: ObjectRef) -> Result<Value> {
 fn name(vm: &Runtime, o: ObjectRef) -> Result<String> {
     let ty = vm.object_type_data(vm.heap.get(o)?);
     if ty.is_builtin() {
-        vm.base_type_name(&ty)
+        vm.base_type_name(&ty).map(Into::into)
     } else {
         Ok(ARRAYLIST.into())
     }
@@ -125,7 +125,7 @@ fn monitor(vm: &mut Runtime, value: Value, enter: bool) -> VmResult<()> {
     vm.monitor_call(&method, &[value])?;
     Ok(())
 }
-fn modified() -> Trap {
+pub(super) fn modified() -> Trap {
     managed(
         "System.InvalidOperationException",
         "Collection was modified; enumeration operation may not execute.",
@@ -198,7 +198,7 @@ fn invoke(
 ) -> VmResult<Option<Value>> {
     let mut owner = vm.builtin_type(owner);
     if vm.base_type_name(&owner)?.contains('`') {
-        owner.generic_args = vec![TypeHandle::builtin(28)];
+        owner.generic_args = (vec![TypeHandle::builtin(28)]).into();
     }
     vm.async_interface_call(receiver, owner, method, params, result, args)
 }
@@ -372,7 +372,7 @@ fn update(
     }
     Ok(result)
 }
-fn collect(vm: &mut Runtime, value: Value) -> VmResult<Vec<Value>> {
+pub(super) fn collect(vm: &mut Runtime, value: Value) -> VmResult<Vec<Value>> {
     if value == Value::Null {
         return Err(param(vm, "System.ArgumentNullException", "c"));
     }
@@ -416,7 +416,7 @@ fn new_values(vm: &mut Runtime, values: Vec<Value>, capacity: usize) -> VmResult
     let object = vm.new_object(&ty)?;
     let root = vm.heap.root(object)?;
     let mut list = vm.builtin_type("System.Collections.Generic.List`1");
-    list.generic_args = vec![TypeHandle::builtin(28)];
+    list.generic_args = (vec![TypeHandle::builtin(28)]).into();
     let data = vm.list_new_values(&list, values, capacity)?;
     put(vm, object, SOURCE, Value::Object(data))?;
     put(vm, object, VERSION, Value::I32(0))?;
@@ -687,7 +687,7 @@ fn api(
             (values, n)
         };
         let mut list = vm.builtin_type("System.Collections.Generic.List`1");
-        list.generic_args = vec![obj];
+        list.generic_args = (vec![obj]).into();
         let source = vm.list_new_values(&list, values, capacity)?;
         put(vm, o, SOURCE, Value::Object(source))?;
         put(vm, o, VERSION, Value::I32(0))?;
@@ -1296,7 +1296,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut mapped = e.clone();
-        mapped.owner = owner.clone();
+        std::sync::Arc::make_mut(&mut mapped).owner = owner.clone();
         Ok(Some(CallTarget::External(mapped)))
     }
 }

@@ -28,7 +28,7 @@ impl Runtime {
         offset_type: bool,
     ) -> VmResult<Option<Value>> {
         let n = e.name.as_str();
-        let p = self.external_key(e)?.parameter_types;
+        let p = self.external_key(e)?.parameter_types.clone();
         let returned = self.resolve_sig(e.assembly, &e.signature.return_type,
             &e.owner.generic_args, &e.method_args)?;
         let returned = self.type_name(&returned)?;

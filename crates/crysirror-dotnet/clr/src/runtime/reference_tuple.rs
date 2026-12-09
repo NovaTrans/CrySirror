@@ -145,7 +145,7 @@ pub(crate) fn virtual_target(vm: &Runtime, target: &CallTarget,
         };
     if !valid { return Ok(None); }
     let mut forwarded = e.clone();
-    forwarded.owner = actual.clone();
+    std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
     Ok(Some(CallTarget::External(forwarded)))
 }
 
@@ -578,7 +578,7 @@ fn chain_type(vm: &mut Runtime, family: &str, flat: &[TypeHandle])
         return Err(invalid("tuple extension arity"));
     }
     let mut ty = vm.builtin_type(&format!("{family}`{}", flat.len().min(8)));
-    ty.generic_args = flat[..flat.len().min(7)].to_vec();
+    ty.generic_args = (flat[..flat.len().min(7)].to_vec()).into();
     if flat.len() > 7 {
         ty.generic_args.push(chain_type(vm, family, &flat[7..])?);
     }

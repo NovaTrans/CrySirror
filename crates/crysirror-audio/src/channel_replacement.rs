@@ -219,6 +219,7 @@ impl ChannelAudio {
         );
         let charge = Arc::new(Charge { budget, bytes });
         let realtime = self.jobs.nonblocking;
+        let midi_bank = self.midi_banks.get(&owner).and_then(std::sync::Weak::upgrade);
         let workers = pool.clone();
         let task = pool.spawn(move |cancel| {
             let mut out = Vec::with_capacity(inputs.len());
@@ -256,9 +257,9 @@ impl ChannelAudio {
                     } => {
                         let gain = p.decode_gain;
                         (
-                            asset(encoded, gain, storage.as_ref())?,
+                            asset(encoded, gain, storage.as_ref(), midi_bank.as_deref())?,
                             intro
-                                .map(|s| asset(s, gain, storage.as_ref()))
+                                .map(|s| asset(s, gain, storage.as_ref(), midi_bank.as_deref()))
                                 .transpose()?,
                             p,
                         )

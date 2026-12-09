@@ -10,6 +10,22 @@ impl Runtime {
         let CallTarget::External(external) = target else {
             return Ok(None);
         };
+        // A primitive's IComparable.CompareTo(object) (a generic method
+        // constrained to IComparable over a primitive type argument).
+        if external.owner.is_builtin()
+            && external.owner.generic_args.is_empty()
+            && actual.is_builtin()
+            && matches!(actual.token, 2..=13 | 24 | 25)
+            && external.name == "CompareTo"
+            && external.signature.has_this
+            && external.signature.params == [TypeSig::Object]
+            && external.signature.return_type == TypeSig::I4
+            && self.base_type_name(&external.owner)? == "System.IComparable"
+        {
+            let mut forwarded = external.clone();
+            std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
+            return Ok(Some(CallTarget::External(forwarded)));
+        }
         if !external.owner.is_builtin()
             || !external.owner.generic_args.is_empty()
             || !matches!(
@@ -53,7 +69,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = if enumeration {
+        std::sync::Arc::make_mut(&mut forwarded).owner = if enumeration {
             self.builtin_type("System.Enum")
         } else {
             actual.clone()
@@ -165,7 +181,7 @@ impl Runtime {
                         sentinel: None,
                     },
                 };
-                let mut target = self.virtual_target(CallTarget::External(external), &args[0])?;
+                let mut target = self.virtual_target(CallTarget::External(std::sync::Arc::new(external)), &args[0])?;
                 let receiver = if let CallTarget::Managed(method) = &mut target {
                     if self
                         .assembly(method.assembly)?

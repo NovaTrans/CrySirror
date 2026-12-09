@@ -74,7 +74,7 @@ pub(super) fn call(
                 element_type: element,
                 lengths,
                 lower_bounds,
-                elements,
+                elements: elements.into(),
             },
         )?;
         return Ok(None);
@@ -135,7 +135,7 @@ pub(super) fn call(
         }
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(destination.as_object()?)? {
             for (offset, value) in values.into_iter().enumerate() {
-                elements[di + offset] = value;
+                elements.set(di + offset, value)?;
             }
         }
         return Ok(None);
@@ -152,7 +152,7 @@ pub(super) fn call(
             .ok_or_else(|| argument("range exceeds array"))?;
         let default = vm.default_value(&element)?;
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(args[0].as_object()?)? {
-            elements[start..end].fill(default);
+            elements.fill(start, end - start, &default)?;
         }
         return Ok(None);
     }
@@ -216,7 +216,7 @@ pub(super) fn call(
                     .into());
                 }
                 if let ObjectData::Array { elements, .. } = vm.heap.get_mut(object)? {
-                    elements[at] = value;
+                    elements.set(at, value)?;
                 }
                 Ok(None)
             } else if e.name == "Address" {
@@ -235,7 +235,7 @@ pub(super) fn call(
                 element_type: element,
                 lengths,
                 lower_bounds,
-                elements: values,
+                elements: values.into(),
             })?;
             Ok(Some(Value::Object(copy)))
         }

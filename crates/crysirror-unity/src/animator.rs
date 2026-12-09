@@ -81,6 +81,7 @@ pub enum UiProperty {
     /// `Transform.m_LocalScale` component.
     Scale(usize),
     Fill,
+    RaycastTarget,
 }
 
 impl Binding {
@@ -102,7 +103,11 @@ impl Binding {
                         return Some(UiProperty::Color(i));
                     }
                 }
-                (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                if a == crc32("m_RaycastTarget") {
+                    Some(UiProperty::RaycastTarget)
+                } else {
+                    (a == crc32("m_FillAmount")).then_some(UiProperty::Fill)
+                }
             }
             _ => None,
         }
@@ -551,6 +556,11 @@ impl Playback {
     }
 
     /// Unity exposes the outgoing state as current throughout a transition.
+    /// The active cross-fade of `layer`: (elapsed, duration) in seconds.
+    pub(crate) fn fade(&self, layer: usize) -> Option<(f32, f32)> {
+        self.layers.get(layer)?.fading.as_ref().map(|f| (f.1, f.2))
+    }
+
     pub(crate) fn state_cursor(&self, layer: usize, next: bool) -> Option<(usize, f32)> {
         let cursor = self.layers.get(layer)?;
         let state = match (&cursor.fading, next) {
@@ -735,6 +745,8 @@ pub fn apply_ugui(scene: &Scene6, root: usize, values: &[(Binding, usize, f32)],
                 st.scale = Some(p);
             }
             UiProperty::Fill => st.fill = Some(*v),
+            // The offline draw-only extractor has no GraphicRaycaster.
+            UiProperty::RaycastTarget => { if !unsupported.contains(b) {unsupported.push(b.clone());} }
         }
     }
     unsupported

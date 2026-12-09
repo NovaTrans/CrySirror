@@ -102,7 +102,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
                     let samples = std::sync::Arc::make_mut(&mut pcm.samples);
                     for (i, v) in elements.iter().take(len).enumerate() {
                         let k = (start + i) % samples.len();
-                        samples[k] = f32_arg(v)?;
+                        samples[k] = f32_arg(&v)?;
                     }
                 } else {
                     for i in 0..len {
@@ -172,8 +172,8 @@ fn create(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
         let ObjectData::Array { elements, .. } = vm.heap.get(buf)? else {
             return Err(host("invalid PCM callback buffer"));
         };
-        for (s, v) in samples.iter_mut().zip(elements) {
-            *s = f32_arg(v)?;
+        for (s, v) in samples.iter_mut().zip(elements.iter()) {
+            *s = f32_arg(&v)?;
         }
     }
     e.audio()?.runtime_clips.insert(

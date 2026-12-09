@@ -67,7 +67,7 @@ fn ty(code: u32) -> Shape {
 impl Runtime {
     fn lp_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut result = self.builtin_type(name);
-        result.generic_args = args.to_vec();
+        result.generic_args = (args.to_vec()).into();
         result
     }
 
@@ -475,7 +475,7 @@ impl Runtime {
                     .into());
                 }
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                    elements[index as usize + offset] = value;
+                    elements.set(index as usize + offset, value)?;
                 }
             }
             Ok(())

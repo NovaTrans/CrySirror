@@ -213,48 +213,60 @@ fn keys_from(e: &Engine, vm: &mut Runtime, v: &Value) -> R<Vec<Key>> {
     Ok(keys)
 }
 
-/// Serialized engine payloads of inline value classes.
-pub(crate) fn restore_native(e: &Engine, vm: &mut Runtime, class: &str, obj: ObjectRef, f: &Fields) -> R<()> {
-    let p = ptr(vm, &Value::Object(obj))?;
+/// A serialized `AnimationCurve`.
+pub(crate) fn curve_from_fields(f: &Fields) -> Curve {
     let num = |v: &crate::managed::Value| match v {
         crate::managed::Value::Float(x) => *x as f32,
         crate::managed::Value::Int(i) => *i as f32,
         _ => 0.0,
     };
+    let mut c = Curve { keys: Vec::new(), pre: f.int("m_PreInfinity").unwrap_or(2) as i32, post: f.int("m_PostInfinity").unwrap_or(2) as i32, rotation_order: f.int("m_RotationOrder").unwrap_or(4) as i32 };
+    for k in f.array("m_Curve").unwrap_or(&[]) {
+        if let crate::managed::Value::Struct(k) = k {
+            let g = |n: &str| k.get(n).map(num).unwrap_or(0.0);
+            c.keys.push(Key {
+                time: g("time"),
+                value: g("value"),
+                in_tangent: g("inSlope"),
+                out_tangent: g("outSlope"),
+                mode: g("weightedMode") as i32,
+                in_weight: g("inWeight"),
+                out_weight: g("outWeight"),
+            });
+        }
+    }
+    c
+}
+
+/// A serialized `Gradient`.
+pub(crate) fn gradient_from_fields(f: &Fields) -> GradientData {
+    let nc = f.int("m_NumColorKeys").unwrap_or(2) as usize;
+    let na = f.int("m_NumAlphaKeys").unwrap_or(2) as usize;
+    let mut g = GradientData { colors: Vec::new(), alphas: Vec::new(), mode: f.int("m_Mode").unwrap_or(0) as i32 };
+    for i in 0..8 {
+        let key = f.components(&format!("key{i}")).filter(|c| c.len() >= 4).map(|c| [c[0], c[1], c[2], c[3]]).unwrap_or([1.0; 4]);
+        if i < nc {
+            let t = f.int(&format!("ctime{i}")).unwrap_or(0) as f32 / 65535.0;
+            g.colors.push(([key[0], key[1], key[2]], t));
+        }
+        if i < na {
+            let t = f.int(&format!("atime{i}")).unwrap_or(0) as f32 / 65535.0;
+            g.alphas.push((key[3], t));
+        }
+    }
+    g
+}
+
+/// Serialized engine payloads of inline value classes.
+pub(crate) fn restore_native(e: &Engine, vm: &mut Runtime, class: &str, obj: ObjectRef, f: &Fields) -> R<()> {
+    let p = ptr(vm, &Value::Object(obj))?;
     match class {
         "UnityEngine.AnimationCurve" => {
-            let mut c = Curve { keys: Vec::new(), pre: f.int("m_PreInfinity").unwrap_or(2) as i32, post: f.int("m_PostInfinity").unwrap_or(2) as i32, rotation_order: f.int("m_RotationOrder").unwrap_or(4) as i32 };
-            for k in f.array("m_Curve").unwrap_or(&[]) {
-                if let crate::managed::Value::Struct(k) = k {
-                    let g = |n: &str| k.get(n).map(num).unwrap_or(0.0);
-                    c.keys.push(Key {
-                        time: g("time"),
-                        value: g("value"),
-                        in_tangent: g("inSlope"),
-                        out_tangent: g("outSlope"),
-                        mode: g("weightedMode") as i32,
-                        in_weight: g("inWeight"),
-                        out_weight: g("outWeight"),
-                    });
-                }
-            }
+            let c = curve_from_fields(f);
             e.native_set(p, NativeValue::Curve(c))
         }
         "UnityEngine.Gradient" => {
-            let nc = f.int("m_NumColorKeys").unwrap_or(2) as usize;
-            let na = f.int("m_NumAlphaKeys").unwrap_or(2) as usize;
-            let mut g = GradientData { colors: Vec::new(), alphas: Vec::new(), mode: f.int("m_Mode").unwrap_or(0) as i32 };
-            for i in 0..8 {
-                let key = f.components(&format!("key{i}")).filter(|c| c.len() >= 4).map(|c| [c[0], c[1], c[2], c[3]]).unwrap_or([1.0; 4]);
-                if i < nc {
-                    let t = f.int(&format!("ctime{i}")).unwrap_or(0) as f32 / 65535.0;
-                    g.colors.push(([key[0], key[1], key[2]], t));
-                }
-                if i < na {
-                    let t = f.int(&format!("atime{i}")).unwrap_or(0) as f32 / 65535.0;
-                    g.alphas.push((key[3], t));
-                }
-            }
+            let g = gradient_from_fields(f);
             e.native_set(p, NativeValue::Gradient(g))
         }
         "UnityEngine.RectOffset" => {

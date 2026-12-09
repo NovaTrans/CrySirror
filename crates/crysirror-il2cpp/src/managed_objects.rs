@@ -360,7 +360,7 @@ fn allocate(
         element_type,
         lengths: vec![shape.references],
         lower_bounds: vec![0],
-        elements,
+        elements: elements.into(),
     })?;
     let root = runtime.root(object)?;
     // object_new allocates before running ClassInit. Reentrancy must not hold
@@ -790,7 +790,7 @@ fn allocate_vector(
             if source.len() > length - elements.len() {
                 return Err(clr::Error::Host("invalid vector copy extent".into()));
             }
-            elements.extend_from_slice(source);
+            elements.extend(source.iter());
         }
         if elements.len() != length {
             return Err(clr::Error::Host("short vector copy".into()));
@@ -802,7 +802,7 @@ fn allocate_vector(
         element_type,
         lengths: vec![length],
         lower_bounds: vec![0],
-        elements,
+        elements: elements.into(),
     })?;
     let root = runtime.root(object)?;
     let ObjectData::Array { elements, .. } = runtime.heap.get(object)? else {
@@ -899,10 +899,10 @@ fn vector_access(
         return Err(clr::Error::Host("invalid vector backing".into()));
     };
     if op == VectorOp::Store {
-        elements[index] = value.map_or(Value::Null, Value::Object);
+        elements.set(index, value.map_or(Value::Null, Value::Object))?;
         return Ok(None);
     }
-    let id = match elements[index] {
+    let id = match elements.at(index) {
         Value::Null => 0,
         Value::Object(o) => *st
             .tickets
@@ -978,10 +978,9 @@ impl ReferenceField {
                 let ObjectData::Array { elements, .. } = runtime.heap.get_mut(object)? else {
                     return Err(clr::Error::Host("invalid object reference storage".into()));
                 };
-                let field = elements
-                    .get_mut(slot)
-                    .ok_or_else(|| clr::Error::Host("invalid object reference slot".into()))?;
-                *field = target.map_or(Value::Null, Value::Object);
+                elements
+                    .set(slot, target.map_or(Value::Null, Value::Object))
+                    .map_err(|_| clr::Error::Host("invalid object reference slot".into()))?;
             } else if let Some(obj) = target {
                 let root = runtime.root(obj)?;
                 st.statics.try_reserve(1).map_err(limit)?;
@@ -999,8 +998,9 @@ impl ReferenceField {
                 };
                 match elements.get(slot) {
                     Some(Value::Null) => None,
-                    Some(Value::Object(o)) => Some(*o),
+                    Some(Value::Object(o)) => Some(o),
                     _ => return Err(clr::Error::Host("invalid object reference slot".into())),
+
                 }
             } else {
                 st.statics

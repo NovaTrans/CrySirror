@@ -3,8 +3,16 @@
 CrySirror opens original game directories and reads their scripts and resources
 in place. Game detection, archive mounting and startup are automatic.
 
+A missing or undecodable asset (image, animation, voice, music, sound effect,
+movie or data file) degrades only the native object that requested it: the
+object stays empty, the sound is skipped, the movie ends, and the adapter logs
+one diagnostic while the script keeps running. This policy is shared with the
+engine services: a failed media decoder fails only its own resource slot, and a
+font without a glyph draws its missing-glyph box. Script-semantic failures,
+unsupported formats/opcodes and save writes still fail visibly.
+
 Implementation details: [opcode and syscall lists](native-api/README.md).
-For Siglus, BGI, SoftPAL and RFVP, use the
+For Siglus, BGI, SoftPAL, RFVP and CMVS, use the
 [upstream versions and integration changes](INTEGRATED_ENGINES.md).
 
 ## Installed-game launch
@@ -32,6 +40,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [BGI / Ethornell](#bgi-and-softpal) | BP scenarios, ARC resources, CBG graphics, character composition, text, effects, audio and game saves. |
 | [SoftPAL](#bgi-and-softpal) | PAL resources and scripts, sprites, text, choices, animation, audio, movies and game saves. |
 | [RFVP / FAVORITE View Point](#rfvp) | HCB scenarios, BIN archives and loose resources, graphics, text, effects, audio, movies, custom cursors and game saves. |
+| [CMVS / CVNS](#cmvs--cvns) | PS2/PS3/PSS scenarios, CPZ1–CPZ7 archives, PB2/PB3/JBP1/JBPD/MSK graphics, text, effects, Ogg/WAV audio, MGV/CMV movies, custom cursors and native game saves across 26+ Purple Software build profiles. |
 | [minori](../crates/crysirror-minori/README.md) | Adopted ef first tale AA scenario VM and shared minori PAZ archive profiles. |
 | [NScripter](#nscripter) | Text scenarios, SAR/NSA archives, sprites, animation, ruby, choices, menus, backlog, skip/auto, audio and movies. |
 | [Circus](#circus) | Native ADV_TXT/MES profiles, PCK/DAT resources, CRXG graphics, XPCM audio, dialogue, menus, screen effects and native save slots. |
@@ -42,8 +51,10 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [System-NNN](#system-nnn) | SPT scenarios, Black Cyc archives, DWQ graphics, VAW audio, text, choices and picture effects. |
 | [SugarPot](#sugarpot) | The Tsukumo no Tsuki format: AOS2/SCR resources, ABM/BMP graphics, sprites, text, choices, audio, movies and the H-scene gallery. |
 | [N-System](#n-system) | MSD scenarios, FJSYS banks, MGD graphics, text, choices, transitions, title/option/extras screens, original saves. |
+| [RPG Maker XP / VX / VX Ace](../crates/crysirror-rgss/README.md) | RGSS1–3 script packages, tile maps, windows, input, audio and Marshal saves. Knight-Blade, Legionwood and Crysalis reached their titles, saved and resumed on desktop. |
 | [Malie / MalieSystem](../crates/crysirror-malie/README.md) | EXEC scenarios, LIBP resources, MGF/DZI graphics, SVG/Squirrel UI, dialogue, choices, audio, movies and portable saves. Original-save and platform limits are recorded in the adapter reference. |
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
+| [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
 
 ## KiriKiri
 
@@ -102,6 +113,16 @@ resources. Features include native graphics and text composition, transitions,
 streaming audio, custom cursors and original game saves. Movies can be read from
 native archives as well as loose files.
 
+## CMVS / CVNS
+
+Runs Purple Software CMVS (`cmvs.cfg`, PS2/PS3, CPZ1–CPZ7) and CVNS (`cvns.cfg`,
+PSS) installations through the integrated `crysirror-cmvs-native` runtime.
+Profile detection selects the matching build automatically; features include
+offscreen GPU scene composition, OpenType text layout, transitions, pull-mode
+streaming audio, pure-Rust MGV1/Theora and CMV video playback, custom cursors,
+and native save slots (`system.dat`, `saveNNN.dat`, `cmvs.cfg` overlay). Use
+`--nls sjis|gbk|utf8` to override script text encoding when needed.
+
 ## NScripter
 
 Supports SAR/NSA archives and original text scenarios, numeric/string/array
@@ -121,6 +142,22 @@ PCM/Ogg audio, transitions, falling sprite effects, native save slots and thumbn
 
 The older DC4 MES format can be recognized but cannot be played. XPCM spectral
 audio formats are unavailable.
+
+ADV32 MES `0xA6B9` is recognized and runs through the DC4 Plus Harmony executor
+after its native +3 opcode and operand shift is normalized. Save and full-game
+acceptance for that profile are separate and not claimed here.
+
+DC4 MES `0xAAB6` uses the shared native dispatcher with its own operand
+boundaries. ADV32 MES `0x9E97` uses the earlier classic opcode remap without
+the `0x9F9A` retiming. Neither profile has a commercial-title acceptance claim
+here.
+
+ADV32 MES `0x9F9A` (Dal Segno) maps the classic opcode set onto the same
+executor at parse time, including the `0x6a` continuation and the dialogue-only
+`+0x20` byte shift. Dal Segno boots to the title screen and plays the opening
+movie with subtitles. The installation-key dialog is native DRM, not an MES
+compatibility path; local engine validation can build with the off-by-default
+`validation-bypass-license` feature. Save and full-game acceptance are separate.
 
 ## CatSystem2
 
@@ -202,6 +239,27 @@ GAMEnn.SAV, CONFIG.SAV and Novel.ini keep their original formats in
 CrySirror's save directory; copy existing files there to use them. Other
 N-System builds need their own profile. See [native-api/nsystem.md](native-api/nsystem.md).
 
+## Aoi / AGS
+
+Aoi (the AGS engine family) is an `adopt` integration under ABI profile
+`aoi-win32-x86-box8`: VFS version `0x0101`, BOX8 bodies as XOR-`0x5F`
+ciphertext, `AOIEV8` event scripts. The crate is
+[`crysirror-aoi`](../crates/crysirror-aoi/README.md).
+
+* Archives mount through the shared `aoi/vfs` reader; BOX8 containers are parsed
+  in the adapter because they are engine-specific.
+* Images go to the shared `aoi/iph`/`aoi/agf` decoders, audio to the shared
+  `aoi/aog` transform. The adapter owns no decoder, renderer or mixer.
+* The title frame is a native task (`0x409d51`), not a script draw; scripts
+  never reference a `tit_*` entry. `native::boot_title` reproduces that task over
+  the shared decoder, and the adapter runs it once when `GameStart` ends and then
+  waits for input instead of ending the session.
+* The syscall surface is the 63 `AGS.dll` exports the instruction handlers
+  reach, each with one status: 9 handled, 48 recorded, 1 open (Indeo 5 movies,
+  ADR 0105), 5 original no-ops.
+* Native saves (`dragon.sav/dragon.dat` + `dragon.red`) are read-only in this
+  state: the field layout is not established, so no save is written.
+
 ## SRPG Studio
 
 Onboarding only, not a playable port yet. `data.dts` (`SDTS`, version 1) and
@@ -216,10 +274,9 @@ Engine id `srpgstudio` registers with the player, and the folder is recognised
 from the two container headers. The data section after the store run decrypts
 under its `_dynamic` key, its key copy is checked against `system.dat`, and the
 command-record grammar and five command classes are decoded; the frame machine
-runs the enter/move cycle over a decoded list. Nothing maps a list to its command
-class and `root.getEventCommandObject()` is `Open`
-(`SATD-srpgstudio-event-container`), so a session boots, hands one frame boundary
-and waits; 93 of the 98 exercised `root.*` members are `Open` and fail by name.
+runs the enter/move cycle over a decoded list. The event driver locates the retail record list, and
+`root.getEventCommandObject()` exposes the running command's decoded fields.
+Of the 98 exercised `root.*` members, 59 are still open and fail by name.
 Saves are refused in both directions. See
 [native-api/srpgstudio.md](native-api/srpgstudio.md) for the contract and
 [validation/srpgstudio.md](validation/srpgstudio.md) for what one copy was

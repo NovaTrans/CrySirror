@@ -1204,7 +1204,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
     pub(crate) fn decimal_virtual_call(
@@ -1410,7 +1410,7 @@ impl Runtime {
                             {
                                 elements
                                     .iter()
-                                    .map(Value::as_i32)
+                                    .map(|v| v.as_i32())
                                     .collect::<Result<Vec<_>>>()?
                             }
                             _ => return Err(invalid("Decimal bits must be Int32[]").into()),

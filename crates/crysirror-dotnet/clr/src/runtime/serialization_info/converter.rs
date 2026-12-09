@@ -124,7 +124,7 @@ impl Runtime {
                 invalid("serialization converter bridge requires a private descriptor").into(),
             );
         }
-        let mut target = self.virtual_target(CallTarget::External(method), &receiver)?;
+        let mut target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &receiver)?;
         if let CallTarget::Managed(managed) = &mut target {
             if self
                 .assembly(managed.assembly)?
@@ -196,7 +196,7 @@ impl Runtime {
             (vec![TypeHandle::builtin(28)], vec![value], target.clone())
         };
         let method = self.ser_internal_method(CONVERTER_INTERFACE, &name, true, parameters, result);
-        let dispatched = self.virtual_target(CallTarget::External(method.clone()), &converter)?;
+        let dispatched = self.virtual_target(CallTarget::External(std::sync::Arc::new(method.clone())), &converter)?;
         if matches!(&dispatched, CallTarget::External(e) if self.base_type_name(&e.owner).ok().as_deref()==Some(CONVERTER))
         {
             let result = self.ser_builtin_convert(&args[0], target, boxed)?;

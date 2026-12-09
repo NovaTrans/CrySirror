@@ -263,6 +263,10 @@ pub struct Machine {
     pub system: crate::system::System,
     pub res: Resources,
     pub(crate) programs: BTreeMap<String, Arc<Program>>,
+    /// SJIS tunnel table for scripts rewritten by VNTextPatch; absent means
+    /// the scripts are original CP932.
+    pub(crate) tunnel: Option<Arc<crate::tunnel::Tunnel>>,
+    tunnel_loaded: bool,
     uploads: BTreeMap<(String, i32), (String, [u32; 2])>,
     next_upload: u32,
     published: BTreeSet<u32>,
@@ -285,7 +289,11 @@ pub struct Machine {
 
 pub(crate) fn string(program: &Program, operand: &Operand) -> Result<String> {
     let Operand::String(range) = operand else { bail!("WS2 string operand expected") };
-    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(&program.bytes()[range.clone()]);
+    let bytes = &program.bytes()[range.clone()];
+    if let Some(tunnel) = program.tunnel() {
+        return tunnel.decode(bytes);
+    }
+    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(bytes);
     ensure!(!errors, "WS2 string is not CP932");
     Ok(text.into_owned())
 }
@@ -329,6 +337,8 @@ impl Machine {
             system: Default::default(),
             res: Resources { client, archives, index: BTreeMap::new(), pna: BTreeMap::new() },
             programs: BTreeMap::new(),
+            tunnel: None,
+            tunnel_loaded: false,
             uploads: BTreeMap::new(),
             next_upload: 0x5800_0000,
             published: BTreeSet::new(),
@@ -358,7 +368,12 @@ impl Machine {
             Ok(host.storage(this.client)?.read(&VfsPath::new(Mount::Asset, &path)?)?.to_vec())
         };
         let mut names: Vec<String> = ["VariableSize.lua", "VersionInfo.lua", "GameInfo.lua", "LegacyGame.lua"].map(String::from).to_vec();
-        let include = read(self, host, "LegacyGame.inc")?;
+        // Older AdvHD builds embed the whole system in LegacyGame.lua and ship
+        // no include list; only read the optional LegacyGame.inc when present.
+        let include = match self.resolve(host, "LegacyGame.inc") {
+            Ok(path) => host.storage(self.client)?.read(&VfsPath::new(Mount::Asset, &path)?)?.to_vec(),
+            Err(_) => Vec::new(),
+        };
         for line in String::from_utf8_lossy(&include).lines() {
             let line = line.trim();
             if line.is_empty() {
@@ -431,16 +446,34 @@ impl Machine {
         result
     }
 
+    /// Load the VNTextPatch tunnel table once; a game without `sjis_ext.bin`
+    /// keeps strict CP932 decoding. A present but malformed table fails here.
+    fn ensure_tunnel(&mut self, host: &mut dyn HostServices) -> Result<()> {
+        if self.tunnel_loaded {
+            return Ok(());
+        }
+        self.tunnel_loaded = true;
+        let storage = host.storage(self.client)?;
+        let path = VfsPath::new(Mount::Asset, "sjis_ext.bin")?;
+        if let Ok(bytes) = storage.read(&path) {
+            self.tunnel = Some(Arc::new(crate::tunnel::Tunnel::parse(&bytes)?));
+        }
+        Ok(())
+    }
+
     pub(crate) fn program(&mut self, host: &mut dyn HostServices, scene: &str) -> Result<Arc<Program>> {
         let key = scene.to_ascii_uppercase();
         if let Some(program) = self.programs.get(&key) {
             return Ok(program.clone());
         }
+        self.ensure_tunnel(host)?;
         let path = self.resolve(host, &format!("{scene}.ws2"))?;
         let raw = host.storage(self.client)?.read(&VfsPath::new(Mount::Asset, &path)?)?;
         ensure!(raw.len() <= crate::program::MAX_SCRIPT_BYTES, "WS2 byte budget");
         let bytes: Arc<[u8]> = raw.iter().map(|b| b.rotate_right(2)).collect::<Vec<_>>().into();
-        let program = Arc::new(Program::parse(Profile::V3, bytes, || Ok(()))?);
+        let program = Arc::new(
+            Program::parse(Profile::V3, bytes, || Ok(()))?.with_tunnel(self.tunnel.clone()),
+        );
         self.programs.insert(key, program.clone());
         Ok(program)
     }
@@ -864,9 +897,20 @@ impl Machine {
     pub(crate) fn play(&mut self, host: &mut dyn HostServices, channel: u32, slot: &str, file: &str, looping: bool, music: bool, volume: i16) -> Result<()> {
         let setting = if self.system.loaded { self.lua_call(host, "getSoundVolume", vec![crysirror_lua::Value::str(slot)])?.first().and_then(crysirror_lua::Value::as_f64).unwrap_or(1000.) } else { 1000. };
         let gain = f32::from(volume.clamp(0, 10)) / 10. * (setting / 1000.).clamp(0., 1.) as f32;
-        let path = self.resolve(host, file)?;
+        let path = match self.resolve(host, file) {
+            Ok(path) => path,
+            // A sound that cannot be acquired never starts and the slot stays
+            // unloaded; the command completes as if it had finished.
+            Err(error) => {
+                log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                return Ok(());
+            }
+        };
         let bus = if music { PcmBus::Music } else if slot.starts_with("char") { PcmBus::Voice } else { PcmBus::Sfx };
-        start_audio(host, self.client, &mut self.state, channel, &path, looping, gain, bus)?;
+        if let Err(error) = start_audio(host, self.client, &mut self.state, channel, &path, looping, gain, bus) {
+            log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+            return Ok(());
+        }
         if looping {
             self.state.music.insert(slot.to_owned(), (file.to_owned(), looping, volume));
         }
@@ -1212,6 +1256,14 @@ impl Machine {
                     return Ok(Some(VmYield::WaitUntil(deadline)));
                 }
             }
+            0x74 => {
+                // Observed in 00_pro01 right after 0x11 starts a timer:
+                // operands are a timer label and a one-byte mode string. The
+                // native notification does not change the deadline that 0x12
+                // waits for, so consume both strings without extra state.
+                let _timer = string(program, &o[0])?;
+                let _mode = string(program, &o[1])?;
+            }
             0x14 => {
                 let id = match o[0] {
                     Operand::Integer(v) => v,
@@ -1295,6 +1347,12 @@ impl Machine {
                 self.state.quake = None;
                 self.state.rule = None;
                 self.dirty = true;
+            }
+            0x19 => {
+                // Empty-operand message/page boundary observed between
+                // `message_close` and the next speaker line. The 0x14/0x16
+                // opcodes own the page and click state, so no extra state is
+                // needed here.
             }
             0x35 => {
                 let layer = string(program, &o[0])?;
@@ -1786,8 +1844,20 @@ impl Bridge<'_> {
                 let gain = (crate::system::num(a, 3)? / 1000.).clamp(0., 1.) as f32;
                 let music = name == "BgmPlay";
                 let channel = sound_channel(&slot);
-                let path = self.res.resolve(self.services, &file)?;
-                start_audio(self.services, self.client, self.state, channel, &path, music, gain, if music { PcmBus::Music } else { PcmBus::Ui })?;
+                //A sound that cannot be acquired never starts and the slot
+                //stays unloaded; the Lua call completes without it.
+                let path = match self.res.resolve(self.services, &file) {
+                    Ok(path) => path,
+                    Err(error) => {
+                        log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                        return Ok(vec![]);
+                    }
+                };
+                let started = start_audio(self.services, self.client, self.state, channel, &path, music, gain, if music { PcmBus::Music } else { PcmBus::Ui });
+                if let Err(error) = started {
+                    log::warn!("AdvHD sound '{file}' unavailable, continuing without it: {error:#}");
+                    return Ok(vec![]);
+                }
                 self.state.lua_sounds.insert(slot);
                 vec![]
             }
@@ -2207,7 +2277,12 @@ pub(crate) fn poll_audio(host: &mut dyn HostServices, client: ClientId, state: &
             AudioPreparePhase::Ready => host.release_audio(client, ticket)?,
             AudioPreparePhase::Failed => {
                 host.release_audio(client, ticket)?;
-                bail!("AdvHD audio preparation: {}", prepared.error.unwrap_or_default());
+                // The sound never started, so whatever asked for it completes
+                // as if it had finished.
+                log::warn!(
+                    "AdvHD audio unavailable, continuing without it: {}",
+                    prepared.error.unwrap_or_else(|| "preparation failed".into())
+                );
             }
         }
     }

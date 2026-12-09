@@ -404,7 +404,7 @@ fn value_chunk(vm: &mut Runtime, r: &Value, args: &[Value]) -> VmResult<i32> {
         }
         if let ObjectData::Array { elements, .. } = vm.heap.get_mut(buffer)? {
             for (i, &unit) in value[..n].iter().enumerate() {
-                elements[index + copied + i] = Value::I32(unit as i32);
+                elements.set(index + copied + i, Value::I32(unit as i32))?;
             }
         }
         if (0xd800..=0xdbff).contains(&value[n - 1]) {

@@ -152,7 +152,7 @@ fn family(name: &str) -> Option<Family> {
 }
 fn generic(vm: &mut Runtime, name: &str, args: &[TypeHandle]) -> TypeHandle {
     let mut ty = vm.builtin_type(name);
-    ty.generic_args = args.to_vec();
+    ty.generic_args = (args.to_vec()).into();
     ty
 }
 fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
@@ -229,20 +229,20 @@ pub(super) fn parents(
         match name {
             "System.Collections.Immutable.IImmutableList`1" => result.push((
                 "System.Collections.Generic.IReadOnlyList`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             )),
             "System.Collections.Immutable.IImmutableSet`1" => result.push((
                 "System.Collections.Generic.IReadOnlyCollection`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             )),
             "System.Collections.Immutable.IImmutableDictionary`2" => result.push((
                 "System.Collections.Generic.IReadOnlyDictionary`2",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             )),
             "System.Collections.Immutable.IImmutableQueue`1"
             | "System.Collections.Immutable.IImmutableStack`1" => result.push((
                 "System.Collections.Generic.IEnumerable`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             )),
             _ => {}
         }
@@ -265,31 +265,31 @@ pub(super) fn parents(
         return Ok(result);
     }
     if name.contains("+Enumerator") {
-        result.push(("System.Collections.Generic.IEnumerator`1", vec![element]));
+        result.push(("System.Collections.Generic.IEnumerator`1", (vec![element]).into()));
         if kind.dictionary() {
-            result.push(("System.Collections.IDictionaryEnumerator", vec![]));
+            result.push(("System.Collections.IDictionaryEnumerator", (vec![]).into()));
         }
         return Ok(result);
     }
     if kind.frozen() && name != kind.name() {
-        result.push((kind.name(), ty.generic_args.clone()));
+        result.push((kind.name(), ty.generic_args.to_vec()));
         return Ok(result);
     }
     let builder = name.ends_with("+Builder");
     if kind.dictionary() {
         result.push((
             "System.Collections.Generic.IDictionary`2",
-            ty.generic_args.clone(),
+            ty.generic_args.to_vec(),
         ));
         result.push((
             "System.Collections.Generic.IReadOnlyDictionary`2",
-            ty.generic_args.clone(),
+            ty.generic_args.to_vec(),
         ));
-        result.push(("System.Collections.IDictionary", vec![]));
+        result.push(("System.Collections.IDictionary", (vec![]).into()));
         if !builder && !kind.frozen() {
             result.push((
                 "System.Collections.Immutable.IImmutableDictionary`2",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             ));
         }
     } else if matches!(kind, Family::Array | Family::List | Family::SortedSet)
@@ -297,34 +297,34 @@ pub(super) fn parents(
     {
         result.push((
             "System.Collections.Generic.IList`1",
-            ty.generic_args.clone(),
+            ty.generic_args.to_vec(),
         ));
         result.push((
             "System.Collections.Generic.IReadOnlyList`1",
-            ty.generic_args.clone(),
+            ty.generic_args.to_vec(),
         ));
         if !(builder && kind == Family::Array) {
-            result.push(("System.Collections.IList", vec![]));
+            result.push(("System.Collections.IList", (vec![]).into()));
         }
         if !builder && matches!(kind, Family::Array | Family::List) {
             result.push((
                 "System.Collections.Immutable.IImmutableList`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             ));
         }
     }
     if kind.set() {
-        result.push(("System.Collections.Generic.ISet`1", ty.generic_args.clone()));
+        result.push(("System.Collections.Generic.ISet`1", ty.generic_args.to_vec()));
         if !builder {
             result.push((
                 "System.Collections.Generic.IReadOnlySet`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             ));
         }
         if !builder && !kind.frozen() {
             result.push((
                 "System.Collections.Immutable.IImmutableSet`1",
-                ty.generic_args.clone(),
+                ty.generic_args.to_vec(),
             ));
         }
     }
@@ -335,27 +335,27 @@ pub(super) fn parents(
             } else {
                 "System.Collections.Immutable.IImmutableStack`1"
             },
-            ty.generic_args.clone(),
+            ty.generic_args.to_vec(),
         ));
     } else {
         result.push((
             "System.Collections.Generic.ICollection`1",
-            vec![element.clone()],
+            (vec![element.clone()]).into(),
         ));
         result.push((
             "System.Collections.Generic.IReadOnlyCollection`1",
-            vec![element.clone()],
+            (vec![element.clone()]).into(),
         ));
         if !(builder && matches!(kind, Family::Array | Family::HashSet)) {
-            result.push(("System.Collections.ICollection", vec![]));
+            result.push(("System.Collections.ICollection", (vec![]).into()));
         }
     }
-    result.push(("System.Collections.Generic.IEnumerable`1", vec![element]));
+    result.push(("System.Collections.Generic.IEnumerable`1", (vec![element]).into()));
     if kind == Family::Array && !builder {
-        result.push(("System.IEquatable`1", vec![ty.clone()]));
-        result.push(("System.Collections.IStructuralEquatable", vec![]));
-        result.push(("System.Collections.IStructuralComparable", vec![]));
-        result.push(("System.Collections.Immutable.IImmutableArray", vec![]));
+        result.push(("System.IEquatable`1", (vec![ty.clone()]).into()));
+        result.push(("System.Collections.IStructuralEquatable", (vec![]).into()));
+        result.push(("System.Collections.IStructuralComparable", (vec![]).into()));
+        result.push(("System.Collections.Immutable.IImmutableArray", (vec![]).into()));
     }
     Ok(result)
 }
@@ -423,7 +423,7 @@ fn array_values(vm: &Runtime, array: ObjectRef) -> Result<Vec<Value>> {
             lengths,
             lower_bounds,
             ..
-        } if lengths.len() == 1 && lower_bounds == &[0] => Ok(elements.clone()),
+        } if lengths.len() == 1 && lower_bounds == &[0] => Ok(elements.to_vec()),
         _ => Err(invalid("immutable storage is not a vector")),
     }
 }
@@ -455,9 +455,8 @@ fn snapshot(vm: &Runtime, receiver: &Value) -> Result<Snapshot> {
         let count = number(vm, receiver, ARRAY_COUNT, 0)?;
         let live = match vm.heap.get(storage)? {
             ObjectData::Array { elements, .. } if count >= 0 => elements
-                .get(..count as usize)
-                .ok_or_else(|| invalid("array builder count exceeds its backing"))?
-                .to_vec(),
+                .get_range(..count as usize)
+                .ok_or_else(|| invalid("array builder count exceeds its backing"))?,
             _ => return Err(invalid("array builder count exceeds its backing")),
         };
         // Callback mutations can remove a value from the array. Retain owners

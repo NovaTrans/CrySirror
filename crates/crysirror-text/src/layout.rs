@@ -315,11 +315,14 @@ impl TextSystem {
                 return Ok(alias);
             }
         }
-        anyhow::bail!(
-            "no font in fallback chain {:?} covers grapheme {:?}",
-            style.fonts,
-            text
-        )
+        // No fallback face covers this grapheme (symbols or emoji in game
+        // text): keep the first face and draw its missing-glyph box instead of
+        // stopping the game on one uncovered character.
+        let first = style.fonts.first().context("text style without a font")?;
+        if let Some(c) = text.chars().find(|c| !ignorably_missing(*c)) {
+            crate::report_missing_glyph(first, c);
+        }
+        Ok(first.as_str())
     }
     #[allow(clippy::too_many_arguments)]
     fn shape_text(
@@ -405,10 +408,11 @@ impl TextSystem {
                 if text[start..end].chars().all(ignorably_missing) {
                     continue;
                 }
-                ensure!(
-                    info.glyph_id != 0 || text[start..end].chars().all(ignorably_missing),
-                    "shaper produced missing glyph in {font}"
-                );
+                if info.glyph_id == 0 {
+                    if let Some(c) = text[start..end].chars().find(|c| !ignorably_missing(*c)) {
+                        crate::report_missing_glyph(&font, c);
+                    }
+                }
                 let advance = if options.writing == WritingMode::Horizontal {
                     pos.x_advance as f32 * scale
                 } else {

@@ -2878,6 +2878,17 @@ fn parse_tag_content(
         if parser.is_eof() {
             break;
         }
+        if parser.peek() == Some('=') {
+            // AdvHD scripts contain anonymous "= value" fragments, e.g.
+            // `[cutin angle = visible = "true"]`. The native parser skips
+            // them instead of failing the whole tag.
+            parser.bump();
+            parser.skip_space();
+            if !parser.is_eof() {
+                parser.parse_value()?;
+            }
+            continue;
+        }
         attributes.push(parser.parse_attribute()?);
     }
 
@@ -3886,6 +3897,18 @@ mod tests {
         assert_eq!(lit(&next(&mut parser), "text"), Some("A"));
         assert_eq!(lit(&next(&mut parser), "text"), Some("B"));
         assert_eq!(parser.next_tag().unwrap(), None);
+    }
+
+    #[test]
+    fn anonymous_attribute_fragments_are_skipped() {
+        let mut parser = KagParser::new();
+        parser
+            .load_scenario_text("first.ks", "[cutin angle = visible = \"true\"]A")
+            .unwrap();
+        let tag = next(&mut parser);
+        assert_eq!(tag.tagname, "cutin");
+        assert_eq!(lit(&tag, "angle"), Some("visible"));
+        assert_eq!(lit(&next(&mut parser), "text"), Some("A"));
     }
 
     #[test]

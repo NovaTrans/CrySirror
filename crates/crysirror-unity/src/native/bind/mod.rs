@@ -21,11 +21,14 @@ pub(crate) mod mesh;
 pub(crate) mod msgpack;
 pub(crate) mod particles;
 pub(crate) mod nav_settings;
+pub(crate) mod capture;
 pub(crate) mod physics;
 pub(crate) mod playerloop;
 pub(crate) mod probes;
 pub(crate) mod props;
 pub(crate) mod quality;
+pub(crate) mod format_utility;
+pub(crate) mod tilemap;
 pub(crate) mod renderer;
 pub(crate) mod rendertexture;
 pub(crate) mod runtime;
@@ -34,6 +37,16 @@ pub(crate) mod text;
 pub(crate) mod ui;
 pub(crate) mod values;
 pub(crate) mod web;
+pub(crate) mod caching;
+pub(crate) mod player_stubs;
+pub(crate) mod xr;
+pub(crate) mod analytics;
+pub(crate) mod misc_core;
+pub(crate) mod readback;
+pub(crate) mod sh;
+mod light_probes;
+mod shader_variants;
+pub(crate) mod components_extra;
 pub(crate) mod win32;
 pub(crate) mod extras;
 pub(crate) mod playables;
@@ -68,6 +81,13 @@ pub(crate) fn on(
                 crysirror_dotnet::clr::Error::Host(m) if !m.contains(" (in native ") => {
                     crysirror_dotnet::clr::Error::Host(format!("{m} (in native {label})"))
                 }
+                crysirror_dotnet::clr::Error::Managed { type_name, message, stack_trace }
+                    if stack_trace.is_empty() && type_name.starts_with("UnityEngine.") => {
+                    match e.managed_type(vm, &type_name).and_then(|ty| vm.guest_exception(&ty, &message)) {
+                        Ok(exception) => exception,
+                        Err(error) => error,
+                    }
+                }
                 other => other,
             })
         });
@@ -80,6 +100,8 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     runtime::install(vm, engine);
     values::install(vm, engine);
     web::install(vm, engine);
+    caching::install(vm, engine);
+    components_extra::install(vm, engine);
     scenes::install(vm, engine);
     assets::install(vm, engine);
     json::install(vm, engine);
@@ -113,6 +135,15 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     lines::install(vm, engine);
     culling::install(vm, engine);
     compute::install(vm, engine);
+    xr::install(vm, engine);
+    analytics::install(vm, engine);
+    misc_core::install(vm, engine);
+    readback::install(vm, engine);
+    sh::install(vm, engine);
+    light_probes::install(vm, engine);
+    shader_variants::install(vm, engine);
+    // Constant-returning player internals no subsystem bound.
+    player_stubs::install(vm, engine);
     // Last: only accessors no subsystem bound.
     auto::install(vm, engine);
 }

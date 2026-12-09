@@ -142,6 +142,7 @@ pub(crate) fn project(
                     mask: None, stencil: None,
                     alpha_test: false,
                     distortion: None,
+                    program: None,
                 })
             } else {
                 None

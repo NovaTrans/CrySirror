@@ -75,9 +75,9 @@ fn serialized_mesh_uses_its_material_and_lands_in_the_unity_camera() {
             revision: 5,
             width: 1,
             height: 1,
-            rgba: rgba.to_vec(),
+            rgba: rgba.to_vec().into(),
         }))
-    })
+    }, &mut model::ModelImages::embedded(&mut Default::default()))
     .unwrap()
     .unwrap();
     let model = crysirror_asset::pbr::load_pbr(&glb, |_| unreachable!()).unwrap();
@@ -153,11 +153,11 @@ fn static_batch_range_and_absent_materials_do_not_publish_other_geometry() {
         ..Default::default()
     })];
     g.batch = Some((1, 1));
-    assert!(model::build("bad-range", &d, &g, None, |_| unreachable!()).is_err());
+    assert!(model::build("bad-range", &d, &g, None, |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default())).is_err());
     g.batch = Some((0, 1));
     g.materials.clear();
     assert!(
-        model::build("empty", &d, &g, None, |_| unreachable!())
+        model::build("empty", &d, &g, None, |_| unreachable!(), &mut model::ModelImages::embedded(&mut Default::default()))
             .unwrap()
             .is_none()
     );
@@ -172,10 +172,10 @@ pub(super) fn textured_triangle(
         Ok(Some(Pixels {
             width: 1,
             height: 1,
-            rgba: vec![255, 0, 0, 255],
+            rgba: vec![255, 0, 0, 255].into(),
             revision: 1,
         }))
-    })?
+    }, &mut model::ModelImages::embedded(&mut Default::default()))?
     .context("triangle mesh was not emitted")
 }
 
@@ -280,4 +280,32 @@ fn serialized_2017_mesh_preserves_uv0_and_color_in_their_original_slots() {
     assert_eq!(m.uv[0], [[0.125, 0.75]]);
     assert_eq!(m.colors, [[1., 0., 0., 1.]]);
     assert!(m.tangents.is_empty());
+}
+
+#[test]
+fn model_texture_conversion_is_lazy_per_usage_and_observes_pixel_revisions() -> anyhow::Result<()> {
+    use std::cell::Cell;
+    let data = mesh::from_mesh6(&crate::unity6::mesh(&serialized_triangle(), &|_| None)?);
+    let geometry = geometry();
+    let mut encoded = model::EncodedImages::new();
+    let decodes = Cell::new(0);
+    let revision = Cell::new(0);
+    let lookup = |_| Ok(revision.get());
+    let mut images = model::ModelImages { encoded: &mut encoded, revision: Some(&lookup), publish: None };
+    let mut build = || {
+        model::build("texture", &data, &geometry, None, |_| {
+            decodes.set(decodes.get() + 1);
+            Ok(Some(Pixels { width: 1, height: 1, revision: revision.get(),
+                rgba: vec![revision.get() as u8, 0, 0, 255].into() }))
+        }, &mut images)
+    };
+    let first = build()?.unwrap();
+    let first_decodes = decodes.get();
+    assert!(first_decodes > 0);
+    assert_eq!(first, build()?.unwrap());
+    assert_eq!(decodes.get(), first_decodes);
+    revision.set(250);
+    assert_ne!(first, build()?.unwrap());
+    assert_eq!(decodes.get(), first_decodes * 2);
+    Ok(())
 }

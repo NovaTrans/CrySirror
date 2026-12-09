@@ -11,4 +11,5 @@ pub mod save;
 pub mod system;
 pub mod vm;
 pub mod program;
+pub mod tunnel;
 mod tables;

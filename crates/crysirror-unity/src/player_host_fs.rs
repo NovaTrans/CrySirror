@@ -6,7 +6,15 @@ use super::*;
 use crysirror_dotnet::clr::runtime::io::host_fs::{HostEntry, HostFileSystem, HostReader};
 use std::io;
 
-pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String);
+pub(super) struct StorageFs(pub Arc<dyn ClientStorage>, pub String, pub EntryCache);
+
+/// Only the install mount is immutable. The managed file bindings and other
+/// client services also write to the save mount, independently of this object.
+#[derive(Default)]
+pub(super) struct EntryCache {
+    meta: std::sync::Mutex<std::collections::HashMap<String, Option<crysirror_core::service::StorageMetadata>>>,
+    lists: std::sync::Mutex<std::collections::HashMap<String, Vec<String>>>,
+}
 
 fn err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(e.to_string())
@@ -20,12 +28,63 @@ fn denied(path: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, format!("install assets are read-only: {path}"))
 }
 
+impl Lookup for StorageFs {
+    fn metadata(&self, mount: Mount, relative: &str) -> crysirror_core::Result<Option<crysirror_core::service::StorageMetadata>> {
+        if mount != Mount::Asset {
+            return self.0.metadata(mount, relative);
+        }
+        let key = relative;
+        if let Some(m) = self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(key) {
+            return Ok(m.clone());
+        }
+        let m = self.0.metadata(mount, relative)?;
+        self.2.meta.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key.to_owned(), m.clone());
+        Ok(m)
+    }
+    fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>> {
+        if mount != Mount::Asset {
+            return self.0.list(mount, dir);
+        }
+        let key = dir;
+        if let Some(names) = self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.get(key) {
+            return Ok(names.clone());
+        }
+        let names = self.0.list(mount, dir)?;
+        self.2.lists.lock().map_err(|_| crysirror_core::Error::Io("entry cache".into()))?.insert(key.to_owned(), names.clone());
+        Ok(names)
+    }
+}
+
 impl StorageFs {
     fn located(&self, path: &str) -> io::Result<(Mount, String)> {
-        scope_read(&*self.0, path).map_err(err)
+        scope_read(self, path).map_err(err)
     }
     fn entry(&self, mount: Mount, relative: &str) -> Option<crysirror_core::service::StorageMetadata> {
-        self.0.metadata(mount, relative).ok().flatten()
+        Lookup::metadata(self, mount, relative).ok().flatten()
+    }
+    fn move_entry(&self, from: &str, to: &str, replace: bool) -> io::Result<()> {
+        let (mount, relative) = self.located(from)?;
+        let target = self.writable(to)?;
+        if self.entry(mount, &relative).is_none() {
+            return Err(not_found(from));
+        }
+        if mount == Mount::Asset || (mount == Mount::Save && installed_user_data(&relative)
+            .is_some_and(|seed| self.entry(Mount::Asset, &seed).is_some())) {
+            // A move must remove the source from the guest view. Removing only
+            // its override would reveal the read-only installation entry again.
+            return Err(denied(from));
+        }
+        let source = VfsPath::new(mount, &relative).map_err(err)?;
+        if !replace {
+            // A pristine install seed can be visible at the destination even
+            // when no entry exists on the writable mount.
+            if HostFileSystem::metadata(self, to).is_some() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, to.to_owned()));
+            }
+            self.0.rename_no_replace(&source, &target).map_err(err)
+        } else {
+            self.0.rename_replace(&source, &target).map_err(err)
+        }
     }
     fn writable(&self, path: &str) -> io::Result<VfsPath> {
         let (mount, relative) = scope(path).map_err(err)?;
@@ -80,32 +139,15 @@ impl HostFileSystem for StorageFs {
             Some(_) => self.0.remove(&p).map_err(err),
             // Present only in the installed UserData seed: nothing to remove
             // from the isolated copy.
-            None if self.metadata(path).is_some() => Ok(()),
+            None if HostFileSystem::metadata(self, path).is_some() => Ok(()),
             None => Err(not_found(path)),
         }
     }
+    fn rename_no_replace(&self, from: &str, to: &str) -> io::Result<()> {
+        self.move_entry(from, to, false)
+    }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
-        let target = self.writable(to)?;
-        let (mount, relative) = self.located(from)?;
-        let source_entry = self.entry(mount, &relative).ok_or_else(|| not_found(from))?;
-        if self.entry(target.mount(), target.relative()).is_some_and(|m| !m.is_directory) {
-            self.0.remove(&target).map_err(err)?;
-        }
-        if mount == Mount::Asset || mount != target.mount() || source_entry.is_directory {
-            // Across namespaces (including the installed seed) the move is a
-            // copy; the read-only source stays.
-            if source_entry.is_directory {
-                return Err(io::Error::new(io::ErrorKind::Unsupported, "directory move across storage namespaces"));
-            }
-            let bytes = self.read(from)?;
-            self.write(to, &bytes)?;
-            if mount != Mount::Asset {
-                self.0.remove(&VfsPath::new(mount, &relative).map_err(err)?).map_err(err)?;
-            }
-            return Ok(());
-        }
-        let source = VfsPath::new(mount, &relative).map_err(err)?;
-        self.0.rename_no_replace(&source, &target).map_err(err)
+        self.move_entry(from, to, true)
     }
     fn create_dir_all(&self, path: &str) -> io::Result<()> {
         files::create(&*self.0, path).map(|_| ()).map_err(err)
@@ -132,15 +174,15 @@ impl HostFileSystem for StorageFs {
     }
     fn list(&self, path: &str) -> io::Result<Vec<(String, bool)>> {
         let (mount, relative) = scope(path).map_err(err)?;
-        if self.metadata(path).is_none_or(|m| !m.is_dir) {
+        if HostFileSystem::metadata(self, path).is_none_or(|m| !m.is_dir) {
             return Err(not_found(path));
         }
-        let names = list_merged(&*self.0, mount, &relative).map_err(err)?;
+        let names = list_merged(self, mount, &relative).map_err(err)?;
         let base = absolute(path).map_err(err)?;
         Ok(names
             .into_iter()
             .map(|n| {
-                let is_dir = self.metadata(&format!("{base}/{n}")).is_some_and(|m| m.is_dir);
+                let is_dir = HostFileSystem::metadata(self, &format!("{base}/{n}")).is_some_and(|m| m.is_dir);
                 (n, is_dir)
             })
             .collect())

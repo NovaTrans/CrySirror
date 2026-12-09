@@ -28,6 +28,8 @@ impl Runtime {
                 "System.Int32" => TypeSig::I4,
                 "System.Object" => TypeSig::Object,
                 "System.String" => TypeSig::String,
+                "System.Runtime.Serialization.StreamingContext" => TypeSig::ValueType(*self.builtins.get(*name)
+                    .ok_or_else(|| invalid("StreamingContext is not registered"))?),
                 name => TypeSig::Class(*self.builtins.get(name).ok_or_else(|| invalid("intrinsic signature type is not registered"))?),
             },
             Sig::Generic(name, args, value_type) => TypeSig::GenericInst {
@@ -56,7 +58,7 @@ impl Runtime {
         Some(Ok(indexes.into_iter().map(|index| MethodHandle {
             assembly: usize::MAX,
             token: COLLECTION_TOKEN_BASE + (index - FIRST_COLLECTION) as u32,
-            type_args: context.clone(), method_args: Vec::new(),
+            type_args: (context.clone()).into(), method_args: (Vec::new()).into(),
         }).collect()))
     }
 

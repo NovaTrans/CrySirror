@@ -123,7 +123,7 @@ fn family(vm: &mut Runtime, value: &Value) -> Option<String> {
     let ty = vm.value_type(&v).ok()?;
     if !ty.is_builtin() || !ty.generic_args.is_empty() { return None; }
     let n = vm.base_type_name(&ty).ok()?;
-    matches!(n.as_str(),URI|BUILDER|OPTIONS).then_some(n)
+    matches!(n.as_str(),URI|BUILDER|OPTIONS).then_some((n).into())
 }
 fn parsed(vm: &mut Runtime, value: &Value) -> VmResult<Parsed> {
     if family(vm, value).as_deref() != Some(URI) {
@@ -436,7 +436,7 @@ pub(crate) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value])
     let target =
         if direct {
             owner.clone()
-        } else { if !forwarded { return None; } receiver? };
+        } else { if !forwarded { return None; } (receiver?).into() };
     if !direct && owner == OBJECT &&
             !matches!(e.name.as_str(),"ToString"|"Equals"|"GetHashCode") {
         return None;
@@ -742,7 +742,7 @@ fn instance(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], p: &[&str],
                             element_type: TypeHandle::builtin(14),
                             lengths: vec![values.len()],
                             lower_bounds: vec![0],
-                            elements: values,
+                            elements: values.into(),
                         })?;
             return Ok(Some(Value::Object(array)));
         }

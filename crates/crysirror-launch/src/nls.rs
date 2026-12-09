@@ -7,7 +7,7 @@ pub fn options(adapter: &str) -> &'static [&'static str] {
     match adapter {
         "reallive" => &["sjis", "gbk", "big5", "utf8", "western", "korean"],
         "avg32" => &["sjis", "gbk", "big5", "utf8"],
-        "rfvp" | "softpal" => &["sjis", "gbk", "utf8"],
+        "rfvp" | "softpal" | "cmvs" => &["sjis", "gbk", "utf8"],
         "nscripter" => &["sjis", "utf8"],
         "bgi" => &["sjis", "gbk"],
         _ => &[],
@@ -36,7 +36,7 @@ pub fn apply(project: &mut Value, selected: Option<&str>) -> Result<()> {
         let adapter = client["adapter"].as_str().unwrap().to_owned();
         let config = &mut client["config"];
         match adapter.as_str() {
-            "reallive" | "avg32" | "nscripter" => config["encoding"] = json!(selected),
+            "reallive" | "avg32" | "nscripter" | "cmvs" => config["encoding"] = json!(selected),
             "rfvp" | "softpal" => config["nls"] = json!(selected),
             "bgi" => config["gbk"] = json!(selected == "gbk"),
             _ => bail!("native NLS configuration unavailable"),
@@ -54,6 +54,7 @@ mod tests {
             ("avg32", "encoding", json!("gbk")),
             ("rfvp", "nls", json!("gbk")),
             ("softpal", "nls", json!("gbk")),
+            ("cmvs", "encoding", json!("gbk")),
             ("bgi", "gbk", json!(true)),
         ] {
             let mut p = json!({"clients":[{"adapter":adapter,"config":{}}]});

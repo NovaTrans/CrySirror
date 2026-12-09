@@ -901,7 +901,15 @@ impl MajiroVm {
         if with_alpha {
             let mask_stem = format!("{stem}_");
             if self.picture_path(&mask_stem).is_some() {
-                let mask = self.load_picture(host, &mask_stem)?.plane;
+                let mask = match self.load_picture(host, &mask_stem) {
+                    Ok(mask) => mask.plane,
+                    Err(error) => {
+                        //An undecodable alpha companion only drops the mask;
+                        //the page keeps its colour plane and the script runs on.
+                        self.warn(format!("Majiro mask {mask_stem:?} unavailable, drawing without it: {error:#}"));
+                        return Ok(id);
+                    }
+                };
                 let page = &self.gfx.pages[&id];
                 if mask.format == PlaneFormat::Index8
                     && mask.width == page.plane.width

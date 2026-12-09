@@ -125,6 +125,32 @@ pub trait AudioSource: Send {
 
 /// Unified resident-resource decoder used by channels, data-VM playback and
 /// engine Audio APIs. Native codecs share the same AudioSource/mixer contract.
+/// Channel count from an MPEG-4 AudioSpecificConfig (ISO 14496-3 1.6.2.1):
+/// object type (5 bits, escape 31 + 6), frequency index (4 bits, escape 15
+/// + 24-bit rate), channel configuration (4 bits; 1..=2 are mono/stereo).
+fn asc_channels(asc: &[u8]) -> Option<usize> {
+    let bit = |at: usize| -> Option<u32> { Some(((asc.get(at / 8)? >> (7 - at % 8)) & 1) as u32) };
+    let read = |at: &mut usize, n: usize| -> Option<u32> {
+        let mut v = 0;
+        for _ in 0..n {
+            v = v << 1 | bit(*at)?;
+            *at += 1;
+        }
+        Some(v)
+    };
+    let mut at = 0;
+    if read(&mut at, 5)? == 31 {
+        read(&mut at, 6)?;
+    }
+    if read(&mut at, 4)? == 15 {
+        read(&mut at, 24)?;
+    }
+    match read(&mut at, 4)? {
+        c @ 1..=2 => Some(c as usize),
+        _ => None,
+    }
+}
+
 pub fn open_memory(bytes: Arc<[u8]>, extension: Option<&str>) -> Result<Box<dyn AudioSource>> {
     if let Some((start, len)) = crate::wave_ogg::ogg_range(&bytes[..bytes.len().min(4096)], bytes.len() as u64) {
         let payload: Arc<[u8]> = Arc::from(&bytes[start as usize..(start + len) as usize]);
@@ -373,18 +399,27 @@ impl Stream {
             .unwrap_or(false);
         let mut format = probed.format;
         has_replay_gain |= format.metadata().current().is_some_and(replay_gain_tags);
+        // Containers with video (MP4) may list the picture track first.
         let track = format
             .default_track()
-            .context("audio stream has no default track")?;
+            .filter(|t| t.codec_params.sample_rate.is_some())
+            .or_else(|| format.tracks().iter().find(|t| t.codec_params.sample_rate.is_some()))
+            .context("audio stream has no audio track")?;
         let rate = track
             .codec_params
             .sample_rate
             .context("audio stream has no sample rate")?;
+        // MP4 AAC tracks carry the layout only in the AudioSpecificConfig.
         let channels = track
             .codec_params
             .channels
-            .context("audio stream has no channels")?
-            .count();
+            .map(|c| c.count())
+            .or_else(|| {
+                (track.codec_params.codec == symphonia::core::codecs::CODEC_TYPE_AAC)
+                    .then(|| track.codec_params.extra_data.as_deref().and_then(asc_channels))
+                    .flatten()
+            })
+            .context("audio stream has no channels")?;
         let max_channels = if pick.is_some() { 32 } else { 2 };
         ensure!(
             (8000..=192000).contains(&rate) && (1..=max_channels).contains(&channels),
@@ -745,5 +780,17 @@ impl Read for AssetMedia {
 impl Seek for AssetMedia {
     fn seek(&mut self, at: SeekFrom) -> std::io::Result<u64> {
         self.0.seek(at)
+    }
+}
+
+#[cfg(test)]
+mod asc_tests {
+    #[test]
+    fn audio_specific_config_channels() {
+        // AAC-LC, 44.1 kHz, stereo / 48 kHz mono / escaped rate, stereo.
+        assert_eq!(super::asc_channels(&[0x12, 0x10]), Some(2));
+        assert_eq!(super::asc_channels(&[0x11, 0x88]), Some(1));
+        assert_eq!(super::asc_channels(&[0x17, 0x80, 0x56, 0x22, 0x10]), Some(2));
+        assert_eq!(super::asc_channels(&[0x12]), None);
     }
 }

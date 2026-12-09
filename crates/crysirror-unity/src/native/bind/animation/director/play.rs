@@ -169,6 +169,7 @@ fn evaluate(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     Ok(())
 }
 pub(super) fn stop(e: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
+    crate::native::bind::playables::release_owned_graph(id)?;
     let Some(p) = e.animators()?.directors.remove(&id) else {
         return Ok(());
     };
@@ -345,6 +346,33 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    // The graph is rebuilt from the asset; time and play state are kept.
+    on(vm, e, DIRECTOR, &["RebuildGraph"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        if let Some(p) = e.animators()?.directors.get_mut(&id) {
+            p.graph = None;
+        }
+        data(e, vm, id)?;
+        Ok(None)
+    });
+    // Graph changes and output bindings are applied on every evaluation, so
+    // nothing is pending; there is no accumulated frame timing to reset.
+    on(vm, e, DIRECTOR, &["ProcessPendingGraphChanges", "RebindPlayableGraphOutputs"], 0, false, |e, _, a| {
+        e.world()?.id(&a[0])?;
+        Ok(None)
+    });
+    on(vm, e, DIRECTOR, &["ResetFrameTiming"], 0, true, |_, _, _| Ok(None));
+    // A valid graph exists while the director is playing or has evaluated.
+    on(vm, e, DIRECTOR, &["GetGraphHandle_Injected"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let live = e.animators()?.directors.get(&id).filter(|p| p.graph.is_some() && (p.bound || p.playing)).map(|p| p.playing);
+        let h = match live {
+            Some(playing) => crate::native::bind::playables::owned_graph(id, "PlayableDirector", playing)?,
+            None => 0,
+        };
+        crate::native::bind::playables::put_handle_value(vm, &a[1], h)?;
+        Ok(None)
+    });
     on(vm, e, DIRECTOR, &["GetPlayState"], 0, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let playing = e.animators()?.directors.get(&id).is_some_and(|p| p.playing);

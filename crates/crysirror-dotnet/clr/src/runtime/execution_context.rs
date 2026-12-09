@@ -150,6 +150,7 @@ impl Runtime {
             return Err(invalid("execution context entry pair is incomplete"));
         }
         elements
+            .to_vec()
             .chunks_exact(2)
             .map(|pair| Ok((pair[0].as_object()?, pair[1].clone())))
             .collect()
@@ -243,7 +244,7 @@ impl Runtime {
             element_type: TypeHandle::builtin(28),
             lengths: vec![elements.len()],
             lower_bounds: vec![0],
-            elements,
+            elements: elements.into(),
         })
     }
 
@@ -515,7 +516,7 @@ impl Runtime {
                     self.builtin_type("System.Threading.AsyncLocalValueChangedArgs`1");
                 arguments.generic_args = intrinsic_owner.generic_args.clone();
                 let mut callback = self.builtin_type("System.Action`1");
-                callback.generic_args = vec![arguments];
+                callback.generic_args = (vec![arguments]).into();
                 matches(true, &[], &void) || matches(true, &[callback], &void)
             }
             ("System.Threading.AsyncLocal`1", "get_Value") => {

@@ -1,0 +1,8 @@
+t_alu 000101c0
+t_bits 00010580
+t_control 00010490
+t_float 00010c30
+t_memory 00010670
+t_muldiv 00010290
+t_struct 00010dc0
+t_u64 000103b0

@@ -329,6 +329,22 @@ impl Runtime {
                 content_type: content.unwrap_or(0),
             });
         }
+        let matches = |id: &AssemblyIdentity| {
+            id.name == name
+                && version.is_none_or(|v| id.version == v)
+                && culture.as_ref().is_none_or(|v| &id.culture == v)
+                && token.is_none_or(|v| id.public_key_token == v)
+                && content.is_none_or(|v| id.content_type == v)
+        };
+        // A player can reference another mscorlib version while running with
+        // its selected core library. Resolve partial names in that context.
+        // Explicit version, token and culture must still match.
+        if let Some(core) = self.corlib_il {
+            let identity = self.assembly(core)?.identity()?;
+            if matches(&identity) {
+                return Ok(identity);
+            }
+        }
         let mut candidates = self
             .assembly(assembly)?
             .references
@@ -342,13 +358,7 @@ impl Runtime {
                 .map(|a| a.identity())
                 .collect::<Result<Vec<_>>>()?,
         );
-        candidates.retain(|id| {
-            id.name == name
-                && version.is_none_or(|v| id.version == v)
-                && culture.as_ref().is_none_or(|v| &id.culture == v)
-                && token.is_none_or(|v| id.public_key_token == v)
-                && content.is_none_or(|v| id.content_type == v)
-        });
+        candidates.retain(matches);
         candidates.sort_by_key(ToString::to_string);
         candidates.dedup();
         match candidates.as_slice() {
