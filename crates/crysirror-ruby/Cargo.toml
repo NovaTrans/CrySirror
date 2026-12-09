@@ -1,0 +1,35 @@
+[package]
+name = "crysirror-ruby"
+description = "Ruby VM for engine-hosted scripts: RITE bytecode interpreter forked from SabiRuby 0.9.0 (MIT), maintained in CrySirror"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# Inherited from SabiRuby and mruby; see LICENSE and LICENSE-mruby.
+license = "MIT"
+publish = false
+
+[lib]
+name = "crysirror_ruby"
+path = "src/lib.rs"
+
+[features]
+default = ["std", "utf8", "regexp"]
+std = []
+utf8 = []
+regexp = []
+checkpoint = []
+# Ruby source compiler (lib-ruby-parser front end, Rust code generator).
+compiler = ["std", "dep:lib-ruby-parser"]
+# MRI 1.8 / 1.9 library: Zlib, encodings, per-generation methods.
+compat = ["compiler", "dep:miniz_oxide", "dep:encoding_rs"]
+
+[dependencies]
+lib-ruby-parser = { version = "=4.0.6", optional = true }
+miniz_oxide = { version = "0.8", optional = true, default-features = false, features = ["with-alloc"] }
+encoding_rs = { version = "0.8", optional = true }
+hashbrown = { version = "0.15", default-features = false, features = ["default-hasher", "inline-more"] }
+libm = { version = "0.2", default-features = false }
+
+[dev-dependencies]
+# Reference compiler (C mruby-compiler) for differential tests only.
+sabiruby-compiler = "=0.6.0"

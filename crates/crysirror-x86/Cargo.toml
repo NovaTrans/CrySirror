@@ -1,0 +1,9 @@
+[package]
+name = "crysirror-x86"
+description = "Portable 32-bit x86 guest CPU interpreter for CrySirror guest runtimes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MPL-2.0"
+
+[dependencies]

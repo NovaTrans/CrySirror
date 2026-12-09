@@ -17,6 +17,8 @@ explicitly and pass the prepared reader for the supported PS2A layout.
 | --- | --- |
 | Registered as `pc-20070119-x86` | CMVS Windows i386, PE COFF timestamp `0x45b04545`, `cmvs.cfg`, PS2A `start.ps2` and CPZ3 resources. |
 | Registered as `pc-20160201-x64` | CMVS Windows AMD64, PE COFF timestamp `0x56aedd70`, recognized config and `PS2A` startup layout. The VM and syscall tables refer to this profile. |
+| Registered as `pc-20211007-x64` | CMVS Windows AMD64, PE COFF timestamp `0x615e1fde`, CPZ7 keyed archives and `PS2A` startup. |
+| Registered as `pc-20221105-x64` | CMVS Windows AMD64, PE COFF timestamp `0x6365776c`, CPZ5 archives selected by the installation's `cmvs.profile.json` scheme and the same PS2A startup layout. |
 | Registered as `cvns-20040515-x86` | CVNS Windows i386, PE COFF timestamp `0x40a51966`, `cvns.cfg` and `PSS0` startup layout. CVNS uses its own syscall table. |
 | Candidate `20160201` x86 | The reference catalogue records the same number of syscall slots at a different RVA and in a different CPU ABI. This build has no registered profile. |
 | Candidate `20171114` x64 | The reference catalogue records 992 slots and separate native handlers. Admission requires a profile with verified inheritance and separate behavior for changed slots. |

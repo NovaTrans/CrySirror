@@ -157,7 +157,7 @@ impl Walk<'_> {
         if hidden || base.w <= 0.0 && !writes_stencil {
             return Ok(region);
         }
-        let mut part = Part { vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
+        let mut part = Part { program: None, depth_test: false, depth_write: false, vertices: Vec::new(), indices: Vec::new(), texture: None, blend: None, add: [0.0; 3], linear: true };
         let mut geometry = canvas_geometry::Geometry::new(&mut part, self.screen.y);
         for sub in &mesh.submeshes {
             for tri in sub.indices.chunks_exact(3) {

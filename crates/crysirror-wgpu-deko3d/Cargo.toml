@@ -17,3 +17,5 @@ crysirror-wgpu.workspace = true
 crysirror-runtime.workspace = true
 crysirror-core.workspace = true
 pollster.workspace = true
+crysirror-scene.workspace = true
+crysirror-effekseer.workspace = true

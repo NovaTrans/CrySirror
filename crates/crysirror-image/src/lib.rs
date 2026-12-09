@@ -2,6 +2,8 @@
 //! CPU-only image surfaces and decoder dispatch. No GPU, window or VM policy.
 #![forbid(unsafe_code)]
 pub mod block_compressed;
+pub mod canvas2d;
+pub mod css_color;
 pub mod gradient_noise;
 pub mod clip_triangle;
 pub mod mip_sampler;
@@ -15,6 +17,7 @@ pub mod row_shift;
 pub mod streak_field;
 pub mod tile_compose;
 pub mod png_rows;
+pub mod palette_decode;
 pub mod pna;
 pub mod psd;
 pub mod pvr;
@@ -479,6 +482,7 @@ pub mod cel_convert;
 pub mod paged;
 
 pub mod packed_pixels;
+pub mod packed_yuv;
 
 /// Header-only allocation hint for built-in image encodings. Unknown custom
 /// formats return None so the caller retains its conservative byte cap.

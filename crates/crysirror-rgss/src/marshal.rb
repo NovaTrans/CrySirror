@@ -281,13 +281,13 @@ module Marshal
         bytes("l");bytes(obj<0 ? "-" : "+");long(words.size);bytes(words.pack("v*"))
       else
         name=RGSSHost.call(:class_name,obj)
-        raise TypeError,"unsupported Marshal object" if !name || obj.is_a?(Proc) || obj.is_a?(File) || [Bitmap,Sprite,Viewport,Window,Tilemap,Fiber].any?{|k|obj.is_a?(k)}
+        raise TypeError,"unsupported Marshal object" if !name || obj.is_a?(Proc) || obj.is_a?(File) || ([Bitmap,Sprite,Viewport,Window,Tilemap]+(defined?(Fiber) ? [Fiber] : [])).any?{|k|obj.is_a?(k)}
         if obj.respond_to?(:marshal_dump,true)
           bytes("U");value(name.to_sym,d);value(obj.send(:marshal_dump),d)
         elsif obj.respond_to?(:_dump,true)
           bytes("u");value(name.to_sym,d);sized(obj.send(:_dump,-1))
         else
-          bytes("o");value(name.to_sym,d);fields=obj.instance_variables;long(fields.size)
+          bytes("o");value(name.to_sym,d);fields=obj.instance_variables.map { |n| n.to_sym };long(fields.size)
           fields.each{|key|value(key,d);value(obj.instance_variable_get(key),d)}
         end
       end

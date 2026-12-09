@@ -1,0 +1,27 @@
+{
+  "repository": "https://github.com/morkt/GARbro",
+  "commit": "b09ee4570ccb1daf6ac56710ee8934dc0b8baeb0",
+  "licence": "MIT",
+  "copyright": "morkt, 2015-2017",
+  "review": "Complete five implementations read; bounded Rust format plugins derived from their layouts/algorithms. No .NET/WPF, original engine, window, renderer, audio playback or ambient filesystem implementation adopted.",
+  "files": {
+    "ArcFormats/Bishop/ArcBSA.cs": "575c212fd0fd1194eea755b0453fbdf0693e2af41a912135700724ca5d47d28d",
+    "ArcFormats/Bishop/ArcBSC.cs": "e3a873c9ca7f385841870498ceae52309c8aec97c911a3392bc300fe78d29867",
+    "ArcFormats/Bishop/ArcPK.cs": "264266e0a80c0cf886c39bb4be3a297426814024c380e96508ef1307f8928342",
+    "ArcFormats/Bishop/ImageBSG.cs": "3e126f309cdb8570c999956291f97f8ff14abe9b6448539a28bfbc2e3890459e",
+    "ArcFormats/Bishop/ImageGSA.cs": "de15ad9cf66045f4c3378ba6a6af950ab56f62e90c91657603855fe27a531b32"
+  },
+  "limits": [
+    "BSA index reads are bounded to the header, the entry array and a name area capped at 16 MiB; the data region is never read while indexing",
+    "BSA entry identity is the reconstructed path; several paths may share one extent and are not deduplicated",
+    "BSA directory markers follow the reference reader: a pop with an empty stack is a no-op and an index that ends inside a directory keeps that prefix; a pop marker carrying a name is rejected",
+    "Two entries reconstructing the same path are rejected, because the path is the entry identity and would otherwise be ambiguous",
+    "BSA V1 fixed-name indexes decode, but no retail V1 archive was observed",
+    "BSS-Composition containers split into independent BSG frames; trailing bytes after the last layer fail",
+    "BSG covers colour modes 0-2 crossed with compression modes 0-2; raw data is interleaved, compressed data is per-channel and LZ literals are delta-coded",
+    "The declared BSG unpacked size bounds the plane buffer and must cover the full pixel stride; declared bytes beyond the pixel extent are ignored",
+    "Indexed BSG frames with palette offset 0 (retail hit masks) render index to grey instead of failing",
+    "GSA V3/V4 and 5-6-5 expansion decode; odd widths are rejected because the 2x2 block grid cannot represent them, and no retail GSA was observed",
+    "BSC/PK readers were reviewed for the shared container rules only; no PK archive was observed in the sample"
+  ]
+}

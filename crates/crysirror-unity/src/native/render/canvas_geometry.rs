@@ -26,7 +26,7 @@ impl<'a> Geometry<'a> {
         .map(f32::to_bits);
         *self.indices.entry(key).or_insert_with(|| {
             let index = self.part.vertices.len() as u32;
-            self.part.vertices.push(Vertex {
+            self.part.vertices.push(Vertex {varyings: Vec::new(),
                 position: [c.p.x, self.height - c.p.y, 0.5, 1.0],
                 uv: [c.uv.x, 1.0 - c.uv.y],
                 color: c.color.to_array(),
@@ -78,6 +78,9 @@ mod tests {
         );
         for clip in [None, Some([0., 0., 4., 4.]), Some([1., 1., 4., 3.])] {
             let mut part = Part {
+                program: None,
+                depth_test: false,
+                depth_write: false,
                 vertices: vec![],
                 indices: vec![],
                 texture: None,

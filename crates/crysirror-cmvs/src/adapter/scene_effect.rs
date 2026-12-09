@@ -884,6 +884,7 @@ fn quad(image: &UploadedImage, corners: [Vec3; 4], world: Mat4, alpha: u8, blend
             position: world.transform_point3(position).extend(1.).to_array(),
             uv,
             color: [1., 1., 1., f32::from(alpha) / 255.],
+            varyings: Vec::new(),
         })
         .collect();
     Part {
@@ -893,6 +894,9 @@ fn quad(image: &UploadedImage, corners: [Vec3; 4], world: Mat4, alpha: u8, blend
         blend: Some(blend),
         add: [0.; 3],
         linear: true,
+        program: None,
+        depth_test: false,
+        depth_write: false,
     }
 }
 

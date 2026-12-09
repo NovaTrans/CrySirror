@@ -53,3 +53,16 @@ pub(crate) fn load(rt: &mut Runtime) -> Result<()> {
     }
     Ok(())
 }
+
+/// The 12-pixel message font of RPG Maker 2000/2003 is a desktop font the
+/// owner supplies (`CRYSIRROR_RPG2K_FONT`, a TTF/OTF/TTC path); it is
+/// registered as "RPG2000". Without it the adapter uses the host default.
+pub(crate) fn load_rpg2k(rt: &mut Runtime) -> Result<()> {
+    let Some(path) = std::env::var_os("CRYSIRROR_RPG2K_FONT") else { return Ok(()) };
+    let mut bytes = Vec::new();
+    File::open(PathBuf::from(&path))?.take(32 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() <= 32 * 1024 * 1024, "font exceeds 32 MiB");
+    rt.host.text.add_font("RPG2000", bytes.clone())?;
+    rt.assets.text.add_font("RPG2000", bytes)?;
+    Ok(())
+}

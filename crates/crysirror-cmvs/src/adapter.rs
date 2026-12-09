@@ -70,6 +70,8 @@ struct Config {
     visual_effects: Option<bool>,
     movie_gain: Option<f32>,
     movie_volume: Option<u16>,
+    #[serde(default)]
+    archive_scheme: Option<crate::vm::ArchiveScheme>,
 }
 
 struct Session {
@@ -1078,7 +1080,8 @@ enum Completion {
     SaveSlotMetadata(Option<SlotMetadata>, Option<SavePreviewReplacement>),
     SystemSave(PreparedSystemSave),
     Script(PreparedTransfer),
-    Icon(crysirror_image::ImageSurface),
+    /// `0x208f`; None when the native LoadImageA call would have failed.
+    Icon(Option<crysirror_image::ImageSurface>),
     EffectAudio(Option<Vec<u8>>),
     Sample(usize, String, Option<Arc<dyn AssetReader>>),
     SceneAssets {
@@ -1132,6 +1135,7 @@ struct Adapter {
     voice_settings: sound::VoiceSettings,
     visual_effects: bool,
     movie_volume: sound::MovieVolume,
+    archive_scheme: Option<crate::vm::ArchiveScheme>,
     pool: Option<TaskPool>,
     job: Option<Task<Completion>>,
     session: Option<Box<Session>>,
@@ -1149,6 +1153,7 @@ impl Adapter {
         let music_settings = self.music_settings;
         let mut voice_settings = self.voice_settings;
         let movie_volume = self.movie_volume;
+        let archive_scheme = self.archive_scheme.clone();
         let pool = TaskPool::new("cmvs-storage", 1, 2)?;
         self.job = Some(pool.spawn(move |cancel| {
             let script = storage.open_asset(&entry)?;
@@ -1204,7 +1209,12 @@ impl Adapter {
             let bytes = read_all(executable.as_ref(), 16 * 1024 * 1024)?;
             let pe = PeData::parse(&bytes)?;
             let mut menu = menu::NativeMenu::prepare(profile, &pe, canvas)?;
-            let cpz6 = Arc::new(cpz6_from_pe(profile, DecodeContext::new(client), &pe)?);
+            let cpz6 = Arc::new(cpz6_from_pe(
+                profile,
+                DecodeContext::new(client),
+                &pe,
+                archive_scheme.as_ref(),
+            )?);
             cancel.check()?;
             let mut cvns = cvns::Scene::default();
             let mut music = sound::Music::new(music_settings);
@@ -1440,11 +1450,13 @@ impl Adapter {
                         }
                     }
                     Completion::Icon(icon) => {
-                        host.request_window_icon(
-                            self.client,
-                            [icon.width, icon.height],
-                            icon.rgba,
-                        )?;
+                        if let Some(icon) = icon {
+                            host.request_window_icon(
+                                self.client,
+                                [icon.width, icon.height],
+                                icon.rgba,
+                            )?;
+                        }
                         session.vm.complete_icon()?;
                     }
                     Completion::EffectAudio(bytes) => {
@@ -2709,26 +2721,29 @@ impl Adapter {
                         .pending_icon()?
                         .context("CMVS icon request missing")?;
                     self.job = Some(pool.spawn(move |cancel| {
-                        let path =
-                            crysirror_resource::capability_lookup::resolve_ascii_case_insensitive(
-                                storage.as_ref(),
-                                &path,
-                            )?
-                            .context("CMVS window icon missing")?;
-                        let source = storage.open_asset(&path)?;
-                        let bytes = read_all(source.as_ref(), 4 * 1024 * 1024)?;
                         cancel.check()?;
-                        ensure!(
-                            bytes.starts_with(b"\0\0\x01\0"),
-                            "invalid CMVS window icon signature"
-                        );
-                        let icon = crysirror_image::cursor::decode_cursor(&bytes)?
-                            .frames
-                            .into_iter()
-                            .next()
-                            .context("CMVS window icon has no frame")?;
+                        // LoadImageA failure only skips WM_SETICON in the native path.
+                        let icon = crysirror_resource::capability_lookup::resolve_ascii_case_insensitive(
+                            storage.as_ref(),
+                            &path,
+                        )
+                        .ok()
+                        .flatten()
+                        .and_then(|path| {
+                            let source = storage.open_asset(&path).ok()?;
+                            let bytes = read_all(source.as_ref(), 4 * 1024 * 1024).ok()?;
+                            if !bytes.starts_with(b"\0\0\x01\0") {
+                                return None;
+                            }
+                            crysirror_image::cursor::decode_cursor(&bytes)
+                                .ok()?
+                                .frames
+                                .into_iter()
+                                .next()
+                                .map(|icon| icon.image)
+                        });
                         cancel.check()?;
-                        Ok(Completion::Icon(icon.image))
+                        Ok(Completion::Icon(icon))
                     })?);
                 }
                 0x20b0 | 0x20b1 | 0x20b3 | 0x20ba | 0x28c5 => match session.vm.pending_effect_sound()? {
@@ -4944,6 +4959,7 @@ impl VmFactory for Factory {
             "pc-20070119-x86" => VmProfile::Pc20070119X86,
             "pc-20160201-x64" => VmProfile::Pc20160201X64,
             "pc-20211007-x64" => VmProfile::Pc20211007X64,
+            "pc-20221105-x64" => VmProfile::Pc20221105X64,
             profile => bail!("unsupported CMVS ABI profile {profile}"),
         };
         ensure!(
@@ -4968,6 +4984,7 @@ impl VmFactory for Factory {
             voice_settings: config.voices,
             visual_effects: config.visual_effects.unwrap_or(true),
             movie_volume,
+            archive_scheme: config.archive_scheme,
             pool: None,
             job: None,
             session: None,
@@ -5041,6 +5058,10 @@ fn cpz6_registry() -> Result<FormatRegistry> {
     registry.register(
         crysirror_formats_arc::legacy_archive("purple-software/cpz3")
             .context("shared CPZ3 format missing")?,
+    )?;
+    registry.register(
+        crysirror_formats_arc::legacy_archive("purple-software/cpz5-cmvs")
+            .context("shared CPZ5 CMVS format missing")?,
     )?;
     registry.register(
         crysirror_formats_arc::legacy_archive("purple-software/cpz6")

@@ -11,15 +11,36 @@ use crysirror_resource::{
     ArchiveMount, DecodeContext, FormatRegistry, KeyMaterial, KeyProvider,
     capability_lookup::resolve_ascii_case_insensitive, pe::PeData, read_all,
 };
+use serde::Deserialize;
 use std::{collections::BTreeMap, sync::Arc};
 
+const CPZ5_FORMAT: &str = "purple-software/cpz5-cmvs";
 const CPZ6_FORMAT: &str = "purple-software/cpz6";
 const CPZ7_FORMAT: &str = "purple-software/cpz7";
 const CPZ3_FORMAT: &str = "purple-software/cpz3";
 const CPZ1_FORMAT: &str = "purple-software/cpz1";
+const CPZ5_KEY: &str = "cmvs-cpz5-secret";
 const CPZ6_KEY: &str = "cmvs-mode1-table";
 const CPZ6_TABLE_BYTES: usize = 96;
 const EXECUTABLE_LIMIT: u64 = 16 * 1024 * 1024;
+
+/// Private CPZ5 scheme supplied by a CMVS profile file. The secret words stay
+/// in the key provider, never in JSON logs or package metadata.
+#[derive(Clone, Debug, Deserialize)]
+pub(crate) struct ArchiveScheme {
+    pub version: u8,
+    pub cpz5_secret: Vec<u32>,
+    pub md5_variant: String,
+    pub decoder_factor: u32,
+    pub entry_init_key: u32,
+    pub entry_sub_key: u32,
+    pub entry_tail_key: u8,
+    pub entry_key_pos: u8,
+    pub index_seed: u32,
+    pub index_addend: u32,
+    pub index_subtrahend: u32,
+    pub dir_key_addend: Vec<u32>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResourceSource {
@@ -150,7 +171,7 @@ impl Cpz6Resources {
     ) -> Result<Self> {
         let bytes = read_all(executable, EXECUTABLE_LIMIT)?;
         let pe = PeData::parse(&bytes)?;
-        cpz6_from_pe(profile, context, &pe)
+        cpz6_from_pe(profile, context, &pe, None)
     }
 
     pub fn open(
@@ -209,7 +230,45 @@ pub(crate) fn cpz6_from_pe(
     profile: VmProfile,
     mut context: DecodeContext,
     pe: &PeData<'_>,
+    scheme: Option<&ArchiveScheme>,
 ) -> Result<Cpz6Resources> {
+    if let Some(scheme) = scheme {
+        ensure!(scheme.version == 5, "CMVS archive scheme version");
+        ensure!(
+            scheme.cpz5_secret.len() == 24 && scheme.dir_key_addend.len() == 4,
+            "CMVS archive scheme key table"
+        );
+        let mut secret = Vec::with_capacity(96);
+        for word in &scheme.cpz5_secret {
+            secret.extend_from_slice(&word.to_le_bytes());
+        }
+        context.keys = Arc::new(ClientTable {
+            client: context.client,
+            id: CPZ5_KEY,
+            table: KeyMaterial::new(secret)?,
+            fallback: context.keys.clone(),
+        });
+        context.parameters.insert(
+            CPZ5_FORMAT.into(),
+            serde_json::json!({
+                "key_id": CPZ5_KEY,
+                "md5_variant": scheme.md5_variant,
+                "decoder_factor": scheme.decoder_factor,
+                "entry_init_key": scheme.entry_init_key,
+                "entry_sub_key": scheme.entry_sub_key,
+                "entry_tail_key": scheme.entry_tail_key,
+                "entry_key_pos": scheme.entry_key_pos,
+                "index_seed": scheme.index_seed,
+                "index_addend": scheme.index_addend,
+                "index_subtrahend": scheme.index_subtrahend,
+                "dir_key_addend": scheme.dir_key_addend,
+            }),
+        );
+        return Ok(Cpz6Resources {
+            context,
+            format: CPZ5_FORMAT,
+        });
+    }
     let section = pe
         .sections()
         .iter()

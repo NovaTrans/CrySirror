@@ -22,6 +22,7 @@ log = "0.4"
 
 [features]
 runtime = ["dep:crysirror-runtime"]
+validation-bypass-license = []
 
 [[example]]
 name = "headless_boot"

@@ -4,7 +4,6 @@ mod display;
 mod movie;
 mod keys;
 mod ruby_host;
-mod ruby18;
 mod scripts;
 mod sound;
 mod wave;
@@ -17,7 +16,7 @@ use crysirror_core::{
     vm::{VmAdapter, VmYield},
 };
 use crysirror_resource::io::read_all;
-use sabiruby::{Step, Value, Vm};
+use crysirror_ruby::{Step, Value, Vm};
 use serde::Deserialize;
 use std::sync::{
     Arc,
@@ -70,19 +69,45 @@ impl Assets {
 
 enum Event {
     Ready,
+    Http(crysirror_core::service::HttpRequest, SyncSender<crysirror_core::Result<Box<dyn crysirror_core::service::HttpRequestJob>>>),
     WatchKeys(SyncSender<Arc<std::sync::Mutex<keys::Keys>>>),
+    /// Shared observation of the presenting window, refreshed every step.
+    WatchWindow(SyncSender<Arc<std::sync::Mutex<WindowView>>>),
+    /// Shared UI commands (title, window geometry, cursor, dialogs).
+    Ui(Vec<serde_json::Value>),
+    /// Retained UI events of one widget subtree (dialog results).
+    UiEvents(u32, SyncSender<Vec<serde_json::Value>>),
+    /// Retained state of one owned widget (text field contents).
+    UiWidget(u32, SyncSender<serde_json::Value>),
     ToggleFullscreen,
     Resize([u32; 2]),
     ResetFrameClock,
     AudioPosition(u32, SyncSender<i64>),
+    /// Transport state of one channel (Win32 multimedia devices).
+    AudioInfo(u32, SyncSender<Option<crysirror_core::service::AudioPlaybackInfo>>),
     Movie(VfsPath, [u32; 2]),
     MidiBank(SyncSender<Arc<dyn crysirror_core::service::MidiBankPreparation>>),
-    Frame(display::Frame),
+    /// Audio input (DirectSound capture): availability, open at a rate (an
+    /// id, or None without a granted input), drain frames, close.
+    CaptureAvailable(SyncSender<bool>),
+    CaptureOpen(u32, SyncSender<Option<u32>>),
+    CaptureRead(u32, SyncSender<Vec<[f32; 2]>>),
+    CaptureClose(u32),
+    Frame(display::Frame, Location),
     Sound(sound::Action),
     Snapshot(display::Frame, display::SnapshotReply),
     Slice,
     End(Result<()>),
 }
+/// The host's window as last observed by the session.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WindowView {
+    pub geometry: Option<crysirror_core::service::WindowGeometry>,
+    pub focused: Option<bool>,
+    pub minimized: Option<bool>,
+    pub display: Option<crysirror_core::service::DisplayInfo>,
+}
+
 struct Worker {
     cancelled: Arc<std::sync::atomic::AtomicBool>,
     input: SyncSender<InputFrame>,
@@ -111,6 +136,7 @@ struct Adapter {
     audio: sound::Audio,
     movie: Option<movie::Movie>,
     keys: Option<Arc<std::sync::Mutex<keys::Keys>>>,
+    window: Option<Arc<std::sync::Mutex<WindowView>>>,
     client: ClientId,
     config: Config,
     worker: Option<Worker>,
@@ -123,14 +149,25 @@ struct Adapter {
     first_image_ms: Option<u64>,
     frames: u64,
     masked_frames: u64,
+    /// Open audio input streams by id (Event::CaptureOpen).
+    captures: std::collections::BTreeMap<u32, Box<dyn crysirror_core::service::AudioCaptureStream>>,
+    next_capture: u32,
 }
 fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
     let scripts = bridge.assets.resolve(&config.scripts, &[])?;
     let pack = bridge.assets.read(&scripts, scripts::MAX_PACK)?;
     let sections = scripts::unpack(&pack)?;
     let mut vm = Vm::with_mrblib()?;
+    vm.dialect = dialect(config.version);
+    vm.gc_stress = std::env::var_os("CRYSIRROR_RUBY_GC_STRESS").is_some();
     vm.set_host(Box::new(ruby_host::RubyHost(bridge.assets.clone(),config.version)));
+    crysirror_ruby::compat::install(&mut vm).map_err(|e| anyhow::anyhow!("RGSS Ruby library: {}", vm.describe_error(&e)))?;
     vm.output_sink = Some(|_| {});
+    // Ruby Thread runs on mruby-task: the scheduler's tick follows real time
+    // (advanced per frame, see bridge "frame"), and a main program blocked in
+    // join/sleep waits on the host clock.
+    vm.task_external_clock(true);
+    vm.sleep_hook = Some(|us| std::thread::sleep(std::time::Duration::from_micros(us.min(1_000_000))));
     vm.global_set("$rgss_version", Value::Int(config.version.into()));
     bridge::install(&mut vm, bridge)?;
     let count = sections.len();
@@ -160,7 +197,8 @@ fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
         ("RGSS platform", include_bytes!("platform.rb").as_slice()),
         ("RGSS1 graphics", include_bytes!("xp.rb").as_slice()),
     ] {
-        run_section(&mut vm, name, source)?;
+        // The adapter's own library is written for the VM's native dialect.
+        run_section(&mut vm, name, source, crysirror_ruby::Dialect::Mruby)?;
     }
     bridge::state(&mut vm)?.exchange(Event::Ready)?;
     for index in 0..count {
@@ -184,24 +222,28 @@ fn execute(config: Config, bridge: bridge::Bridge) -> Result<()> {
                 .0
                 .into_owned(),
         };
-        let source=ruby18::source(config.version,&source,&[])?;
-        run_section(&mut vm, &name, &source)?;
+        run_section(&mut vm, &name, &source, dialect(config.version))?;
     }
     vm.gc_unregister(root);
     Ok(())
 }
-fn run_section(vm: &mut Vm, name: &str, source: &[u8]) -> Result<()> {
+/// RGSS1 and RGSS2 embed Ruby 1.8.1; RGSS3 embeds Ruby 1.9.2.
+pub(crate) fn dialect(version: u8) -> crysirror_ruby::Dialect {
+    if version >= 3 {
+        crysirror_ruby::Dialect::Ruby19
+    } else {
+        crysirror_ruby::Dialect::Ruby18
+    }
+}
+
+fn run_section(vm: &mut Vm, name: &str, source: &[u8], dialect: crysirror_ruby::Dialect) -> Result<()> {
     bridge::state(vm)?.check_open()?;
     if source.is_empty() {
         return Ok(());
     }
-    let opts = sabiruby_compiler::Options {
-        filename: name.to_owned(),
-        debug_info: true,
-        ..Default::default()
-    };
-    let code = sabiruby_compiler::compile(source, &opts)
-        .with_context(|| format!("RGSS compile section {name:?}"))?;
+    let opts = crysirror_ruby::compile::Options { filename: name, dialect, ..Default::default() };
+    let code = crysirror_ruby::compile::compile(source, &opts)
+        .map_err(|e| anyhow::anyhow!("RGSS compile section {name:?}: {e}"))?;
     let entry = vm.load(&code)?;
     vm.start(entry);
     loop {
@@ -211,7 +253,7 @@ fn run_section(vm: &mut Vm, name: &str, source: &[u8]) -> Result<()> {
             Err(e) => {
                 let msg = vm.describe_error(&e);
                 let mut trace = Vec::new();
-                if let sabiruby::VmError::Raise(exc) = e {
+                if let crysirror_ruby::VmError::Raise(exc) = e {
                     let mid = vm.intern("backtrace");
                     if let Ok(lines) = vm.funcall(exc, mid, &[], Value::Nil)
                         && let Some(arr) = vm.ary(lines)
@@ -275,6 +317,15 @@ impl Adapter {
                 waiting: true,
             });
         }
+        if let Some(window) = &self.window {
+            let view = WindowView {
+                geometry: h.window_geometry(self.client).unwrap_or(None),
+                focused: h.window_focused(self.client).unwrap_or(None),
+                minimized: h.window_minimized(self.client).unwrap_or(None),
+                display: h.display_info(),
+            };
+            *window.lock().map_err(|_| anyhow::anyhow!("RGSS window view lock"))? = view;
+        }
         if let Some(keys) = &self.keys {
             let inputs = h.input_sources(self.client)?;
             let locks = h.keyboard_locks(self.client)?.logical;
@@ -314,6 +365,11 @@ impl Adapter {
                 h.request_canvas_size(self.client, size)?;
                 Ok(VmYield::BudgetExhausted)
             }
+            Event::Http(request, reply) => {
+                reply.send(h.begin_http(self.client, request))
+                    .map_err(|_| anyhow::anyhow!("RGSS HTTP worker closed"))?;
+                Ok(VmYield::BudgetExhausted)
+            }
             Event::MidiBank(reply) => {
                 reply.send(h.midi_bank_preparation(self.client)?).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
                 Ok(VmYield::BudgetExhausted)
@@ -327,6 +383,42 @@ impl Adapter {
                 self.period_remainder = 0;
                 Ok(VmYield::BudgetExhausted)
             }
+            Event::CaptureAvailable(reply) => {
+                reply.send(h.audio_capture_available(self.client))?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::CaptureOpen(rate, reply) => {
+                let id = match h.open_audio_capture(self.client, rate) {
+                    Ok(stream) if self.captures.len() < 16 => {
+                        self.next_capture += 1;
+                        self.captures.insert(self.next_capture, stream);
+                        Some(self.next_capture)
+                    }
+                    Ok(_) => None,
+                    Err(e) => {
+                        log::warn!("RGSS audio capture: {e}");
+                        None
+                    }
+                };
+                reply.send(id)?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::CaptureRead(id, reply) => {
+                let mut frames = Vec::new();
+                if let Some(stream) = self.captures.get_mut(&id) {
+                    stream.read(h.now_ms(), &mut frames)?;
+                }
+                reply.send(frames)?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::CaptureClose(id) => {
+                self.captures.remove(&id);
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::AudioInfo(ch, reply) => {
+                reply.send(h.audio_info(self.client, ch).unwrap_or(None))?;
+                Ok(VmYield::BudgetExhausted)
+            }
             Event::AudioPosition(ch, reply) => {
                 let pos = self.audio.position(self.client, h, ch)?;
                 reply.send(i64::try_from(pos)?)?;
@@ -335,6 +427,33 @@ impl Adapter {
             Event::WatchKeys(reply) => {
                 let keys = self.keys.get_or_insert_with(Default::default);
                 reply.send(keys.clone()).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::WatchWindow(reply) => {
+                let view = self.window.get_or_insert_with(|| {
+                    Arc::new(std::sync::Mutex::new(WindowView {
+                        geometry: h.window_geometry(self.client).unwrap_or(None),
+                        focused: h.window_focused(self.client).unwrap_or(None),
+                        minimized: h.window_minimized(self.client).unwrap_or(None),
+                        display: h.display_info(),
+                    }))
+                });
+                reply.send(view.clone()).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::Ui(ops) => {
+                h.submit_engine(self.client, 1, &serde_json::to_vec(&serde_json::json!({ "ui": ops }))?)?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::UiEvents(root, reply) => {
+                let bytes = h.query_engine(self.client, crysirror_core::service::EngineQuery::UiSubtreeEvents(root))?;
+                let events: Vec<serde_json::Value> = serde_json::from_slice(&bytes).unwrap_or_default();
+                reply.send(events).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
+                Ok(VmYield::BudgetExhausted)
+            }
+            Event::UiWidget(id, reply) => {
+                let bytes = h.query_engine(self.client, crysirror_core::service::EngineQuery::UiWidget(id)).unwrap_or_default();
+                reply.send(serde_json::from_slice(&bytes).unwrap_or_default()).map_err(|_| anyhow::anyhow!("RGSS worker closed"))?;
                 Ok(VmYield::BudgetExhausted)
             }
             Event::ToggleFullscreen => {
@@ -368,7 +487,7 @@ impl Adapter {
                 Ok(VmYield::BudgetExhausted)
             }
             Event::Slice => Ok(VmYield::BudgetExhausted),
-            Event::Frame(frame) => {
+            Event::Frame(frame, location) => {
                 if let Some(rule) = &frame.rule {
                     if rule.progress == 0. {
                         log::info!(
@@ -379,9 +498,9 @@ impl Adapter {
                     }
                     self.masked_frames += 1;
                 }
-                if self.location != frame.location {
-                    log::info!("RGSS frame {} {:?}", self.frames, frame.location);
-                    self.location = frame.location.clone();
+                if self.location != location {
+                    log::info!("RGSS frame {} {:?}", self.frames, location);
+                    self.location = location;
                 }
                 let rate = u64::from(frame.rate);
                 let freeze = frame.freeze;
@@ -456,6 +575,7 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
             audio: Default::default(),
             movie: None,
             keys: None,
+            window: None,
             client,
             config,
             worker: None,
@@ -468,6 +588,8 @@ impl crysirror_runtime::runtime::VmFactory for Factory {
             first_image_ms: None,
             frames: 0,
             masked_frames: 0,
+            captures: Default::default(),
+            next_capture: 0,
         }))
     }
 }

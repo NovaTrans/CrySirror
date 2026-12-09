@@ -56,7 +56,7 @@ impl Renderer {
             }
             let first = vertices.len() as u32;
             vertices.extend_from_slice(&quad);
-            draws.push(Draw {
+            draws.push(Draw { depth: None,
                 rgba_contribution: !destination,
                 output: output.clone(),
                 feedback_source: feedback.take(),
@@ -73,6 +73,7 @@ impl Renderer {
                     Blend::Add
                 },
                 capture_after: false,
+                program: None,
                 filter: filter.clone(),
             });
         }

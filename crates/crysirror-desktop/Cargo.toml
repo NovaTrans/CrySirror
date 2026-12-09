@@ -22,6 +22,7 @@ gamepad = ["dep:gilrs"]
 nfs = ["crysirror-launch/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs", "crysirror-cmvs-integrated/nfs"]
 smb = ["crysirror-launch/smb", "crysirror-siglus-integrated/smb", "crysirror-bgi-integrated/smb", "crysirror-softpal/smb", "crysirror-rfvp-integrated/smb", "crysirror-cmvs-integrated/smb"]
 acoustics-obvhs = ["crysirror-engine/acoustics-obvhs"]
+validation-bypass-license = ["crysirror-circus/validation-bypass-license"]
 
 [dependencies]
 crysirror-launch = { workspace = true, features = ["unity-player"] }

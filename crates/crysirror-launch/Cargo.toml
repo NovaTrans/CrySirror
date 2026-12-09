@@ -20,6 +20,7 @@ crysirror-tyrano.workspace = true
 crysirror-exhibit.workspace = true
 crysirror-renpy.workspace = true
 crysirror-amanatsu = { workspace = true, features = ["runtime"] }
+crysirror-pasture = { workspace = true, features = ["runtime"] }
 crysirror-naughty-dog = { workspace = true, features = ["runtime"] }
 crysirror-cmvs-native = { workspace = true, features = ["std-fs"] }
 crysirror-cmvs-integrated.workspace = true
@@ -32,6 +33,7 @@ crysirror-rscript = {workspace=true,features=["runtime"]}
 crysirror-n2system = {workspace=true,features=["runtime"]}
 crysirror-reallive.workspace = true
 crysirror-avg32.workspace = true
+crysirror-aoi.workspace = true
 crysirror-krkr.workspace = true
 crysirror-rfvp.workspace = true
 crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
@@ -48,6 +50,9 @@ crysirror-system4 = {path="../crysirror-system4",features=["runtime"]}
 crysirror-core.workspace = true
 crysirror-tasks.workspace = true
 crysirror-willplus.workspace = true
+crysirror-srpgstudio.workspace = true
+crysirror-artemis.workspace = true
+crysirror-bishop.workspace = true
 crysirror-resource.workspace = true
 crysirror-network = { workspace = true, default-features = false, features = ["http"] }
 crysirror-formats-arc.workspace = true
@@ -78,6 +83,8 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crysirror-rgss.workspace = true
+crysirror-rpg2k.workspace = true
+crysirror-rmmv.workspace = true
 bzip2 = "0.6.1"
 sha2 = "0.10"
 

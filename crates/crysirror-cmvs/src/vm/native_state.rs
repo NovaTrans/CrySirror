@@ -161,15 +161,15 @@ impl NativeState {
                 0
             }
             // The 2021 build answers capability queries without consulting the device.
-            0x216b if machine.profile() == VmProfile::Pc20211007X64 => {
+            0x216b if machine.profile() .is_2021() => {
                 result(machine, 7)?;
                 0
             }
-            0x22c0 | 0x22c1 if machine.profile() == VmProfile::Pc20211007X64 => {
+            0x22c0 | 0x22c1 if machine.profile() .is_2021() => {
                 result(machine, 1)?;
                 4
             }
-            0x22ff if machine.profile() == VmProfile::Pc20211007X64 => {
+            0x22ff if machine.profile() .is_2021() => {
                 result(machine, 0)?;
                 0
             }

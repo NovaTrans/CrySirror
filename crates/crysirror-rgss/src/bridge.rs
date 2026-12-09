@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
+mod win32;
+
 use super::{
     Assets, Event,
     display::{Draw, Frame},
@@ -17,7 +19,7 @@ use crysirror_image::{
     ImageSurface,
     bitmap::{BitmapRect, BlitOptions, PixelMath, Sampling, StretchOptions},
 };
-use sabiruby::{Value, Vm, VmError};
+use crysirror_ruby::{Value, Vm, VmError};
 use std::{
     collections::HashMap,
     sync::{
@@ -62,10 +64,30 @@ pub(super) struct Bridge {
     bitmaps: HashMap<u32, Bitmap>,
     next_bitmap: u32,
     pixel_bytes: usize,
+    registry: crysirror_win32::registry::Registry,
+    win32_events: crysirror_win32::events::Events,
+    win32_files: crysirror_win32::files::Files,
+    crt_environment: crysirror_win32::environment::NarrowCrt,
+    environment: crysirror_win32::environment::Environment<win32::EnvironmentSource>,
+    win32_global: crysirror_win32::global_memory::GlobalMemory,
+    win32_heaps: crysirror_win32::heap::Heaps,
+    win32_memory: crysirror_win32::virtual_memory::AddressSpace,
+    win32_clock: crysirror_win32::time::Clock,
+    tls: crysirror_win32::kernel::ThreadLocalStorage,
+    wininet: crysirror_win32::wininet::Internet,
+    kernel: win32::KernelState,
+    win32_ui: win32::UiState,
+    win32_winmm: crysirror_win32::winmm::Winmm,
+    win32_crt: win32::CrtState,
+    guest: win32::GuestState,
+    win32_dx: win32::DirectX,
+    win32_screen: win32::Screen,
     midi_bank: Option<Arc<dyn crysirror_core::service::MidiBankPreparation>>,
     draws: Vec<Draw>,
     has_wave: bool,
     keys: Option<Arc<Mutex<super::keys::Keys>>>,
+    /// Buttons of the frame the last Input.update consumed (what GetKeyState reports).
+    key_frame: u64,
     meta: Option<Arc<dyn ImageMetadata>>,
     measure: Option<Arc<dyn TextMeasurement>>,
     fonts: Option<Arc<dyn FontLibrary>>,
@@ -93,14 +115,42 @@ impl Bridge {
             bitmaps: HashMap::new(),
             next_bitmap: 1,
             pixel_bytes: 0,
+            registry: Default::default(),
+            win32_memory: Default::default(),
+            win32_heaps: Default::default(),
+            win32_global: Default::default(),
+            win32_events: Default::default(),
+            win32_files: Default::default(),
+            crt_environment: Default::default(),
+            environment: win32::initial_environment(),
+            win32_clock: Default::default(),
+            tls: Default::default(),
+            wininet: Default::default(),
+            kernel: Default::default(),
+            win32_ui: Default::default(),
+            win32_winmm: Default::default(),
+            win32_crt: Default::default(),
+            guest: Default::default(),
+            win32_dx: Default::default(),
+            win32_screen: Default::default(),
             midi_bank: None,
             draws: Vec::new(),
             has_wave: false,
             keys: None,
+            key_frame: 0,
             meta,
             measure,
             fonts,
         }
+    }
+    fn ensure_local_app_data(&self)->Result<()> {
+        let path=VfsPath::new(Mount::Save,"LocalAppData")?;
+        let storage=&self.assets.storage;
+        match storage.metadata(Mount::Save,path.relative())? {
+            Some(info)=>ensure!(info.is_directory,"RGSS LocalAppData is a file"),
+            None=>storage.create_directory(&path)?,
+        }
+        Ok(())
     }
     pub(super) fn check_open(&self) -> Result<()> {
         ensure!(
@@ -176,8 +226,13 @@ impl Bridge {
         let mut right = sw.min(w - sx);
         let mut bottom = sh.min(h - sy);
         let mut style = None;
+        // Optional trailing groups after the base style (30 values): six wave
+        // fields, then four viewport-tone fields.
+        let extra = a.len().saturating_sub(30);
+        let wave_fields = matches!(extra, 6 | 10);
+        let viewport_tone = matches!(extra, 4 | 10).then_some(a.len() - 4);
         if a.len() > 15 {
-            let mut fields = paint_style(a, 21)?;
+            let mut fields = paint_style(a, 21, viewport_tone)?;
             let scale_x = float(a, 17)?;
             let scale_y = float(a, 18)?;
             let angle = -float(a, 19)?.to_radians();
@@ -213,7 +268,7 @@ impl Bridge {
         let b = self.bitmap(bitmap)?;
         let version = b.revision;
         let pixels = b.freeze(client)?;
-        let draw = Draw {
+        let draw = Draw { extra: Vec::new(),
             id,
             bitmap,
             version,
@@ -224,7 +279,7 @@ impl Bridge {
             opacity,
             style,
         };
-        if a.len() > 30 {
+        if wave_fields {
             let full_height = int(a, 34)?;
             let part_y = int(a, 35)?;
             let pivot = [int(a, 15)?, int(a, 16)?.saturating_add(part_y)];
@@ -280,7 +335,12 @@ fn float(a: &[Value], i: usize) -> Result<f32> {
     ensure!(n.is_finite() && n.abs() <= 1e9, "RGSS number out of range");
     Ok(n as f32)
 }
-fn paint_style(a: &[Value], i: usize) -> Result<serde_json::Value> {
+/// Sprite blend and filter. RGSS applies tone (gray, then add) and then the
+/// color mix, and a viewport's tone after both; `viewport_tone` is the index of
+/// that second tone. Each stage is p -> alpha*p + beta*luma(p) + d, so the
+/// stages compose into the shared filter's one stage (mono, color rate, add),
+/// without the 8-bit clamp RGSS applies between the sprite and its viewport.
+fn paint_style(a: &[Value], i: usize, viewport_tone: Option<usize>) -> Result<serde_json::Value> {
     let blend = match int(a, i)? {
         0 => "normal",
         1 => "add",
@@ -290,9 +350,32 @@ fn paint_style(a: &[Value], i: usize) -> Result<serde_json::Value> {
     let mut style = serde_json::json!({"blend":blend});
     let t = numbers::<4>(a, i + 1)?.map(|v| v as f32 / 255.0);
     let c = numbers::<4>(a, i + 5)?.map(|v| v as f32 / 255.0);
-    if t != [0.; 4] || c[3] != 0. {
-        style["filter"] = serde_json::json!({"mono":t[3],"add":&t[..3],"luma_weights":[0.299,0.587,0.114],"color":&c[..3],"color_rate":c[3]});
+    let v = match viewport_tone {
+        Some(at) => numbers::<4>(a, at)?.map(|v| v as f32 / 255.0),
+        None => [0.; 4],
+    };
+    if t == [0.; 4] && c[3] == 0. && v == [0.; 4] {
+        return Ok(style);
     }
+    const W: [f32; 3] = [0.299, 0.587, 0.114];
+    // stage: (alpha, beta, d) with p -> alpha p + beta L p + d
+    let stage = |m: f32, add: [f32; 3], rate: f32, color: [f32; 3]| {
+        let keep = 1. - rate;
+        (keep * (1. - m), keep * m, std::array::from_fn::<f32, 3, _>(|k| keep * add[k] + rate * color[k]))
+    };
+    let (a1, b1, d1) = stage(t[3], [t[0], t[1], t[2]], c[3], [c[0], c[1], c[2]]);
+    let (a2, b2, d2) = stage(v[3], [v[0], v[1], v[2]], 0., [0.; 3]);
+    let luma_d1: f32 = (0..3).map(|k| W[k] * d1[k]).sum();
+    let (alpha, beta) = (a2 * a1, a2 * b1 + b2 * (a1 + b1));
+    let d: [f32; 3] = std::array::from_fn(|k| a2 * d1[k] + b2 * luma_d1 + d2[k]);
+    // as mono -> color rate -> add: (1 - rate) = alpha + beta, mono = beta / (alpha + beta);
+    // the positive part of d goes into the color target where it fits.
+    let keep = (alpha + beta).clamp(0., 1.);
+    let rate = 1. - keep;
+    let mono = if keep > 0. { (beta / keep).clamp(0., 1.) } else { 0. };
+    let color: [f32; 3] = std::array::from_fn(|k| if rate > 0. { (d[k] / rate).clamp(0., 1.) } else { 0. });
+    let add: [f32; 3] = std::array::from_fn(|k| (d[k] - rate * color[k]).clamp(-1., 1.));
+    style["filter"] = serde_json::json!({"mono":mono,"add":add,"luma_weights":W,"color":color,"color_rate":rate});
     Ok(style)
 }
 fn numbers<const N: usize>(a: &[Value], start: usize) -> Result<[i32; N]> {
@@ -328,6 +411,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
     let id = || -> Result<u32> { Ok(int(a, 0)?.try_into()?) };
     state(vm)?.collect()?;
     match op {
+        "win32_directories" | "win32_profile" | "win32_events" | "win32_files" | "win32_environment" | "win32_heap" | "win32_memory" | "win32_registry" | "win32_system" | "win32_call" | "win32_resolve" | "win32_internet" => win32::invoke(vm, op, a),
         "class_name" => {
             let name = vm.class_name(vm.real_class_of(*a.first().context("class receiver")?));
             Ok(vm.str_new(name.as_bytes()))
@@ -338,7 +422,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             let rect = numbers::<4>(a, 2)?;
             let order = numbers::<2>(a, 10)?;
             let opacity = int(a, 12)?.clamp(0, 255) as u8;
-            let mut style = paint_style(a, 13)?;
+            let mut style = paint_style(a, 13, (a.len() >= 26).then_some(22))?;
             style["sampling"] = serde_json::json!({"address_u":"repeat","address_v":"repeat"});
             let b = state(vm)?;
             ensure!(b.draws.len() < 4096, "RGSS plane limit");
@@ -357,7 +441,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             ];
             let version = image.revision;
             let pixels = image.freeze(client)?;
-            b.draws.push(Draw {
+            b.draws.push(Draw { extra: Vec::new(),
                 id,
                 bitmap,
                 version,
@@ -388,7 +472,9 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             Ok(Value::Nil)
         }
         "entries" => {
-            let dir = string(vm, a, 0)?;
+            let requested = string(vm, a, 0)?;
+            let dir = state(vm)?.win32_files.relative_directory(if requested.is_empty() { "." } else { &requested })
+                .map_err(|code| anyhow::anyhow!("directory path error {code}"))?;
             let storage = state(vm)?.assets.storage.clone();
             let mut names = std::collections::BTreeSet::new();
             for mount in [Mount::Asset, Mount::Save] {
@@ -469,21 +555,15 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             Ok(Value::Nil)
         }
         "local_app_data" => {
-            let path = VfsPath::new(Mount::Save, "LocalAppData")?;
-            let storage = &state(vm)?.assets.storage;
-            match storage.metadata(Mount::Save, path.relative())? {
-                Some(info) => ensure!(info.is_directory, "RGSS LocalAppData is a file"),
-                None => storage.create_directory(&path)?,
-            }
-            Ok(vm.str_new(path.relative().as_bytes()))
+            state(vm)?.ensure_local_app_data()?;
+            Ok(vm.str_new(b"LocalAppData"))
         }
         "rename" | "mkdir" | "unlink" => {
-            let path = VfsPath::new(Mount::Save, &string(vm, a, 0)?.replace('\\', "/"))?;
+            let name = string(vm, a, 0)?;
+            let path = state(vm)?.win32_files.disk_name(&name).map_err(|code| anyhow::anyhow!("file path error {code}"))?;
             let dest = if op == "rename" {
-                Some(VfsPath::new(
-                    Mount::Save,
-                    &string(vm, a, 1)?.replace('\\', "/"),
-                )?)
+                let dest = string(vm, a, 1)?;
+                Some(state(vm)?.win32_files.disk_name(&dest).map_err(|code| anyhow::anyhow!("destination path error {code}"))?)
             } else {
                 None
             };
@@ -545,18 +625,20 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             ensure!(vk <= 255, "virtual-key code");
             let asynchronous = int(a, 1)? != 0;
             let b = state(vm)?;
+            let frame = b.key_frame;
             if b.keys.is_none() {
                 let (reply, result) = std::sync::mpsc::sync_channel(1);
                 b.exchange(Event::WatchKeys(reply))?;
                 b.keys = Some(result.recv()?);
             }
-            let state = b
+            let mut keys = b
                 .keys
                 .as_ref()
                 .context("RGSS keyboard observation")?
                 .lock()
-                .map_err(|_| anyhow::anyhow!("RGSS keyboard lock"))?
-                .read(vk, asynchronous);
+                .map_err(|_| anyhow::anyhow!("RGSS keyboard lock"))?;
+            keys.sync(frame);
+            let state = keys.read(vk, asynchronous);
             Ok(Value::Int(state))
         }
         "setup_midi" => {
@@ -583,27 +665,22 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             state(vm)?.exchange(Event::AudioPosition(id()?, reply))?;
             Ok(Value::Int(result.recv()?))
         }
-        "mtime" | "directory" => {
-            let name = string(vm, a, 0)?
-                .trim_end_matches(['/', '\\'])
-                .replace('\\', "/");
-            let assets = &state(vm)?.assets;
-            let mut metadata = None;
+        "directory" => {
+            let name = string(vm, a, 0)?;
+            let b = state(vm)?;
+            Ok(Value::bool(b.win32_files.is_directory(b.assets.storage.as_ref(), &name)))
+        }
+        "mtime" => {
+            let name = string(vm, a, 0)?;
+            let b = state(vm)?;
+            let relative = b.win32_files.relative_directory(&name)
+                .map_err(|code| anyhow::anyhow!("file path error {code}"))?;
             for mount in [Mount::Save, Mount::Asset] {
-                if let Some(info) = assets.storage.metadata(mount, &name)? {
-                    metadata = Some(info);
-                    break;
+                if let Some(info) = b.assets.storage.metadata(mount, &relative)? {
+                    return Ok(Value::Int(info.modified_ms.context("no RGSS file modification time")?));
                 }
             }
-            if op == "directory" {
-                Ok(Value::bool(metadata.is_some_and(|m| m.is_directory)))
-            } else {
-                Ok(Value::Int(
-                    metadata
-                        .and_then(|m| m.modified_ms)
-                        .context("no RGSS file modification time")?,
-                ))
-            }
+            bail!("no RGSS file modification time")
         }
         "radial_blur" => {
             let angle = int(a, 1)?.clamp(0, 360) as u16;
@@ -815,9 +892,8 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                     draw.id = 1 + u32::try_from(index)?;
                 }
             }
-            let f = Frame {
+            let mut f = Frame {
                 rule,
-                location,
                 size: [u32::try_from(int(a, 1)?)?, u32::try_from(int(a, 2)?)?],
                 freeze: op == "freeze",
                 frozen_alpha: u8::try_from(int(a, 3)?)?,
@@ -825,6 +901,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                 rate: rate as u32,
                 draws: std::mem::take(&mut b.draws),
             };
+            b.win32_ui.canvas = f.size;
             if op == "snapshot" {
                 let [w, h] = f.size;
                 let len = crysirror_image::rgba_len(w, h)?;
@@ -846,7 +923,16 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                 })?;
                 return Ok(ints(vm, &[id as i32, w as i32, h as i32]));
             }
-            b.exchange(Event::Frame(f))?;
+            if op != "freeze" {
+                win32::screen_frame(b, &mut f, &location)?;
+            }
+            b.exchange(Event::Frame(f, location))?;
+            if op != "freeze" {
+                win32::screen_sync(vm)?;
+            }
+            // Guest threads run between presented frames.
+            win32::run_guest_threads(vm)?;
+            run_ruby_threads(vm)?;
             Ok(Value::Nil)
         }
         "input" => {
@@ -879,17 +965,27 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
                     |v, (code, keys)| if raw & keys != 0 { v | 1 << code } else { v },
                 )
             };
-            let down = mask(input.buttons_down);
+            let raw_down = input.buttons_down;
+            let down = mask(raw_down);
             let edges = mask(std::mem::take(&mut input.buttons_pressed));
+            state(vm)?.key_frame = raw_down;
             Ok(ints(vm, &[down, edges]))
         }
         "read" | "exists" | "write" => {
             let name = string(vm, a, 0)?.replace('\\', "/");
-            let path = VfsPath::new(Mount::Save, &name)?;
-            let assets = &state(vm)?.assets;
+            let b = state(vm)?;
+            let path = match b.win32_files.disk_name(&name) {
+                Ok(path) => path,
+                Err(_) if op == "exists" => {
+                    return Ok(Value::bool(b.win32_files.is_directory(b.assets.storage.as_ref(), &name)));
+                }
+                Err(code) => bail!("file path error {code}"),
+            };
+            let assets = &b.assets;
             let is_save = assets.storage.exists(&path);
             if op == "exists" {
-                return Ok(Value::bool(is_save || assets.resolve(&name, &[]).is_ok()));
+                return Ok(Value::bool(is_save || assets.resolve(path.relative(), &[]).is_ok()
+                    || b.win32_files.is_directory(assets.storage.as_ref(), &name)));
             }
             if op == "write" {
                 let storage = assets.storage.clone();
@@ -903,7 +999,7 @@ fn dispatch(vm: &mut Vm, op: &str, a: &[Value]) -> Result<Value> {
             let path = if is_save {
                 path
             } else {
-                assets.resolve(&name, &[])?
+                assets.resolve(path.relative(), &[])?
             };
             let data = assets.read(&path, 32 << 20)?;
             let s = vm.str_new(&data);
@@ -1225,5 +1321,21 @@ pub(super) fn install(vm: &mut Vm, b: Bridge) -> Result<()> {
     vm.set_host_state(b);
     let module = vm.define_module("RGSSHost");
     vm.define_module_function(module, "call", invoke)?;
+    Ok(())
+}
+
+/// Ruby threads (mruby tasks) keep real time and get a turn every frame, as MRI's
+/// threads run beside the game loop.
+fn run_ruby_threads(vm: &mut Vm) -> Result<()> {
+    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+    let ms = START.get_or_init(std::time::Instant::now).elapsed().as_millis() as u64;
+    let target = (ms / u64::from(vm.task_tick_unit_ms())) as u32;
+    let behind = target.wrapping_sub(vm.task.tick);
+    if (behind as i32) > 0 {
+        vm.task_advance_ticks(behind);
+    }
+    if vm.task_pending() {
+        vm.task_run_budget(2_000_000).map_err(|e| anyhow::anyhow!("Ruby thread: {}", vm.describe_error(&e)))?;
+    }
     Ok(())
 }

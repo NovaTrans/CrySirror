@@ -114,8 +114,9 @@ $(ROMFS)/shaders/%_fsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 # canvas is flattened onto hbmenu's dark-theme tile colour, not white.
 ICON_BACKGROUND := \#2d2d2d
 # Adopted engines: the shared renderer's own WGSL, captured by running it on
-# the deko3d backend's null driver over the repository's example projects,
-# then compiled per entry by UAM (crysirror-shader-tools cook-switch).
+# the deko3d backend's null driver over the repository's example projects and
+# Effekseer's fixed projected-mesh programs (--effekseer-programs), then
+# compiled per entry by UAM (crysirror-shader-tools cook-switch).
 CAPTURE_PROJECTS := examples/desktop/project.json examples/desktop/arena.json examples/desktop/systems.json \
 	examples/desktop/glyph-effects.json examples/materials/project.json examples/shader-effects/project.json \
 	examples/engine/project.json
@@ -123,11 +124,13 @@ CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl)
 	$(wildcard $(WORKSPACE)/crates/crysirror-wgpu/src/*.rs) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-shader-tools/src/*.rs) \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/examples/capture.rs \
+	$(WORKSPACE)/crates/crysirror-effekseer/src/shaders.rs \
 	$(addprefix $(WORKSPACE)/,$(CAPTURE_PROJECTS))
 $(ROMFS)/wgsl/index.json: Makefile $(CAPTURE_SOURCES) | $(ROMFS)/shaders
 	rm -rf $(BUILD)/capture $(ROMFS)/wgsl
 	+cd $(WORKSPACE) && for p in $(CAPTURE_PROJECTS); do \
 	  cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture $$p || exit 1; done
+	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture --effekseer-programs
 	+cd $(WORKSPACE) && UAM=$(UAM) cargo run --release -q -p crysirror-shader-tools -- cook-switch \
 	  platform/switch/runtime/$(BUILD)/capture platform/switch/runtime/$(ROMFS)/wgsl
 

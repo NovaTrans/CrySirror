@@ -1,0 +1,31 @@
+[package]
+name = "crysirror-pasture"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Pasture engine format layer and the Prison title archive's native logic port: image, text, save, input, rules"
+autobenches = false
+
+[lib]
+doctest = false
+
+[features]
+default = ["runtime"]
+runtime = ["dep:crysirror-runtime"]
+
+[dependencies]
+anyhow.workspace = true
+crysirror-audio.workspace = true
+crysirror-core.workspace = true
+crysirror-image.workspace = true
+crysirror-runtime = { workspace = true, optional = true }
+log = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10"
+
+[dev-dependencies]
+crysirror-launch.workspace = true
+tempfile = "3.12"

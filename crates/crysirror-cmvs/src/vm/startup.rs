@@ -1623,14 +1623,14 @@ impl CmvsVm {
                 self.fill_variables(opcode)?;
                 12
             }
-            0x23ac if self.machine.profile() == VmProfile::Pc20211007X64 => {
+            0x23ac if self.machine.profile() .is_2021() => {
                 self.settings.proportional_glyphs = self.required_parameter(opcode, 4)? != 0;
                 4
             }
             // The 2021 dispatch table returns from these cases after reclaiming the arguments.
-            0x2019 | 0x209c if self.machine.profile() == VmProfile::Pc20211007X64 => 8,
-            0x23ae if self.machine.profile() == VmProfile::Pc20211007X64 => 4,
-            0x2268..=0x226e if self.machine.profile() == VmProfile::Pc20211007X64 => {
+            0x2019 | 0x209c if self.machine.profile() .is_2021() => 8,
+            0x23ae if self.machine.profile() .is_2021() => 4,
+            0x2268..=0x226e if self.machine.profile() .is_2021() => {
                 let slot = self.required_parameter(opcode, 4)?;
                 let reference = self.required_parameter(opcode, 8)?;
                 let words = [
@@ -1862,7 +1862,7 @@ impl CmvsVm {
                 0
             }
             _ => {
-                let revision = self.machine.profile() == VmProfile::Pc20211007X64;
+                let revision = self.machine.profile() .is_2021();
                 if (revision && (0x23d0..=0x23df).contains(&opcode))
                     || (self.profile() != VmProfile::Pc20070119X86
                         && super::noop::returns_without_effect(opcode)

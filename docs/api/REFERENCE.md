@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `e377125d7ec95bfd`
+API fingerprint: `4648f72fbdbe3752`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -4714,6 +4714,10 @@ Client-scoped channel commands for the shared decoder/mixer. Encoded bytes and d
 | `SetMixGroupGain` | `name: String, gain: f32, fade_ms: f32` | Set only a group's gain, creating a root with default settings if absent. Existing parent and mute controls remain host-owned. |
 | `SetMixGroup` | `name: String, settings: AudioMixGroupSettings, fade_ms: f32` | Configure an owner-scoped gain group, with atomic parent/cycle/budget validation and an output-clock fade. Does not open an audio source. |
 | `PlayResource` | `channel: u32, resource: AudioResourceHandle, parameters: AudioParameters` | Open an independent decoder over an existing immutable encoded resource on workers. Releasing its handle does not invalidate admitted/live work. |
+| `PlayMidiStream` | `channel: u32, parameters: AudioParameters` | Open a live General MIDI synthesizer on a channel (a MIDI output device). Worker preparation loads the client's GM SoundFont; messages submitted before it is ready wait in the channel's queue. |
+| `MidiMessages` | `channel: u32, messages: Vec<Vec<u8>>` | Raw MIDI messages for a live MIDI channel (channel voice messages with running status, GM/GS/XG reset and master-volume system exclusive), applied in order before the next rendered block. |
+| `PlayPcmRing` | `channel: u32, rate: u32, frames: Vec<[f32; 2]>, start_frame: u32, parameters: AudioParameters` | Play a writable ring of PCM frames (a streaming sound buffer): the voice starts at `start_frame` and, when `parameters.looping`, wraps at the ring's end, else stops there. `PcmRingWrite` updates the ring while it plays. The voice position counts frames from `start_frame`. |
+| `PcmRingWrite` | `channel: u32, offset: u32, frames: Vec<[f32; 2]>` | Overwrite ring frames from `offset` (wrapping at the ring's end) of a channel playing a `PlayPcmRing` voice; the change is heard when the mixer next reads that region. |
 | `PlayPcm` | `channel: u32, source: PcmAudio, parameters: AudioParameters` | Publish a worker-prepared PCM resource without opening a codec. |
 | `PlayAsset` | `channel: u32, source: AudioAsset, intro: Option<AudioAsset>, parameters: AudioParameters` | Worker preparation only; synchronous submission must reject this variant. |
 | `Play` | `channel: u32, source: EncodedAudio, intro: Option<EncodedAudio>, parameters: AudioParameters` | — |
@@ -7747,6 +7751,7 @@ Per-layer 2D filter stack with the stage order and parameter meaning of the Sigl
 | `stencil` | `Option<LayerStencil>` | — | An independent canvas-space red-channel matte, multiplied into source alpha after colour effects and continuous rule-image coverage. |
 | `alpha_test` | `bool` | `false` | Discard pixels whose alpha is below 1/255. |
 | `distortion` | `Option<Distortion>` | `null` | Source-sampling distortion, or `null`. |
+| `program` | `Option<LayerProgram>` | — | A translated fragment program (`crysirror_shaders::glsl_filter`) replacing every other stage of this filter. |
 
 ### Blend
 
@@ -7768,6 +7773,8 @@ Used by: `LayerSpec.blend`.
 | `inverse_destination` | — | (INVDESTCOLOR, ZERO): S·(1 - D) on every channel. |
 | `modulate_add` | — | (DESTCOLOR, ONE): S·D + D on every channel. |
 | `destination_in` | — | Keep the destination only under the source alpha: D·Sa, including alpha. Source RGB is ignored; use inside an isolated Canvas for masks. |
+| `destination_out` | — | Remove the destination under the source alpha: D·(1 - Sa), including alpha. Source RGB is ignored (erasing shapes inside an isolated target). |
+| `opaque` | — | Replace the colour and keep the larger alpha: colour (ONE, ZERO) ADD, alpha (ONE, ONE) MAX on straight texels (Effekseer's Opacity blend on WebGL). Pair with `LayerFilter::alpha_test` for its discarded texels. |
 | `stored_byte` | `mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool` | Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target. |
 
 ### ToneCurve
