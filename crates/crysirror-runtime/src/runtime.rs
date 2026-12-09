@@ -2493,6 +2493,13 @@ pub fn asset_root(project_path: &Path, project: &Project) -> Result<PathBuf> {
     Ok(assets)
 }
 impl Runtime {
+    /// Raises or lowers the resident published-image bytes (platform budget;
+    /// the desktop default is 512 MiB and an embedded mobile host may raise
+    /// it when a retail scene holds more, per docs/MEMORY_MANAGEMENT.md).
+    pub fn set_published_image_budget(&mut self, bytes: usize) {
+        self.host.published_images.set_budget(bytes);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load(path: &Path, writable: &Path) -> Result<Self> {
         Self::with_registry(

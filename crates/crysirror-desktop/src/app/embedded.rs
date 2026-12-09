@@ -385,6 +385,10 @@ fn attach_surface(
         *renderer = Some((next, config.format));
     }
     core.rt().set_canvas_image_presenter(true);
+    // Same platform-budget reasoning as the GPU texture budget above: the
+    // resident CPU lease catalog carries the same Motion working set, so the
+    // embedded mobile host raises its 512 MiB desktop default.
+    core.rt().set_published_image_budget(1024 * 1024 * 1024);
     Ok(AttachedSurface {
         surface,
         _factory: factory,
