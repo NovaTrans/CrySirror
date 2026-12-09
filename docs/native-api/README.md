@@ -19,6 +19,7 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | KiriKiri / TJS2 / KAG | [krkr](krkr.md) | 1025 | 479 |
 | N-System | [nsystem](nsystem.md) | 134 | 128 |
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
+| SRPG Studio | [srpgstudio](srpgstudio.md) | 157 | 0 |
 
 ## Status
 

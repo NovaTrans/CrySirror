@@ -260,6 +260,28 @@ ciphertext, `AOIEV8` event scripts. The crate is
 * Native saves (`dragon.sav/dragon.dat` + `dragon.red`) are read-only in this
   state: the field layout is not established, so no save is written.
 
+## SRPG Studio
+
+Onboarding only, not a playable port yet. `data.dts` (`SDTS`, version 1) and
+`runtime.rts` (`SRTS`, version 10) are read in place: the record stores
+(255 UTF-16LE JavaScript units plus the image store), the per-record transform
+(RC4 under the `system.dat` key) and the unnamed media pool (1,308 PNG, 79 JPEG
+and 157 Ogg divisions in the tested copy). The game's own scripts run on the
+workspace's pinned Boa context with the `sys_*` prelude and the declared `root.*`
+surface.
+
+Engine id `srpgstudio` registers with the player, and the folder is recognised
+from the two container headers. The data section after the store run decrypts
+under its `_dynamic` key, its key copy is checked against `system.dat`, and the
+command-record grammar and five command classes are decoded; the frame machine
+runs the enter/move cycle over a decoded list. The event driver locates the retail record list, and
+`root.getEventCommandObject()` exposes the running command's decoded fields.
+Of the 98 exercised `root.*` members, 59 are still open and fail by name.
+Saves are refused in both directions. See
+[native-api/srpgstudio.md](native-api/srpgstudio.md) for the contract and
+[validation/srpgstudio.md](validation/srpgstudio.md) for what one copy was
+observed doing.
+
 ## Network storage
 
 Game paths can use SMB or NFS:
