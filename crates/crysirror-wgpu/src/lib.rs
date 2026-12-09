@@ -335,6 +335,10 @@ struct DrawPipelines {
     coverage_white: wgpu::BindGroup,
     _coverage_white_texture: wgpu::Texture,
 }
+/// Default admissible GPU texture bytes (desktop-class; see
+/// [`Renderer::set_texture_budget`]).
+pub const DEFAULT_TEXTURE_BUDGET: u64 = 256 * 1024 * 1024;
+
 pub struct Renderer {
     draw_pipelines: Arc<DrawPipelines>,
     /// Consecutive-frame capture (movies): temporal history carries over from
@@ -360,6 +364,12 @@ pub struct Renderer {
     filter_binds: std::collections::HashMap<(String, String), wgpu::BindGroup>,
     engine_frame: Vec<Primitive>,
     sampler: wgpu::Sampler,
+    /// Admissible GPU texture bytes. Desktop-class hosts keep the 256 MiB
+    /// default; an embedded mobile host may raise it through
+    /// [`Renderer::set_texture_budget`] when a retail frame legitimately
+    /// references more (a scene held 325 textures / 268 MB in the Artemis
+    /// 七人 boot, 2026-12-09).
+    texture_budget: u64,
     textures: BTreeMap<String, Texture>,
     /// Explicit capture-only generations are bounded even in a headless host
     /// that prepares images without submitting a normal display frame.
@@ -392,6 +402,16 @@ pub struct Renderer {
     puppets: puppet::PuppetRenderer,
 }
 impl Renderer {
+    /// Raises or lowers the admissible GPU texture bytes.
+    ///
+    /// The budget bounds the textures one presented frame may reference; a
+    /// portable host keeps the 256 MiB default, while an embedded mobile
+    /// host may raise it when a retail scene legitimately holds more
+    /// (per-platform memory budgets: console hosts keep the default).
+    pub fn set_texture_budget(&mut self, bytes: u64) {
+        self.texture_budget = bytes;
+    }
+
     /// Captures are consecutive movie frames: keep temporal history between
     /// captures instead of re-accumulating warm-up passes for each one.
     pub fn set_movie_capture(&mut self, enabled: bool) {
@@ -793,6 +813,7 @@ impl Renderer {
             filter_binds: std::collections::HashMap::new(),
             engine_frame: Vec::new(),
             sampler,
+            texture_budget: DEFAULT_TEXTURE_BUDGET,
             textures: BTreeMap::new(),
             snapshot_readbacks: Default::default(),
             scene_texture_keys: Default::default(),
@@ -1155,10 +1176,11 @@ impl Renderer {
         ensure!(bytes == rgba.len() as u64, "invalid RGBA length");
         let held: u64 = self.textures.values().map(|t| t.bytes).sum();
         ensure!(
-            held + bytes <= 256 * 1024 * 1024,
-            "GPU texture cache exceeds 256 MiB: `{key}` adds {bytes} bytes ({}x{}) over {held} held and {} textures",
+            held + bytes <= self.texture_budget,
+            "GPU texture cache exceeds the budget: `{key}` adds {bytes} bytes ({}x{}) over {held} held of {} and {} textures",
             width,
             height,
+            self.texture_budget,
             self.textures.len()
         );
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {

@@ -374,7 +374,13 @@ fn attach_surface(
         .as_ref()
         .is_none_or(|(_, format)| *format != config.format)
     {
-        let next = Renderer::new(gpu, config.format);
+        let mut next = Renderer::new(gpu, config.format);
+        // Embedded sessions target mobile GPUs (Android/iOS) where the shared
+        // system memory comfortably holds a larger texture set than the
+        // desktop-class 256 MiB default; the Artemis 七人 boot legitimately
+        // referenced 325 textures / 268 MB in one scene (2026-12-09). Console
+        // hosts keep the default through the console player path.
+        next.set_texture_budget(512 * 1024 * 1024);
         core.rt().host.mesh_frame_history = Some(next.mesh_frame_history_provider());
         *renderer = Some((next, config.format));
     }
