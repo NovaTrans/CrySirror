@@ -5,6 +5,7 @@
 //! so a mount there could only use an ambient filesystem path. Keeping the
 //! stream handles client-scoped also keeps network sources working.
 use crate::pfs::{self, Pack};
+use crate::provider::PackProvider;
 use crate::vm::{Boot, Machine};
 use anyhow::{bail, ensure, Result};
 use crysirror_core::{
@@ -131,7 +132,18 @@ impl ArtemisVm {
             fps: self.config.fps,
             save_path: self.config.save_path.clone(),
         };
-        self.machine = Some(Machine::boot_with(self.client, pack, boot)?);
+        let machine = Machine::boot_with(self.client, pack, boot)?;
+        // The native layer tree draws pack entries where they are stored, so
+        // the pack is mounted in the client's asset namespace once: every
+        // later `lyc` references the entry by path instead of publishing a
+        // copy through `upload_encoded_image`.
+        host.mount_asset_provider(
+            self.client,
+            "",
+            Arc::new(PackProvider::new(machine.pack().clone())),
+        )
+        .map_err(|error| anyhow::anyhow!("Artemis asset provider: {error}"))?;
+        self.machine = Some(machine);
         Ok(())
     }
 

@@ -190,7 +190,7 @@ Static boot chain (no execution observed):
 | Canvas | `system.ini` 1280×720; `csv_android.tbl` `game_scale = {1280,720}` | ✅ |
 | Boot entry | `BOOT = system/first.iet`; `[calllua]` chain above | ✅ |
 | Mount order | `.002` overrides 292/292 existing names; ascending order inferred | ⚠️ |
-| Waits | `[wt]` in `first.iet`; `wait`/`alreadyread`/`automode` native tags; `e:getScriptWaitReason` | ❓ |
+| Waits | `[wt]` in `first.iet`; the `wait` handler (0x15c480) reads `input`/`se`/`time`/`video`/`scenario` and engages one engine cell plus the script status (`1` for `input=1`, else `4`); the per-frame tick 0x1507d4 clears the status when the predicate holds; `e:getScriptWaitReason` (0x1c1830) reports the cells as `time`/`textTween`/`textClearTween`/`sound`/`video`; `@` is the sibling click wait (0x15c320) | ✅ handler / ❓ SE registry, tween and video sources |
 | Message text | Inline UTF-8 strings inside `.ast` (`{"……お兄、さま……"}`), not a separate text archive | ✅ |
 | Message container | `chgmsg` handler RVA 0x162590 compares only `stack` (file 0x3de4ec), `id` (0x3de38c) and `layered` (0x3de820), then publishes `s.current_message_layer`; geometry, face and text area are written by the layer and text tags, not by this handler (`/chgmsg` RVA 0x162ba0 pops the container stack) | ✅ selection / ❓ layout |
 | Message transitions | `scetween` handler RVA 0x15e2c0 parses `mode` (`init`/`add`), `type` (`in`/`out`/`show`/`hide`/`backlog_*`), `param` (`left`/`top`/`alpha`/`xscale`/`yscale`/`rotate`, each with an `entire` prefix), `ease` (31 names), `diff`, `time` (falling back to `msec`), `delay` and `randomdelay`; tracks land in the per-container maps `[engine+0x3550]`..`+0x3568` (keyed by the container id `[engine+0x3450]`) and the renderer backlog vectors `[[engine+0x6c]+0x2bc]`..`+0x2e0` | ✅ parse / ❓ draw |
@@ -247,10 +247,13 @@ The engine constructor (RVA 0x148a70) registers every native tag with its
 handler function pointer, and it registers **152** names: the contiguous
 146-name table plus six literals pushed beside it (`var` → 0x178380, `skip` →
 0x165a20, `lua` → 0xb7ee0, `print` → 0x15ccb0, `rp` → 0x15d5a0, `font` →
-0x15dca0). The rows below are the static lower bounds: 220 rows = 146 + 2
-native tag names + 49 `CLua` bound methods (44 static + 5 the static table
-omits) + 23 `.ast` commands; the other four extra names keep no row because no
-script in the corpus issues them as tags. The `Connected behaviour` and `Remaining gap` columns come from the
+0x15dca0). The rows below are the static lower bounds: 223 rows = 146 + 5
+native tag names (`var`, `skip`, `rp`, `print`, `font`) + 49 `CLua` bound
+methods (44 static + 5 the static table omits) + 23 `.ast` commands; the sixth
+extra name (`lua`) keeps no row because the corpus never issues it as a tag
+(the `.iet` `[lua]` block is parser-level). Batch 2 added the `rp`/`print`/
+`font` rows after the framework sources showed `tag{"rp"…}`/`tag{"print"…}`/
+`tag{"font"…}` calls in `system/adv` and `system/ui`. The `Connected behaviour` and `Remaining gap` columns come from the
 row's route in `crates/crysirror-artemis/src/host_map.rs` (backfilled
 2026-12-05 with leaf 07.6), where each row is exactly one of:
 
@@ -272,8 +275,8 @@ The capability mapping is per route:
 
 | Route | Shared capability |
 | --- | --- |
-| image/layer | `upload_encoded_image` + `HostServices::submit` scene commands; `begin_canvas_image` / `begin_layer_prefix_image` / `begin_frame_capture` for captures |
-| audio | `begin_encoded_audio_resource` + `audio_resource_preparation` + `AudioRequest::PlayResource`; `audio_playing` / `audio_info` for transport |
+| image/layer | `mount_asset_provider` (pack entries) + `HostServices::submit` scene commands; `begin_canvas_image` / `begin_layer_prefix_image` / `begin_frame_capture` for captures |
+| audio | `begin_encoded_audio_resource` + `audio_resource_preparation` + `AudioRequest::PlayResource`; `audio_playing` / `audio_info` for transport; immediate channel controls (`SetPan`/`FadeGain`/`Stop`) go through `submit_audio` — the prepared path admits Play-family requests only |
 | text | `font_library` (faces) and `text_measurement` (metrics); the adapter never shapes glyphs |
 | input | `InputFrame` only |
 | native save | `export_original_save` / `import_original_save`, both left at their default `Unsupported` |
@@ -281,48 +284,48 @@ The capability mapping is per route:
 
 | Native API id | Purpose | Profile | Evidence | CrySirror API | Connected behaviour | Remaining gap |
 | --- | --- | --- | --- | --- | --- | --- |
-| `backlog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7058 | — | Fails visibly (Open) | backlog storage model not established |
-| `goto` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7061 | — | Fails visibly (Open) | `goto` vs `jump` distinction not established |
+| `backlog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7058 | — | Dispatched | the `allow`/`includefont`/`messagelayer`/`layer`/`hide`/`clear` fields are stored; the backlog reader/draw consumer stays Open with the backlog model (SATD-artemis-message-text) |
+| `goto` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7061; handler RVA 0x157230 | — | Fails visibly (Unsupported) | shadowed by the framework's own `tags.goto` (`system/extend/script.lua:109` returns `1` unconditionally after `gotoScript`), so the native body is unreachable from the framework path; no corpus site queues `goto` |
 | `tag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7068 | — | Fails visibly (Open) | native `tag` vs `e:tag` relationship not established |
 | `stop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d706c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `jump` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7074 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `call` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d707c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `call` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d707c; handler 0x157ad0 reads `file` (0x7d8a68) and `label` (0x7de200) | adapter control flow over shared `crysirror-lua` | Dispatched | `file` loads the other container and enters its label (the boot pre-caches the three ASB scripts, `system/first.iet:213-215`); without `file` the caller's stream is reused |
 | `return` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7084 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `exit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d708c | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `calllua` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7094 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `calllua` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7094; handler 0x158080 reads `function` (0x7de284) only and hands the tag's attribute map to the Lua call as its table argument; the name is a **dotted table path** (the call helper 0x1bc7a0 splits on `.`, literal file 0x3d1f90) | adapter control flow over shared `crysirror-lua` | Dispatched | the queued `trans_clear` enqueue's `sys`/`wait`/`skip` (`system/extend/image_sys.lua:91`) are the function's own `p` fields, and `eq` is exempt at the queue seam for every tag; a `tags.<name>` dispatch (`system/adv/mainloop.lua:186-190`) hands the command's own table over, so its keys are transport, while any other name keeps the closed list and an unlisted key still fails by name |
 | `callnative` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d709c | — | Fails visibly (Open) | native function registry lives in .data and cannot be separated statically |
 | `debug` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70a8 | — | Fails visibly (Open) | debug channel semantics not established |
 | `debugprint` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70b0 | — | Fails visibly (Open) | debug channel semantics not established |
 | `debugreload` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70bc | — | Fails visibly (Open) | debug channel semantics not established |
-| `dialog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70c8 | — | Fails visibly (Open) | dialog host surface not established |
-| `caption` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d0 | — | Fails visibly (Open) | window caption ownership not established |
-| `statusbar` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d8 | — | Fails visibly (Open) | status-bar host surface not established |
+| `dialog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70c8; handler RVA 0x1590d0 (0x630 bytes); reads `varname` (0x15911f), `textfield` (0x15918c), `textfieldsize` (0x159361), `message` (0x1594ae), `title` (0x1594d9) | — | Fails visibly (Unsupported) | the handler builds a modal text-field dialog through the window object; `HostServices` publishes no modal dialog surface. Both corpus sites are notifications passing `title`/`message` only (`system/init.lua:149`, `system/ui/title.lua:191`) |
+| `caption` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d0 | engine log through `HostServices::append_log` | Dispatched | the host publishes no window-title surface, so `data=` goes through the engine log as the recorded equivalent (SATD-artemis-window-caption); the five `varname`/`textfield`/`textfieldsize`/`message`/`title` literals belong to `dialog` |
+| `statusbar` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70d8 | — | Dispatched | the handler is the shared platform stub 0xb7ee0 (`ret 8`): it reads no attribute |
 | `openbrowser` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70e4 | — | Refused visibly | external browser process |
-| `keyconfig` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70f0 | — | Fails visibly (Open) | key configuration model not established |
-| `mouse` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70fc | — | Fails visibly (Open) | pointer mode model not established |
-| `rclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7104 | — | Fails visibly (Open) | pointer mode model not established |
+| `keyconfig` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70f0 | — | Dispatched | the `role`→`keys` map at `[engine+0x40]` is stored; the input pump that consumes it is not modelled |
+| `mouse` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d70fc | `HostServices::warp_pointer` (window vtable `+0x70`) | Dispatched | `hide`/`autohide` are adapter state: the host publishes no cursor-visibility surface |
+| `rclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7104 | — | Dispatched | `allow`/`file` stored at `[engine+0xb93]`/`+0xb94`; the right-click menu consumer is not modelled |
 | `avoid` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d710c | — | Fails visibly (Open) | native input-wait grammar not established |
-| `autosave` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7114 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
+| `autosave` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7114 | — | Dispatched | the `allow=0/1/2` mode cell `[engine+0xbb4]` is stored; it is a flag setter, not a save (native save stays `SATD-artemis-native-save`) |
 | `save` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7120 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
 | `load` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7128 | `export_original_save` / `import_original_save` (default Unsupported) | Refused visibly | native container (`BOWG`/`BOWX` + Pluto) not implemented |
 | `unison` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7130 | — | Fails visibly (Open) | native input-wait grammar not established |
-| `reset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7138 | — | Fails visibly (Open) | native reset semantics not established |
+| `reset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7138; handler RVA 0x15afe0 (0x50 bytes, `ret 8`), reads no attribute | adapter VM state: the variable store's temporary class | Dispatched | three calls, all identified: (1) `[engine+0x74]` is the save manager and `0x1cd3c0(0, 1, "")` (0x15b013) takes the 0x1cd5df branch, which rebuilds the save-slot map at `[engine+0xaa0]` and never reaches the `onSave` slot at `[engine+0x88]+0x39c8` — a discard, not a write; (2) `0x14dcb0(1)` reloads the `ini.Boot` record (key built at 0x14dd01); (3) `[engine+0x64]` vtable +0x1c (0x15b026) is the **variable store** — the constructor 0x13eca0 installs vtable 0x7d6b74 onto a 0x50-byte object created at 0x148c72, and the native `var` handler reaches the same cell at 0x17845e/0x17846a. Slot 0x13f880 walks the store and erases every record whose key does not begin with `g.` (0x7d8304) or `s.` (0x7d8308): the temporary `t.` class and unprefixed names. Only that call has an adapter substrate — the save family is a deliberate refusal and `Boot` is read once — so the first two are named in the handler arm, not fabricated. Retail sites: `system/adv/func.lua:95` via `system/adv/system.lua:156` (quick return to title), `system/first.iet:66` (Android resume) |
 | `slider` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7140 | — | Fails visibly (Open) | UI widget model not established |
 | `uidel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7148 | — | Fails visibly (Open) | UI widget model not established |
-| `@` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7150 | — | Fails visibly (Open) | click-wait grammar not established |
-| `wait` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7154 | `InputFrame` | Dispatched | — |
-| `rt` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d715c | — | Fails visibly (Open) | real-time wait grammar not established |
+| `@` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7150; handler 0x15c320; status writer 0x1558a0 | adapter VM state: click wait enters script status 1, fires `onClickWaitIn` and yields `WaitForInput`; the resume leaves 1 and fires `onClickWaitOut` | Dispatched | the handler reads no attribute for an immediate click (the script queue supplies `time` separately) |
+| `wait` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7154; handler 0x15c480 | adapter VM state: the clock wait (`time` → deadline `[engine+0xacc]`, resumed at the host clock) with status 1/4 by `input`; `video` and `scenario=1/2` engage their cells and complete at the first tick (their substrates are Unsupported/Open) | Dispatched | the `se` wait (id-keyed SE table `[engine+0x3968]`), the `input=2` engine-byte gate and the tick's pending-voice prolongation gate `[engine+0x1b]` (`SATD-artemis-wait-predicates`) |
+| `rt` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d715c; handler RVA 0x15d3a0 (0x200 bytes); reads `omitblankline` (0x7de4c4) only | `crysirror-artemis` `Machine::break_text_line` | Dispatched | the message-text line break (`改行`; `system/adv/message.lua:166-168` `rt2()`, `system/adv/adv.lua:487-489`). `omitblankline` text is compared with `"0"` (0x4aa770 against 0x7d7f1c) and negated (0x15d457) into `[engine+0x10]+0x5c` vtable +0xd4; on the immediate path (second dispatcher argument zero, 0x15d4fb) the body also copies its own 0x40-byte tag (vtable 0x7d7148) into `[[engine+0x74]+4][[engine+0x3450]]`. The flag's consumer is the view's own fitting/draw path, still Open |
 | `scein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7160 | — | Refused visibly | PS Vita SCE platform API |
 | `sceout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7168 | — | Refused visibly | PS Vita SCE platform API |
 | `fontdefault` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7170 | — | Fails visibly (Open) | default-face binding not established |
-| `fontinit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d717c | `font_library` / `text_measurement` | Dispatched | — |
+| `fontinit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d717c | `font_library` / `text_measurement` | Dispatched | loads `file` under `name`; the retail boot never calls it (no `fontinit` in any `.iet`/`.asb`, one Lua call: the attribute-less `e:tag{"fontinit"}` at `system/ui/config.lua:230`, which needs the native default-face reset before it can be handled) |
 | `/font` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7188 | — | Fails visibly (Open) | font stack model not established |
 | `scetween` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7190; handler RVA 0x15e2c0; reads `mode`/`type`/`param`/`ease`/`diff`/`time`/`msec`/`delay`/`randomdelay` only | adapter VM state: per-container transition tracks (`in`/`out`/`show`/`hide` maps `[engine+0x3550]`..`+0x3568`, keyed by the current container id) and renderer backlog tracks (`backlog_down_in`/`backlog_down_out`/`backlog_up_in`/`backlog_up_out` at `[[engine+0x6c]+0x2bc]`..`+0x2e0`) | Dispatched | the draw path that plays the tracks is Open; an absent or unknown `ease` leaves the native ordinal slot uninitialized (only written on a match), so that branch fails by name |
-| `prohibit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d719c | — | Fails visibly (Open) | message-container layout policy not established |
-| `indent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71a8 | — | Fails visibly (Open) | message-container layout policy not established |
-| `wordparts` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71b0 | — | Fails visibly (Open) | message-container layout policy not established |
-| `ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71bc | — | Fails visibly (Open) | ruby layout model not established |
-| `/ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71c4 | — | Fails visibly (Open) | ruby layout model not established |
+| `prohibit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d719c | — | Dispatched | `head`/`foot` are stored on the current message container `[engine+0x3450]`; the text-layer consumer stays Open with the layout (SATD-artemis-message-text) |
+| `indent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71a8 | — | Dispatched | `pair`/`nest`/`logicalrange`/`range` are stored per container; the text-layer consumer stays Open |
+| `wordparts` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71b0 | — | Dispatched | `parts` is stored per container; the text-layer consumer stays Open |
+| `ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71bc; handler 0x1618d0 | adapter VM state: opens the global ruby block (`[engine+0x3574]`/`[engine+0x358c]`); a nested `ruby` is the logged no-op at 0x7de7d4 | Dispatched | the ruby layout/draw path (vtable `+0xd0` fitting) stays Open (`SATD-artemis-message-text`) |
+| `/ruby` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71c4; handler 0x161a60 | adapter VM state: pairs base+ruby text into the container's `MessageText` and republishes the `TextRun`; an unmatched `/ruby` is the logged no-op at 0x7de7fc | Dispatched | the ruby layout/draw path stays Open (`SATD-artemis-message-text`) |
 | `link` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71cc | — | Fails visibly (Open) | link/hotspot model not established |
 | `/link` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71d4 | — | Fails visibly (Open) | link/hotspot model not established |
 | `linkreset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d71dc | — | Fails visibly (Open) | link/hotspot model not established |
@@ -331,95 +334,95 @@ The capability mapping is per route:
 | `chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7200; handler RVA 0x162590; reads `stack`/`id`/`layered` only | adapter VM state: current message-container id, stack and per-container draw mode (`layered`, 0x5dca30), published as `s.current_message_layer` | Dispatched | container record and layout (position, size, style, text area; default copied from `[this+0x347c]`) stay Open with the text tags; the draw path consuming `layered` and `id`-less minting (0x57ed00) stay Open |
 | `/chgmsg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7208; handler RVA 0x162ba0 | adapter VM state: container stack pop and id republish | Dispatched | an empty stack is the native logged error (file 0x3de870), not a failure |
 | `backloglayer` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7210 | — | Fails visibly (Open) | backlog storage model not established |
-| `writebacklog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7220 | — | Fails visibly (Open) | backlog storage model not established |
-| `glyph` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7230 | — | Fails visibly (Open) | glyph cache model not established |
-| `ime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7238 | — | Fails visibly (Open) | IME session binding not established |
-| `automode` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d723c | — | Fails visibly (Open) | mode flag model not established |
-| `alreadyread` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7248 | — | Fails visibly (Open) | mode flag model not established |
-| `hide` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7254 | — | Fails visibly (Open) | mode flag model not established |
-| `exec` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d725c | — | Refused visibly | external process |
-| `lyc` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7264 | `upload_encoded_image` + `HostServices::submit` | Dispatched | — |
-| `lydel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7268 | `upload_encoded_image` + `HostServices::submit` | Dispatched | — |
-| `lyrename` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7270 | — | Fails visibly (Open) | attribute naming the new layer id not established |
-| `lyprop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d727c | — | Fails visibly (Open) | layer property vocabulary has no shared mapping yet |
+| `writebacklog` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7220 | — | Dispatched | the `mode` cell `[engine+0x35c8]` is stored; the backlog writer consumer is Open |
+| `glyph` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7230; handler RVA 0x164000; reads `layer`/`left`/`top`/`rplayer`/`rpleft`/`rptop`/`homing` only | adapter VM state (`Machine::glyphs`, `GlyphRecord`) | Dispatched | one record per message-container id: the map at `[engine+0x35dc]` is keyed by the selection `[engine+0x3450]` (`chgmsg`'s string), `layer` copies the name into the record and sets its enabled byte, `left`/`top`/`rpleft`/`rptop` are `atoi` (0x6cbcef), `rplayer` is a layer name, and `homing` is the string compared against `"0"` (0x164952, `[record+4]`); a call without `layer` is the framework's `glyph_del` and only clears the enabled byte (`system/extend/adv_mw.lua:187-201`). The handler draws nothing; the per-frame pointer placement that reads the record stays Open (`SATD-artemis-pointer-glyph-tick`) |
+| `ime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7238 | — | Fails visibly (Open) | IME session binding not established; the corpus census calls it 0 times, and `input` is a `wait`/`trans` attribute (0x7de428/0x173124), not a tag row — the retail `click2` stop is `@`'s pointer click wait, not a text box (`SATD-artemis-input-keys`, `docs/validation/artemis-title-interaction.md` §17.1) |
+| `automode` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d723c | — | Dispatched | `allow`/`layer`/`stopbyclick`/`stopbystop`/`syncse` are stored and `exec mode=` toggles the switch; the auto-mode pump is not modelled |
+| `alreadyread` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7248 | — | Dispatched | the `mode != "0"` cell `[engine+0xaa8]` is stored; the read-mark consumer is not modelled |
+| `hide` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7254 | — | Dispatched | `allow` `[engine+0x35a4]` and the `window` list `+0x35a8` are stored; the window-button consumer is not modelled |
+| `exec` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d725c | — | Dispatched | `automode`/`skip` toggle the runtime switch; `rclick`/`hide`/`backlog`/`fullscreen`/`minimize` fail by name (no window request surface); no process starts |
+| `lyc` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7264; handler 0x166f90; reads `file`/`width`/`height`/`color`/`mask`/`id` only | `mount_asset_provider` (pack entries) + `HostServices::submit` | Dispatched | `id` is the native 32-bit signed int (`atoi`), mapped bit-for-bit onto the shared `u32` handle (the corpus passes `-273`); a script path without extension gets the platform `.png` (`rule_ext`, `system/csv_windows.tbl`) appended; a name the pack does not hold keeps the native empty node (the handler inserts the tree node without testing the entry and its only "file not found" report at 0x16759f is the no-`file` arm) — the retail `game_start` queues `file=":bg/white"` (`system/ui.asb:357`) and no volume carries it, while the framework's own white sheet is `system/csv_windows.tbl` `["white"] = ":bg/bg99b"` (`image/bg/bg99b.png`); the miss is named in `Machine::image_misses` and the engine log, nothing is drawn; `width`/`height`/`color`/`mask` fail by name until a shared solid-colour or masked layer exists; `path` composes in Lua (`system/adv/image.lua:29,41`) and is not a native `lyc` field |
+| `lydel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7268; handler 0x167e80 hands `id` to the layer-tree walker 0x1dc890 (no `atoi`) | `HostServices::submit` (`RemoveVisual`) | Dispatched | an integer id removes the matching scene layer; a dotted path (`{"lydel", id="500.100"}`, `system/ui/backlog.lua:256`) names a tree node the flat handle cannot address and removes no shared visual; an unresolved node erases nothing natively either (`SATD-artemis-layer-path`) |
+| `lyrename` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7270; handler RVA 0x168000; reads `id` (0x7de38c) and `to` (0x7dea64) | adapter VM state: one node, two tree keys (`Machine::layer_aliases`, resolved by `node_key`) | Dispatched | the body resolves `id` through the layer-tree walk (vtable +0xa0), logs a miss with `「指定されたレイヤーが見つかりません。」` (0x3dea68) and returns without inserting, then inserts the **same** node under `to` through vtable +0xb4 (0x1681fc) — the insert `lyc` uses — so the tree holds one node under two keys; the node's own id is not rewritten. The adapter records the second key as an alias on the one node, so a sheet written through either name lands on the same layer and the original `id` keeps resolving; a by-value copy would have diverged on the first `lyprop`. How the native erase treats an aliased entry when `lydel` fires is unestablished, so the adapter removes the node and every alias naming it (`SATD-artemis-layer-path`). The only corpus site is commented out (`system/extend/image_sys.lua:63`) |
+| `lyprop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d727c; handler 0x168e50 | adapter VM state (`Layer::properties`, `LYPROP_ATTRIBUTES`) + `HostServices::submit` | Dispatched | the sheet is stored per layer and `alpha` (0–255) reaches the retained `Sprite` tint; geometry/text properties stay verbatim until a shared transform/text surface exists (`SATD-artemis-layer-and-tween`) |
 | `lyshader` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7284 | — | Refused visibly | D3DX9 custom shader profile has no shared shader path |
-| `lyevent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7290 | — | Fails visibly (Open) | native editor model not established |
-| `lydrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7298 | — | Fails visibly (Open) | native editor model not established |
-| `lyedit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72a0 | — | Fails visibly (Open) | native editor model not established |
+| `lyevent` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7290; handler 0x16a460; reads `id`/`type`/`mode`/`penetration` | adapter VM state (`Machine::layer_events`, `LayerEvent`) | Dispatched | one record per tag keyed by the event `type` and the layer id; the six `type` names sit at 0x3deb54..0x3deb80 and are the only accepted values; the wrapper's sibling `click`/`over`/`out`/`dragin`/`drag`/`dragout` keys ride along (`tcopy`, `system/adv/keyconfig.lua:442-498`) and are accepted as transport; `mode` is `init`/`reset`/`enable`/`disable` (0x3de518/0x3d8538/0x3deb94/0x3deb9c) and only `init` is modelled — the other three fail by name; the hit pump is modelled in `Machine::pump_input` (pointer move sends `rollout`/`rollover`, a press sends `click` before the same step's key push) and reads the hit area from the sheet: the layer's `clip` extent at its nearest ancestor's `left`/`top`, because `csvbtn3` places the button on the parent (`system/ui/button.lua:63`) — the native walk itself is not located (`SATD-artemis-event-callbacks`) |
+| `lydrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7298; handler RVA 0x16b940 (0x150 bytes); reads `id` only | — | Fails visibly (Unsupported) | the body resolves the node and calls the node method at vtable +0x88 (the native editor's drag handle); the adapter has no pointer-drag editor surface. Both corpus sites are commented out (`system/adv/button.lua:496,590`) |
+| `lyedit` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72a0; handler RVA 0x16ba90 (0x310 bytes); reads `id` only, then hands the tag map to the node method at vtable +0x110 | — | Fails visibly (Unsupported) | the node method consumes `mode` (`add`/`multiply`/`negative`) and `color` (`system/adv/image.lua:284-286`); the shared sprite carries one multiply tint, so no blend-mode or layer-colour destination exists |
 | `lysave` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72a8 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
-| `lytween` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b0 | — | Fails visibly (Open) | tween model has no shared mapping yet |
-| `lytweendel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b8 | — | Fails visibly (Open) | tween model has no shared mapping yet |
-| `tweenset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72c4 | — | Fails visibly (Open) | tween model has no shared mapping yet |
+| `lytween` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b0; handler RVA 0x16c600; reads `id`/`param`/`from`/`to`/`time`/`msec`/`delay`/`ease` | adapter VM state (`Machine::tweens`) + `lyprop`'s sheet and sprite-tint path | Dispatched | `param` is one of `alpha`/`left`/`top`/`xscale`/`yscale`/`rotate` (0x7d8060/0x7d8008/0x7d8010/0x7d8110/0x7d8118/0x7d8068); `from`/`to` parse with `atof` (0x6c879f), `time`/`msec` and `delay` with `atoi` (0x6cbcef); the animation samples with the frame list at 0x14f644 and publishes each value as the `lyprop` its own completion synthesises (literal at 0x16e969); only the unshaped curve and `easeout_quad` are modelled against the thirty names at 0x3de59c..0x3de76c; the record also carries the caller's own property key — `tween_loop` (`system/adv/image.lua:494-513`) folds `param`/`from`/`to` into a copy and leaves `alpha="0,255"` in place, so the retail `systween alpha="0,255"` (`ui.asb` item 267) arrives with both — which `TWEEN_ATTRIBUTES` accepts as transport, `zoom` becoming two tags (`xscale`, `yscale`), and `loop`/`repeat`/`yoyo`/`loopdelay`/`sync`/`handler`/`file`/`label`/`delete` fail by name (`SATD-artemis-tween-easing`) |
+| `lytweendel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72b8; handler RVA 0x16eb50 | adapter VM state (`Machine::tweens`) | Dispatched | removes every `lytween` record of the named layer id; the layer property keeps the last sampled value |
+| `tweenset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72c4; handler RVA 0x16f140 (0xc0 bytes), reads no attribute | `crysirror-artemis` `Machine::open_tween_set` | Dispatched | when `[engine+0x3608]` is null the body allocates a 0x18-byte record (vtable 0x7d734c, self-linked list sentinel at `+4`, 0x16f1de/0x16f1e0) and stores it; the call is idempotent. `lytween` branches on the cell twice (0x16de96, 0x16e629: it skips the node's own start at vtable `+0x50` and joins the set, recording the id in `[engine+0x360c]` at 0x16e6e5), and `/tweenset` (0x16f200) destroys the record (`0x1356c0`), clears the cell (0x16f243) and walks the id list. The pair batches several tweens onto one property (`system/extend/image_fg.lua:296-300`, `system/adv/image.lua:522-545`) |
 | `/tweenset` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72d0 | — | Fails visibly (Open) | tween model has no shared mapping yet |
-| `anime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72dc | — | Fails visibly (Open) | animation model has no shared mapping yet |
-| `animedel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72e4 | — | Fails visibly (Open) | animation model has no shared mapping yet |
-| `setonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72f0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72fc | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7308 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7318 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7328 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7338 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7348 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7354 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7360 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d736c | — | Fails visibly (Open) | event-callback registration model not established |
-| `setondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7378 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7388 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7398 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73a4 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73b0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73c0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73d0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73e4 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setoncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73f8 | — | Fails visibly (Open) | event-callback registration model not established |
-| `deloncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d740c | — | Fails visibly (Open) | event-callback registration model not established |
-| `setoncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7420 | — | Fails visibly (Open) | event-callback registration model not established |
-| `deloncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7434 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setoncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7448 | — | Fails visibly (Open) | event-callback registration model not established |
-| `deloncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d745c | — | Fails visibly (Open) | event-callback registration model not established |
-| `setoncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7470 | — | Fails visibly (Open) | event-callback registration model not established |
-| `deloncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7484 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7498 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74a4 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74b0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74c0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74d0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74e0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74f0 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7500 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7510 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7524 | — | Fails visibly (Open) | event-callback registration model not established |
-| `setondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7538 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7544 | — | Fails visibly (Open) | event-callback registration model not established |
+| `anime` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72dc; handler RVA 0x16f560 (registered by `push 0x7d86dc` at 0x14b050, `mov edx, 0x56f560` at 0x14b071); reads `mode` (file 0x3dceb0, against `init`/`add`/`end`) and, per mode, `file` (0x3d7668), `mask` (0x3dd65c), `loop` (0x3d7660), `id` (0x3dcf8c), `time` (0x3dd034) | adapter VM state (`Machine::animations`, `Animation`) | Dispatched | one frame timeline per `id`: `init` opens `file`, counts `loop` and contributes the frame at 0 ms, `add` appends its own `file` at `time`, `end` stores the length; the three misses are native no-ops (no `file` → file 0x3dd624; unknown `id` → 0x3dd808; unknown `mode` → 0x3dd834). `clip` is the wrapper's rect (`system/extend/adv_mw.lua:188-190`) with no literal in the body. The handler builds a texture and draws nothing; the per-frame sampler is not located (`SATD-artemis-animation-timeline`) |
+| `animedel` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72e4; registered on `0x567e80` (`mov edx, 0x567e80` at 0x14b0d7), the body `lydel` uses | adapter VM state + `HostServices::submit` (`RemoveVisual`) | Dispatched | the shared layer-tree deleter erases the named node; the timeline under the same id is dropped with it (`SATD-artemis-animation-timeline`) |
+| `setonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72f0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonclick` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d72fc | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7308 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonrollover` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7318 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7328 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonrollout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7338 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7348 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delondragin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7354 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7360 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delondrag` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d736c | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7378 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delondragout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7388 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7398 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonpush` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73a4 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73b0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonautomodein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73c0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73d0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonautomodeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73e4 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setoncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d73f8 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `deloncommandskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d740c | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setoncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7420 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `deloncommandskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7434 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setoncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7448 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `deloncontrolskipin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d745c | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setoncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7470 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `deloncontrolskipout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7484 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7498 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonhidein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74a4 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74b0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonhideout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74c0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74d0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonbacklogin` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74e0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d74f0 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonbacklogout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7500 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7510 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonwindowbutton` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7524 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `setondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7538 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delondirchg` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7544 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
 | `setonvideofinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7550 | — | Refused visibly | video completion callback has no shared decoder frame path |
 | `delonvideofinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7564 | — | Refused visibly | video completion callback has no shared decoder frame path |
-| `setonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7578 | — | Fails visibly (Open) | event-callback registration model not established |
-| `delonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d758c | — | Fails visibly (Open) | event-callback registration model not established |
+| `setonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7578 | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
+| `delonsoundfinish` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d758c | — | Dispatched | the registration record is stored and `delon*` removes it; one handler serves the whole family (set 0x1708b0 / del 0x171b00); the event pump that fires records is not modelled (SATD-artemis-event-callbacks) |
 | `flip` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a0; handler 0x172810 | host presents one frame at the `VmAdapter::step` boundary | Dispatched | — |
-| `trans` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a8 | — | Fails visibly (Open) | screen transition API not established |
+| `trans` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75a8; handler RVA 0x172830; reads `type`/`time`/`rule`/`vague`/`input` only | adapter VM state: the request record (`Transition`, `[engine+0x3604]`); only the instant form arms `[engine+0xacc]` (0x17295c) and yields, the timed forms return to the stream | Dispatched | the pixel transition has no shared surface (`SATD-artemis-screen-transition`); the `input="2"` engine-byte gate is refused by name (`SATD-artemis-wait-predicates`) |
 | `takess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b0 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
 | `savess` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75b8 | `begin_canvas_image` / `begin_layer_prefix_image` family | Dispatched | — |
-| `splay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c0 | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `sfadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c8 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sfadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75d0 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sstop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75dc | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `sxfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75e4 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75ec | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `span` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75f4 | — | Fails visibly (Open) | pan has no shared channel property |
-| `seplay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75fc | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `sefadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7604 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sefadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7610 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sestop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d761c | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `sefade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7624 | — | Fails visibly (Open) | volume unit and fade curve not established |
-| `sepan` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d762c | — | Fails visibly (Open) | pan has no shared channel property |
-| `voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7634 | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `/voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d763c | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | — |
-| `video` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7644 | — | Refused visibly | video frame presentation has no shared decoder frame path |
+| `splay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c0; handler RVA 0x173bd0; reads `file`/`loop`/`gain`/`pan`/`buffer`/`time` only | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | `buffer` has no shared decoder counterpart; the loader's use of it is not isolated (`SATD-artemis-audio-record`) |
+| `sfadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75c8 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sfadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75d0 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sstop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75dc; handler RVA 0x174320; reads `time` only | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | `time` is the millisecond fade handed to the stop call 0x53cbb0 (`system/media/bgm.lua:55-67` writes it) |
+| `sxfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75e4 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sfade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75ec | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `span` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75f4; handler RVA 0x174f30; reads `pan`/`time` only | `AudioRequest::SetPan` on the BGM channel, submitted after the `splay` publication | Dispatched | — |
+| `seplay` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d75fc; handler RVA 0x175280; reads `file`/`loop`/`gain`/`buffer`/`id`/`skippable` | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | `id`/`skippable` have no shared counterpart: accepted and recorded, not refused, because every framework SE writes them (`system/media/sound.lua:91`; the `btn_over` → `se_active()` path sends `id="901"`) — mapping them stays `SATD-artemis-audio-record` |
+| `sefadein` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7604 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sefadeout` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7610 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sestop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d761c; handler RVA 0x175fb0; reads `id`/`time` only | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | `id` resolves in two SE registries natively (`[engine+0x3968]`, `[[engine+0x74]+0x3c]`); the shared mixer has one SFX channel, so it is recorded, not mapped (`SATD-artemis-audio-record`); `time` is the fade |
+| `sefade` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7624 | — | Fails visibly (Open) | fade curve and fade-record semantics not established |
+| `sepan` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d762c; handler RVA 0x1768a0; reads `id`/`time`/`pan` | `AudioRequest::SetPan` | Handled | the pan targets the live channel and shares `SetPan` with `span`; the SE record stays id-keyed on the adapter side, and the shared mixer has no SE registry (`SATD-artemis-audio-record`) |
+| `voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7634; handler RVA 0x176de0, which delegates to `seplay` (0x576e17) with the same map | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | shares `seplay`'s `id`/`skippable` gap |
+| `/voice` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d763c; handler RVA 0x176ec0; reads no attribute | `begin_audio_resource` / `begin_encoded_audio_resource` + `audio_playing` / `audio_info` | Dispatched | the body copies the tag into the voice queue (0x176efd) and returns; a name outside its (empty) vocabulary fails by name |
+| `video` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7644 | — | Handled (degraded) | the shared port has no video decoder; the decorative clip ends instantly, the file lands in `Machine::degraded()` and the diagnostics, and the script continues (README 引擎行为基准 「影片结束」; SATD-artemis-video) |
 | `vibrate` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d764c | — | Refused visibly | device vibration outside the host contract |
-| `if` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7654 | — | Fails visibly (Open) | `estimate=` expression language not established |
-| `elseif` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7658 | — | Fails visibly (Open) | `estimate=` expression language not established |
+| `if` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7654; handler 0x17d3f0; appender 0x1ac260 | adapter control flow: the dispatcher `$` substitution (0x155520..0x1555ed) and the branch indices the appender writes | Dispatched | operators other than `!=` stay Open (`SATD-artemis-estimate-expression`) |
+| `elseif` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7658; handler 0x17d3f0 | as `if`; the appender rewrites the open condition `index` (0x1ac557) | Dispatched | as `if` |
 | `loop` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7660 | — | Fails visibly (Open) | `loop` grammar not established |
-| `file` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7668 | — | Fails visibly (Open) | script-file switching by a native tag not established |
+| `file` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7668; handler RVA 0x17d550 (0x690 bytes) | — | Fails visibly (Unsupported) | the body dispatches on `command`: `copy` reads `src`/`dst`, `delete` reads `target`, and a third arm clears a cache. The corpus uses `delete` only (`system/adv/fileio.lua:91,276`); deleting under the game install is outside the service contract, and `ClientStorage` is the only write authority. The `file` *method* (`e:file`) is a different surface and stays Handled |
 | `httpget` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7670 | — | Refused visibly | network request |
 | `httppost` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7678 | — | Refused visibly | network request |
 | `purchase` | native tag | `artemis-iet-v1`, `artemis-asb-v1` | `exe` 0x3d7684 | — | Refused visibly | storefront platform service |
@@ -467,35 +470,35 @@ enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 | --- | --- | --- | --- | --- | --- | --- |
 | `e:include` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0308 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:setHttpResponse` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0318 | — | Refused visibly | network response injection |
-| `e:debugSkip` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0328 | — | Fails visibly (Open) | debug channel semantics not established |
+| `e:debugSkip` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0328; def 0x1bc13d, body 0x1bea40 | adapter VM state: `index`/`label` target, fast-forward and one-shot `onDebugSkipOut` | Dispatched | a target past the frame end lands on the frame end; the native skip executes commands in skip mode, this adapter fast-forwards without dispatching |
 | `e:now` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0334 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:getFrameNumber` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0338 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:isFileExists` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0348 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `e:convertEncoding` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0358 | — | Fails visibly (Open) | charset conversion matrix not established |
+| `e:convertEncoding` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0358 | — | Fails visibly (Open) | body 0x1bf1e0 takes one `{from, to, source}` table and converts through the engine's internal charset tables; the shared crates expose no matching codec profile |
 | `e:enqueueTag` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0368 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `e:setMagicPath` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0374 | — | Fails visibly (Open) | asset-prefix directive semantics not established |
-| `e:setEventFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0384 | — | Fails visibly (Open) | filter semantics not established |
+| `e:setMagicPath` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0374; def 0x1bc0ed, body 0x1bfef0 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:setEventFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0384; def 0x1bc0bb, body 0x1c1680 | adapter control flow over shared `crysirror-lua`: stores the function at `CLua+0x2c` | Dispatched | the native event dispatcher that consumes the slot is not modelled |
 | `e:setTagFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0394; def 0x1bc0c5, body 0x1c1640 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `e:getScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03a4 | — | Fails visibly (Open) | script status model not established |
-| `e:setLogFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03b4 | — | Fails visibly (Open) | filter semantics not established |
-| `e:getScriptWaitReason` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03c4 | — | Fails visibly (Open) | wait-reason vocabulary not established |
-| `e:setScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03d8 | — | Fails visibly (Open) | script status model not established |
-| `e:setScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03e8 | — | Fails visibly (Open) | script stack model not established |
-| `e:getScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03f8 | — | Fails visibly (Open) | script stack model not established |
-| `e:restoreFontCache` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0408 | — | Fails visibly (Open) | native font cache container not established |
-| `e:getScriptBlock` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e041c | — | Fails visibly (Open) | script block model not established |
-| `e:bindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e042c | — | Fails visibly (Open) | surface binding lifecycle not established |
-| `e:setEventHandler` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0438 | — | Fails visibly (Open) | event handler model not established |
-| `e:unbindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0448 | — | Fails visibly (Open) | surface binding lifecycle not established |
-| `e:bindSurfaceAsync` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0458 | — | Fails visibly (Open) | surface binding lifecycle not established |
-| `e:isLoadingSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e046c | — | Fails visibly (Open) | surface binding lifecycle not established |
-| `e:clearSurfaceLoadQueue` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0480 | — | Fails visibly (Open) | surface binding lifecycle not established |
+| `e:getScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03a4; def 0x1bc0a7, body 0x1c1700 | adapter VM state: the status cell `[engine+0xb60]` | Dispatched | — |
+| `e:setLogFilter` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03b4; def 0x1bc0b1, body 0x1c16c0 | adapter control flow over shared `crysirror-lua`: stores the function at `CLua+0x34` | Dispatched | the native log dispatcher that consumes the slot is not modelled |
+| `e:getScriptWaitReason` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03c4; def 0x1bc093, body 0x1c1830 | adapter VM state: table of the five native reason fields (`time`/`textTween`/`textClearTween`/`sound`/`video`); none is driven by the adapter waits, so the table is empty | Dispatched | native tween/sound/video reason sources |
+| `e:setScriptStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03d8; def 0x1bc09d, body 0x1c17e0 | adapter VM state: writes `[engine+0xb64]`/`[engine+0xb60]` | Dispatched | — |
+| `e:setScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03e8; def 0x1bc07f, body 0x5c23d0 | adapter VM state: applies the last entry's `index` to the running frame when its `file` matches | Dispatched | the body only writes the `+0xab0`/`+0xac8` cells; a different file is refused instead of recorded |
+| `e:getScriptStack` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e03f8; def 0x1bc089, body 0x1c1b20 | adapter VM state: one `{index, file, reservedCommands}` table per frame, bottom-up | Dispatched | `reservedCommands` is empty: the adapter keeps no per-frame reserved-command queue |
+| `e:restoreFontCache` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0408 | — | Fails visibly (Open) | body 0x1c2d70 hands one path to the native font-cache loader; the cache container layout is native |
+| `e:getScriptBlock` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e041c; def 0x1bc075, body 0x5c2830 | — | Fails visibly (Open) | the body returns `{command, line, parameter}` for a `file`+`index` looked up in the engine block map at `+0xa74`; the adapter item stream keeps no native command ordinal map |
+| `e:bindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e042c | adapter VM state: the resolved pack entry | Dispatched | the binding resolves at bind time and the decode is deferred to the first `lyc` (SATD-artemis-layer-and-tween) |
+| `e:setEventHandler` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0438; def 0x1bc061, body 0x1c2f20 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
+| `e:unbindSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0448 | adapter VM state: the resolved pack entry | Dispatched | erases one binding; an unknown path is the native map erase of nothing |
+| `e:bindSurfaceAsync` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0458 | adapter VM state: the resolved pack entry | Dispatched | binds synchronously here; the async completion is the deferred decode boundary |
+| `e:isLoadingSurface` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e046c | — | Dispatched | answers false: every binding completes at bind time, so nothing is ever loading |
+| `e:clearSurfaceLoadQueue` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0480 | — | Dispatched | a no-op: no surface load queue exists here |
 | `e:isPush` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0498 | `InputFrame` | Dispatched | — |
 | `e:loadPngComments` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04a0 | — | Fails visibly (Open) | native PNG comment container not established |
-| `e:isDownEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04b0 | — | Fails visibly (Open) | Artemis key-code table not established |
-| `e:isDown` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04bc | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:isDownEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04b0; def 0x1bc308, body 0x1c4190 | `InputFrame` (`buttons_pressed`) | Dispatched | engine-synthesised codes without a shared bit answer false |
+| `e:isDown` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04bc; def 0x1bc312, body 0x1c4110 | `InputFrame` (`buttons_down`) plus the `overrideKey` state words | Dispatched | engine-synthesised codes without a shared bit answer false |
 | `e:isDecide` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04c4 | `InputFrame` | Dispatched | — |
-| `e:isUpEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04d0 | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:isUpEdge` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04d0; def 0x1bc2fe, body 0x1c4210 | `InputFrame` release edge (previous down minus current down) | Dispatched | engine-synthesised codes without a shared bit answer false |
 | `e:getTouchCount` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04dc | `InputFrame` | Dispatched | — |
 | `e:getMousePoint` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04ec | `InputFrame` | Dispatched | — |
 | `e:setUseMultiTouch` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e04fc | `InputFrame` | Dispatched | — |
@@ -503,7 +506,7 @@ enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 | `e:setFlickSensitivity` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0520 | `InputFrame` | Dispatched | — |
 | `e:setUseTouchHold` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0534 | `InputFrame` | Dispatched | — |
 | `e:setUseGlobalCapture` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0544 | `InputFrame` | Dispatched | — |
-| `e:overrideKey` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0558 | — | Fails visibly (Open) | Artemis key-code table not established |
+| `e:overrideKey` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0558; def 0x1bc2ae, body 0x1c4860 | `InputFrame` gating: `(status & 0x3e) | 1` state words, all keys or one key | Dispatched | words last for the step that wrote them; the input-poll rewrite of `[engine+0x1f58]` is not isolated |
 | `e:callShellExecute` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0564 | — | Refused visibly | external process |
 | `e:initNis` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0578 | — | Refused visibly | NIS middleware |
 | `e:dumpMemoryStatus` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e0580 | — | Fails visibly (Open) | native memory report not established |
@@ -511,7 +514,7 @@ enforced route in `crates/crysirror-artemis/src/host_map.rs`.
 | `e:callOeAPI` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3e05c8 | — | Refused visibly | platform API |
 | `e:var` | CLua bound method | `artemis-lua51-luabind` | script usage only; the static table omits it | adapter control flow over shared `crysirror-lua` | Dispatched | — |
 | `e:tag` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7068 | adapter control flow over shared `crysirror-lua` | Dispatched | — |
-| `e:file` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7668 | — | Fails visibly (Open) | `e:file` path resolution not established |
+| `e:file` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d7668; def 0x1bc0fc, body 0x1bfc40 | pack entry bytes after `e:setMagicPath` resolution | Dispatched | a miss answers nil (the native body logs and answers nil); save-directory reads need a host filesystem surface |
 | `e:random` | CLua bound method | `artemis-lua51-luabind` | script usage only; the static table omits it | — | Fails visibly (Open) | native random stream and range not established |
 | `e:debug` | CLua bound method | `artemis-lua51-luabind` | `exe` 0x3d70a8 | — | Fails visibly (Open) | debug channel semantics not established |
 
@@ -523,11 +526,30 @@ though the contiguous table does not hold them.
 | Native API id | Purpose | Evidence | CrySirror API | Connected behaviour | Remaining gap |
 | --- | --- | --- | --- | --- | --- |
 | `var` | native tag | constructor `push` at 0x14ca36; handler RVA 0x178380; reads `name`/`data`/`system` | adapter VM state: the engine's own variable table, read back by `e:var` | Dispatched | `system=` queries other than `os`, `screen_width`, `screen_height`, `fullscreen`; `writelocal` and `var_exist` branches unread |
-| `skip` | native tag | constructor 0x14c9xx family; handler RVA 0x165a20 | — | Fails visibly (Open) | native skip control semantics not established |
+| `skip` | native tag | constructor 0x14c9xx family; handler RVA 0x165a20; reads `allow`/`unread` | adapter VM state: `TagFlags::skip` | Dispatched | the skip pump that consumes `allow`/`unread` is not modelled |
 | `lua` | native tag | handler RVA 0xb7ee0 (the shared platform stub also used by `vibrate`/`purchase`/`trophy`) | — | Not registered | no script issues it as a tag; the `.iet` `[lua]` block is parser-level |
-| `print` | native tag | handler RVA 0x15ccb0 | — | Not registered | no script issues it as a tag |
-| `rp` | native tag | handler RVA 0x15d5a0 | — | Not registered | no script issues it as a tag |
-| `font` | native tag | handler RVA 0x15dca0 | — | Not registered | no script issues it as a tag |
+| `print` | native tag | handler RVA 0x15ccb0; reads only `data` (file 0x3d7d6c); issued by `tag{"print"…}` in `system/adv`/`system/init.lua` | shared `TextRun` through `HostServices::submit`: the container's `font`/`lyprop` record supplies face/size/area/colour, `simple-horizontal-v1` is the layout profile | Dispatched | the native fitting call (window vtable `+0xc8`/`+0xd0`) and its overflow branches (`0x7de448`, `0x7de48c`) are not modelled; ruby layout stays Open (`SATD-artemis-message-text`) |
+| `rp` | native tag | handler RVA 0x15d5a0; issued by `tag{"rp"…}` in `system/adv`/`system/extra` | adapter VM state: follows the `writebacklog` cell `[engine+0x35c8]` | Dispatched | the active backlog-annotation path renders `s.backlog.annotation` through 0x1b1e40, which is not modelled |
+| `font` | native tag | handler RVA 0x15dca0; issued by `tag{"font"…}` in `system/adv/message.lua`, `system/ui` and by `set_textfont` with the whole `csv.font` record (`system/init.lua:429-465`) | adapter VM state (the container node's property sheet, `FONT_ATTRIBUTES`) plus the shared `font_library` when the face is a pack path | Dispatched | the parsed property sheet is stored on the container node's layer record; the vocabulary is the layer/text name table at `exe` file 0x3d6c08-0x3d6df2 plus the record keys the framework passes through (`show`/`stack`/`ruby`/`prohibit`/`indent`, evidenced by `system/csv_windows.tbl`); a face that is a pack path is opened through `font_library` and published under the canonical alias (see "Text faces" below); the face stack, glyph style, the native font-cache container and the draw path stay Open (`SATD-artemis-message-text`) |
+
+Text faces arrive as **pack paths**, not `fontinit` bindings:
+`set_textfont` resolves the record's symbolic face through the `init` table
+(`system/init.lua:443`, `font.face = font.face and init[font.face] or
+'ＭＳ ゴシック'`; `system/csv_windows.tbl:29` is
+`["font01"] = "font/VL-Gothic-Regular.ttf"`) and the boot's first text is
+`base_fontcache` (`system/adv/cache.lua:290-304`), reached from
+`system/first.iet:32-35` (`[calllua function="font_cache"]`), which queues
+`chgmsg id="basefont.font01"`, `font face=init["font01"]`, `print`, `/chgmsg`.
+The native `font` handler therefore opens the path through its font cache. The
+`font` handler body is not disassembled here: the evidence is the script flow
+above (a path face printed with no `fontinit` in the corpus) plus the engine's
+cache vocabulary: `font_cache`, `loadFontCache`, `restoreFontCache`,
+`_font_cache/`, `index.dat`, `ini.FontCacheSize` and `FONT_CACHE_SIZE`, with
+the RTTI classes `CFont`, `CFontProperty`, `CRenderedFontFile` and
+`CSystemFont` (`fontdefault`/`restoreFontCache` remain the Open cache rows).
+The adapter opens the same pack entry through the shared `font_library`, binds
+the path to the canonical alias and defers the publication to the frame whose
+`poll_fonts` reads the receipt; a face the pack cannot open fails by name.
 
 `var` is the framework's variable channel: `e:tag{"var", name="game.os",
 system="os"}` stores a system answer, `e:tag{"var", name="t.exit", data=(file)}`
@@ -563,30 +585,31 @@ engine entry and `tests/vm.rs` freezes the state per name.
 
 | Used native tag | Evidence (handler RVA) | State |
 | --- | --- | --- |
-| `@` | 0x15c320 | Open: click-wait grammar |
+| `@` | 0x15c320 | Handled: click wait through script status 1 and the click-wait events |
 | `call` | 0x157ad0 | Handled |
 | `calllua` | 0x158080 | Handled |
-| `dialog` | 0x1590d0 | Open: dialog host surface |
+| `dialog` | 0x1590d0 | Unsupported: the handler builds a modal text-field dialog (`varname`/`textfield`/`textfieldsize`/`message`/`title`) through the window object; `HostServices` publishes no modal dialog surface |
 | `exit` | 0x157f40 | Handled |
 | `flip` | 0x172810 | Handled (host frame boundary) |
-| `if` | 0x17d3f0 | Open: `estimate=` expression language |
+| `if` | 0x17d3f0 | Handled: `estimate` is substituted through the dispatcher `$` language (leading `$` runs the variable manager expression reader 0x1e47e0; `estimate="$t.load != 0"` becomes `1`/`0`) and read with C `atoi`; zero seeks the appender-written `index`. `elseif` shares the handler; `[else]`/`[/if]` are linked at load and not dispatched |
 | `jump` | 0x1577a0 | Handled |
 | `load` | 0x15aa80 | Unsupported: native `BOWG`/`BOWX` container |
-| `lyc` | 0x166f90 | Handled |
-| `lydel` | 0x167e80 | Handled |
-| `lyprop` | 0x168e50 | Open: layer property vocabulary |
-| `lytweendel` | 0x16eb50 | Open: tween model |
-| `reset` | 0x15afe0 | Open: native reset semantics |
+| `lyc` | 0x166f90 | Handled: six native literals; a pack miss keeps the native empty node and is named in `image_misses`; `width`/`height`/`color`/`mask` refused by name |
+| `lydel` | 0x167e80 | Handled: integer ids remove the scene layer; dotted tree paths (`500.100`) and absent nodes remove nothing |
+| `lyprop` | 0x168e50 | Handled: property sheet stored, `alpha` reaches the sprite tint |
+| `lytweendel` | 0x16eb50 | Handled: removes the `lytween` records of one layer id; the property keeps its last sampled value |
+| `reset` | 0x15afe0 | Open: no attribute; three engine resets (0x14dcb0 reloads `ini.Boot`, `[engine+0x74]` 0x1cd3c0(0, 1), `[engine+0x64]` vtable +0x1c) whose ownership is not isolated |
 | `return` | 0x157df0 | Handled |
-| `seplay` | 0x175280 | Handled |
-| `sestop` | 0x175fb0 | Handled |
+| `seplay` | 0x175280 | Handled: `id`/`skippable` recorded (no shared SE registry); `file`/`loop`/`gain` reach the shared mixer |
+| `sestop` | 0x175fb0 | Handled: `id` recorded, `time` becomes the stop fade |
+| `sstop` | 0x174320 | Handled: `time` becomes the stop fade |
 | `stop` | 0x157690 | Handled |
 | `tag` | 0x157300 | Open: native `tag` splits a textual command (separators at 0x3d5ff8 `\`, 0x3d7d60 `,`) and resolves it in the engine registry at `+0xa70` |
-| `wait` | 0x15c480 | Handled |
+| `wait` | 0x15c480 | Handled: the five literals `input`/`se`/`time`/`video`/`scenario`; `time` engages the deadline cell and the status (1 for `input=1`, else 4); `se` fails by name (no id-keyed SE registry); `video`/`scenario=1/2` complete at the first tick |
 
 | Used `e:` method | Evidence (name-table offset) | State |
 | --- | --- | --- |
-| `include` | 0x3e0308 | Handled |
+| `include` | 0x3e0308 | Handled: the name resolves through the `e:setMagicPath` table first (resolver 0x1aac10, the same one `isFileExists` uses) and then through the pack; an unbound `:name` is the resolver failure |
 | `now` | 0x3e0334 | Handled |
 | `isFileExists` | 0x3e0348 | Handled |
 | `enqueueTag` | 0x3e0368 | Handled |
@@ -597,23 +620,358 @@ engine entry and `tests/vm.rs` freezes the state per name.
 | `setUseMultiTouch` | 0x3e04fc | Handled |
 | `var` | script usage only; the table omits it | Handled |
 | `tag` | `exe` 0x3d7068 + script usage | Handled |
-| `debugSkip` | 0x3e0328 | Open: debug channel |
-| `convertEncoding` | 0x3e0358 | Open: charset matrix |
-| `setMagicPath` | 0x3e0374 | Open: asset-prefix directive |
-| `getScriptStatus` | 0x3e03a4 | Open: script status model |
-| `getScriptWaitReason` | 0x3e03c4 | Open: wait-reason vocabulary |
-| `setScriptStatus` | 0x3e03d8 | Open: script status model |
-| `getScriptStack` | 0x3e03f8 | Open: script stack model |
+| `debugSkip` | 0x3e0328 | Handled: `index`/`label` target, fast-forward and one-shot `onDebugSkipOut`; a target past the frame end lands on the frame end |
+| `convertEncoding` | 0x3e0358 | Open: body 0x1bf1e0 converts through the engine charset tables; no shared codec profile |
+| `setMagicPath` | 0x3e0374; def 0x1bc0ed, body 0x1bfef0 | Dispatched: `":name/rest"` resolves through the name→prefix table |
+| `getScriptStatus` | 0x3e03a4 | Handled: the `[engine+0xb60]` cell |
+| `getScriptWaitReason` | 0x3e03c4 | Handled: the five-field reason table; the adapter's wait state is not surfaced in it yet, so it answers an empty table |
+| `setScriptStatus` | 0x3e03d8 | Handled: writes `[engine+0xb64]`/`[engine+0xb60]`; the status transitions fire the click-wait events |
+| `getScriptStack` | 0x3e03f8 | Handled: one `{index, file, reservedCommands}` table per frame, bottom-up; `reservedCommands` is empty |
 | `restoreFontCache` | 0x3e0408 | Open: native font-cache container |
-| `bindSurface` | 0x3e042c | Open: surface binding lifecycle |
-| `setEventHandler` | 0x3e0438 | Open: event handler model |
-| `isDown` | 0x3e04bc | Open: Artemis key-code table |
-| `isDownEdge` | 0x3e04b0 | Open: Artemis key-code table |
-| `isUpEdge` | 0x3e04d0 | Open: Artemis key-code table |
-| `overrideKey` | 0x3e0558 | Open: Artemis key-code table |
-| `file` | `exe` 0x3d7668 + script usage | Open: `e:file` path resolution |
+| `bindSurface` | 0x3e042c | Handled: the binding resolves at bind time; the decode is deferred to the first `lyc` |
+| `setEventHandler` | 0x3e0438; def 0x1bc061, body 0x1c2f20 | Dispatched: 8 key literals write 7 engine slots; `onEnterFrame` fires at the step seam, `onClickWaitIn`/`onClickWaitOut` on the click-wait status transitions, `onSave` (`{file=…}`) before the save write, `onDebugSkipOut` after a skip; `onLoad` stays stored (the `load` handler is a refusal) and `onInputEvent` has no trigger site in `.text` ❓ |
+| `isDown` | 0x3e04bc | Handled: `InputFrame` down plus the `overrideKey` words; a code without a shared bit answers false |
+| `isDownEdge` | 0x3e04b0 | Handled: `InputFrame` pressed mask and the `overrideKey` words |
+| `isUpEdge` | 0x3e04d0 | Handled: previous down minus current down and the `overrideKey` words |
+| `overrideKey` | 0x3e0558 | Handled: `(status & 0x3e) | 1` words for one key or the whole `0..=0x13f` range; the words last for the step that wrote them |
+| `file` | `exe` 0x3d7668 + script usage | Handled: pack entry bytes after `e:setMagicPath` resolution; a miss answers nil |
 | `random` | script usage only; the table omits it | Open: native random stream |
 | `debug` | `exe` 0x3d70a8 + script usage | Open: debug channel |
+
+### Framework helpers the usage census reads as tags (Ω batch, 2026-12-08)
+
+The usage census lexes `name {` as a command head, so a framework function called
+with table-call sugar (`eqtag{…}`, `bgm_play{…}`) lands in the "used but absent
+from the table" bucket. Thirteen names were reported that way. None of them is a
+native tag: a byte search of `启动程序.exe` finds no occurrence of any name, while
+the same search resolves the constructor's own literals exactly at the offsets
+the inventory quotes (`splay` 0x3d75c0, `sstop` 0x3d75dc, `lyrename` 0x3d7270).
+A name in no engine byte cannot be pushed at 0x148a70, so the adapter owes these
+no native body — the closure column is the body's own native dependency, and
+every name in it is a `Handled` row.
+
+| name | definition | native closure | liveness | what the body does |
+| --- | --- | --- | --- | --- |
+| `eqtag` | `system/adv/func.lua:9` | — | live (41) | `e:enqueueTag(p)`; the queued name is the caller's own table `[1]` |
+| `eqwait` | `system/adv/func.lua:465` | `wait` | live (6) | `wait(p, true)`; a bare number becomes `{time=…}`, `se` passes through |
+| `pushTag` | `system/adv/system.lua:412` | `jump` | live (16) | appends to `scr.tagstack`; `popTag` (system.lua:420) jumps to `system/script.asb` `poptagNN` |
+| `bgm_stop` | `system/media/bgm.lua:55` | `sstop` | live (7) | `sstop{time=…}` plus a deferred `sstop{time="0"}` when its wait is positive |
+| `bgm_play` | `system/media/bgm.lua:10` | `splay`, `sxfade`, `span` | live (5) | `sxfade` while another BGM is live, `splay` otherwise, then `span` |
+| `allsound_stop` | `system/media/sound.lua:36` | `sstop`, `sestop` | live (4) | `systemsound("stop")` fans out to BGM, one `sestop` per SE slot and per voice id |
+| `gotoScript` | `system/adv/mainloop.lua:63` | `jump`, `var`, `call` | live (4) | `readScript` then `jump` to `system/script.asb` `main`; the error arm writes `var` and `call`s `error` |
+| `se_play` | `system/media/se.lua:9` | `seplay` | live (1) | `csv.se` lookup, `:se/<file><soundext>`, `seplay(id, path, p)` |
+| `system_se_play` | `system/media/sysse.lua:5` | `seplay` | live (1) | `:sysse/<file><soundext>`, `seplay(900+no, path, p)`, rotating below `init.sysse_limit` |
+| `voice_play` | `system/media/voice.lua:34` | `seplay`, `setonsoundfinish`, `sefade` | live (1) | `seplay` then `eqtag{"setonsoundfinish", handler="calllua", function="voice_end"}`; a loop voice is faded with `sefade` |
+| `del_cache` | (none) | — | undefined (1) | `clear_memory` (cache.lua:254) calls `tags.del_cache(e, param)` with the handler's own `e`/`param`, which are not in that scope; no `function tags.del_cache` exists in the pack — a shipped defect, not a tag |
+| `menu_on` | (none) | — | commented (1) | the only occurrence is `--\t\ttags.menu_on(e)` (system.lua:242); the live siblings are `tags.menuon` (system.lua:180) and `menuoff` (system.lua:179) |
+| `mw_faceimage` | `system/extend/image_fg.lua:575` | — | commented (1) | its definition and its only call sit inside the `--[[ ]]` block at image_fg.lua:549-606 (`face_view`, `mw_face`, `mw_faceimage`, `mw_facedel`) |
+
+`host_map::FRAMEWORK_HELPERS` carries the same rows, and
+`artemis_framework_helpers_are_lua_side` pins them: no name may enter the native
+constructor table, every closure name must stay `Handled`, and the ten/two/one
+liveness split is frozen. The liveness column is a statement about the `.lua`
+source the census decodes; a `.asb` record is not decoded to source here, so a
+stream-side call is outside what this table claims.
+
+### The Ω batch's Open rows (2026-12-08)
+
+The Ω census listed ten rows that were both `Open` and called by the shipped
+corpus. One of them (`sepan`) was already Handled by the audio-fade batch. The
+batch read each remaining handler's own bytes before deciding anything, because
+the handler is the only source for the attribute vocabulary and for what the
+body actually touches:
+
+| tag | handler | established | decided |
+| --- | --- | --- | --- |
+| `goto` | 0x157230 | `tags.goto` (`system/extend/script.lua:109`) returns `1` unconditionally after `gotoScript`, and all four corpus sites are stream commands | Unsupported (shadowed); no corpus site queues `goto` |
+| `dialog` | 0x1590d0, 0x630 bytes | five literals only (`varname`, `textfield`, `textfieldsize`, `message`, `title`); the two corpus sites pass `title`/`message` | Unsupported (modal dialog; no host surface) |
+| `lydrag` | 0x16b940, 0x150 bytes | `id` only, then the node method at vtable +0x88; both corpus sites are commented out (`system/adv/button.lua:496,590`) | Unsupported (no pointer-drag editor) |
+| `lyedit` | 0x16ba90, 0x310 bytes | `id` only; the node method at vtable +0x110 consumes `mode`/`color` | Unsupported (no blend-mode destination; the sprite carries one multiply tint) |
+| `file` | 0x17d550, 0x690 bytes | `command` = `copy` (`src`, `dst`) / `delete` (`target`) / cache clear; the corpus uses `delete` only | Unsupported (no install writes; `ClientStorage` is the only authority) |
+| `reset` | 0x15afe0, 0x50 bytes | no attribute; three engine resets | Dispatched: save discard + `ini.Boot` reload + the variable store's temporary-class clear (`[engine+0x64]` = the store the `var` handler reads, slot 0x13f880) |
+| `rt` | 0x15d3a0, 0x200 bytes | `omitblankline` only, compared with `"0"`; one boolean into `[engine+0x10]+0x5c` vtable +0xd4 | Open: that method's effect is not isolated |
+| `tweenset` | 0x16f140, 0xc0 bytes | no attribute; lazily builds the tween-set record at `[engine+0x3608]` | Open: which tags join the set, and when it applies, is not isolated |
+| `lyrename` | 0x168000 | `id` and `to`; tree walk vtable +0xa0, miss reported through 0x3dea68, same node inserted under `to` through vtable +0xb4 | Dispatched as one node under two keys; the only site is commented out |
+
+The five refusals are pinned by `artemis_decided_refusals_name_their_handler`,
+which drives each tag and requires the answer to name the handler RVA. The four
+rows that stay Open keep a reason that names what is missing and the offsets it
+was read at, so the next batch starts from the body instead of from the table.
+
+**Erratum 2026-12-10 (game batch).** Two of the four opened rows are now
+dispatched, and the other two are narrowed. `tweenset` is the head of a batch
+whose closer `/tweenset` (0x16f200) destroys the `[engine+0x3608]` record and
+whose members are the `lytween` calls that branch on the same cell
+(0x16de96/0x16e629) — the table's "which tags join the set" is answered by
+those two branches, not by a tag list. `rt` is the message-text line break
+(`改行`) with the two corpus sites named in the row above. `reset`'s first two
+calls are identified (save-manager discard + `ini.Boot` reload) and only
+`[engine+0x64]` vtable `+0x1c` is still unknown; `lyrename`'s tree half is
+settled (one node under two keys, inserted through vtable `+0xb4`), and what
+blocked it was the adapter's by-value node storage, not the native contract
+(superseded by the erratum below). See the row table above,
+`SATD-artemis-reset-scope` and `SATD-artemis-layer-path`.
+
+**Erratum 2026-12-10 (tail batch).** Both remaining rows are dispatched.
+`[engine+0x64]` is the variable store: its constructor 0x13eca0 installs
+vtable 0x7d6b74, the `var` handler reads the same cell (0x17845e/0x17846a),
+and slot 0x13f880 erases every name not prefixed `g.` (0x7d8304) or `s.`
+(0x7d8308), so the third call is the temporary-variable clear — the same three
+prefixes the save writer splits on (`SATD-artemis-native-save`). `lyrename`
+lands as an alias on one node rather than a shared-ownership rewrite of the
+layer map; how the native erase treats an aliased key is the one boundary the
+alias leaves (`SATD-artemis-layer-path`). `e:include` also resolves the magic
+table before the pack lookup, which is what the retail chain needs: the ADV
+stop at `main:205` is gone and the content chain draws its background and
+foreground parts (`docs/validation/artemis-title-interaction.md` §17). The
+`click2` stop that remains is not an input box either: `input` is a `wait`/
+`trans` attribute (0x7de428/0x173124), never a tag row, and the corpus never
+calls `ime`, so no retail text entry exists to route into a `TextRun` (§17.1).
+
+### `if` / `elseif` and the `estimate` language (batch 5)
+
+`[if estimate="$t.load != 0"][load file="$t.load"][/if]`
+(`system/first.iet:40`) is the whole retail surface of the conditional tags.
+
+* **Binding.** A substituted attribute value is evaluated before the handler:
+  the dispatcher counts the leading `$` bytes of every value, strips them and
+  hands the remainder to the variable manager's expression reader (accessor
+  0x13eaa0, reader 0x1e47e0); the answer replaces the value, once per leading
+  `$` (`$$name` re-evaluates the first answer). Values without a leading `$` are
+  not touched. The pass covers every attribute of every tag, not only
+  `estimate` — see `### $ substitution at dispatch (batch 10)`.
+* **Handler.** `if` and `elseif` share handler 0x17d3f0. It reads `estimate`,
+  reads its leading integer with C `atoi` (0x2cbcef), and when that integer is
+  zero writes the `index` attribute's integer into the script cursor
+  `[engine+0xac8]` (0x17d4f1); the interpreter loop reads that cell as the next
+  item (0x14f845). Non-zero leaves the cursor advancing normally. The `!= 0`
+  suffix of the retail line is therefore inert under `atoi`: the substituted
+  leading integer is the branch predicate.
+* **Branch linking.** The per-command appender (RVA 0x1ac260) resolves the
+  structure while loading: `[if]` pushes the item's future index; `[elseif]`
+  and `[else]` append a synthetic five-byte command `\x0bgoto` (name bytes at
+  file 0x3d7060) at the end of the previous branch and rewrite the open
+  condition's `index` to the next condition item; `[/if]` writes the open
+  condition's `index` (unless an `else` intervened, 0x1ac8b4) and every pending
+  synthetic jump to the item after itself. The synthetic jump runs the `goto`
+  handler (0x157230), which also stores `index` into the cursor. Mismatched
+  structure is a load error (messages at 0x7df7d8..0x7df8b0).
+* **Expression surface.** Only `operand != operand` is established, with
+  operands being dotted variable names, numbers and quoted strings; numeric
+  comparison when both sides are numbers, textual otherwise. Any other
+  operator fails by token (`SATD-artemis-estimate-expression`).
+* **Behaviour evidence (2026-12-12, gated real boot).** With the gate wired the
+  boot leaves `first.iet:40` (label `game_start`, item 26 total) and the next
+  stop is the framework itself: `system/first.iet:43`, `[calllua
+  function="brand_logo"]`, failing at `system/extend/image_bg.lua:57`
+  (`checkDashTime`: `r > 0` with `r` nil). The argument gap is *not* on the
+  host surface: the failing call is `trans{ fade=1000, sys=true }`
+  (`system/init.lua:349`) → `system/extend/image_sys.lua:41`, and a live
+  probe shows `p.fade="1000"`, `init["bg_fade"]=1000`, `init["1000"]` nil, so
+  stock Lua 5.1 answers `"1000"` from `time = init[time] or time` (line 38).
+  The shared VM instead answers nil: its single-local-target assignment
+  compiles the `or` into the destination register, the `GETTABLE` writes nil
+  over `time`, and the fallback operand then reads the clobbered register.
+  Isolated chunks through the same VM score `1000,2,nil,1000,nil` for
+  `init[q] or q`, `local z = 1 z = 2`, the else-branch shape, the bare
+  `or` chain and `t = init[t] or t` respectively — only the destination-alias
+  assignment breaks. The idiom pervades the framework (`t = <lookup> or t`),
+  so `brand_logo` and every later `trans` stop on it; recorded as
+  `SATD-artemis-lua-or-assignment` (fixed in the shared compiler,
+  `crysirror-lua` `assign`, commit `dbe87a37`, outside this adapter's surface).
+
+### `$` substitution at dispatch (batch 10)
+
+The substitution is the dispatcher's, not the `if` handler's: it runs once per
+dispatch over the tag's whole attribute map, before any handler is resolved
+(framework `tags.<name>` filter or native body). 0x15550e takes the map at
+`[tag+0x28]`, 0x155520 begins per-entry work, 0x155531 counts the leading `$`,
+0x15558c copies the remainder into a temporary (0x4a7f70), 0x155618 calls the
+variable manager accessor (0x13eaa0) once per `$`, and 0x155634 writes the
+answer back over the value; 0x1556dc loops to 0x155520 while entries remain,
+and only then does 0x1556eb resolve the handler (0x5bd2f0). Because `e:tag`
+(0x1c0691) and the queued-tag path (0x14fbd7) both enter 0x154e70, the same
+pass covers a stream tag and a queued one.
+
+The retail sites outside `if` are
+`system/ui.asb:333` `uitrans 0="$t.time"`, `system/ui.asb:264,329`
+`bgm file="$t.bgm"`, `system/ui.asb:107,125` `calllua function="$t.lua"`
+and `system/first.iet:40` `load file="$t.load"`. A bare word of an `.iet` item
+(`[loading off logo]`) is the positional argument at that slot, i.e. an
+attribute *value* in the native map, so it takes the same pass.
+
+**Behaviour evidence (2026-12-08, gated real boot).** Before the pass the
+`tags.uitrans` handler received `p["0"]="$t.time"` unreplaced; `uitrans(p)`
+(`system/extend/image_sys.lua:125-130`) folded that text into `p.fade` and
+`trans(p)` handed it to `checkDashTime` (`...:36-41`), whose `tn(time)` answered
+nil, so `system/extend/image_bg.lua:57` compared a number with nil. With the
+pass wired `title_windows`'s own `bgm` (`system/ui.asb:264`) becomes live as
+well — `t.bgm` is `init.title_bgm` (`system/ui/title.lua:53`) — and the retail
+`bgm_play` (`system/media/bgm.lua:21-39`) reaches `e:tag{"splay", …,
+gain=(gain)}`, which the adapter's narrower `splay` vocabulary refuses
+(`SATD-artemis-audio-record`).
+
+### Screen transitions (`trans`, batch 6)
+
+`trans{ fade=1000, sys=true }` (`system/init.lua:349`) is the first transition
+the boot reaches: `trans()` (`system/extend/image_sys.lua:16`) queues
+`{"trans", eq=1, type="1", input=1, time=1000}` through `tag()`
+(`system/adv/func.lua:4-9`, `eq` selects `e:enqueueTag`), and `tags.trans`
+(`system/adv/system.lua:248`) returns `0` for a transition it does not consume,
+so the queued request is the native handler's. The framework's own wait for the
+visible duration is a second queued tag — `eqwait{ time=(p.wait or 1),
+input="0" }` (`system/extend/image_sys.lua:90`) — not part of `trans`.
+
+The native handler (RVA 0x172830) opens with the debug-skip cell
+`[engine+0x33d0]` (0x172867): a set cell returns without a transition. It reads
+exactly five attribute literals — `type` (0x7de37c), `time` (0x7de434), `rule`
+(0x7dec68), `vague` (0x7ded0c) and `input` (0x7de428) — and dispatches on
+`type`:
+
+* `"0"` (0x7d7f1c) is the instant switch: it writes status 4 unless the status
+  cell already holds 13 (0x172915), stores the dispatch clock in the deadline
+  cell `[engine+0xacc]` (0x17295c) and jumps to the shared tail (0x172962),
+  whose timed-form byte is still 0, so `input` is never read on this form.
+* `"1"` (0x7d7f18) is the alpha fade: `time` is read with C `atoi` (0x172a5e),
+  a 0x90-byte fade object is allocated (0x1729fe) and its id stored at
+  `[engine+0x3604]` (0x172ad0).
+* `"2"` (0x7de378) is the rule transition: `rule` (0x172c49) and `vague`
+  (0x172e05) are read, the rule sheet is opened through the 0x173380 region
+  (the `.png` extension is appended when the name carries none, 0x1737c9, and
+  the `GameDataPath` name literal at 0x17380c takes part in the resolution —
+  the exact order is not isolated), and `time` (0x172eab) is the duration.
+
+Any other `type` matches none of the three literals and leaves through the
+shared tail at 0x17311a with neither a status nor a wait; the adapter refuses
+that value by name rather than dropping the request silently.
+
+Both timed forms reach the tail with the timed-form byte set and read `input`
+last (0x173124). That step is a presence find (0x12bd10, no `atoi` inside)
+followed by text compares, not an integer read: an absent key takes 0x173287
+and writes status 2 (0x173296); the text `"0"` (0x7d7f1c) writes 4
+(0x1731f2..0x173205); the text `"2"` (0x7de378) takes the same engine-byte gate
+as the `wait` tag (0x1434f0 reads `[engine+0x24]..[engine+0x26]` and the
+debug-skip cell) and writes 4 when the gate is clear or 2 when it holds; every
+other text — `"1"` and `"3"` included — writes 2. Both status writes store the
+previous value at `[engine+0xb64]` (0x1732a0, 0x172924) and skip a cell already
+holding 13 (0x173287, 0x1731f2).
+
+Only the instant form writes the clock cell `[engine+0xacc]` (0x17295c); the
+timed forms arm no deadline of their own. The per-frame tick clears the status
+once the host clock has passed a stored `[engine+0xacc]` deadline (0x1507d7 →
+the writer 0x1558a0 with 0 at 0x15085e); a following `[stop]` (0x157690)
+stores that cleared value at `+0xb64` (0x157720) before writing 3 (0x157726).
+
+The adapter records the request (`Transition`: kind, `time`, `input`), writes
+the same status and follows the cell: the instant form arms the zero-length
+window (deadline = the dispatch clock) and yields, while both timed forms
+return to the stream with no VM wait, exactly as the handler does. The visible
+duration is the retail framework's own queued `eqwait{time=p.wait or 1}`
+(`system/extend/image_sys.lua:90`) and the `trans_clear` window
+(`...:102`), never this tag's; the record stays so a future shared transition
+surface can pace the composite (`SATD-artemis-screen-transition`). The
+`input="2"` gate fails by name (`SATD-artemis-wait-predicates`), and the
+status-13 skip is unreachable here because the adapter never writes 13.
+
+### Sound records (`splay`, `span`, batch 8)
+
+`splay` (RVA 0x173bd0; `push 0x7d89c0` at 0x14c370 and `mov edx, 0x573bd0` at
+0x14c39a) builds six literals and reads them through the tag map at
+`[tag+0x1c]` (0x52bd10 presence find, 0x582730 value fetch): `loop`
+(0x7d8a60), `buffer` (0x7d5470), `file` (0x7d8a68), `gain` (0x7ded60), `pan`
+(0x7ded68) and `time` (0x7de434). It reads no `vol`.
+
+| field | native read | unit and default |
+| --- | --- | --- |
+| `file` | 0x582730, then the loader 0x614230 | pack name; a miss takes the Shift-JIS "file not found or unsupported" literal (0x7dea24, 0x556a10) |
+| `loop` | presence find, then a text compare with `"0"` (0x4aa770 against 0x7d7f1c) | absent loops; only the exact text `"0"` clears it, every other text keeps looping |
+| `gain` | `atoi` 0x6cbcef → 0x53d080 | 0..1000 per-mille, 1000 = unity, which is the range `sound_gain` answers (`system/media/sound.lua:125-133`); absent keeps the loader default |
+| `pan` | `atoi` → 0x53d210 | -1000..1000 with 0 centred, the range `sound_pan` answers (`...:99-122`); absent keeps the centre |
+| `buffer` | `atoi` → third argument of the loader 0x614230 | integer, default 0; the loader's use of it is not isolated |
+| `time` | `atoi` → third argument of the play call 0x6146c0 | milliseconds, default 0; the fade the playback starts with |
+
+`gain` and `pan` are installed only when the key is present, so an absent key
+keeps the loader default instead of an adapter-invented zero. The fourth
+argument of 0x6146c0 is the loop byte; the 0x174291 tail stores it on the
+window object (`[engine+0x74]+0x44`) only when the handler's third parameter
+byte is 0. The debug-skip cell `[engine+0x33d0]` is tested first (0x173d47) and
+returns before any sound load.
+
+`span` (RVA 0x174f30; `push 0x7d89f4` at 0x14c5d4 and `mov edx, 0x574f30` at
+0x14c5f5) reads `time` (0x7de434) and `pan` (0x7ded68) and calls the same
+0x53d210 setter on the handle the last `splay` stored at `[engine+0x3958]`,
+with `time` as the fade. Its `pan` fetch has no presence test, so an absent key
+would be `atoi("") = 0`, i.e. hard left; the adapter requires the key instead
+of reproducing that default.
+
+`seplay` (RVA 0x175280) reads the same `loop`/`buffer`/`file`/`gain` and adds
+`id` (0x7de38c) and `skippable` (0x7ded6c). It has no `pan` and no `time`
+literal, so the `time` the wrapper passes (`system/media/sound.lua:91`) is
+transport. `voice` (RVA 0x176de0) delegates to it (0x576e17) with the same map.
+`sfadein` (RVA 0x174490) carries the full `splay` record, but the fade family
+itself stays Open on its curve (`SATD-artemis-audio-record`).
+
+**Mapping.** The adapter feeds `gain/1000` into `AudioParameters.gain` and
+`(pan+1000)/2000` into `AudioParameters.pan` (0.5 centred), `loop` into
+`looping`, `time` into `fade_ms`. `span` becomes `AudioRequest::SetPan` with
+`time` as `fade_ms`; because the shared setter is a no-op on a channel with no
+playing voice, a pan that arrives while the `splay` is still preparing is
+submitted once the publication is ready, which keeps the native play-then-pan
+order.
+
+**Behaviour evidence (2026-12-08, gated real boot).** With the native record
+accepted, the stop at `title_windows:36` (item 747, `splay gain="1000"` outside
+`["file", "loop", "vol"]`) is gone and the title stream runs out:
+`boot_passed_if=title1_next2:90:halted`, `141 passed; 0 failed` including the 14
+gated probes.
+
+### Queued commands and the `calllua` vocabulary (batch 7)
+
+The framework's `tag()` helper consumes `eq` as the enqueue switch
+(`system/adv/func.lua:4-6`: `if p.eq then e:enqueueTag(p) else e:tag(p) end`)
+and the retail wrappers forward it into the tables they build
+(`lyc2` at `system/adv/image.lua:430-434`, `trans`/`trans_clear` at
+`system/extend/image_sys.lua:85,91`). It is therefore transport into the queue,
+not a field of any native handler, and the adapter exempts it by name at the
+vocabulary seam for every tag (`Tag::only`) instead of enumerating it per tag.
+Every other unlisted attribute still fails by name.
+
+`calllua`'s handler (RVA 0x158080; registered by `push 0x7d8494` at RVA
+0x1495f8 and `mov edx, 0x558080` at 0x149616, between `lua` and `callnative`)
+builds exactly one literal, `function` (0x7de284, `push 8` at 0x5580b5), and
+looks it up in the tag's map at `[tag+0x1c]` (0x5580e3). The map itself is what
+the Lua call receives: the call helper (0x5bc7a0) converts `[engine+0x7c]+0x1c`
+into the argument table (0x5bcfb1 reads the map, 0x5bba50 walks it, 0x638230
+pushes each key and 0x5c5e20 sets the field at 0x5bd050), which is the same
+`(engine, p)` shape the framework's own `tags.<name>` handlers take. A failed
+lookup reports `%s` with the command's name (0x7d5d5c, 0x556a10). The retail
+`trans_clear` enqueue passes `wait`/`skip`/`sys` beside `eq`
+(`system/extend/image_sys.lua:91`) because its body reads exactly those fields
+(`...:97-102`), so the adapter's `calllua` vocabulary is `function` plus those
+three, and the tag's table is passed to the function as `p`.
+
+**Behaviour evidence (2026-12-08, gated real boot).** With `eq` exempt and the
+queue table handed over, the boot passes the batch-6 stop
+(`game_start:27`, item 511, the `calllua` `eq` refusal) and the next one
+(`game_start:29`, item 540, the same refusal on a queued `lyc`), then runs the
+whole `system/first.iet` stream out: `title:34:halted`, after `[loading off
+logo]`, `[lydel id="2"]`, `[calllua title_init]` and the `*title` block's own
+`[stop]` (`system/first.iet:51-57`).
+
+**Update 2026-12-08 (batch 13): the dotted name is a table path.** The
+`function` value the executor writes is `"tags."..p[1]`
+(`system/adv/mainloop.lua:186-190`), and `tags` is a plain Lua table
+(`system/extend/script.lua:80` `function tags.ex`), so the name can only
+resolve by walking the table. The engine's call helper does exactly that: it
+builds the one-character string `.` (literal file 0x3d1f90, `push 1` /
+`push 0x7d1f90` at 0x1bc80e/0x1bc810) and hands the name to the split at
+0x1bc84d. Both name consumers use that helper — `calllua` at 0x1580f1 and the
+event trigger at 0x14698f — so a dotted registration in
+`e:setEventHandler{…}` is a table path too. `Machine::lua_function` walks the
+same path and answers `Nil` for an unresolvable one; the caller reports it by
+name. The command's own keys (`func` in `script/dayjump.ast:4`, four of them
+in `script/mapmove.ast:17`) ride along in the argument table, which is why the
+closed vocabulary applies to the framework's dispatch names only.
 
 ### Duplicate names (07.8)
 
@@ -653,6 +1011,7 @@ from what stays open.
 | --- | --- | --- | --- |
 | `e:setTagFilter` | name at `exe` 0x3e0394, pushed for `def` at RVA 0x1bc0c5 together with body 0x5c1640 at RVA 0x1bc0c0 | RVA 0x1c1640 | One argument. Its Lua type must be `LUA_TTABLE` (`cmp eax, 5`; otherwise the native message at 0x3e07ac fires). The table is kept on the `CLua` object at member `+0x24` by the luabind object assignment at RVA 0x1bb8e0. `system/adv/var.lua:31-32` installs the empty table `tags` before any handler exists and the framework fills that same table afterwards, so the object keeps a reference, not a snapshot; `tags` is assigned once in the whole script corpus and never rebound. |
 | `e:include` | name at `exe` 0x3e0308, pushed for `def` at RVA 0x1bc151 | RVA 0x1be150 | One string argument (`cmp eax, 4`). The entry is read from the pack and handed to the Lua loader; the body has no extension test, so `system/init.lua` can include `system/csv_windows.tbl` as Lua source. |
+| `e:setEventHandler` | name at `exe` 0x3e0438 (file offset; RVA 0x3e1838), pushed for `def` at RVA 0x1bc061 together with body 0x5c2f20 at RVA 0x1bc05c | RVA 0x1c2f20 | One argument, `LUA_TTABLE` required (`call 0x1c5db0`, `cmp eax, 5` at 0x1c2f64; otherwise the native message「setEventHandlerの引数が不正です」). The body walks the table and compares each string key against eight literals — `onEnterFrame` 0x1c3177, `onClickWait` 0x1c3259, `onClickWaitIn` 0x1c3339, `onClickWaitOut` 0x1c3419, `onSave` 0x1c34d1, `onLoad` 0x1c3589, `onInputEvent` 0x1c3641, `onDebugSkipOut` 0x1c36f9 — and stores each string value in one of seven `std::string` members of the script-engine object (`[CLua+0x20]`): `+0x3970`, `+0x3988`, `+0x39a0`, `+0x39b8`, `+0x39d0`, `+0x39e8`, `+0x3a00`; `onClickWait` and `onClickWaitIn` write the same slot (`+0x3988`). Unknown and non-string keys are skipped silently; a non-string value is the luabind conversion failure (0x1c6660 → 0x1c6738). No I/O, no function check, no callback at registration. The triggers look the name up as a Lua global and call it with `(e, argument table)`, clearing the slot only after success (one-shot): frame tick 0x14f68c (`onEnterFrame`), 0x15c3eb/0x1559b9 (`onClickWaitIn`), 0x155927 (`onClickWaitOut`), 0x1cd42a (`onSave`, `{file=…}`), 0x1ce3d9 (`onLoad`, `{file=…}`), 0x150f96 (`onDebugSkipOut`); `onInputEvent` has no trigger site in `.text` ❓. A missing function logs「指定されたfunctionが見つかりません」(0x1bc9a6) and keeps the slot. The shipped registration is `system/init.lua:219` (one 6-key table, called once). |
 
 **Not established.** The read site of `CLua` member `+0x24` inside the tag
 dispatcher was not isolated: the dispatcher keys its 146 names through a table

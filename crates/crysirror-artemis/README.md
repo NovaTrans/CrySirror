@@ -23,15 +23,18 @@ never run.
 
 Modules: `pfs` (volume mount, `SHA-1` pad, offset reads), `script` (`.iet` and
 `.asb` tag streams, Lua source routing), `bindings` (`Bindings`, the `CLua`
-`Host`), `vm` (`Machine`, `Boot`), `host_map` (the per-name contract inventory)
-and `adapter`.
+`Host`), `vm` (`Machine`, `Boot`), `host_map` (the per-name contract inventory),
+`provider` (the mounted pack published in the client asset namespace) and
+`adapter`.
 
 Mounts: `root.pfs` plus every `root.pfs.NNN` patch volume in ascending order
 (the sample packs `root.pfs.000` through `root.pfs.002`); a later volume
 overrides an earlier name, which is how `.002` patches the pack.
 The volumes are opened through the client asset capability on the first
 `step`, so each one stays a ranged capability stream (the sample pack is 3 GB)
-and a network game directory works the same way as a local one.
+and a network game directory works the same way as a local one. The same mount
+publishes the pack once as the client asset provider (`mount_asset_provider`),
+so a `lyc` layer names its pack entry and no frame is uploaded.
 
 Writable namespace: the pack's `SAVEPATH` (`savedata/`) on the client Save
 mount. Nothing writes into the read-only asset pack.
