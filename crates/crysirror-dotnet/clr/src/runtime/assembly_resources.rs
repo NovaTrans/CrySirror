@@ -598,7 +598,7 @@ impl Runtime {
             let ObjectData::Array { elements, .. } = self.heap.get(payload)? else {
                 return Err(invalid("lost resource payload"));
             };
-            for value in &elements[position..position + count] {
+            for value in elements.range_to_vec(position, count)? {
                 result.push(value.as_i32()? as u8);
             }
         } else {
@@ -779,8 +779,8 @@ impl Runtime {
                 let ObjectData::Array { elements, .. } = self.heap.get_mut(target)? else {
                     return Err(invalid("lost resource read buffer").into());
                 };
-                for (element, byte) in elements[start..start + bytes.len()].iter_mut().zip(&bytes) {
-                    *element = Value::I32(i32::from(*byte));
+                for (k, byte) in bytes.iter().enumerate() {
+                    elements.set(start + k, Value::I32(i32::from(*byte)))?;
                 }
                 Ok(Some(Value::I32(bytes.len() as i32)))
             }

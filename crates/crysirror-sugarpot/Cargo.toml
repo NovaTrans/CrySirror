@@ -22,6 +22,7 @@ crysirror-image.workspace = true
 crysirror-scene.workspace = true
 crysirror-vfx.workspace = true
 crysirror-audio.workspace = true
+log = "0.4"
 
 [features]
 runtime = ["dep:crysirror-runtime"]

@@ -22,7 +22,8 @@ pub enum Operand {
     Integer(i32),
     Address(u32),
     FloatBits(u32),
-    /// Raw CP932 bytes excluding NUL; no host-locale or lossy conversion.
+    /// Raw script bytes excluding NUL: CP932, or SJIS tunnel pairs when the
+    /// program carries a tunnel table; no host-locale or lossy conversion.
     String(Range<usize>),
     Array(Vec<Operand>),
 }
@@ -46,6 +47,7 @@ pub struct Program {
     bytes: Arc<[u8]>,
     instructions: Arc<[Instruction]>,
     pub trailer: Range<usize>,
+    tunnel: Option<Arc<crate::tunnel::Tunnel>>,
 }
 struct Decoder<'a, F> {
     bytes: &'a [u8],
@@ -191,7 +193,15 @@ impl Program {
             bytes,
             instructions: instructions.into(),
             trailer,
+            tunnel: None,
         })
+    }
+    pub fn with_tunnel(mut self, tunnel: Option<Arc<crate::tunnel::Tunnel>>) -> Self {
+        self.tunnel = tunnel;
+        self
+    }
+    pub fn tunnel(&self) -> Option<&Arc<crate::tunnel::Tunnel>> {
+        self.tunnel.as_ref()
     }
     pub fn bytes(&self) -> &[u8] {
         &self.bytes

@@ -1,0 +1,56 @@
+Third-party notices retained from Shizuku-in/cmvs-rs (Copyright (c) 2026 gkouen,
+MIT OR Apache-2.0) for upstream references, ports, and synthetic fixtures included
+in crysirror-cmvs-native.
+
+================================================================================
+
+Reference: https://github.com/xmoezzz/CMVS-Engine
+Commit: a6bc9501d82264e228943f894af1b969ab98bee5
+Used for PS2A byte transform and LZSS format research/implementation.
+Also used for CPZ6 header layout and XOR field decoding.
+CPZ6 index/resource transforms and the customized CMVS digest were ported
+to bounded Rust implementations from CPZV6.cpp and cmvs_md5.cpp.
+PB3B header transforms, type-1 block layout and split-stream LZSS were
+reimplemented using Pb3Decoder/Pb3Decoder/PB3B.cpp and CPB.cpp as format
+references, with bounded validation and current-binary/Python cross-checks.
+The notice below applies to that third-party work, not automatically to
+every original file in cmvs-rs / crysirror-cmvs-native.
+
+MIT License
+
+Copyright (c) 2017 X'moe
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+================================================================================
+
+Direct Cargo dependencies of crysirror-cmvs-native (used through public APIs;
+no third-party source is vendored; exact versions and checksums are recorded in
+the workspace Cargo.lock):
+
+- ab_glyph (Apache-2.0) — https://github.com/alexheretic/ab-glyph
+- encoding_rs ((Apache-2.0 OR MIT) AND BSD-3-Clause) — https://github.com/hsivonen/encoding_rs
+- lewton (MIT OR Apache-2.0) — https://github.com/RustAudio/lewton
+- ogg (MIT OR Apache-2.0) — https://github.com/RustAudio/ogg
+- rodio (MIT OR Apache-2.0, default-features = false) — https://github.com/RustAudio/rodio
+- wgpu (MIT OR Apache-2.0, optional wgpu-renderer feature) — https://github.com/gfx-rs/wgpu
+- pollster (Apache-2.0 OR MIT, optional wgpu-renderer feature) — https://github.com/zesterer/pollster
+
+Binary distributions must retain applicable upstream license and notice files
+from the published packages included in the build.

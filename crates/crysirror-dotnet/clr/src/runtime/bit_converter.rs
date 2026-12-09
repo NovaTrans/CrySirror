@@ -107,7 +107,17 @@ impl Runtime {
                     && ty.generic_args == [TypeHandle::builtin(5)]
             })
     }
-    fn bit_bytes(&self, array: &Value) -> Result<Vec<u8>> {
+    fn bit_half_signature(&mut self, e: &ExternalMethod, sig: &TypeSig) -> bool {
+        matches!(sig, TypeSig::ValueType(_))
+            && self.resolve_sig(e.assembly, sig, &[], &[]).ok().is_some_and(|ty| {
+                ty.is_builtin() && self.base_type_name(&ty).ok().as_deref() == Some("System.Half")
+            })
+    }
+    fn bit_decode_half(&mut self, bytes: &[u8]) -> Result<Value> {
+        let bits = u16::from_ne_bytes([bytes[0], bytes[1]]);
+        numeric_types::scalar_bits(self, "System.Half", u128::from(bits))
+    }
+    fn bit_byte_elements(&self, array: &Value) -> Result<&crate::value::Elements> {
         match self.heap.get(array.as_object()?)? {
             ObjectData::Array {
                 element_type,
@@ -118,20 +128,10 @@ impl Runtime {
                 && lengths.len() == 1
                 && lower_bounds == &[0] =>
             {
-                elements.iter().map(|v| Ok(v.as_i32()? as u8)).collect()
+                Ok(elements)
             }
             _ => Err(invalid("BitConverter requires Byte[]")),
         }
-    }
-    fn bit_span_bytes(&self, span: &Value) -> Result<Vec<u8>> {
-        let (element, values) = self.span_elements(span)?;
-        if element != TypeHandle::builtin(5) {
-            return Err(invalid("BitConverter byte span type"));
-        }
-        values
-            .iter()
-            .map(|value| Ok(value.as_i32()? as u8))
-            .collect()
     }
     pub(crate) fn bit_converter_call(
         &mut self,
@@ -158,8 +158,13 @@ impl Runtime {
             let p = &e.signature.params;
             let result = &e.signature.return_type;
             if e.name == "GetBytes" && p.len() == 1 && byte_array(result) {
-                let (token, _) = scalar(&p[0]).ok_or_else(|| unsupported(e))?;
-                let values = encoded(token, &args[0])?
+                let bytes = if self.bit_half_signature(e, &p[0]) {
+                    numeric_types::half_bits(self, &args[0])?.to_ne_bytes().to_vec()
+                } else {
+                    let (token, _) = scalar(&p[0]).ok_or_else(|| unsupported(e))?;
+                    encoded(token, &args[0])?
+                };
+                let values = bytes
                     .into_iter()
                     .map(|b| Value::I32(i32::from(b)))
                     .collect();
@@ -172,12 +177,19 @@ impl Runtime {
                 && *result == TypeSig::Bool
                 && self.bit_span_signature(e, &p[0], false)
             {
-                let (token, width) = scalar(&p[1]).ok_or_else(|| unsupported(e))?;
+                let half = self.bit_half_signature(e, &p[1]);
+                let (token, width) = if half { (0, 2) } else {
+                    scalar(&p[1]).ok_or_else(|| unsupported(e))?
+                };
                 let (_, _, _, length) = self.span_parts(&args[0])?;
                 if (length as usize) < width {
                     return Ok(Some(Value::I32(0)));
                 }
-                let bytes = encoded(token, &args[1])?;
+                let bytes = if half {
+                    numeric_types::half_bits(self, &args[1])?.to_ne_bytes().to_vec()
+                } else {
+                    encoded(token, &args[1])?
+                };
                 let values = bytes
                     .into_iter()
                     .map(|byte| Value::I32(i32::from(byte)))
@@ -185,17 +197,22 @@ impl Runtime {
                 self.span_write_values(&args[0], 0, &values)?;
                 return Ok(Some(Value::I32(1)));
             }
-            if let Some(sig) = named_scalar(&e.name) {
-                let (token, width) = scalar(&sig).unwrap();
-                if *result != sig {
-                    return Err(unsupported(e));
-                }
-                let bytes = if p.len() == 2 && byte_array(&p[0]) && p[1] == TypeSig::I4 {
+            let to_half = e.name == "ToHalf" && self.bit_half_signature(e, result);
+            if let Some((token, width)) = if to_half {
+                Some((0, 2))
+            } else {
+                named_scalar(&e.name)
+                    .filter(|sig| sig == result)
+                    .and_then(|sig| scalar(&sig))
+            } {
+                let mut buffer = [0; 8];
+                let bytes = &mut buffer[..width];
+                if p.len() == 2 && byte_array(&p[0]) && p[1] == TypeSig::I4 {
                     if matches!(args[0], Value::Null) {
                         return Err(self
                             .completion_parameter_error("System.ArgumentNullException", "value"));
                     }
-                    let data = self.bit_bytes(&args[0])?;
+                    let data = self.bit_byte_elements(&args[0])?;
                     let start = args[1].as_i32()?;
                     if start < 0 || start as usize >= data.len() {
                         return Err(self.completion_parameter_error(
@@ -208,20 +225,31 @@ impl Runtime {
                             self.completion_parameter_error("System.ArgumentException", "value")
                         );
                     }
-                    data[start as usize..start as usize + width].to_vec()
+                    for (offset, byte) in bytes.iter_mut().enumerate() {
+                        *byte = data.get(start as usize + offset).ok_or_else(|| invalid("BitConverter array offset"))?.as_i32()? as u8;
+                    }
                 } else if p.len() == 1 && self.bit_span_signature(e, &p[0], true) {
-                    let data = self.bit_span_bytes(&args[0])?;
-                    if data.len() < width {
+                    self.span_validate(&args[0])?;
+                    let (span_type, _, _, length) = self.span_parts(&args[0])?;
+                    if span_type.generic_args != [TypeHandle::builtin(5)] { return Err(invalid("BitConverter byte span type").into()); }
+                    if (length as usize) < width {
                         return Err(self.completion_parameter_error(
                             "System.ArgumentOutOfRangeException",
                             "value",
                         ));
                     }
-                    data[..width].to_vec()
+                    for (offset, byte) in bytes.iter_mut().enumerate() {
+                        let address = self.span_element_address(&args[0], offset as i32)?;
+                        *byte = self.read_byref(&address)?.as_i32()? as u8;
+                    }
                 } else {
                     return Err(unsupported(e));
                 };
-                return Ok(Some(decoded(token, &bytes)));
+                return Ok(Some(if to_half {
+                    self.bit_decode_half(&bytes)?
+                } else {
+                    decoded(token, &bytes)
+                }));
             }
             let bits = match (e.name.as_str(), p.as_slice(), result) {
                 ("DoubleToInt64Bits", [TypeSig::R8], TypeSig::I8) => Some((13, 10)),
@@ -248,7 +276,7 @@ impl Runtime {
                         self.completion_parameter_error("System.ArgumentNullException", "value")
                     );
                 }
-                let bytes = self.bit_bytes(&args[0])?;
+                let bytes = self.bit_byte_elements(&args[0])?;
                 let start = if args.len() > 1 { args[1].as_i32()? } else { 0 };
                 if start < 0 || (start as usize >= bytes.len() && start > 0) {
                     return Err(self.completion_parameter_error(
@@ -272,12 +300,17 @@ impl Runtime {
                         self.completion_parameter_error("System.ArgumentException", "value")
                     );
                 }
-                let text = bytes[start as usize..start as usize + count as usize]
-                    .iter()
-                    .map(|b| format!("{b:02X}"))
-                    .collect::<Vec<_>>()
-                    .join("-");
-                return Ok(Some(Value::Object(self.string(&text)?)));
+                let mut text = Vec::new();
+                let length = (count as usize).checked_mul(3).ok_or_else(|| Error::ResourceLimit("BitConverter string size".into()))?.saturating_sub(1);
+                text.try_reserve_exact(length).map_err(|e| Error::ResourceLimit(e.to_string()))?;
+                const HEX: &[u8;16] = b"0123456789ABCDEF";
+                for offset in 0..count as usize {
+                    let byte = bytes.get(start as usize + offset).ok_or_else(|| invalid("BitConverter array offset"))?.as_i32()? as u8;
+                    if offset != 0 { text.push(u16::from(b'-')); }
+                    text.push(u16::from(HEX[usize::from(byte >> 4)]));
+                    text.push(u16::from(HEX[usize::from(byte & 15)]));
+                }
+                return Ok(Some(Value::Object(self.string_utf16(text)?)));
             }
             Err(unsupported(e))
         })())

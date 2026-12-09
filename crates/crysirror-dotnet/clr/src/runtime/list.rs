@@ -57,7 +57,7 @@ impl Runtime {
         &mut self, source: ObjectRef, element: &TypeHandle,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(READONLY);
-        ty.generic_args = vec![element.clone()];
+        ty.generic_args = (vec![element.clone()]).into();
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
             fields: crate::value::FieldMap::from_iter([(field(&ty, OWNER), Value::Object(source))]),
@@ -71,7 +71,7 @@ impl Runtime {
         element: &TypeHandle,
     ) -> Result<Value> {
         let mut ty = self.builtin_type(READONLY);
-        ty.generic_args = vec![element.clone()];
+        ty.generic_args = (vec![element.clone()]).into();
         Ok(Value::Object(self.heap.allocate(ObjectData::Instance {
             ty: ty.clone(),
             fields: crate::value::FieldMap::from_iter([(field(&ty, OWNER), Value::Object(array))]),
@@ -100,7 +100,7 @@ impl Runtime {
     }
     fn list_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
     fn list_get(&self, object: ObjectRef, token: u32) -> Result<Value> {
@@ -142,7 +142,7 @@ impl Runtime {
         match self.heap.get(array)? {
             ObjectData::Array { elements, .. } => elements
                 .get(index)
-                .cloned()
+                
                 .ok_or_else(|| managed("System.IndexOutOfRangeException", "List backing index")),
             _ => Err(invalid("List backing store")),
         }
@@ -150,9 +150,9 @@ impl Runtime {
     fn list_set(&mut self, array: ObjectRef, index: usize, value: Value) -> Result<()> {
         match self.heap.get_mut(array)? {
             ObjectData::Array { elements, .. } => {
-                *elements.get_mut(index).ok_or_else(|| {
+                elements.set(index, value).map_err(|_| {
                     managed("System.IndexOutOfRangeException", "List backing index")
-                })? = value;
+                })?;
                 Ok(())
             }
             _ => Err(invalid("List backing store")),

@@ -65,6 +65,11 @@ pub(super) fn call(
                 "native integer conversion overflow",
             )
         };
+        if e.name == "ToPointer" && e.signature.has_this && p.is_empty()
+            && matches!(&e.signature.return_type, TypeSig::Ptr(element) if **element == TypeSig::Void)
+        {
+            return Ok(Some(Value::NativeInt(native(&vm.deref(&args[0])?)?)));
+        }
         if e.name == "get_Size"
             && !e.signature.has_this
             && p.is_empty()

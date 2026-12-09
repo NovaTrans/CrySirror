@@ -18,6 +18,7 @@ pub mod legacy_mesh;
 pub mod material;
 pub mod model;
 pub mod physics;
+pub mod program;
 pub mod projection;
 pub mod raycast;
 pub mod projected_mesh;

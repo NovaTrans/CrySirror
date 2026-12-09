@@ -1,0 +1,24 @@
+[package]
+name = "crysirror-rgss"
+description = "RPG Maker XP, VX and VX Ace Ruby script adapter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+crysirror-core.workspace = true
+crysirror-audio.workspace = true
+crysirror-win32.workspace = true
+crysirror-x86.workspace = true
+crysirror-image.workspace = true
+crysirror-text.workspace = true
+crysirror-runtime.workspace = true
+crysirror-resource.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+crysirror-ruby = { workspace = true, features = ["compat"] }
+log = "0.4"

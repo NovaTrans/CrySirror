@@ -17,6 +17,7 @@ pub(super) struct EventData {
     key_code: u16,
     pointer_type: i32,
     pressure: f32,
+    command_name: String,
     mouse: Vec2,
     delta: Vec2,
 }
@@ -58,12 +59,50 @@ fn copy(e: &Engine, p: isize) -> R<EventData> {
 
 const EVENT: &str = "UnityEngine.Event";
 
+/// One IMGUI event delivered to the OnGUI passes.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Delivery {
+    pub raw_type: i32,
+    pub button: i32,
+    pub key: u16,
+    pub character: u16,
+    pub delta: Vec2,
+}
+
+/// Fill the native current event (set by Internal_SetNativeEvent) for a pass.
+pub(super) fn prime(e: &Engine, d: Delivery, mouse: Vec2) -> R<()> {
+    let p = e.bags()?.current_event;
+    access(e, p, |v| {
+        let display_index = v.display_index;
+        *v = EventData {
+            raw_type: d.raw_type,
+            display_index,
+            button: d.button,
+            click_count: i32::from(matches!(d.raw_type, 0 | 1)),
+            character: d.character,
+            key_code: d.key,
+            mouse,
+            delta: d.delta,
+            ..Default::default()
+        };
+    })
+}
+
+pub(super) fn current_type(e: &Engine) -> R<i32> {
+    let p = e.bags()?.current_event;
+    access(e, p, |v| v.raw_type)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, EVENT, &["Internal_Create"], 1, true, |e, _, a| {
         Ok(Some(Value::NativeInt(allocate(
             e,
             EventData::new(a[0].as_i32()?),
         )?)))
+    });
+    on(vm, e, EVENT, &["Internal_SetNativeEvent"], 1, true, |e, _, a| {
+        e.bags()?.current_event = native_ptr(&a[0])?;
+        Ok(None)
     });
     on(vm, e, EVENT, &["Internal_Destroy"], 1, true, |e, _, a| {
         e.bags()?.events.remove(&native_ptr(&a[0])?);
@@ -168,6 +207,15 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     integer!(pointer_type, "pointerType", i32);
     integer!(character, "character", u16);
     integer!(key_code, "keyCode", u16);
+    on(vm, e, EVENT, &["get_commandName"], 0, false, |e, vm, a| {
+        let name = access(e, ptr(vm, &a[0])?, |v| v.command_name.clone())?;
+        e.string(vm, &name)
+    });
+    on(vm, e, EVENT, &["set_commandName"], 1, false, |e, vm, a| {
+        let name = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
+        access(e, ptr(vm, &a[0])?, |v| v.command_name = name)?;
+        Ok(None)
+    });
     on(vm, e, EVENT, &["get_pressure"], 0, false, |e, vm, a| {
         Ok(Some(Value::F32(access(e, ptr(vm, &a[0])?, |v| {
             v.pressure

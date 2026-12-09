@@ -215,7 +215,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let mut g = e.gfx()?;
             match data {
                 Some(d) => {
-                    g.property_blocks.insert((id, index), d);
+                    g.property_blocks.insert((id, index), std::sync::Arc::new(d));
                 }
                 None => {
                     g.property_blocks.remove(&(id, index));
@@ -228,7 +228,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, RE, names, arity, false, move |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let index = if arity == 2 { a[2].as_i32()? } else { -1 };
-            let data = e.gfx()?.property_blocks.get(&(id, index)).cloned().unwrap_or_default();
+            let data = e.gfx()?.property_blocks.get(&(id, index)).map(|b| (**b).clone()).unwrap_or_default();
             let p = block_ptr(vm, &a[1])?;
             e.native_set(p, NativeValue::Block(data))?;
             Ok(None)
@@ -413,7 +413,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let Some(src) = props::object_id(e, vm, id, "m_Mesh")? else { return Ok(None) };
         let target = e.world()?.id(&a[1])?;
         let source = mesh::mesh(e, src)?;
-        let baked = crate::native::render::static_world::bake_mesh(e, vm, id, source)
+        let baked = crate::native::render::static_world::bake_mesh(e, vm, id, std::sync::Arc::unwrap_or_clone(source))
             .map_err(crate::native::anyhow_err)?;
         e.gfx()?.store_mesh(target, baked);
         Ok(None)
@@ -545,7 +545,7 @@ enum ArrayOwner {
 fn array_get(e: &Engine, vm: &mut Runtime, owner: ArrayOwner, this: &Value, name: &str) -> R<Vec<f32>> {
     let data = match owner {
         ArrayOwner::Material => super::material::material(e, vm, e.world()?.id(this)?)?,
-        ArrayOwner::Block => block(e, vm, this)?.1,
+        ArrayOwner::Block => std::sync::Arc::new(block(e, vm, this)?.1),
     };
     Ok(data.arrays.get(name).cloned().unwrap_or_default())
 }
@@ -569,7 +569,7 @@ fn array_set(e: &Engine, vm: &mut Runtime, owner: ArrayOwner, this: &Value, name
 /// Float, vector and matrix array properties of materials and blocks.
 /// Unity fixes an array's size on first assignment; later sets are clamped.
 fn install_arrays(vm: &mut Runtime, e: &Shared, ty: &'static str, owner: ArrayOwner) {
-    const KINDS: [(&str, &str, usize); 3] = [("Float", "System.Single", 1), ("Vector", "UnityEngine.Vector4", 4), ("Matrix", "UnityEngine.Matrix4x4", 16)];
+    const KINDS: [(&str, &str, usize); 4] = [("Float", "System.Single", 1), ("Vector", "UnityEngine.Vector4", 4), ("Color", "UnityEngine.Color", 4), ("Matrix", "UnityEngine.Matrix4x4", 16)];
     fn element_values(e: &Engine, vm: &mut Runtime, element: &str, width: usize, flat: &[f32]) -> R<Vec<Value>> {
         flat.chunks_exact(width).map(|c| if width == 1 { Ok(Value::F32(c[0])) } else { e.layouts.make(vm, element, c) }).collect()
     }
@@ -614,8 +614,19 @@ fn install_arrays(vm: &mut Runtime, e: &Shared, ty: &'static str, owner: ArrayOw
             let name = prop_name(e, &a[1])?;
             let flat = array_get(e, vm, owner, &a[0], &name)?;
             let values = element_values(e, vm, element, width, &flat)?;
-            if let Value::Object(l) = &a[2] {
-                vm.list_assign(*l, values)?;
+            match &a[2] {
+                Value::Object(l) => vm.list_assign(*l, values)?,
+                // 2017: `out T[]`, null when unset.
+                out @ Value::ByRef(_) => {
+                    let v = if values.is_empty() {
+                        Value::Null
+                    } else {
+                        let ty = element_type(e, vm, element)?;
+                        Value::Object(vm.new_array(ty, values)?)
+                    };
+                    crate::native::math::put(vm, out, v)?;
+                }
+                _ => {}
             }
             Ok(None)
         });

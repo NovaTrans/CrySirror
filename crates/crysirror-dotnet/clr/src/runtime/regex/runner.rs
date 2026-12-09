@@ -710,7 +710,7 @@ fn scan(
         set(vm, runner, TEXT, origin.clone())?;
     }
     let mut span_type = vm.builtin_type("System.ReadOnlySpan`1");
-    span_type.generic_args = vec![TypeHandle::builtin(3)];
+    span_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
     let span = if string {
         vm.span_from_array(
             &span_type,

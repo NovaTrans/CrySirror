@@ -125,7 +125,7 @@ fn set_script(engine: &Engine, id: i32, f: impl FnOnce(&mut super::world::Script
 pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &TypeHandle, project: i32) -> R<()> {
     use crysirror_dotnet::clr::metadata::{decode_attribute_fixed, AttributeType, AttributeValueData, Constant};
     if project != 0 {
-        engine.world()?.script_execution_order.insert(ty.clone(), project);
+        { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), project); w.membership += 1; }
         return Ok(());
     }
     if engine.world()?.script_execution_order.contains_key(ty) { return Ok(()); }
@@ -146,7 +146,7 @@ pub(crate) fn register_script_order(engine: &Engine, vm: &mut Runtime, ty: &Type
         let Some(base) = asm.type_def(current.token)?.extends else { break };
         current = vm.resolve_type(current.assembly, base, &current.generic_args, &[])?;
     }
-    engine.world()?.script_execution_order.insert(ty.clone(), order);
+    { let mut w = engine.world()?; w.script_execution_order.insert(ty.clone(), order); w.membership += 1; }
     Ok(())
 }
 
@@ -175,12 +175,15 @@ pub(crate) fn activate(engine: &Engine, vm: &mut Runtime, ids: &[i32]) -> R<()> 
         let Some((active, enabled_now, _, enable_called)) = script_state(engine, id)? else { continue };
         let _ = enabled;
         if active && enabled_now && !enable_called {
-            set_script(engine, id, |s| {
-                s.enable_called = true;
-                if !s.started {
-                    s.start_pending = true;
+            {
+                let mut w = engine.world()?;
+                if let Kind::Script(s) = &mut w.obj_mut(id)?.kind {
+                    s.enable_called = true;
+                    if !s.started {
+                        w.pending_starts.insert(id);
+                    }
                 }
-            })?;
+            }
             send(engine, vm, id, "OnEnable")?;
         }
     }
@@ -247,26 +250,31 @@ fn runnable(engine: &Engine, id: i32) -> R<bool> {
     Ok(matches!(script_state(engine, id)?, Some((true, true, _, true))))
 }
 
+fn pending_starts(w: &super::world::World) -> Vec<i32> {
+    let mut ids: Vec<i32> = w.pending_starts
+        .iter()
+        .copied()
+        .filter(|id| match w.objects.get(id).map(|o| &o.kind) {
+            Some(Kind::Script(s)) => {
+                s.enabled && s.awoken && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g))
+            }
+            _ => false,
+        })
+        .collect();
+    if ids.len() > 1 {
+        // Ties follow registration order, including mixed file and runtime IDs.
+        ids = w.order.iter().copied().filter(|id| ids.binary_search(id).is_ok()).collect();
+        order_callbacks(w, &mut ids, false);
+    }
+    ids
+}
+
 /// Start for scripts that became enabled since the last call.
 pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
     // Scripts on inactive objects keep their pending Start until activated;
     // repeat only while Start calls enable further scripts.
     loop {
-        let pending = {
-            let w = engine.world()?;
-            let mut ids: Vec<i32> = w.order
-                .iter()
-                .copied()
-                .filter(|id| match w.objects.get(id).map(|o| &o.kind) {
-                    Some(Kind::Script(s)) => {
-                        s.start_pending && s.enabled && s.awoken && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g))
-                    }
-                    _ => false,
-                })
-                .collect();
-            order_callbacks(&w, &mut ids, false);
-            ids
-        };
+        let pending = pending_starts(&*engine.world()?);
         if pending.is_empty() {
             return Ok(());
         }
@@ -274,10 +282,10 @@ pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
             if !runnable(engine, id)? {
                 continue;
             }
-            set_script(engine, id, |s| {
-                s.start_pending = false;
-                s.started = true;
-            })?;
+            if !engine.world()?.pending_starts.remove(&id) {
+                continue;
+            }
+            set_script(engine, id, |s| s.started = true)?;
             let result = send(engine, vm, id, "Start")?;
             // An IEnumerator Start runs as a coroutine.
             if let Some(Value::Object(e)) = result {
@@ -288,8 +296,51 @@ pub(crate) fn run_starts(engine: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> {
+    for id in receivers(engine, vm, name)? {
+        if receives(engine, id)? {
+            send(engine, vm, id, name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Scripts whose class declares `name`, cached per world membership.
+pub(crate) fn receivers(engine: &Engine, vm: &mut Runtime, name: &str) -> R<Vec<i32>> {
     // Only classes that declare the message take part; the per-call state
-    // check below still observes changes made by earlier receivers.
+    // check (`receives`) still observes changes made by earlier receivers.
+    let membership = engine.world()?.membership;
+    let cached = engine
+        .broadcast_cache
+        .lock()
+        .map_err(|_| super::host("broadcast cache"))?
+        .get(name)
+        .filter(|(m, _)| *m == membership)
+        .map(|(_, ids)| ids.clone());
+    Ok(match cached {
+        Some(ids) => ids,
+        None => {
+            let ids = broadcast_receivers(engine, vm, name)?;
+            engine
+                .broadcast_cache
+                .lock()
+                .map_err(|_| super::host("broadcast cache"))?
+                .insert(name.to_owned(), (membership, ids.clone()));
+            ids
+        }
+    })
+}
+
+/// A started, enabled script on an active GameObject.
+pub(crate) fn receives(engine: &Engine, id: i32) -> R<bool> {
+    let w = engine.world()?;
+    Ok(match w.objects.get(&id).map(|o| &o.kind) {
+        Some(Kind::Script(s)) => s.started && s.enabled && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g)),
+        _ => false,
+    })
+}
+
+/// Scripts in callback order whose class declares `name`.
+fn broadcast_receivers(engine: &Engine, vm: &mut Runtime, name: &str) -> R<Vec<i32>> {
     let mut receivers = Vec::new();
     let mut ty_cache: Option<(TypeHandle, bool)> = None;
     for id in all_scripts(engine)? {
@@ -310,21 +361,7 @@ pub(crate) fn broadcast(engine: &Engine, vm: &mut Runtime, name: &str) -> R<()> 
             receivers.push(id);
         }
     }
-    for id in receivers {
-        let started = {
-            let w = engine.world()?;
-            match w.objects.get(&id).map(|o| &o.kind) {
-                Some(Kind::Script(s)) => {
-                    s.started && s.enabled && s.enable_called && s.go.is_some_and(|g| w.active_in_hierarchy(g))
-                }
-                _ => false,
-            }
-        };
-        if started {
-            send(engine, vm, id, name)?;
-        }
-    }
-    Ok(())
+    Ok(receivers)
 }
 
 // ---- coroutines ----
@@ -346,7 +383,7 @@ fn find_method(vm: &mut Runtime, ty: &TypeHandle, names: &[&str]) -> R<Option<Me
                     && (m.name == *want || m.name.ends_with(&format!(".{want}")))
                 {
                     let mut h = MethodHandle::new(current.assembly, token);
-                    h.type_args = current.generic_args.clone();
+                    h.type_args = (current.generic_args.clone()).into();
                     return Ok(Some(h));
                 }
             }
@@ -632,6 +669,7 @@ pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
         if let Some(o) = w.forget(vm, t)? {
             match o.class {
                 super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
+                super::bind::mesh::CLASS_MESH => engine.gfx()?.forget_mesh(t),
                 super::bind::audio::CLASS_AUDIO_CLIP => { engine.audio()?.forget_clip(t); }
                 super::bind::audio::CLASS_AUDIO_SOURCE => { engine.audio()?.voices.remove(&t); }
                 _ => {}
@@ -678,8 +716,10 @@ pub(crate) fn will_render_canvases(engine: &Engine, vm: &mut Runtime) -> R<()> {
 /// One player frame after the clock was advanced.
 pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     let _scope = engine.scope();
+    super::bind::readback::frame(engine, vm)?;
     super::bind::audio::activate_sources(engine, vm)?;
     if super::bind::playerloop::run(engine, vm)? {
+        super::bind::imgui::on_gui(engine, vm)?;
         run_coroutines(engine, vm, CoroutinePhase::End)?;
         run_destroys(engine, vm)?;
         coroutine_report(engine, vm)?;
@@ -704,6 +744,7 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     super::bind::animation::frame(engine, vm)?;
     broadcast(engine, vm, "LateUpdate")?;
     will_render_canvases(engine, vm)?;
+    super::bind::imgui::on_gui(engine, vm)?;
     run_coroutines(engine, vm, CoroutinePhase::End)?;
     run_destroys(engine, vm)?;
     coroutine_report(engine, vm)?;
@@ -744,5 +785,61 @@ pub(crate) fn coroutine_report(engine: &Engine, vm: &mut Runtime) -> R<()> {
         out.push_str(&format!("#{id} {who} {ty} {wait}\n"));
     }
     let _ = std::fs::write(path, out);
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires the installed player's UNITY_MONO_DATA"]
+fn registered_components_and_pending_starts_follow_live_world() -> anyhow::Result<()> {
+    use super::world::{Component, GameObject, Script, Transform, World};
+    use anyhow::Context;
+    use glam::{Quat, Vec3};
+    use std::{fs, path::PathBuf};
+
+    let managed = PathBuf::from(std::env::var_os("UNITY_MONO_DATA").context("UNITY_MONO_DATA")?)
+        .join("Managed");
+    let mut vm = Runtime::with_game_config(Default::default());
+    vm.load_assembly(&fs::read(managed.join("mscorlib.dll"))?)?;
+    let core = vm.load_assembly(&fs::read(managed.join("UnityEngine.CoreModule.dll"))?)?;
+    let mut world = World::new();
+    let add = |world: &mut World, vm: &mut Runtime, id, class, name, kind| -> R<()> {
+        let ty = vm.find_type(core, name)?;
+        let wrapper = vm.new_object(&ty)?;
+        world.insert(vm, id, wrapper, class, ty, String::new(), kind)?;
+        Ok(())
+    };
+    add(&mut world, &mut vm, 1, 1, "UnityEngine.GameObject", Kind::GameObject(GameObject {
+        components: vec![2], layer: 0, tag: String::new(), active_self: true, scene: 1,
+    }))?;
+    add(&mut world, &mut vm, 2, 4, "UnityEngine.Transform", Kind::Transform(Transform {
+        go: 1, parent: None, children: vec![], position: Vec3::ZERO, rotation: Quat::IDENTITY,
+        scale: Vec3::ONE, rect: None, has_changed: false,
+    }))?;
+    for id in [17, -4] {
+        add(&mut world, &mut vm, id, 20, "UnityEngine.Camera", Kind::Component(Component {
+            go: 1, enabled: true, file: None, fields: Default::default(),
+        }))?;
+        world.go_mut(1)?.components.push(id);
+        assert_eq!(world.component_ids(20).last(), Some(&id));
+    }
+    assert_eq!(world.component_ids(20), &[17, -4]);
+    world.forget(&mut vm, 17)?;
+    world.go_mut(1)?.components.retain(|&c| c != 17);
+    assert_eq!(world.component_ids(20), &[-4]);
+
+    for id in [25, -6] {
+        add(&mut world, &mut vm, id, 114, "UnityEngine.MonoBehaviour", Kind::Script(Script {
+            go: Some(1), enabled: true, awoken: true, enable_called: true, ..Default::default()
+        }))?;
+        world.go_mut(1)?.components.push(id);
+        world.pending_starts.insert(id);
+    }
+    assert_eq!(pending_starts(&world), [25, -6]);
+    world.go_mut(1)?.active_self = false;
+    assert!(pending_starts(&world).is_empty());
+    world.go_mut(1)?.active_self = true;
+    world.forget(&mut vm, 25)?;
+    assert_eq!(pending_starts(&world), [-6]);
+    assert!(!world.pending_starts.contains(&25));
     Ok(())
 }

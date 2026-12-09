@@ -397,11 +397,11 @@ impl Runtime {
         if let Some(o) = dest {
             match self.heap.get_mut(o)? {
                 ObjectData::Array { elements, .. } => {
-                    let slots = elements
-                        .get_mut(offset..offset + values.len())
-                        .ok_or_else(|| argument("conversion output too small"))?;
-                    for (slot, value) in slots.iter_mut().zip(values) {
-                        *slot = Value::I32(i32::from(*value));
+                    if offset.checked_add(values.len()).is_none_or(|end| end > elements.len()) {
+                        return Err(argument("conversion output too small"));
+                    }
+                    for (k, value) in values.iter().enumerate() {
+                        elements.set(offset + k, Value::I32(i32::from(*value)))?;
                     }
                 }
                 _ => return Err(argument("conversion output must be an array")),

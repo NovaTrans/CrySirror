@@ -34,10 +34,10 @@ fn attempt(vm: &mut Runtime, value: Value, ty: &TypeHandle,
                         work(vm, 1)?;
                         let value = object_argument(vm, value, ty)?;
                         let mut span_type = vm.builtin_type("System.Span`1");
-                        span_type.generic_args = vec![TypeHandle::builtin(3)];
+                        span_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
                         let mut format_type =
                             vm.builtin_type("System.ReadOnlySpan`1");
-                        format_type.generic_args = vec![TypeHandle::builtin(3)];
+                        format_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
                         let format =
                             if let Some(text) = format {
                                 let owner = Value::Object(vm.string_utf16(text.to_vec())?);
@@ -69,7 +69,7 @@ fn attempt(vm: &mut Runtime, value: Value, ty: &TypeHandle,
                                 method_token: None,
                             };
                         let mut target =
-                            vm.virtual_target(CallTarget::External(method), &value)?;
+                            vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), &value)?;
                         let receiver =
                             match &mut target {
                                 CallTarget::Managed(method) => {
@@ -93,7 +93,7 @@ fn attempt(vm: &mut Runtime, value: Value, ty: &TypeHandle,
                         let ObjectData::Array { elements, .. } =
                             vm.heap.get(count)? else { unreachable!() };
                         Ok(if succeeded {
-                                Some(elements[0].as_i32()?)
+                                Some(elements.at(0).as_i32()?)
                             } else { None })
                     })();
     vm.transient_roots.truncate(mark);
@@ -106,7 +106,7 @@ pub(super) fn builder(vm: &mut Runtime, object: ObjectRef, value: Value,
     let state = read(vm, object)?;
     let tail = state.chunks.last().unwrap();
     let mut span_type = vm.builtin_type("System.Span`1");
-    span_type.generic_args = vec![TypeHandle::builtin(3)];
+    span_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
     let destination =
         vm.span_from_array(&span_type,
                 Value::Object(tail.buffer.ok_or_else(||
@@ -127,7 +127,7 @@ pub(super) fn builder(vm: &mut Runtime, object: ObjectRef, value: Value,
     let ObjectData::Array { elements, .. } =
         vm.heap.get(tail.buffer.unwrap())? else { unreachable!() };
     tail.data =
-        elements[..length].iter().map(|v|
+        elements.slice_vec(..length)?.into_iter().map(|v|
                         v.as_i32().map(|n| n as u16)).collect::<Result<Vec<_>>>()?;
     publish(vm, object, &mut state)?;
     Ok(Some(written as usize))
@@ -146,7 +146,7 @@ pub(super) fn temporary(vm: &mut Runtime, value: Value, ty: &TypeHandle,
     let owner = array(vm, TypeHandle::builtin(3), data)?;
     let _root = vm.heap.root(owner)?;
     let mut span_type = vm.builtin_type("System.Span`1");
-    span_type.generic_args = vec![TypeHandle::builtin(3)];
+    span_type.generic_args = (vec![TypeHandle::builtin(3)]).into();
     let destination =
         vm.span_from_array(&span_type, Value::Object(owner), offset as i32,
                 Some((capacity - offset) as i32))?;
@@ -158,10 +158,9 @@ pub(super) fn temporary(vm: &mut Runtime, value: Value, ty: &TypeHandle,
     }
     let ObjectData::Array { elements, .. } =
         vm.heap.get(owner)? else { unreachable!() };
-    Ok(Some(elements[offset..offset +
-                                        written as
-                                            usize].iter().map(|v|
+    Ok(Some(elements.range_to_vec(offset, written as usize)?.iter().map(|v|
                             v.as_i32().map(|n| n as u16)).collect::<Result<Vec<_>>>()?))
+
 }
 
 pub(super) fn grow(vm: &mut Runtime, value: Value, ty: &TypeHandle,

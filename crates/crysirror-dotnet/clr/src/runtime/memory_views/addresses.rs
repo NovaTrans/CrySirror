@@ -223,6 +223,13 @@ impl Runtime {
         }
     }
 
+    /// CIL pointer arithmetic uses byte offsets while preserving the managed owner.
+    pub(crate) fn offset_managed_pointer(&mut self, address: ManagedByRef, offset: isize, subtract: bool) -> Result<Value> {
+        let element = self.address_element_type(&address)?;
+        let offset = if subtract { offset.wrapping_neg() } else { offset };
+        Ok(Value::ByRef(self.address_view(address, &element, &element, offset, false)?))
+    }
+
     pub(crate) fn address_view(
         &mut self,
         address: ManagedByRef,

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Runtime Mesh data (`new Mesh()`, `SetVertices`, `SetTriangles`, …) and
 //! `NoAllocHelpers`, which exposes `List<T>` storage to engine calls.
+mod buffers;
+pub(crate) use buffers::Buffers;
 mod skin_channels;
 use super::on;
 use crate::native::{
@@ -10,7 +12,7 @@ use crate::native::{
     math::bool_arg,
     world::{self, Kind},
 };
-use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::ObjectData};
+use crysirror_dotnet::clr::{Runtime, TypeHandle, Value, value::{ObjectData, PackedKind, PackedLayout, PackedScalar}};
 use glam::{Vec3, Vec4};
 
 pub(crate) const CLASS_MESH: i32 = 43;
@@ -26,7 +28,7 @@ impl Engine {
 }
 
 /// Mesh data for an instance (decoding a serialized mesh on first use).
-pub(crate) fn mesh(e: &Engine, id: i32) -> R<MeshData> {
+pub(crate) fn mesh(e: &Engine, id: i32) -> R<std::sync::Arc<MeshData>> {
     if let Some(m) = e.gfx()?.meshes.get(&id) {
         return Ok(m.clone());
     }
@@ -44,7 +46,16 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<MeshData> {
                 files.files.iter().find_map(|lf| lf.streams.get(crate::unity6::stream_node(p)).cloned())
             };
             match crate::unity6::mesh_for_version(&f, &resolve, &e.unity_version) {
-                Ok(m) => from_mesh6(&m),
+                Ok(m) => {
+                    let mut data = from_mesh6(&m);
+                    data.index_format = f.int("m_IndexFormat").unwrap_or(0) as i32;
+                    if let Some(aabb) = f.fields("m_LocalAABB")
+                        && let (Some(c),Some(x)) = (aabb.components("m_Center"),aabb.components("m_Extent"))
+                        && c.len()==3 && x.len()==3 {
+                        data.bounds=(Vec3::from_slice(&c),Vec3::from_slice(&x));
+                    }
+                    data
+                },
                 Err(err) => {
                     e.warn(format!("mesh {id}: {err:#}"));
                     MeshData::default()
@@ -53,8 +64,9 @@ pub(crate) fn mesh(e: &Engine, id: i32) -> R<MeshData> {
         }
         None => MeshData::default(),
     };
-    e.gfx()?.store_mesh(id, data.clone());
-    Ok(data)
+    let mut g = e.gfx()?;
+    g.store_mesh(id, data);
+    g.meshes.get(&id).cloned().ok_or_else(|| host("mesh storage"))
 }
 
 pub(crate) fn from_mesh6(m: &crate::unity6::Mesh6) -> MeshData {
@@ -77,6 +89,7 @@ pub(crate) fn from_mesh6(m: &crate::unity6::Mesh6) -> MeshData {
     for s in &m.submeshes {
         let first = s.first_index as usize;
         let end = (first + s.index_count as usize).min(m.indices.len());
+        d.index_starts.push(s.first_index);
         d.submeshes.push(SubMesh { topology: s.topology, indices: m.indices[first.min(end)..end].to_vec(), base_vertex: s.base_vertex });
     }
     d.recalculate_bounds();
@@ -84,9 +97,12 @@ pub(crate) fn from_mesh6(m: &crate::unity6::Mesh6) -> MeshData {
 }
 
 fn update(e: &Engine, id: i32, f: impl FnOnce(&mut MeshData)) -> R<()> {
-    let mut m = mesh(e, id)?;
-    f(&mut m);
-    e.gfx()?.store_mesh(id, m);
+    drop(mesh(e,id)?);
+    let mut gfx=e.gfx()?;
+    let revision=gfx.revision();
+    let m=std::sync::Arc::make_mut(gfx.meshes.get_mut(&id).ok_or_else(||host("mesh storage"))?);
+    f(m);
+    m.revision=revision;
     Ok(())
 }
 
@@ -96,9 +112,25 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
         return Ok((String::new(), Vec::new()));
     }
     let (element_type, items) = match vm.heap.get(array.as_object()?)? {
-        ObjectData::Array { element_type, elements, .. } => (element_type.clone(), elements.clone()),
+        ObjectData::Array { element_type, elements, .. } => {
+            // Packed all-float elements (Vector2/3/4, Color, float) read
+            // straight from their bytes.
+            if let Some(p) = elements.packed()
+                && let Some(width) = float_width(p.layout())
+            {
+                let n = count.unwrap_or(p.len()).min(p.len());
+                let out = p.bytes()[..n * width * 4]
+                    .chunks_exact(width * 4)
+                    .map(|row| row.chunks_exact(4).map(|f| f32::from_ne_bytes(f.try_into().unwrap())).collect())
+                    .collect();
+                let ty = element_type.clone();
+                return Ok((vm.type_name(&ty)?, out));
+            }
+            (element_type.clone(), elements.to_vec())
+        }
         _ => return Err(host("expected an array")),
     };
+
     let name = vm.type_name(&element_type)?;
     let n = count.unwrap_or(items.len()).min(items.len());
     let mut out = Vec::with_capacity(n);
@@ -107,7 +139,7 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
             Value::F32(f) => vec![*f],
             Value::F64(f) => vec![*f as f32],
             Value::I32(i) => vec![*i as f32],
-            Value::Struct(_) => e.layouts.read(vm, &name, v)?,
+            Value::Struct(_) => e.layouts.read(vm, &name, &v)?,
             _ => vec![0.0],
         });
     }
@@ -117,7 +149,25 @@ pub(crate) fn elements(e: &Engine, vm: &mut Runtime, array: &Value, count: Optio
 fn ints(vm: &Runtime, array: &Value, start: usize, count: usize) -> R<Vec<u32>> {
     let ObjectData::Array { elements, .. } = vm.heap.get(array.as_object()?)? else { return Err(host("expected an index array")) };
     let end = (start + count).min(elements.len());
-    elements[start.min(end)..end].iter().map(|v| Ok(v.as_i32()? as u32)).collect()
+    elements.range_to_vec(start.min(end), end - start.min(end))?.iter().map(|v| Ok(v.as_i32()? as u32)).collect()
+}
+
+/// Float count of a packed layout made only of `float` fields, if it is one.
+pub(crate) fn float_width(layout: &PackedLayout) -> Option<usize> {
+    match &layout.kind {
+        PackedKind::Scalar(PackedScalar::F32) => Some(1),
+        PackedKind::Fields(fields) => {
+            let mut n = 0;
+            for (_, offset, f) in fields {
+                if *offset != n * 4 || !matches!(f.kind, PackedKind::Scalar(PackedScalar::F32)) {
+                    return None;
+                }
+                n += 1;
+            }
+            (layout.size == n * 4).then_some(n)
+        }
+        _ => None,
+    }
 }
 
 /// Channel number → (kind, uv set). Kinds: 0 position, 1 normal, 2 tangent, 3 color, 4 uv.
@@ -188,6 +238,58 @@ fn get_channel(e: &Engine, vm: &mut Runtime, id: i32, ch: i32, dim: usize, color
     Ok((name.to_owned(), rows))
 }
 
+fn bounds_value(e: &Engine, vm: &mut Runtime, center: Vec3, extents: Vec3) -> R<Value> {
+    let layout = e.layouts.get(vm, "UnityEngine.Bounds")?;
+    let mut bounds = crysirror_dotnet::clr::value::StructValue::new(layout.ty);
+    let values = [e.layouts.new_vec3(vm, center)?, e.layouts.new_vec3(vm, extents)?];
+    for (field, value) in layout.fields.iter().zip(values) {
+        bounds.fields.insert(field.clone(), value);
+    }
+    Ok(Value::Struct(Box::new(bounds)))
+}
+
+fn read_bounds(e: &Engine, vm: &mut Runtime, value: &Value) -> R<(Vec3, Vec3)> {
+    let Value::Struct(bounds) = crate::native::math::deref(vm, value)? else {
+        return Err(host("expected mesh Bounds"));
+    };
+    let fields = e.layouts.get(vm, "UnityEngine.Bounds")?.fields;
+    let vector = |vm: &mut Runtime, i: usize| {
+        e.layouts.vec3(vm, bounds.fields.get(&fields[i]).ok_or_else(|| host("mesh Bounds field"))?)
+    };
+    Ok((vector(vm, 0)?, vector(vm, 1)?))
+}
+
+fn recalculate_surface(mesh: &mut MeshData, tangents: bool) {
+    use crysirror_asset::pbr::{PbrVertex, generate_normals, generate_tangents};
+    let mut vertices: Vec<_> = mesh.positions.iter().enumerate().map(|(i, position)| PbrVertex {
+        position: position.to_array(),
+        normal: mesh.normals.get(i).copied().unwrap_or_default().to_array(),
+        uv: mesh.uv[0].get(i).map_or([0.; 2], |uv| [uv.x, uv.y]),
+        ..PbrVertex::default()
+    }).collect();
+    let mut triangles = Vec::new();
+    for sub in &mesh.submeshes {
+        let mut add = |a: u32, b: u32, c: u32| {
+            triangles.extend([a, b, c].map(|i| i.wrapping_add(sub.base_vertex)));
+        };
+        match sub.topology {
+            0 => for tri in sub.indices.chunks_exact(3) { add(tri[0], tri[1], tri[2]); },
+            2 => for quad in sub.indices.chunks_exact(4) {
+                add(quad[0], quad[1], quad[2]);
+                add(quad[2], quad[3], quad[0]);
+            },
+            _ => {}
+        }
+    }
+    if tangents {
+        generate_tangents(&mut vertices, &triangles);
+        mesh.tangents = vertices.into_iter().map(|v| glam::Vec4::from_array(v.tangent)).collect();
+    } else {
+        generate_normals(&mut vertices, &triangles);
+        mesh.normals = vertices.into_iter().map(|v| Vec3::from_array(v.normal)).collect();
+    }
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     skin_channels::install(vm, e);
     const M: &str = "UnityEngine.Mesh";
@@ -207,13 +309,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["ClearImpl", "Clear"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let keep = bool_arg(&a[1])?;
+        if keep {
+            buffers::retain_vertex_layout(e, id)?;
+        }
         update(e, id, |m| {
             let subs = m.submeshes.len();
+            let format = m.index_format;
             *m = MeshData::default();
+            m.index_format = format;
             if keep {
                 m.submeshes = vec![SubMesh::default(); subs];
             }
         })?;
+        if keep {
+            buffers::clear_indices(e, id)?;
+        } else {
+            e.gfx()?.mesh_buffers.remove(&id);
+        }
         Ok(None)
     });
     for arity in [5, 7] {
@@ -239,7 +351,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["HasChannel"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let (kind, set) = channel(e, a[1].as_i32()?);
-        Ok(Some(Value::I32(i32::from(has_kind(&mesh(e, id)?, kind, set)))))
+        Ok(Some(Value::I32(i32::from(has_kind(&*mesh(e, id)?, kind, set)))))
     });
     // VertexAttribute: Position, Normal, Tangent, Color, TexCoord0-7, BlendWeight, BlendIndices.
     on(vm, e, M, &["HasVertexAttribute"], 1, false, |e, _, a| {
@@ -332,9 +444,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             values.push(e.layouts.make(vm, &name, &r)?);
         }
         let ObjectData::Array { elements, .. } = vm.heap.get_mut(a[4].as_object()?)? else { return Err(host("channel array")) };
-        for (slot, v) in elements.iter_mut().zip(values) {
-            *slot = v;
-        }
+        let n = values.len().min(elements.len());
+        elements.write_range(0, &values[..n])?;
         Ok(None)
     });
     // SetIndicesImpl: 2017.4 (submesh, topology, indices, size, bounds, base)
@@ -349,14 +460,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             } else {
                 (&a[4], a[5].as_i32()?.max(0) as usize, a[6].as_i32()?, a[8].as_i32()?)
             };
+            let recalculate = bool_arg(&a[if arity == 6 {5} else {7}])?;
             let indices = if array.is_null() { Vec::new() } else { ints(vm, array, start, size.max(0) as usize)? };
             update(e, id, |m| {
                 if m.submeshes.len() <= sub {
                     m.submeshes.resize(sub + 1, SubMesh::default());
                 }
                 m.submeshes[sub] = SubMesh { topology, indices, base_vertex: base.max(0) as u32 };
-                m.recalculate_bounds();
+                m.index_starts.clear();
+                if recalculate { m.recalculate_bounds(); }
             })?;
+            buffers::repack_existing(e,id)?;
             Ok(None)
         });
     }
@@ -377,7 +491,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let m = mesh(e, id)?;
         Ok(Some(Value::I32(m.submeshes.get(a[1].as_i32()?.max(0) as usize).map_or(0, |s| s.indices.len()) as i32)))
     });
-    on(vm, e, M, &["GetIndexStartImpl", "GetBaseVertexImpl"], 1, false, |_, _, _| Ok(Some(Value::I32(0))));
+    for (name,base) in [("GetIndexStartImpl",false),("GetBaseVertexImpl",true)] {
+        on(vm,e,M,&[name],1,false,move |e,_,a| {
+            let id=e.world()?.id(&a[0])?; let m=mesh(e,id)?;
+            let i=usize::try_from(a[1].as_i32()?).map_err(|_|host("negative submesh index"))?;
+            let sub=m.submeshes.get(i).ok_or_else(||host("submesh index out of range"))?;
+            Ok(Some(Value::I32(if base {sub.base_vertex} else {m.index_start(i)} as i32)))
+        });
+    }
     on(vm, e, M, &["GetTopologyImpl"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         Ok(Some(Value::I32(mesh(e, id)?.submeshes.get(a[1].as_i32()?.max(0) as usize).map_or(0, |s| s.topology))))
@@ -393,7 +514,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["set_subMeshCount"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let n = a[1].as_i32()?.max(0) as usize;
-        update(e, id, |m| m.submeshes.resize(n, SubMesh::default()))?;
+        update(e, id, |m| {
+            m.submeshes.resize(n, SubMesh::default());
+            m.index_starts.truncate(n);
+        })?;
+        buffers::truncate_descriptors(e, id, n)?;
         Ok(None)
     });
     on(vm, e, M, &["RecalculateBoundsImpl", "RecalculateBounds"], 0, false, |e, _, a| {
@@ -406,7 +531,16 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         update(e, id, MeshData::recalculate_bounds)?;
         Ok(None)
     });
-    for name in ["RecalculateNormalsImpl", "RecalculateTangentsImpl", "MarkDynamicImpl", "UploadMeshDataImpl", "Optimize", "OptimizeIndexBuffers", "OptimizeReorderVertexBuffer"] {
+    for (name, tangents) in [("RecalculateNormalsImpl", false), ("RecalculateTangentsImpl", true)] {
+        for arity in [0, 1] {
+            on(vm, e, M, &[name], arity, false, move |e, _, a| {
+                let id = e.world()?.id(&a[0])?;
+                update(e, id, |m| recalculate_surface(m, tangents))?;
+                Ok(None)
+            });
+        }
+    }
+    for name in ["MarkDynamicImpl", "UploadMeshDataImpl", "Optimize", "OptimizeIndexBuffers", "OptimizeReorderVertexBuffer"] {
         for arity in [0, 1] {
             on(vm, e, M, &[name], arity, false, |_, _, _| Ok(None));
         }
@@ -414,21 +548,37 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, M, &["get_bounds_Injected", "INTERNAL_get_bounds"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let (c, x) = mesh(e, id)?.bounds;
-        let layout = e.layouts.get(vm, "UnityEngine.Bounds")?;
-        let mut b = crysirror_dotnet::clr::value::StructValue::new(layout.ty.clone());
-        let cv = e.layouts.new_vec3(vm, c)?;
-        let xv = e.layouts.new_vec3(vm, x)?;
-        for (f, v) in layout.fields.iter().zip([cv, xv]) {
-            b.fields.insert(f.clone(), v);
-        }
-        crate::native::math::put(vm, &a[1], Value::Struct(Box::new(b)))?;
+        let value = bounds_value(e, vm, c, x)?;
+        crate::native::math::put(vm, &a[1], value)?;
         Ok(None)
     });
-    on(vm, e, M, &["set_bounds_Injected", "INTERNAL_set_bounds"], 1, false, |_, _, _| Ok(None));
+    on(vm,e,M,&["set_bounds_Injected","INTERNAL_set_bounds"],1,false,|e,vm,a|{
+        let id=e.world()?.id(&a[0])?;
+        let bounds = read_bounds(e, vm, &a[1])?;
+        update(e, id, |m| m.bounds = bounds)?;
+        Ok(None)
+    });
     on(vm, e, M, &["get_isReadable", "get_canAccess"], 0, false, |_, _, _| Ok(Some(Value::I32(1))));
-    on(vm, e, M, &["get_vertexBufferCount", "GetVertexAttributeCountImpl"], 0, false, |_, _, _| Ok(Some(Value::I32(0))));
-    on(vm, e, M, &["get_indexFormat"], 0, false, |_, _, _| Ok(Some(Value::I32(1))));
-    on(vm, e, M, &["set_indexFormat"], 1, false, |_, _, _| Ok(None));
+    for (name, streams) in [("get_vertexBufferCount",true),("GetVertexAttributeCountImpl",false)] {
+        on(vm,e,M,&[name],0,false,move |e,_,a|{
+            let id=e.world()?.id(&a[0])?;
+            let layout=buffers::layout(e,id)?;
+            let n=if streams {layout.iter().map(|a|a.stream+1).max().unwrap_or(0)} else {layout.len() as i32};
+            Ok(Some(Value::I32(n)))
+        });
+    }
+    on(vm,e,M,&["get_indexFormat"],0,false,|e,_,a| {
+        let id=e.world()?.id(&a[0])?; Ok(Some(Value::I32(mesh(e,id)?.index_format)))
+    });
+    on(vm,e,M,&["set_indexFormat"],1,false,|e,_,a| {
+        let id=e.world()?.id(&a[0])?;let format=a[1].as_i32()?;
+        if !matches!(format,0|1){return Err(host("invalid mesh index format"));}
+        if mesh(e,id)?.index_format != format {
+            update(e,id,|m| {m.index_format=format; m.submeshes=vec![SubMesh::default()]; m.index_starts.clear();})?;
+            buffers::clear_indices(e,id)?;
+        }
+        Ok(None)
+    });
 
     const NA: &str = "UnityEngine.NoAllocHelpers";
     on(vm, e, NA, &["ExtractArrayFromList"], 1, true, |_, vm, a| {
@@ -444,4 +594,5 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     let _: Option<TypeHandle> = None;
+    buffers::install(vm, e);
 }

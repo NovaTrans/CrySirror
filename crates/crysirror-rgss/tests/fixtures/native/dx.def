@@ -1,0 +1,9 @@
+LIBRARY dx.dll
+EXPORTS
+  dd_window_fill=_dd_window_fill@24
+  dd_flip_loop=_dd_flip_loop@8
+  ds_stream=_ds_stream@4
+  dd_overlay=_dd_overlay@12
+  dd_palette_loop=_dd_palette_loop@8
+  ds_3d=_ds_3d@0
+  ds_capture=_ds_capture@0

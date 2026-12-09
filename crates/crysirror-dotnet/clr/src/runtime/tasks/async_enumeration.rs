@@ -101,7 +101,7 @@ impl Runtime {
             let owner = TypeHandle {
                 assembly: frame.method.assembly,
                 token: definition.owner,
-                generic_args: frame.method.type_args.clone(),
+                generic_args: (frame.method.type_args.clone()).into(),
             };
             current.push(format!(
                 "{}::{} +IL_{:04x}",

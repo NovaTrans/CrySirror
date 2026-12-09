@@ -124,6 +124,8 @@ impl Animation {
             let fields = rest.split(',').map(str::trim).collect::<Vec<_>>();
             let default = fields[0]
                 .parse::<f32>()
+                .ok()
+                .or_else(|| crate::expression::parse_integer(fields[0]).map(|n| n as f32))
                 .with_context(|| format!("ABMP external default {line}"))?;
             let scale = fields
                 .get(2)
@@ -656,7 +658,8 @@ mod tests {
         bytes.extend(0u32.to_le_bytes());
         text(
             &mut bytes,
-            "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n",
+            "*value[0]=6400,0,0.1\r\n*value[1]=3100,0,0.1\r\n*value[2]=1\r\n\
+             *value[8]=$FFFFFF\r\n*value[9]=-1.5\r\n",
         );
         bytes.push(0);
         let animation = Animation::parse(&bytes, true).expect("metadata");
@@ -667,6 +670,9 @@ mod tests {
         assert_eq!(animation.external_scale[2], 1.);
         assert_eq!(animation.external[3], 0.);
         assert_eq!(animation.external_scale[3], 1.);
+        assert_eq!(animation.external[8], 16_777_215.);
+        assert_eq!(animation.external_scale[8], 1.);
+        assert_eq!(animation.external[9], -1.5);
         assert!(animation.motions.is_empty());
     }
 }

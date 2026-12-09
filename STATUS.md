@@ -1,5 +1,23 @@
 # Implementation and validation status
 
+## 2026-12-06 — Circus/ADV32 MES profile coverage
+
+- Implementation: `0xAAB6` now enters the shared native executor with its own `0x3B/0x48/0x6E` operand boundaries; `0x9E97` uses the classic remap without `0x9F9A` retiming and its own `0x3B/0x43/0x65` boundaries. Detection and ABI selectors were added for `dc4-aab6` and `adv32-9e97`; `0x9F9A` keeps the Dal Segno runtime path.
+- Tests: `cargo test -p crysirror-circus adv32_a9 --lib` passed (2); `cargo test -p crysirror-circus dc4_aab6 --lib` passed; `cargo test -p crysirror-launch circus_recognition_accepts_dc4_and_adv32_a9e97 --lib` passed; runtime and feature checks passed.
+- Behavior: DC4 and `0x9E97` have parser/dispatch acceptance only; no commercial-title acceptance is claimed. Dal Segno title/opening validation remains under the `0x9F9A` entry.
+
+## 2026-12-06 — Circus ADV32 MES 0x9F9A classic profile
+
+- Implementation: new `Profile::Adv32A9f9a` with the classic `0x39/0x41/0x63` operand boundaries, `0x6a` continuation token, native opcode remap and dialogue-only `+0x20` byte shift. Unknown classic opcodes parse as a rejected sentinel so unreachable data does not reject the script; execution still fails visibly if reached. The VM now records its native profile; classic text palette indices mask the outline bit and fall back instead of failing, and ADV32 profiles do not require the DC4PH executable-pinned music-loop/BG metadata tables. Detection maps `Advdata/MES/start.mes` version `0x9F9A` to `circus` with `abi=adv32-a9f9a`. The off-by-default `validation-bypass-license` feature skips the native installation-key dialog for local engine validation only.
+- Tests: `cargo test -p crysirror-circus adv32_a9f9a --lib` passed; the optional Dal Segno `start.mes` corpus parsed 556 instructions; `cargo test -p crysirror-launch circus_recognition_accepts_adv32_a9f9a --lib` passed; `cargo check -p crysirror-circus --features runtime` and `--features runtime,validation-bypass-license` passed.
+- Behavior: with `validation-bypass-license`, Dal Segno boots through `start.mes` to `MAIN`, renders the title screen and plays the opening movie with subtitles. The installation-key UI is native DRM and is not part of the compatibility claim. Save/full-game acceptance is not claimed.
+
+## 2026-12-06 — Circus ADV32 MES 0xA6B9 recognition
+
+- Implementation: new `Profile::Adv32A6b9`; the native +3 opcode and operand shift is normalized at parse time so the DC4 executor and 139-opcode inventory remain the single dispatch source. Detection maps `Advdata/MES/start.mes` version `0xA6B9` to `circus` with `abi=adv32-a6b9`. Save and full-game acceptance are not claimed.
+- Tests: `cargo test -p crysirror-circus adv32_a6b9 --lib` passed (2); `cargo test -p crysirror-launch circus_recognition_accepts_adv32_a6b9 --lib` passed; `cargo check -p crysirror-circus --features runtime` passed. The existing `crysirror-circus` machine suite has 23 failures on this Windows host at baseline (first failure: an unexpected test system `Gesture` request), and `circus_recognition_selects_only_the_available_native_profile` fails at baseline; both reproduce with this change stashed.
+- Behavior: synthetic MES `0xA6B9` parse/normalization and one executor step; no commercial title was run.
+
 ## 2026-11-20 — Custom Maid 3D 2 boot to title (adopt, Rust port of the C# logic)
 
 - Implementation: new `crysirror-cm3d2` adapter and `crysirror-unity` (Unity 4 format-9 readers, managed-field schema decoding, prefab → GLB). Shared additions: `kiss/cm3d2-tex` image format, CM3D2 `.model`/`.anm` interchange, clip retargeting by node name (`AnimationLayer.source`), followed skeletons and node poses (`AnimationState.follow/nodes`), `HostServices::upload_model`, KAG jump/call attribute names. Contract, provenance and gaps: `crates/crysirror-cm3d2/README.md`, `SATD.md`.

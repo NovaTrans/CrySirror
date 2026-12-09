@@ -50,6 +50,32 @@ sorted collections, encodings, bit conversion, decimal arithmetic, TimeSpan,
 GC controls and synchronous MemoryStream operations to the core runtime.
 Member signatures and host capabilities still determine which calls can run.
 
+The heap is generational. Every mutable access path (`get_mut`,
+`replace_data`, native mirror write-back) is a write barrier that adds an
+old object to a remembered set. A minor collection marks only objects
+allocated since the last collection, from the VM roots, registered roots and
+remembered objects. It reclaims the unreachable ones and promotes the rest.
+Weak targets, ephemeron entries, GC handles, pinned objects, finalizable
+objects and loader-owned values survive a minor collection, so weak clearing
+and finalization keep full-collection semantics. At interpreter safe points
+a minor collection runs after 65,536 young objects or 64 MiB of young payload.
+A full collection runs when the old generation doubled since the last full
+one (objects, or payload from 256 MiB), and always for `GC.Collect`; GC
+stress runs a minor then a full collection. Arrays of primitive or
+reference-free value types (the runtime records element types as arrays are
+created) are not traced, and reclaimed storage is freed on a worker thread
+when native threads exist.
+
+`CRYSIRROR_CLR_METHOD_PROFILE=<file>` records per-method call counts and
+inclusive/self wall time of interpreted frames and writes the table, sorted
+by self time, when the domain is dropped.
+
+Hosts construct
+and enumerate `Queue<T>`, `Stack<T>` and `HashSet<T>` through
+`Runtime::new_collection`/`collection_values`, and DateTime/TimeSpan and
+Version values through `new_time_value`/`time_value_parts`/
+`datetime_utc_ticks` and `parse_version`/`version_string`.
+
 The [managed fixture](tests/fixtures/ManagedFoundation.cs) exercises target
 replacement and collection, weak table key removal, packed bits, endianness,
 malformed Base64, UTF-8 fallback, Unicode normalization, tuple access,

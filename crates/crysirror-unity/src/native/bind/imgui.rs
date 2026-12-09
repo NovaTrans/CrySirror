@@ -3,10 +3,17 @@
 //! bags behind `m_Ptr`. Accessors are enumerated from the shipped
 //! IMGUIModule's internal calls, so every getter returns the stored value or
 //! the property type's default.
+mod draw;
 mod event;
 mod font;
 mod style;
+mod support;
 pub(crate) mod state;
+
+pub(crate) use draw::{on_gui, presented};
+#[cfg(test)]
+pub(crate) use draw::test_hooks;
+pub(crate) use style::{restore_style, style_references};
 
 use super::on;
 use crate::native::{Engine, R, Shared, host, math::put};
@@ -21,6 +28,11 @@ pub(crate) struct Bags {
     events: HashMap<isize, event::EventData>,
     next: isize,
     default_font: Option<RootedObject>,
+    /// The native current event (Event.Internal_SetNativeEvent).
+    current_event: isize,
+    /// GUIUtility.BeginGUI, EndGUI and Event.Internal_MakeMasterEventCurrent.
+    passes: Option<[crysirror_dotnet::clr::MethodHandle; 3]>,
+    default_skin: Option<RootedObject>,
 }
 
 impl Bags {
@@ -124,16 +136,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     style::install(vm, e);
     font::install(vm, e);
     on(vm, e, GS, &["Internal_GetCursorFlashOffset"], 0, true, |_, _, _| Ok(Some(Value::F32(0.0))));
-    for name in ["Internal_CalcMinMaxWidth_Injected"] {
-        on(vm, e, GS, &[name], 2, false, |e, vm, a| {
-            let text_len = vm.get_field(a[1].as_object()?, "m_Text").ok().and_then(|t| vm.string_value(&t).ok()).map_or(0, |s| s.len());
-            e.layouts.put_vec2(vm, &a[2], glam::Vec2::new(text_len as f32 * 8.0, 16.0))?;
-            Ok(None)
-        });
-    }
-    for (name, arity) in [("Internal_Draw_Injected", 6), ("Internal_Draw2_Injected", 4), ("Internal_DrawCursor_Injected", 4), ("Internal_DrawWithTextSelection_Injected", 9)] {
-        on(vm, e, GS, &[name], arity, false, |_, _, _| Ok(None));
-    }
+    draw::install(vm, e);
+    support::install(vm, e);
     on(vm, e, "UnityEngine.GUIStyleState", &["Init"], 0, true, |e, _, _| Ok(Some(Value::NativeInt(new_ptr(e)?))));
     on(vm, e, "UnityEngine.GUIStyleState", &["Init"], 0, false, |e, vm, a| {
         let p = new_ptr(e)?;

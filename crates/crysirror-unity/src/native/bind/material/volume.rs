@@ -212,7 +212,7 @@ fn pixel_array(e: &Engine, vm: &mut Runtime, value: &Value, packed: bool) -> R<V
     let mut out = Vec::new();
     out.try_reserve_exact(elements.len())
         .map_err(|_| host("Texture3D color allocation"))?;
-    for element in elements {
+    for element in elements.iter() {
         let Value::Struct(s) = element else {
             return Err(host("Texture3D non-struct color"));
         };
@@ -377,6 +377,11 @@ pub(super) fn install_array(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    // 2018: Internal_Create(mono, width, height, depth, format, mipmap, linear).
+    on(vm, e, ARRAY, &["Internal_Create"], 7, true, |e, vm, a| {
+        create_array(e, vm, a, a[4].as_i32()?, if bool_arg(&a[5])? { -1 } else { 1 })?;
+        Ok(None)
+    });
     on(vm, e, ARRAY, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
         let flags = a[5].as_i32()?;
         create_array(e, vm, a, graphics_format::texture_id(a[4].as_i32()?)?, if flags & 1 != 0 { -1 } else { 1 })?;
@@ -423,6 +428,277 @@ pub(super) fn install_array(vm: &mut Runtime, e: &Shared) {
         if release {
             props::update_fields(e, id, |f| props::set_field(f, "m_IsReadable", Field::Bool(false)))?;
         }
+        Ok(None)
+    });
+}
+
+/// The raw bytes of a managed array of blittable texels (byte[], Color32[],
+/// ushort[] …) in their native layout.
+pub(crate) fn array_bytes(vm: &Runtime, value: &Value) -> R<Vec<u8>> {
+    let crysirror_dotnet::clr::value::ObjectData::Array { elements, .. } = vm.heap.get(value.as_object()?)? else {
+        return Err(host("SetPixelData requires an array"));
+    };
+    match elements.packed() {
+        Some(p) => Ok(p.bytes().to_vec()),
+        None => Err(host("SetPixelData requires an array of blittable texels")),
+    }
+}
+
+/// Decode `count` texels of an uncompressed TextureFormat into RGBA8.
+pub(super) fn decode_texels(bytes: &[u8], format: i32, count: usize) -> R<Vec<Pixel>> {
+    let (size, f): (usize, fn(&[u8]) -> Pixel) = match format {
+        1 => (1, |b| [255, 255, 255, b[0]]),
+        3 => (3, |b| [b[0], b[1], b[2], 255]),
+        4 => (4, |b| [b[0], b[1], b[2], b[3]]),
+        5 => (4, |b| [b[1], b[2], b[3], b[0]]),
+        14 => (4, |b| [b[2], b[1], b[0], b[3]]),
+        63 => (1, |b| [b[0], 0, 0, 255]),
+        _ => return Err(host(format!("SetPixelData for TextureFormat {format} is not supported (uncompressed 8-bit formats only)"))),
+    };
+    if bytes.len() < count * size {
+        return Err(host(format!("SetPixelData has {} bytes, the level needs {}", bytes.len(), count * size)));
+    }
+    Ok(bytes.chunks_exact(size).take(count).map(f).collect())
+}
+
+/// The bytes of `data` starting at element `start` (element size `size`).
+fn element_range(vm: &Runtime, data: &Value, start: i32, size: i32) -> R<Vec<u8>> {
+    let bytes = array_bytes(vm, data)?;
+    let from = usize::try_from(start).ok().and_then(|s| s.checked_mul(size.max(1) as usize)).filter(|&s| s <= bytes.len()).ok_or_else(|| host("SetPixelData start index out of range"))?;
+    Ok(bytes[from..].to_vec())
+}
+
+pub(crate) const CUBE_CLASS: i32 = 89;
+pub(crate) const CUBE_ARRAY_CLASS: i32 = 188;
+const CUBE: &str = "UnityEngine.Cubemap";
+const CUBE_ARRAY: &str = "UnityEngine.CubemapArray";
+
+/// Cubemaps and cubemap arrays as slice arrays of 6 x count faces (face
+/// order +X, -X, +Y, -Y, +Z, -Z, as CubemapFace).
+pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
+    fn create(e: &Engine, vm: &mut Runtime, wrapper: &Value, size: i32, count: i32, format: i32, mips: i32, array: bool) -> R<()> {
+        let v = Volume::with_kind([size, size, 6 * count], format, mips, true)?;
+        let mut f = Fields::default();
+        for (name, n) in [("m_Width", size), ("m_Height", size), ("m_CubemapCount", count), ("m_MipCount", v.published.len() as i32), ("m_TextureFormat", format)] {
+            props::set_field(&mut f, name, Field::Int(i64::from(n)));
+        }
+        props::set_field(&mut f, "m_IsReadable", Field::Bool(true));
+        let id = new_asset(e, vm, wrapper.as_object()?, if array { CUBE_ARRAY_CLASS } else { CUBE_CLASS }, "", f)?;
+        e.gfx()?.volumes.insert(id, v);
+        Ok(())
+    }
+    fn mips(flags: i32, count: i32) -> i32 {
+        if flags & 1 != 0 { count } else { 1 }
+    }
+    on(vm, e, CUBE, &["Internal_Create"], 5, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, 1, a[2].as_i32()?, if bool_arg(&a[3])? { -1 } else { 1 }, false)?;
+        Ok(None)
+    });
+    on(vm, e, CUBE, &["Internal_CreateImpl"], 5, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, 1, graphics_format::texture_id(a[2].as_i32()?)?, mips(a[3].as_i32()?, -1), false)?;
+        Ok(boolean(true))
+    });
+    on(vm, e, CUBE, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, 1, graphics_format::texture_id(a[3].as_i32()?)?, mips(a[4].as_i32()?, a[2].as_i32()?), false)?;
+        Ok(boolean(true))
+    });
+    on(vm, e, CUBE_ARRAY, &["Internal_Create"], 6, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, a[3].as_i32()?, if bool_arg(&a[4])? { -1 } else { 1 }, true)?;
+        Ok(None)
+    });
+    on(vm, e, CUBE_ARRAY, &["Internal_CreateImpl"], 5, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, graphics_format::texture_id(a[3].as_i32()?)?, mips(a[4].as_i32()?, -1), true)?;
+        Ok(boolean(true))
+    });
+    on(vm, e, CUBE_ARRAY, &["Internal_CreateImpl"], 6, true, |e, vm, a| {
+        create(e, vm, &a[0], a[1].as_i32()?, a[2].as_i32()?, graphics_format::texture_id(a[4].as_i32()?)?, mips(a[5].as_i32()?, a[3].as_i32()?), true)?;
+        Ok(boolean(true))
+    });
+    for owner in [CUBE, CUBE_ARRAY] {
+        on(vm, e, owner, &["IsReadable", "get_isReadable"], 0, false, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            Ok(boolean(is_readable(e, id)?))
+        });
+        on(vm, e, owner, &["Apply", "ApplyImpl"], 2, false, |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            require_readable(e, id)?;
+            let release = bool_arg(&a[2])?;
+            if let Some(v) = e.gfx()?.volumes.get_mut(&id) {
+                v.apply(bool_arg(&a[1])?, release)?;
+            }
+            if release {
+                props::update_fields(e, id, |f| props::set_field(f, "m_IsReadable", Field::Bool(false)))?;
+            }
+            Ok(None)
+        });
+    }
+    on(vm, e, CUBE, &["get_mipmapCount"], 0, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let n = e.gfx()?.volumes.get(&id).map(|v| v.published.len() as i64);
+        Ok(Some(Value::I32(n.unwrap_or_else(|| asset_fields(e, id).ok().and_then(|f| f.0.int("m_MipCount")).unwrap_or(1)) as i32)))
+    });
+    for (name, field) in [("get_cubemapCount", "m_CubemapCount"), ("get_format", "m_TextureFormat")] {
+        on(vm, e, CUBE_ARRAY, &[name], 0, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            Ok(Some(Value::I32(asset_fields(e, id)?.0.int(field).unwrap_or(0) as i32)))
+        });
+    }
+    let slice = |face: &Value, element: i32| -> R<i32> {
+        let f = face.as_i32()?;
+        if !(0..6).contains(&f) {
+            return Err(host(format!("invalid CubemapFace {f}")));
+        }
+        Ok(element * 6 + f)
+    };
+    let volume = |e: &Engine, this: &Value| -> R<i32> {
+        let id = e.world()?.id(this)?;
+        require_readable(e, id)?;
+        if !e.gfx()?.volumes.contains_key(&id) {
+            return Err(host("cubemap has no CPU pixel copy (only script-created cubemaps are readable here)"));
+        }
+        Ok(id)
+    };
+    on(vm, e, CUBE, &["SetPixels"], 3, false, move |e, vm, a| {
+        let id = volume(e, &a[0])?;
+        let colors = pixel_array(e, vm, &a[1], false)?;
+        e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("cubemap"))?.write_slice(a[3].as_i32()?, slice(&a[2], 0)?, colors)?;
+        Ok(None)
+    });
+    on(vm, e, CUBE, &["GetPixels"], 2, false, move |e, vm, a| {
+        let id = volume(e, &a[0])?;
+        let data = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(a[2].as_i32()?, slice(&a[1], 0)?)?;
+        color_array(e, vm, &data, false).map(Some)
+    });
+    for (get, set, packed) in [("GetPixels", "SetPixels", false), ("GetPixels32", "SetPixels32", true)] {
+        on(vm, e, CUBE_ARRAY, &[set], 4, false, move |e, vm, a| {
+            let id = volume(e, &a[0])?;
+            let colors = pixel_array(e, vm, &a[1], packed)?;
+            e.gfx()?.volumes.get_mut(&id).ok_or_else(|| host("cubemap array"))?.write_slice(a[4].as_i32()?, slice(&a[2], a[3].as_i32()?)?, colors)?;
+            Ok(None)
+        });
+        on(vm, e, CUBE_ARRAY, &[get], 3, false, move |e, vm, a| {
+            let id = volume(e, &a[0])?;
+            let data = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap array"))?.read_slice(a[3].as_i32()?, slice(&a[1], a[2].as_i32()?)?)?;
+            color_array(e, vm, &data, packed).map(Some)
+        });
+    }
+    // Single texels: (face, x, y) in mip 0, y from the bottom.
+    let texel = |e: &Engine, id: i32, face: i32, x: i32, y: i32| -> R<(usize, usize)> {
+        let g = e.gfx()?;
+        let v = g.volumes.get(&id).ok_or_else(|| host("cubemap"))?;
+        let n = v.dims[0] as i32;
+        let (x, y) = (x.clamp(0, n - 1), y.clamp(0, n - 1));
+        Ok((face as usize, (y * n + x) as usize))
+    };
+    on(vm, e, CUBE, &["GetPixelImpl_Injected"], 4, false, move |e, vm, a| {
+        let id = volume(e, &a[0])?;
+        let (face, at) = texel(e, id, slice(&a[1], 0)?, a[2].as_i32()?, a[3].as_i32()?)?;
+        let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(0, face as i32)?[at];
+        e.layouts.put_color(vm, &a[4], p.map(|c| f32::from(c) / 255.0))?;
+        Ok(None)
+    });
+    on(vm, e, CUBE, &["INTERNAL_CALL_GetPixel"], 5, true, move |e, vm, a| {
+        let id = volume(e, &a[0])?;
+        let (face, at) = texel(e, id, slice(&a[1], 0)?, a[2].as_i32()?, a[3].as_i32()?)?;
+        let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("cubemap"))?.read_slice(0, face as i32)?[at];
+        e.layouts.put_color(vm, &a[4], p.map(|c| f32::from(c) / 255.0))?;
+        Ok(None)
+    });
+    let set_texel = move |e: &Engine, vm: &mut Runtime, this: &Value, face: &Value, x: &Value, y: &Value, color: &Value| -> R<Option<Value>> {
+        let id = volume(e, this)?;
+        let (face, at) = texel(e, id, slice(face, 0)?, x.as_i32()?, y.as_i32()?)?;
+        let c = e.layouts.color(vm, color)?.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let mut g = e.gfx()?;
+        let v = g.volumes.get_mut(&id).ok_or_else(|| host("cubemap"))?;
+        let mut face_pixels = v.read_slice(0, face as i32)?;
+        face_pixels[at] = c;
+        v.write_slice(0, face as i32, face_pixels)?;
+        Ok(None)
+    };
+    on(vm, e, CUBE, &["SetPixelImpl_Injected"], 4, false, move |e, vm, a| set_texel(e, vm, &a[0], &a[1], &a[2], &a[3], &a[4]));
+    on(vm, e, CUBE, &["INTERNAL_CALL_SetPixel"], 5, true, move |e, vm, a| set_texel(e, vm, &a[0], &a[1], &a[2], &a[3], &a[4]));
+    // SetPixelData from managed arrays of uncompressed texels.
+    let set_data = |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, mip: i32, slice_index: i32, element_size: i32, start: i32| -> R<Option<Value>> {
+        let id = e.world()?.id(this)?;
+        require_readable(e, id)?;
+        let bytes = element_range(vm, data, start, element_size)?;
+        let format = asset_fields(e, id)?.0.int("m_TextureFormat").unwrap_or(4) as i32;
+        let mut g = e.gfx()?;
+        let v = g.volumes.get_mut(&id).ok_or_else(|| host("texture has no CPU pixel copy"))?;
+        let (_, extent) = v.level(mip)?;
+        if slice_index < 0 {
+            let texels = decode_texels(&bytes, format, extent.iter().product())?;
+            v.write(mip, texels)?;
+        } else {
+            let texels = decode_texels(&bytes, format, extent[0] * extent[1])?;
+            v.write_slice(mip, slice_index, texels)?;
+        }
+        Ok(boolean(true))
+    };
+    on(vm, e, OWNER, &["SetPixelDataImplArray"], 5, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, -1, a[3].as_i32()?, a[5].as_i32()?));
+    on(vm, e, ARRAY, &["SetPixelDataImplArray"], 6, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, a[6].as_i32()?));
+    on(vm, e, CUBE, &["SetPixelDataImplArray"], 6, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, slice(&a[3], 0)?, a[4].as_i32()?, a[6].as_i32()?));
+    on(vm, e, CUBE_ARRAY, &["SetPixelDataImplArray"], 7, false, move |e, vm, a| {
+        let s = slice(&a[3], a[4].as_i32()?)?;
+        set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, s, a[5].as_i32()?, a[7].as_i32()?)
+    });
+    // Texture3D single voxels (mip 0) and trilinear reads.
+    let voxel = |e: &Engine, id: i32, x: i32, y: i32, z: i32| -> R<usize> {
+        let g = e.gfx()?;
+        let v = g.volumes.get(&id).ok_or_else(|| host("Texture3D has no CPU pixel copy"))?;
+        let d = v.dims.map(|n| n as i32);
+        let (x, y, z) = (x.clamp(0, d[0] - 1), y.clamp(0, d[1] - 1), z.clamp(0, d[2] - 1));
+        Ok(((z * d[1] + y) * d[0] + x) as usize)
+    };
+    on(vm, e, OWNER, &["GetPixelImpl_Injected"], 5, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        require_readable(e, id)?;
+        let at = voxel(e, id, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
+        let p = e.gfx()?.volumes.get(&id).ok_or_else(|| host("Texture3D"))?.read(a[1].as_i32()?.max(0))?[at];
+        e.layouts.put_color(vm, &a[5], p.map(|c| f32::from(c) / 255.0))?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["SetPixelImpl_Injected"], 5, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        require_readable(e, id)?;
+        let at = voxel(e, id, a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?)?;
+        let c = e.layouts.color(vm, &a[5])?.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+        let mip = a[1].as_i32()?.max(0);
+        let mut g = e.gfx()?;
+        let v = g.volumes.get_mut(&id).ok_or_else(|| host("Texture3D"))?;
+        let mut level = (*v.read(mip)?).clone();
+        level[at] = c;
+        v.write(mip, level)?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["GetPixelBilinearImpl_Injected"], 5, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        require_readable(e, id)?;
+        let uvw = [crate::native::math::f32_arg(&a[2])?, crate::native::math::f32_arg(&a[3])?, crate::native::math::f32_arg(&a[4])?];
+        let g = e.gfx()?;
+        let v = g.volumes.get(&id).ok_or_else(|| host("Texture3D"))?;
+        let mip = a[1].as_i32()?.max(0);
+        let (_, d) = v.level(mip)?;
+        let data = v.read(mip)?;
+        // Repeat addressing at texel centres.
+        let at = |x: i64, y: i64, z: i64| {
+            let (x, y, z) = (x.rem_euclid(d[0] as i64) as usize, y.rem_euclid(d[1] as i64) as usize, z.rem_euclid(d[2] as i64) as usize);
+            data[(z * d[1] + y) * d[0] + x].map(|c| f32::from(c) / 255.0)
+        };
+        let p: [f32; 3] = std::array::from_fn(|i| uvw[i] * d[i] as f32 - 0.5);
+        let base: [i64; 3] = std::array::from_fn(|i| p[i].floor() as i64);
+        let t: [f32; 3] = std::array::from_fn(|i| p[i] - base[i] as f32);
+        let mut out = [0f32; 4];
+        for corner in 0..8 {
+            let o = [corner & 1, (corner >> 1) & 1, (corner >> 2) & 1];
+            let w: f32 = (0..3).map(|i| if o[i] == 1 { t[i] } else { 1.0 - t[i] }).product();
+            let c = at(base[0] + o[0] as i64, base[1] + o[1] as i64, base[2] + o[2] as i64);
+            for k in 0..4 {
+                out[k] += c[k] * w;
+            }
+        }
+        drop(g);
+        e.layouts.put_color(vm, &a[5], out)?;
         Ok(None)
     });
 }

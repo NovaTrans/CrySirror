@@ -1,0 +1,7 @@
+LIBRARY kernel32.dll
+EXPORTS
+  lstrlenA@4
+  CrySirrorMissingExport@0
+  CreateThread@24
+  WaitForSingleObject@8
+  CloseHandle@4

@@ -41,13 +41,16 @@ STD_LIBC_PATCH := ../patches/libc-$(STD_LIBC_VERSION)-horizon-aarch64.patch
 RUST_SRC := $(BUILD)/rust-src
 STD_LIBC_DIR := $(BUILD)/libc-$(STD_LIBC_VERSION)
 
-OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o $(BUILD)/csdk.o
+OBJECTS := $(BUILD)/main.o $(BUILD)/gpu.o $(BUILD)/csdk.o $(BUILD)/cmvs_gpu.o
 # The integrated Siglus renderer's own WGSL, translated by siglus-shaderc
 # (naga 0.20) and compiled by uam.
 SIGLUS_WGSL := $(WORKSPACE)/crates/crysirror-siglus-integrated/src/native_vm/render/shaders
 GLSL_DIR := $(BUILD)/glsl
 SIGLUS_SHADERS := sprite mesh shadow wipe page emote
-SHADERS := $(foreach n,$(SIGLUS_SHADERS),$(ROMFS)/shaders/$(n)_vsh.dksh $(ROMFS)/shaders/$(n)_fsh.dksh)
+CMVS_GLSL := $(WORKSPACE)/crates/crysirror-cmvs-integrated/native/switch/shaders
+CMVS_SHADERS := scene present
+SHADERS := $(foreach n,$(SIGLUS_SHADERS),$(ROMFS)/shaders/$(n)_vsh.dksh $(ROMFS)/shaders/$(n)_fsh.dksh) \
+	$(foreach n,$(CMVS_SHADERS),$(ROMFS)/shaders/cmvs_$(n)_vsh.dksh $(ROMFS)/shaders/cmvs_$(n)_fsh.dksh)
 
 .PHONY: all clean rust
 all: $(TARGET).nro
@@ -98,6 +101,10 @@ $(GLSL_DIR)/.stamp: $(wildcard $(SIGLUS_WGSL)/*.wgsl) ../siglus-shaderc/src/main
 	cargo run --release --manifest-path ../siglus-shaderc/Cargo.toml -- $(SIGLUS_WGSL) $(GLSL_DIR)
 	touch $@
 
+$(ROMFS)/shaders/cmvs_%_vsh.dksh: $(CMVS_GLSL)/%_vsh.glsl | $(ROMFS)/shaders
+	$(UAM) --stage=vert --out=$@ $<
+$(ROMFS)/shaders/cmvs_%_fsh.dksh: $(CMVS_GLSL)/%_fsh.glsl | $(ROMFS)/shaders
+	$(UAM) --stage=frag --out=$@ $<
 $(ROMFS)/shaders/%_vsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 	$(UAM) --stage=vert --out=$@ $(GLSL_DIR)/$*_vsh.glsl
 $(ROMFS)/shaders/%_fsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
@@ -107,8 +114,9 @@ $(ROMFS)/shaders/%_fsh.dksh: $(GLSL_DIR)/.stamp | $(ROMFS)/shaders
 # canvas is flattened onto hbmenu's dark-theme tile colour, not white.
 ICON_BACKGROUND := \#2d2d2d
 # Adopted engines: the shared renderer's own WGSL, captured by running it on
-# the deko3d backend's null driver over the repository's example projects,
-# then compiled per entry by UAM (crysirror-shader-tools cook-switch).
+# the deko3d backend's null driver over the repository's example projects and
+# Effekseer's fixed projected-mesh programs (--effekseer-programs), then
+# compiled per entry by UAM (crysirror-shader-tools cook-switch).
 CAPTURE_PROJECTS := examples/desktop/project.json examples/desktop/arena.json examples/desktop/systems.json \
 	examples/desktop/glyph-effects.json examples/materials/project.json examples/shader-effects/project.json \
 	examples/engine/project.json
@@ -116,11 +124,13 @@ CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl)
 	$(wildcard $(WORKSPACE)/crates/crysirror-wgpu/src/*.rs) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-shader-tools/src/*.rs) \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/examples/capture.rs \
+	$(WORKSPACE)/crates/crysirror-effekseer/src/shaders.rs \
 	$(addprefix $(WORKSPACE)/,$(CAPTURE_PROJECTS))
 $(ROMFS)/wgsl/index.json: Makefile $(CAPTURE_SOURCES) | $(ROMFS)/shaders
 	rm -rf $(BUILD)/capture $(ROMFS)/wgsl
 	+cd $(WORKSPACE) && for p in $(CAPTURE_PROJECTS); do \
 	  cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture $$p || exit 1; done
+	+cd $(WORKSPACE) && cargo run --release -q -p crysirror-wgpu-deko3d --example capture -- platform/switch/runtime/$(BUILD)/capture --effekseer-programs
 	+cd $(WORKSPACE) && UAM=$(UAM) cargo run --release -q -p crysirror-shader-tools -- cook-switch \
 	  platform/switch/runtime/$(BUILD)/capture platform/switch/runtime/$(ROMFS)/wgsl
 

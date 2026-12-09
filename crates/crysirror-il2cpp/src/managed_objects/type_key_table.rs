@@ -234,8 +234,8 @@ impl ManagedObjects {
                 else {
                     return Err(clr::Error::Host("invalid table backing".into()));
                 };
-                elements[indices[0]] = Value::Object(vector);
-                elements[indices[1]] = Value::Object(monitor);
+                elements.set(indices[0], Value::Object(vector))?;
+                elements.set(indices[1], Value::Object(monitor))?;
                 inst.bytes[24..28].copy_from_slice(&factor.to_le_bytes());
                 Ok(None)
             }),

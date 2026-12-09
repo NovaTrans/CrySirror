@@ -11,7 +11,7 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use crysirror_core::service::ClientStorage;
-use crysirror_dotnet::clr::{MethodHandle, Runtime};
+use crysirror_dotnet::clr::{MethodHandle, Runtime, Value};
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -23,17 +23,20 @@ pub(crate) struct Setup {
     pub registry: TreeRegistry,
     pub build_scenes: Vec<String>,
     pub unity_version: String,
-    pub identity: Vec<String>,
+    pub identity: crate::player_settings::ApplicationInfo,
     pub canvas: [u32; 2],
     pub log: Vec<String>,
 }
 
-/// `TagManager` (class 78): the custom tag names, then the layer names.
-fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>) {
+/// `TagManager` (class 78): the custom tag names, the layer names and the
+/// sorting layers (name, unique id). Sorting layer entries end with a
+/// `locked` flag in the players that serialize one; the layout that
+/// consumes the object exactly is used, and none when neither does.
+fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>, Vec<(String, u32)>) {
     let Some(info) = managers.objects.iter().find(|o| o.class_id == 78) else { return Default::default() };
     let Ok(bytes) = managers.bytes(info) else { return Default::default() };
     let mut r = Reader::new(&bytes);
-    let mut read = |r: &mut Reader| -> Option<Vec<String>> {
+    let read = |r: &mut Reader| -> Option<Vec<String>> {
         let n = r.count(4).ok()?;
         let mut v = Vec::with_capacity(n);
         for _ in 0..n {
@@ -43,7 +46,23 @@ fn tag_manager(managers: &SerializedFile) -> (Vec<String>, Vec<String>) {
     };
     let tags = read(&mut r).unwrap_or_default();
     let layers = read(&mut r).unwrap_or_default();
-    (tags, layers)
+    let tail = &bytes[r.position().min(bytes.len())..];
+    let sorting = [true, false].into_iter().find_map(|locked| {
+        let mut r = Reader::new(tail);
+        let n = r.count(4).ok()?;
+        let mut v = Vec::with_capacity(n);
+        for _ in 0..n {
+            let name = r.string().ok()?;
+            let id = r.u32().ok()?;
+            if locked {
+                r.u8().ok()?;
+                r.align().ok()?;
+            }
+            v.push((name, id));
+        }
+        (r.remaining() == 0).then_some(v)
+    }).unwrap_or_default();
+    (tags, layers, sorting)
 }
 
 pub(crate) struct Session {
@@ -53,6 +72,7 @@ pub(crate) struct Session {
     /// Layer ids submitted by the previous presentation.
     presented: Vec<u32>,
     static_world: super::render::static_world::Presentation,
+    pub(crate) keyboard: bind::runtime::ime::TextSession,
     pub(crate) sound: bind::audio::output::Output,
 }
 
@@ -84,7 +104,7 @@ impl Session {
     pub fn start(vm: &mut Runtime, setup: Setup, callbacks: &[Callback], now: u64) -> Result<Self> {
         let mut files = Files::new(setup.storage.clone(), &setup.data_dir, setup.registry);
         let managers_index = files.player_file("globalgamemanagers")?;
-        let (tags, layers) = tag_manager(&files.files[managers_index].file);
+        let (tags, layers, sorting_layers) = tag_manager(&files.files[managers_index].file);
         let resources = {
             let f = &files.files[managers_index].file;
             match f.objects.iter().find(|o| o.class_id == class_id::RESOURCE_MANAGER) {
@@ -111,6 +131,7 @@ impl Session {
             log: Mutex::new(setup.log),
             tags,
             layers,
+            sorting_layers,
             build_scenes: setup.build_scenes,
             data_dir: setup.data_dir,
             unity_version: setup.unity_version,
@@ -139,17 +160,24 @@ impl Session {
             command_buffers: Default::default(),
             animators: Default::default(),
             nav_settings: Mutex::new(nav_settings),
+            captures: Mutex::default(),
             probes: Default::default(),
             dynamics: Default::default(),
             physics_meshes: Default::default(),
+            broadcast_cache: Default::default(),
             web: Default::default(),
             particles: Default::default(),
             attachments: Default::default(),
             audio: Mutex::new(bind::audio::Audio::new()),
         });
         bind::install(vm, &engine);
-        if let Some(path) = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT") {
-            icall_report(vm, std::path::Path::new(&path));
+        let missing = std::env::var_os("CRYSIRROR_UNITY_ICALL_REPORT");
+        let inventory = std::env::var_os("CRYSIRROR_UNITY_ICALL_MATRIX");
+        if missing.is_some() || inventory.is_some() {
+            if let Err(error) = icall_report(vm, missing.as_deref().map(std::path::Path::new),
+                inventory.as_deref().map(std::path::Path::new)) {
+                engine.warn(format!("Unity internal-call diagnostics: {error}"));
+            }
         }
         let e = &*engine;
         let first = e.build_scenes.first().cloned().context("empty build scene list")?;
@@ -163,7 +191,7 @@ impl Session {
         for c in callbacks.iter().filter(|c| c.phase == 0) {
             initialize(vm, c).with_context(|| format!("Unity startup {}!{}.{}::{}", c.assembly, c.namespace, c.class, c.method))?;
         }
-        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), sound: Default::default() })
+        Ok(Self { engine, started: now, previous: now, presented: Vec::new(), static_world: Default::default(), keyboard: Default::default(), sound: Default::default() })
     }
 
     pub fn update(&mut self, vm: &mut Runtime, now: u64) -> R<()> {
@@ -180,6 +208,11 @@ impl Session {
         bind::scenes::process_requests(e, vm)?;
         e.complete_deferred(vm)?;
         lifecycle::frame(e, vm)?;
+        if let Some(path) = std::env::var_os("CRYSIRROR_CLR_HEAP_REPORT") {
+            if e.clock()?.frame % 100 == 0 {
+                heap_report(vm, e, &self.static_world, std::path::Path::new(&path))?;
+            }
+        }
         bind::jobs::flush(e, vm)?;
         let mut input = e.input()?;
         input.pressed = [false; 3];
@@ -214,6 +247,7 @@ impl Session {
             }
         }
         bind::probes::present(e, host, client)?;
+        bind::capture::present(e, vm, host, client)?;
         if let Some(view) = self.static_world.sync(e, vm, host, client, frame.size)? {
             const WORLD_VIEW: u32 = 0x7100_0000;
             ids.push(WORLD_VIEW);
@@ -222,6 +256,23 @@ impl Session {
             if super::render::draw_report().is_some() {
                 report.push_str(&format!("WorldView camera={} static_mesh_renderers={} skinned_mesh_renderers={}\n", view.camera, view.renderers-view.skins, view.skins));
             }
+        }
+        // VideoPlayer camera planes: a far plane draws after the camera's
+        // clear (same order, higher id), a near plane after its world view.
+        let cameras = bind::camera::cameras(e)?;
+        for (i, plane) in bind::video::camera_planes(e, vm)?.into_iter().enumerate() {
+            let Some(order) = cameras.iter().position(|&c| c == plane.camera) else { continue };
+            let [x, y, width, height] = bind::camera::view(e, plane.camera)?.pixel;
+            if !(width > 0. && height > 0.) {
+                continue;
+            }
+            let Some(asset) = texture_path(e, host, client, plane.texture)? else { continue };
+            let rect = bind::video::fit([x, frame.size.y - y - height, width, height], plane.size, plane.aspect);
+            let id = 0x7200_0000 + i as u32;
+            ids.push(id);
+            let order = 2 * order as i32 + i32::from(plane.near);
+            let alpha = (plane.alpha * 255.).round() as u8;
+            ops.push(serde_json::json!({"op":"put","layer":{"id":id,"order":[-10000,order],"rect":rect,"paint":{"kind":"image","asset":asset,"tint":[255,255,255,alpha]}}}));
         }
         for (i, group) in frame.groups.into_iter().enumerate() {
             let mut parts = Vec::with_capacity(group.parts.len());
@@ -263,27 +314,8 @@ impl Session {
     }
 
     fn texture_path(&self, vm: &mut Runtime, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32) -> Result<Option<String>> {
-        let e = &*self.engine;
         let _ = vm;
-        {
-            let gfx = e.gfx()?;
-            if let (Some(pixels), Some((rev, path))) = (gfx.textures.get(&id), gfx.uploads.get(&id))
-                && pixels.revision == *rev
-            {
-                return Ok(Some(path.clone()));
-            }
-        }
-        let Some(pixels) = bind::material::pixels(e, id)? else { return Ok(None) };
-        let slot = 0x5500_0000u32 ^ (id as u32 & 0x00ff_ffff);
-        let path = host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)?.relative().to_owned();
-        let mut g = e.gfx()?;
-        if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
-            && old != path
-        {
-            g.retired_uploads.insert(old);
-        }
-        g.retired_uploads.remove(&path);
-        Ok(Some(path))
+        texture_path(&self.engine, host, client, id)
     }
 
     pub fn take_log(&self) -> Vec<String> {
@@ -295,37 +327,102 @@ impl Session {
     }
 }
 
-/// Coverage diagnostic: every internal call of the loaded UnityEngine
-/// modules without a binding, as `Type::name/arity`.
-fn icall_report(vm: &Runtime, path: &std::path::Path) {
-    let mut lines = Vec::new();
-    for (id, asm) in vm.assemblies() {
-        if !asm.name.starts_with("UnityEngine") {
-            continue;
+/// Memory diagnostic: live managed objects by representation and type.
+fn heap_report(vm: &Runtime, e: &Engine, models: &super::render::static_world::Presentation, path: &std::path::Path) -> R<()> {
+    let rows = vm.heap.census();
+    let total: usize = rows.iter().map(|r| r.3).sum();
+    let mut out = format!("live {} objects, {} payload bytes, Value {} bytes\n", rows.iter().map(|r| r.2).sum::<usize>(), total, std::mem::size_of::<Value>());
+    for (kind, ty, n, bytes) in rows.iter().take(60) {
+        let name = vm.type_name(ty).unwrap_or_else(|_| format!("{ty:?}"));
+        out += &format!("{bytes:>14} {n:>9} {kind} {name}\n");
+    }
+    let frame = e.clock()?.frame;
+    let world = e.world()?;
+    let active = world.scene(world.active_scene).map(|s| s.name.as_str());
+    let loaded: Vec<_> = world.scenes.iter().filter(|s| s.loaded).map(|s| s.name.as_str()).collect();
+    let gfx = e.gfx()?;
+    let mut unique = std::collections::HashSet::new();
+    let rgba_bytes: usize = gfx.textures.values().chain(gfx.texture_edits.values())
+        .chain(gfx.mip_chains.values().flat_map(|c| c.base.iter().chain(c.published.values()).chain(c.pending.values())))
+        .filter(|p| unique.insert(std::sync::Arc::as_ptr(&p.rgba)))
+        .map(|p| p.rgba.capacity()).sum();
+    let raw_texture_bytes: usize = gfx.mip_chains.values().map(|c| c.raw_capacity()).sum();
+    out += &format!("frame={frame} active={active:?} loaded={loaded:?} objects={} textures={} rgba_bytes={rgba_bytes} raw_texture_bytes={raw_texture_bytes} model_png_bytes={}\n",
+        world.objects.len(), unique.len(), models.encoded_bytes());
+    let _ = std::fs::write(path, out);
+    Ok(())
+}
+
+/// Preserve the legacy call list and optionally identify each declaration by
+/// module and MethodDef token. A matching registration is only a candidate:
+/// same-arity overloads, placeholders and partial handlers need behavior tests.
+fn icall_report(vm: &Runtime, missing: Option<&std::path::Path>, matrix: Option<&std::path::Path>) -> Result<()> {
+    use std::fmt::Write as _;
+    let mut lines = std::collections::BTreeSet::new();
+    let mut rows = String::from("module\tmvid\ttoken\tbinding\n");
+    for (_, asm) in vm.assemblies().filter(|(_, a)| a.name.starts_with("UnityEngine")) {
+        let mut mvid = String::new();
+        if matrix.is_some() {
+            let mut bytes = asm.module_version_id;
+            bytes[..4].reverse();
+            bytes[4..6].reverse();
+            bytes[6..8].reverse();
+            for (i, byte) in bytes.into_iter().enumerate() {
+                if matches!(i, 4 | 6 | 8 | 10) { mvid.push('-'); }
+                write!(mvid, "{byte:02x}")?;
+            }
         }
-        for (index, def) in asm.types.iter().enumerate() {
-            let token = 0x0200_0001 + index as u32;
-            let Ok(type_name) = asm.type_name(token) else { continue };
-            let _ = def;
-            let Ok(t) = asm.type_def(token) else { continue };
-            for &m in &t.methods {
-                let Ok(method) = asm.method(m) else { continue };
-                // Internal calls: no body, not abstract, not delegate runtime methods.
-                if method.body.is_some() || method.flags & 0x0400 != 0 || method.impl_flags & 0x0003 == 0x0003 {
-                    continue;
-                }
-                if method.impl_flags & 0x1000 == 0 {
+        for (index, ty) in asm.types.iter().enumerate() {
+            let type_name = asm.type_name(0x0200_0001 + index as u32)?;
+            let owner = type_name.replace('/', "+");
+            for &token in &ty.methods {
+                let method = asm.method(token)?;
+                if method.body.is_some() || method.flags & 0x0400 != 0 ||
+                    method.impl_flags & 3 == 3 || method.impl_flags & 0x1000 == 0 {
                     continue;
                 }
                 let arity = method.signature.params.len();
-                if !vm.has_any_binding(&type_name.replace('/', "+"), &method.name, arity, !method.signature.has_this) {
-                    lines.push(format!("{type_name}::{}/{arity}", method.name));
+                let found = vm.has_any_binding(&owner, &method.name, arity, !method.signature.has_this);
+                if !found && missing.is_some() {
+                    lines.insert(format!("{type_name}::{}/{arity}", method.name));
+                }
+                if matrix.is_some() {
+                    writeln!(rows, "{}\t{mvid}\t{token:08X}\t{}", asm.module_name,
+                        if found { "candidate" } else { "unbound" })?;
                 }
             }
         }
-        let _ = id;
     }
-    lines.sort();
-    lines.dedup();
-    let _ = std::fs::write(path, lines.join("\n"));
+    if let Some(path) = missing {
+        std::fs::write(path, lines.into_iter().collect::<Vec<_>>().join("\n"))?;
+    }
+    if let Some(path) = matrix {
+        std::fs::write(path, rows)?;
+    }
+    Ok(())
+}
+
+/// The uploaded image path of texture `id`, uploading its current pixels
+/// when they changed (retired paths are released with the next layers).
+pub(crate) fn texture_path(e: &Engine, host: &mut dyn crysirror_core::service::HostServices, client: crysirror_core::state::ClientId, id: i32) -> Result<Option<String>> {
+    {
+        let gfx = e.gfx()?;
+        if let (Some(pixels), Some((rev, path))) = (gfx.textures.get(&id), gfx.uploads.get(&id))
+            && pixels.revision == *rev
+        {
+            return Ok(Some(path.clone()));
+        }
+    }
+    // A zero-size texture has no image to draw.
+    let Some(pixels) = bind::material::pixels(e, id)?.filter(|p| p.width > 0 && p.height > 0) else { return Ok(None) };
+    let slot = 0x5500_0000u32 ^ (id as u32 & 0x00ff_ffff);
+    let path = host.upload_rgba(client, slot, pixels.width, pixels.height, &pixels.rgba)?.relative().to_owned();
+    let mut g = e.gfx()?;
+    if let Some((_, old)) = g.uploads.insert(id, (pixels.revision, path.clone()))
+        && old != path
+    {
+        g.retired_uploads.insert(old);
+    }
+    g.retired_uploads.remove(&path);
+    Ok(Some(path))
 }

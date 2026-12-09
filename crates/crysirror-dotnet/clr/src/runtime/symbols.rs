@@ -220,7 +220,7 @@ impl Runtime {
             let owner = TypeHandle {
                 assembly: frame.method.assembly,
                 token: definition.owner,
-                generic_args: frame.method.type_args.clone(),
+                generic_args: (frame.method.type_args.clone()).into(),
             };
             let symbols = self.symbols.pdbs.get(&frame.method.assembly);
             let source =
@@ -411,7 +411,7 @@ impl Runtime {
                         element_type: TypeHandle::builtin(14),
                         lengths: vec![values.len()],
                         lower_bounds: vec![0],
-                        elements: values,
+                        elements: values.into(),
                     })?;
                     self.transient_roots.push(Value::Object(object));
                     vec![Value::Object(object)]

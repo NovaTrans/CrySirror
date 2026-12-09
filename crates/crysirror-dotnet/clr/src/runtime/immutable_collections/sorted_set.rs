@@ -111,7 +111,7 @@ fn finish_list(
         charge(vm, 1)?;
         let (current, previous) = match vm.heap.get(array)? {
             ObjectData::Array { elements, .. } => {
-                (elements[index].clone(), elements[index - 1].clone())
+                (elements.at(index), elements.at(index - 1))
             }
             _ => return Err(invalid("sorted-set List backing array").into()),
         };
@@ -124,7 +124,7 @@ fn finish_list(
         if comparison? != 0 {
             // list[index++] = list[i] reads again after Compare has returned.
             if let ObjectData::Array { elements, .. } = vm.heap.get_mut(array)? {
-                elements[unique] = elements[index].clone();
+                { let v = elements.get(index).expect("index in range"); elements.set(unique, v)?; }
             }
             unique += 1;
         }

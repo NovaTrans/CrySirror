@@ -72,10 +72,18 @@ fn script_type(engine: &Engine, vm: &mut Runtime, file: usize, script: PPtr) -> 
     let assembly = fields.string("m_AssemblyName").unwrap_or_default();
     let full = if ns.is_empty() { class.to_owned() } else { format!("{ns}.{class}") };
     let asm = assembly.strip_suffix(".dll").unwrap_or(assembly);
-    let found = vm
+    let mut found = vm
         .assemblies()
         .filter(|(_, a)| a.name.eq_ignore_ascii_case(asm))
         .find_map(|(id, _)| vm.find_type(id, &full).ok());
+    // Built-in resources name the monolithic UnityEngine.dll; module players
+    // (2017.2+) keep its types in UnityEngine.*Module assemblies.
+    if found.is_none() && asm.eq_ignore_ascii_case("UnityEngine") {
+        found = vm
+            .assemblies()
+            .filter(|(_, a)| a.name.starts_with("UnityEngine.") && a.name.ends_with("Module"))
+            .find_map(|(id, _)| vm.find_type(id, &full).ok());
+    }
     if let Some(ty) = &found {
         super::lifecycle::register_script_order(engine, vm, ty, fields.int("m_ExecutionOrder").unwrap_or_default() as i32)?;
     } else {
@@ -260,6 +268,7 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
                     _ => {}
                 }
             }
+            w.membership += 1;
             // The transform is always the first component.
             if let Some(pos) = components
                 .iter()
@@ -291,8 +300,12 @@ fn load_one(engine: &Engine, vm: &mut Runtime, src: Source) -> R<Option<i32>> {
         }
         world::CLASS_MONO_BEHAVIOUR => {
             let go = link(vm, fields.pptr("m_GameObject"))?;
-            if let Kind::Script(s) = &mut engine.world()?.obj_mut(id)?.kind {
-                s.go = go;
+            {
+                let mut w = engine.world()?;
+                if let Kind::Script(s) = &mut w.obj_mut(id)?.kind {
+                    s.go = go;
+                }
+                w.membership += 1;
             }
             engine.schedule()?.pending.restores.push((id, src, fields));
         }
@@ -447,6 +460,7 @@ pub(crate) fn instantiate(
                     Kind::Script(s) => s.go = Some(ng),
                     _ => {}
                 }
+                w.membership += 1;
             }
             w.go_mut(ng)?.components = comps;
             let tr = w.transform_of(g)?;
@@ -560,7 +574,7 @@ fn copy_value(
                 ObjectData::String(_) => Ok(Value::Object(o)),
                 ObjectData::Array { element_type, elements, .. } => {
                     let mut out = Vec::with_capacity(elements.len());
-                    for e in elements {
+                    for e in elements.iter() {
                         let c = copy_value(engine, vm, e, map, depth + 1)?;
                         engine.keep(vm, &c)?;
                         out.push(c);

@@ -3,6 +3,12 @@
 //! system. `OperatingSystem` reports the guest platform (Win32NT 10.0).
 use super::*;
 
+/// The scoped game file system exposes a Win32 guest; standalone calls use
+/// the platform of the CLR process.
+pub(super) fn newline(vm: &Runtime) -> &'static str {
+    if vm.has_host_file_system() || cfg!(windows) { "\r\n" } else { "\n" }
+}
+
 const PLATFORM: u32 = 0xfbd0_0001;
 const VERSION: u32 = 0xfbd0_0002;
 
@@ -13,6 +19,10 @@ fn field(ty: &TypeHandle, token: u32) -> FieldHandle {
 pub(crate) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> Option<VmResult<Option<Value>>> {
     let owner = vm.base_type_name(&e.owner).ok()?;
     match owner.as_str() {
+        "System.Environment" if e.name == "get_NewLine" && args.is_empty()
+            && !e.signature.has_this && e.signature.generic_arity == 0
+            && !e.signature.explicit_this && e.signature.sentinel.is_none()
+            && e.signature.return_type == TypeSig::String => Some(string(vm, newline(vm))),
         "System.Environment" if vm.has_host_file_system() => environment(vm, e, args),
         "System.OperatingSystem" => Some(operating_system(vm, e, args)),
         _ => None,

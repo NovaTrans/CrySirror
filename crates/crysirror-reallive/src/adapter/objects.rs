@@ -27,6 +27,40 @@ pub(super) struct ObjectAssets {
     pub images: RefCell<HashMap<String, Rc<Image>>>,
 }
 
+impl ObjectAssets {
+    fn load_image(&self, name: &str) -> Result<Image> {
+        let asset = self.resources.borrow_mut().find(&self.exe, "image", name)?;
+        if asset.to_ascii_lowercase().ends_with(".g00") {
+            let bytes = self.resources.borrow().read(&asset)?;
+            let (width, height, regions) = crysirror_image::g00::g00_regions(&bytes)
+                .with_context(|| format!("g00 regions of {asset}"))?;
+            Ok(Image { asset, width, height, regions })
+        } else {
+            let [w, h] = self.metadata.size(&asset).map_err(err)?;
+            let (width, height) = (i32::try_from(w)?, i32::try_from(h)?);
+            Ok(Image {
+                asset,
+                width,
+                height,
+                regions: vec![crysirror_image::g00::Region::full(width, height)],
+            })
+        }
+    }
+}
+
+/// A blank bitmap for an image that could not be loaded: it keeps the
+/// requested asset name, but an empty pattern region makes every layer of its
+/// object invisible (`pattern_layer` hides zero-sized draws), so the story
+/// continues and the host is never asked to decode a file that is not there.
+fn blank_image(name: &str) -> Image {
+    let asset = name.replace('\\', "/");
+    let asset = match VfsPath::new(Mount::Asset, &asset) {
+        Ok(path) => path.relative().to_owned(),
+        Err(_) => "degraded/image".into(),
+    };
+    Image { asset, width: 0, height: 0, regions: Vec::new() }
+}
+
 impl AssetLoader for ObjectAssets {
     fn owner_image_preparation(&self)->bool{true}
     fn image(&self, name: &str) -> Result<Rc<Image>> {
@@ -34,20 +68,14 @@ impl AssetLoader for ObjectAssets {
         if let Some(image) = self.images.borrow().get(&key) {
             return Ok(image.clone());
         }
-        let asset = self.resources.borrow_mut().find(&self.exe, "image", name.trim())?;
-        let image = if asset.to_ascii_lowercase().ends_with(".g00") {
-            let bytes = self.resources.borrow().read(&asset)?;
-            let (width, height, regions) = crysirror_image::g00::g00_regions(&bytes)
-                .with_context(|| format!("g00 regions of {asset}"))?;
-            Image { asset, width, height, regions }
-        } else {
-            let [w, h] = self.metadata.size(&asset).map_err(err)?;
-            let (width, height) = (i32::try_from(w)?, i32::try_from(h)?);
-            Image {
-                asset,
-                width,
-                height,
-                regions: vec![crysirror_image::g00::Region::full(width, height)],
+        let image = match self.load_image(name.trim()) {
+            Ok(image) => image,
+            // A missing or undecodable bitmap degrades the object that asked
+            // for it; the blank is cached like a real load, so each absent
+            // asset is reported once.
+            Err(error) => {
+                log::warn!("RealLive image '{name}' unavailable, continuing without it: {error:#}");
+                blank_image(name.trim())
             }
         };
         let image = Rc::new(image);

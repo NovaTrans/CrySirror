@@ -113,6 +113,7 @@ fn overlap(
     shape: Volume,
     with_scene: bool,
     buffer: bool,
+    check: bool,
 ) {
     let size = match shape {
         Volume::Sphere => 2,
@@ -156,9 +157,16 @@ fn overlap(
             for id in geometry::eligible(e, mask, include)? {
                 if let Some(target) = geometry::placed(e, vm, id)? {
                     if query.intersects(&target).map_err(anyhow_err)? {
+                        // Check* only asks whether anything overlaps.
+                        if check {
+                            return Ok(boolean(true));
+                        }
                         values.push(e.world()?.wrapper_opt(Some(id)))
                     }
                 }
+            }
+            if check {
+                return Ok(boolean(false));
             }
             let out = buffer.then(|| {
                 &a[if matches!(shape, Volume::Box) {
@@ -172,7 +180,77 @@ fn overlap(
     );
 }
 
+/// Rigidbody.SweepTest: the body's colliders swept along `direction`
+/// against every other collider on a layer its layer collides with.
+fn body_sweep(e: &Engine, vm: &mut Runtime, body: i32, direction: Vec3, max: f32, triggers: bool) -> R<Vec<(i32, SurfaceHit)>> {
+    let layer = { let w = e.world()?; w.go(w.owner(body)?)?.layer };
+    let mask = super::body::collision_mask(e, layer.clamp(0, 31) as u32)? as i32;
+    let all = geometry::eligible(e, -1, true)?;
+    let mut own = Vec::new();
+    for &c in &all {
+        if super::body::body_of(e, c)? == Some(body) && let Some(q) = geometry::placed(e, vm, c)? {
+            own.push(q);
+        }
+    }
+    let mut hits: Vec<(i32, SurfaceHit)> = Vec::new();
+    if max < 0.0 || direction.try_normalize().is_none() {
+        return Ok(hits);
+    }
+    for id in geometry::eligible(e, mask, triggers)? {
+        if super::body::body_of(e, id)? == Some(body) {
+            continue;
+        }
+        let Some(target) = geometry::placed(e, vm, id)? else { continue };
+        let mut best: Option<SurfaceHit> = None;
+        for q in &own {
+            if let Some(hit) = q.sweep(direction, max, &target).map_err(anyhow_err)?
+                && best.as_ref().is_none_or(|b| hit.distance < b.distance)
+            {
+                best = Some(hit);
+            }
+        }
+        if let Some(hit) = best {
+            hits.push((id, hit));
+        }
+    }
+    Ok(hits)
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    const RB: &str = "UnityEngine.Rigidbody";
+    // (direction, maxDistance, qti, ref hasHit, out hit) and the legacy
+    // static form (self, direction, out hit, maxDistance, qti).
+    on(vm, e, RB, &["SweepTest_Injected"], 5, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let dir = e.layouts.vec3(vm, &a[1])?;
+        let include = triggers(e, vm, &a[3])?;
+        let hits = body_sweep(e, vm, id, dir, f32_arg(&a[2])?, include)?;
+        let found = return_hits(e, vm, Output::First, &hits, Some(&a[5]))?;
+        put(vm, &a[4], found.unwrap_or(Value::I32(0)))?;
+        Ok(None)
+    });
+    on(vm, e, RB, &["INTERNAL_CALL_SweepTest"], 5, true, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let dir = e.layouts.vec3(vm, &a[1])?;
+        let include = triggers(e, vm, &a[4])?;
+        let hits = body_sweep(e, vm, id, dir, f32_arg(&a[3])?, include)?;
+        return_hits(e, vm, Output::First, &hits, Some(&a[2]))
+    });
+    on(vm, e, RB, &["Internal_SweepTestAll_Injected"], 3, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let dir = e.layouts.vec3(vm, &a[1])?;
+        let include = triggers(e, vm, &a[3])?;
+        let hits = body_sweep(e, vm, id, dir, f32_arg(&a[2])?, include)?;
+        return_hits(e, vm, Output::All, &hits, None)
+    });
+    on(vm, e, RB, &["INTERNAL_CALL_SweepTestAll"], 4, true, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let dir = e.layouts.vec3(vm, &a[1])?;
+        let include = triggers(e, vm, &a[3])?;
+        let hits = body_sweep(e, vm, id, dir, f32_arg(&a[2])?, include)?;
+        return_hits(e, vm, Output::All, &hits, None)
+    });
+
     for (o, name, abi, output) in [
         (
             PHYS,
@@ -237,34 +315,15 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     ] {
         for buffer in [false, true] {
             let method = format!("{base}{}", if buffer { "NonAlloc" } else { "" });
-            overlap(
-                vm,
-                e,
-                PHYS,
-                &format!("INTERNAL_CALL_{method}"),
-                shape,
-                false,
-                buffer,
-            );
-            overlap(
-                vm,
-                e,
-                PHYS,
-                &format!("{method}_Injected"),
-                shape,
-                false,
-                buffer,
-            );
-            overlap(
-                vm,
-                e,
-                if buffer { SCENE } else { PHYS },
-                &format!("{method}_Internal_Injected"),
-                shape,
-                true,
-                buffer,
-            );
+            overlap(vm, e, PHYS, &format!("INTERNAL_CALL_{method}"), shape, false, buffer, false);
+            overlap(vm, e, PHYS, &format!("{method}_Injected"), shape, false, buffer, false);
+            overlap(vm, e, if buffer { SCENE } else { PHYS }, &format!("{method}_Internal_Injected"), shape, true, buffer, false);
         }
+    }
+    for (base, shape) in [("CheckSphere", Volume::Sphere), ("CheckCapsule", Volume::Capsule), ("CheckBox", Volume::Box)] {
+        overlap(vm, e, PHYS, &format!("INTERNAL_CALL_{base}"), shape, false, false, true);
+        overlap(vm, e, PHYS, &format!("{base}_Injected"), shape, false, false, true);
+        overlap(vm, e, PHYS, &format!("{base}_Internal_Injected"), shape, true, false, true);
     }
 }
 

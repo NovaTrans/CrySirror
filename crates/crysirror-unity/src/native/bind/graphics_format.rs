@@ -87,7 +87,7 @@ pub(super) fn texture_id(id: i32) -> crate::native::R<i32> {
         .map(|f| f.texture)
         .ok_or_else(|| host(format!("unmapped Unity graphics format {id}")))
 }
-fn graphics(t: i32, srgb: bool) -> crate::native::R<i32> {
+pub(super) fn graphics(t: i32, srgb: bool) -> crate::native::R<i32> {
     // Alpha-only and legacy ARGB buffer layouts are swizzled on the desktop
     // backend to single-channel and RGBA storage respectively.
     let storage = match t {

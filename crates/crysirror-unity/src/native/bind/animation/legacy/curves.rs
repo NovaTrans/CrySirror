@@ -6,7 +6,7 @@ use crate::managed::{Fields, Value as Field};
 use crate::native::bind::values::{Curve, Key};
 use glam::{EulerRot, Quat, Vec3};
 
-pub(super) struct Data {
+pub(crate) struct Data {
     tracks: Vec<Track>,
     pub start: f32,
     pub end: f32,
@@ -211,7 +211,7 @@ impl Data {
             events: super::events::read(f)?,
         })
     }
-    pub(super) fn values(&self, time: f32) -> R<Vec<(Binding, usize, f32)>> {
+    pub(crate) fn values(&self, time: f32) -> R<Vec<(Binding, usize, f32)>> {
         let mut out = Vec::new();
         for tr in &self.tracks {
             let vals = tr

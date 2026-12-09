@@ -115,6 +115,37 @@ for their mapped playback operations. See [ADR 0070](adr/0070-native-channel-aud
 for loop/start/intro policy, cancellation and remaining synchronous paths.
 
 
+Live MIDI output is a shared channel capability. AudioRequest::PlayMidiStream
+opens a General MIDI synthesizer on a channel through the same worker
+preparation (it loads the client's GM SoundFont, mounted as
+`__midi/GeneralMidi.sf2`; desktop hosts select it with
+`CRYSIRROR_MIDI_SOUNDFONT`). AudioRequest::MidiMessages submits raw messages
+(channel voice messages with running status, GM/GS/XG reset and master-volume
+system exclusive); the channel's queue (at most 65,536 undelivered messages)
+is drained before each rendered block, so messages sent while the font loads
+play once the voice starts. The live source has no length, never seeks or
+blocks, and bypasses read-ahead buffering; Stop removes the channel's queue.
+The RGSS Win32 bridge maps WINMM midiOut/midiStream devices onto it.
+
+AudioRequest::PlayPcmRing plays a writable ring of stereo PCM frames from a
+start frame, wrapping when looping and ending at the ring's end otherwise;
+AudioRequest::PcmRingWrite overwrites frames (wrapping) while it plays, and
+the mixer reads the shared ring directly, so a write is heard when the voice
+next reaches it. The voice position counts frames from the start frame. The
+RGSS bridge plays DirectSound buffers this way.
+
+Audio input is a host-owner grant, like HTTP origins: HostServices
+`audio_capture_available` and `open_audio_capture(client, rate)` give a
+client an `AudioCaptureStream` only after the presenting host called
+`grant_audio_capture` with an `AudioCaptureSource`; project data cannot
+grant it. `crysirror-audio::capture` provides `DeviceCapture` (the default
+input device through cpal, its stream owned by one thread, desktop builds
+with audio output) and `ReplayCapture` (a decoded file delivered at the host
+clock's pace, for any platform and for deterministic headless runs). Streams
+resample linearly to the requested rate. The desktop player grants them with
+`--allow-audio-capture` and `--audio-capture-file FILE`; other hosts grant
+nothing, so games see no capture device.
+
 SceneState/data-VM voice declarations now use the shared SceneAudio bridge in
 both App and plain desktop playback. `Audio.channelStatus(channel)` exposes
 queued/loading/playing/paused/ended/failed readiness and scoped errors. Logical

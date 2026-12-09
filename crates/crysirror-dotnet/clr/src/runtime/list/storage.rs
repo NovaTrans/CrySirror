@@ -56,7 +56,7 @@ impl Runtime {
     ) -> VmResult<()> {
         if let Value::Object(object) = &source {
             let direct = match self.heap.get(*object)? {
-                ObjectData::Array { elements, .. } => Some(elements.clone()),
+                ObjectData::Array { elements, .. } => Some(elements.to_vec()),
                 _ => None,
             };
             let direct = if direct.is_none() {

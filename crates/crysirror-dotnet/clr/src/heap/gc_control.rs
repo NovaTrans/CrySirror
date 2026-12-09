@@ -19,6 +19,9 @@ fn allocation_thread() -> AllocationThread {
 
 pub(crate) const LARGE_ALLOCATION_BYTES: u64 = 85_000;
 pub(crate) const PRESSURE_COLLECTION_BYTES: u64 = 1 << 20;
+/// Payload bytes allocated between automatic collections at most (young
+/// generation size by payload).
+pub(crate) const ALLOCATION_COLLECTION_BYTES: u64 = 64 << 20;
 pub(crate) const MAX_NO_GC_BYTES: u64 = 64 << 20;
 const RESERVATION_CHUNK_BYTES: usize = 64 << 10;
 
@@ -235,6 +238,13 @@ impl Heap {
         // native runtime's non-underflowing bookkeeping for unbalanced calls.
         self.gc_control.memory_pressure = self.gc_control.memory_pressure.saturating_sub(bytes);
         self.gc_control.pressure_since_collection = self.gc_control.pressure_since_collection.saturating_sub(bytes);
+    }
+
+    /// Enough payload was allocated since the last collection that an
+    /// automatic collection is due even when few objects were allocated
+    /// (large arrays and strings).
+    pub(crate) fn allocation_collection_due(&self) -> bool {
+        self.gc_control.allocated_bytes - self.gc_control.allocated_at_collection >= ALLOCATION_COLLECTION_BYTES
     }
 
     pub(crate) fn memory_pressure_collection_due(&self) -> bool {

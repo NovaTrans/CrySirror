@@ -97,7 +97,7 @@ fn span_reverse(vm: &mut Runtime, args: &[Value], name: &str) -> VmResult<Option
     let source = text::view(vm, &args[0], element, false)?;
     let destination = text::view(vm, &args[1], element, true)?;
     if destination.length < source.length {
-        return Err(managed("System.ArgumentException", "destination is too short").into());
+        return Err(vm.completion_parameter_error("System.ArgumentException", "destination"));
     }
     charge(
         vm,
@@ -106,19 +106,17 @@ fn span_reverse(vm: &mut Runtime, args: &[Value], name: &str) -> VmResult<Option
             .checked_mul(width)
             .ok_or_else(|| Error::ResourceLimit("endian span work overflow".into()))?,
     )?;
-    let mut words = Vec::new();
-    words
+    // Snapshot transformed values before writing. Source and destination may
+    // overlap through distinct managed views, and validation can fail late.
+    let mut values = Vec::new();
+    values
         .try_reserve_exact(source.length)
         .map_err(|_| managed("System.OutOfMemoryException", "endian span scratch"))?;
-    // Capture every source word before mutation, preserving arbitrary overlap
-    // even when source and destination use different aliases of one owner.
-    for element in text::values(vm, &source)? {
-        words.push(reverse(bits(vm, &element, name)?, width));
+    for index in 0..source.length {
+        let address = vm.span_element_address(&source.span, index as i32)?;
+        let word = bits(vm, &vm.read_byref(&address)?, name)?;
+        values.push(scalar(vm, name, reverse(word, width))?);
     }
-    let values = words
-        .into_iter()
-        .map(|word| scalar(vm, name, word))
-        .collect::<Result<Vec<_>>>()?;
     vm.span_write_values(&destination.span, 0, &values)?;
     Ok(None)
 }
@@ -174,21 +172,14 @@ pub(super) fn call(
             }
             return Ok(Some(Value::I32(0)));
         }
-        return Err(managed(
-            "System.ArgumentOutOfRangeException",
-            if reading { "source" } else { "destination" },
-        )
-        .into());
+        return Err(vm.completion_parameter_error("System.ArgumentOutOfRangeException", "length"));
     }
     if reading {
-        let view = text::View {
-            length: count,
-            ..view
-        };
-        let bytes = text::bytes(vm, &view)?;
         let mut word = 0u128;
-        for (index, byte) in bytes.iter().enumerate() {
-            word |= u128::from(*byte) << (8 * if big { count - 1 - index } else { index });
+        for index in 0..count {
+            let address = vm.span_element_address(&view.span, index as i32)?;
+            let byte = vm.read_byref(&address)?.as_i32()? as u8;
+            word |= u128::from(byte) << (8 * if big { count - 1 - index } else { index });
         }
         let result = scalar(vm, name, word)?;
         if let Some(output) = output {

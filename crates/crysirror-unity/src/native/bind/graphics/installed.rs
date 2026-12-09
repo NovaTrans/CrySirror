@@ -124,10 +124,10 @@ fn installed_ai_shader_find_resolves_the_original_weather_program() -> Result<()
     let pix = crate::native::bind::material::pixels(e, id)?.context("weather map pixels")?;
     assert_eq!(
         pix.rgba,
-        [
+        std::sync::Arc::new([
             255, 0, 186, 0, 189, 0, 146, 0, 205, 0, 154, 0, 24, 0, 63, 0, 25, 0, 63, 0, 252, 0,
             177, 0, 228, 0, 165, 0, 255, 0, 198, 0
-        ]
+        ].to_vec())
     );
     Ok(())
 }
@@ -172,7 +172,7 @@ fn installed_ai_camera_render_clears_offscreen_rgba_and_preserves_depth_only_col
     let check_pixels = |expected: [u8; 4]| -> Result<u64> {
         let pix = material::pixels(e, target_id)?.context("rendered color attachment")?;
         assert_eq!((pix.width, pix.height), (4, 3));
-        assert_eq!(pix.rgba, expected.repeat(12));
+        assert_eq!(pix.rgba, std::sync::Arc::new(expected.repeat(12)));
         Ok(pix.revision)
     };
     // A partial backbuffer rect must still cover every offscreen texel.
@@ -484,7 +484,7 @@ fn installed_ai_moon_shader_renders_the_original_textured_sphere() -> Result<()>
         crysirror_image::encode_png(&crysirror_image::ImageSurface {
             width: p.width,
             height: p.height,
-            rgba: p.rgba,
+            rgba: std::sync::Arc::unwrap_or_clone(p.rgba),
         })?,
     )?;
     let flags = vm.find_method(cam_ty.assembly, "UnityEngine.Camera", "set_clearFlags", 1)?;

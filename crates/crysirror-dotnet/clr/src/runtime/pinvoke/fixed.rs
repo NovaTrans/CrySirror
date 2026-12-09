@@ -33,18 +33,12 @@ fn compressed(data: &[u8], at: &mut usize) -> Result<u32> {
     Ok(value)
 }
 
-fn descriptor(data: &[u8]) -> Result<Option<(usize, Option<u8>)>> {
+pub(in crate::runtime) fn inline_descriptor(data: &[u8]) -> Result<Option<(usize, Option<u8>)>> {
     if !matches!(data.first(), Some(0x17 | 0x1e)) {
         return Ok(None);
     }
     let mut at = 1;
     let count = compressed(data, &mut at)? as usize;
-    if count == 0 {
-        return Err(managed(
-            "System.Runtime.InteropServices.MarshalDirectiveException",
-            "Fixed native fields require a positive SizeConst.",
-        ));
-    }
     let subtype = if data[0] == 0x1e && at < data.len() {
         Some(u8::try_from(compressed(data, &mut at)?).map_err(|_| invalid("fixed array subtype"))?)
     } else {
@@ -54,6 +48,17 @@ fn descriptor(data: &[u8]) -> Result<Option<(usize, Option<u8>)>> {
         return Err(invalid("trailing fixed-field descriptor bytes"));
     }
     Ok(Some((count, subtype)))
+}
+
+fn descriptor(data: &[u8]) -> Result<Option<(usize, Option<u8>)>> {
+    let value = inline_descriptor(data)?;
+    if let Some((0, _)) = value {
+        return Err(managed(
+            "System.Runtime.InteropServices.MarshalDirectiveException",
+            "Fixed native fields require a positive SizeConst.",
+        ));
+    }
+    Ok(value)
 }
 
 impl Runtime {
@@ -238,7 +243,7 @@ impl Runtime {
                             "Array is too small for the specified SizeConst.",
                         ));
                     }
-                    let elements = elements[..count].to_vec();
+                    let elements = elements.slice_vec(..count)?;
                     for (index, mut item) in elements.into_iter().enumerate() {
                         self.pinvoke_normalize_values(&element, &mut item, false)?;
                         if subtype == Some(37) {
@@ -337,7 +342,7 @@ impl Runtime {
                         element_type: element,
                         lengths: vec![count],
                         lower_bounds: vec![0],
-                        elements,
+                        elements: elements.into(),
                     })?);
                 }
                 self.transient_roots.push(dst.clone());

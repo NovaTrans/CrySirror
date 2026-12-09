@@ -179,7 +179,7 @@ fn virtual_call(vm: &mut Runtime, receiver: &Value, name: &str,
                 sentinel: None,
             },
         };
-    let target = vm.virtual_target(CallTarget::External(method), receiver)?;
+    let target = vm.virtual_target(CallTarget::External(std::sync::Arc::new(method)), receiver)?;
     let mut values = vec![receiver.clone()];
     values.extend_from_slice(arguments);
     vm.invoke_target(target,

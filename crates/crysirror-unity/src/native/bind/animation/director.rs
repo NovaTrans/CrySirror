@@ -93,13 +93,104 @@ fn change(e: &Engine, director: i32, key: &Value, target: Option<&Value>) -> R<(
     })
 }
 
+/// The `m_ExposedReferences` row for a PropertyName, matched by its string.
+fn reference_index(rows: &[Field], name: &str) -> Option<usize> {
+    rows.iter().position(|row| matches!(row, Field::Struct(r) if r.string("first") == Some(name)))
+}
+
+fn references(e: &Engine, director: i32) -> R<(Vec<Field>, Option<usize>)> {
+    let (fields, file) = props::component_fields(e, director)?;
+    let rows = match props::field(&fields, "m_ExposedReferences") {
+        Some(Field::Struct(r)) => r.array("m_References").unwrap_or(&[]).to_vec(),
+        _ => Vec::new(),
+    };
+    Ok((rows, file))
+}
+
+fn store_references(e: &Engine, director: i32, rows: Vec<Field>) -> R<()> {
+    let value = Field::Struct(Fields(vec![("m_References".to_owned(), Field::Array(rows))]));
+    props::update_fields(e, director, |f| props::set_field(f, "m_ExposedReferences", value))
+}
+
+fn property_name(vm: &Runtime, id: &Value) -> R<Option<String>> {
+    let id = crate::native::bind::extras::get_field(vm, id, "id")?.as_i32()?;
+    crate::native::bind::extras::property_name_text(id)
+}
+
+fn set_reference(e: &Engine, vm: &Runtime, director: &Value, id: &Value, value: Option<&Value>) -> R<()> {
+    let director = e.world()?.id(director)?;
+    let Some(name) = property_name(vm, id)? else { return Ok(()) };
+    let (mut rows, _) = references(e, director)?;
+    let index = reference_index(&rows, &name);
+    match value {
+        Some(v) => {
+            let row = Field::Struct(Fields(vec![
+                ("first".to_owned(), Field::String(name)),
+                ("second".to_owned(), Field::PPtr(runtime_ptr(e, v)?)),
+            ]));
+            match index {
+                Some(i) => rows[i] = row,
+                None => rows.push(row),
+            }
+        }
+        None => match index {
+            Some(i) => {
+                rows.remove(i);
+            }
+            None => return Ok(()),
+        },
+    }
+    store_references(e, director, rows)
+}
+
+fn get_reference(e: &Engine, vm: &mut Runtime, director: &Value, id: &Value, valid: &Value) -> R<Option<Value>> {
+    let director = e.world()?.id(director)?;
+    let found = match property_name(vm, id)? {
+        Some(name) => {
+            let (rows, file) = references(e, director)?;
+            match reference_index(&rows, &name) {
+                Some(i) => {
+                    let Field::Struct(row) = &rows[i] else { return Err(host("invalid exposed reference")) };
+                    let ptr = row.pptr("second").unwrap_or_default();
+                    Some(if ptr.file_id == props::INSTANCE_FILE {
+                        e.world()?.wrapper_opt(Some(ptr.path_id as i32))
+                    } else if let Some(f) = file {
+                        loader::load_pptr(e, vm, f, ptr)?
+                    } else {
+                        Value::Null
+                    })
+                }
+                None => None,
+            }
+        }
+        None => None,
+    };
+    crate::native::math::put(vm, valid, Value::I32(i32::from(found.is_some())))?;
+    Ok(Some(found.unwrap_or(Value::Null)))
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     play::install(vm, e);
+    // ---- Exposed references (IExposedPropertyTable) ----
+    on(vm, e, DIRECTOR, &["SetReferenceValue_Injected"], 2, false, |e, vm, a| {
+        set_reference(e, vm, &a[0], &a[1], Some(&a[2]))?;
+        Ok(None)
+    });
+    on(vm, e, DIRECTOR, &["INTERNAL_CALL_SetReferenceValue"], 3, true, |e, vm, a| {
+        set_reference(e, vm, &a[0], &a[1], Some(&a[2]))?;
+        Ok(None)
+    });
+    on(vm, e, DIRECTOR, &["ClearReferenceValue_Injected"], 1, false, |e, vm, a| {
+        set_reference(e, vm, &a[0], &a[1], None)?;
+        Ok(None)
+    });
+    on(vm, e, DIRECTOR, &["GetReferenceValue_Injected"], 2, false, |e, vm, a| get_reference(e, vm, &a[0], &a[1], &a[2]));
+    on(vm, e, DIRECTOR, &["INTERNAL_CALL_GetReferenceValue"], 3, true, |e, vm, a| get_reference(e, vm, &a[0], &a[1], &a[2]));
     on(
         vm,
         e,
         DIRECTOR,
-        &["SetPlayableAsset"],
+        &["SetPlayableAsset", "SetPlayableAssetInternal"],
         1,
         false,
         |e, vm, a| {
@@ -115,7 +206,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         vm,
         e,
         DIRECTOR,
-        &["Internal_GetPlayableAsset"],
+        &["Internal_GetPlayableAsset", "GetPlayableAssetInternal"],
         0,
         false,
         |e, vm, a| {
@@ -127,7 +218,7 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         vm,
         e,
         DIRECTOR,
-        &["Internal_SetGenericBinding"],
+        &["Internal_SetGenericBinding", "SetGenericBinding"],
         2,
         false,
         |e, _, a| {

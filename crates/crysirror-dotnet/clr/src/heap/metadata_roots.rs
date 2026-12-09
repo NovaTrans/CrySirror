@@ -42,7 +42,9 @@ impl MetadataRoots {
             }
             ObjectData::Array { element_type, elements, .. } => {
                 self.visit_parts(Part::Type(element_type), &mut add);
-                for value in elements { self.visit_parts(Part::Value(value), &mut add); }
+                if !element_type.is_primitive_scalar() {
+                    for value in elements.values().unwrap_or_default() { self.visit_parts(Part::Value(value), &mut add); }
+                }
             }
             ObjectData::Boxed { ty, value } => {
                 self.visit_parts(Part::Type(ty), &mut add);

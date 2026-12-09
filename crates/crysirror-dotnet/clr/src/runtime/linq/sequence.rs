@@ -27,7 +27,7 @@ pub(super) fn raw_iterator(op: i32) -> bool {
 impl Runtime {
     fn linq_sequence_generic_type(&mut self, name: &str, arguments: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = arguments.to_vec();
+        ty.generic_args = (arguments.to_vec()).into();
         ty
     }
 

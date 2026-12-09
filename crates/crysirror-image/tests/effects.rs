@@ -140,6 +140,7 @@ fn transitions_have_exact_endpoints_mask_order_and_alpha_correct_midpoint() {
         softness: 0.,
         blur: 4.,
         fixed_weighted: None,
+        rule_table: None,
     };
     assert_eq!(a.transition_to(&b, None, &spec, &|| Ok(())).unwrap(), a);
     spec.progress = 1.;
@@ -174,6 +175,7 @@ fn fixed_weighted_transition_uses_explicit_integer_profile() {
             rounding: FixedMixRounding::SumThenShift,
             alpha: FixedMixAlpha::Opaque,
         }),
+        rule_table: None,
     };
     assert_eq!(
         a.transition_to(&b, None, &spec, &|| Ok(())).unwrap().rgba,

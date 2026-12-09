@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Polygons, detail triangles and portals in Unity baked DNAV v16 tiles.
+pub mod build;
+
 use crate::managed::{Fields, Value};
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
@@ -333,10 +335,11 @@ impl Surface {
         self.polygons.len()
     }
 
-    fn nearest(&self, at: Vec3, radius: f32) -> Option<(usize, Vec3)> {
+    fn nearest(&self, at: Vec3, radius: f32, areas: u32) -> Option<(usize, Vec3)> {
         let mut best = None;
         let mut distance = radius * radius;
         for (i, p) in self.polygons.iter().enumerate() {
+            if p.area_mask & areas == 0 { continue; }
             for &[a, b, c] in &p.detail {
                 let cross = |u: Vec3, v: Vec3| u.x * v.z - u.z * v.x;
                 let denom = cross(b - a, c - a);
@@ -398,9 +401,14 @@ impl Surface {
     /// when the goal was unreachable and the path ends at the closest
     /// reachable polygon (Unity's PathPartial).
     pub fn corners(&self, from: Vec3, to: Vec3, snap: f32, areas: u32) -> Option<(Vec<Vec3>, bool)> {
+        self.weighted_corners(from, to, snap, areas, &[1.; 32]).map(|(corners, complete, _)| (corners, complete))
+    }
+
+    pub(crate) fn weighted_corners(&self, from: Vec3, to: Vec3, snap: f32, areas: u32, costs: &[f32; 32]) -> Option<(Vec<Vec3>, bool, f32)> {
         let usable = |i: usize| self.polygons[i].area_mask & areas != 0;
-        let (start, a) = self.nearest(from, snap).filter(|&(i, _)| usable(i))?;
-        let goal = self.nearest(to, snap).filter(|&(i, _)| usable(i));
+        let weight = |i: usize| costs[self.polygons[i].area_mask.trailing_zeros() as usize];
+        let (start, a) = self.nearest(from, snap, areas)?;
+        let goal = self.nearest(to, snap, areas);
         let target = goal.map_or(to, |(_, p)| p);
         let n = self.polygons.len();
         let mut cost = vec![f32::INFINITY; n];
@@ -424,32 +432,48 @@ impl Surface {
                     continue;
                 }
                 let mid = (l + r) * 0.5;
-                let c = cost[i] + point[i].distance(mid);
+                let last = goal.is_some_and(|(g, _)| g == next);
+                let mut c = cost[i] + point[i].distance(mid) * weight(i);
+                if last {
+                    c += mid.distance(target) * weight(next);
+                }
                 if c < cost[next] {
                     cost[next] = c;
                     via[next] = Some((i, l, r));
                     point[next] = mid;
-                    open.push((std::cmp::Reverse(ordered(c + mid.distance(target))), next));
+                    open.push((std::cmp::Reverse(ordered(c + if last { 0.0 } else { mid.distance(target) })), next));
                 }
             }
         }
         let end = best.1;
         let complete = goal.is_some_and(|(g, _)| g == end);
         let finish = if complete { target } else { point[end] };
+        // Portal endpoints as (left, right) of the step between the two
+        // polygons' centres: robust where consecutive portals are nearly
+        // collinear (corridors crossed by many narrow polygons).
+        let center = |i: usize| {
+            let o = &self.polygons[i].outline;
+            o.iter().copied().sum::<Vec3>() / o.len().max(1) as f32
+        };
         let mut portals = Vec::new();
         let mut i = end;
         while i != start {
             let (prev, l, r) = via[i]?;
-            portals.push((l, r));
+            let (from, to) = (center(prev), center(i));
+            let side = (to.x - from.x) * (l.z - from.z) - (l.x - from.x) * (to.z - from.z);
+            let side_r = (to.x - from.x) * (r.z - from.z) - (r.x - from.x) * (to.z - from.z);
+            // `funnel` takes the clockwise endpoint first.
+            portals.push(if side >= side_r { (r, l) } else { (l, r) });
             i = prev;
         }
         portals.reverse();
-        Some((funnel(a, finish, &portals), complete))
+        let travel_cost = if end == start { a.distance(finish) * weight(start) } else { cost[end] };
+        Some((funnel(a, finish, &portals), complete, travel_cost))
     }
 
     pub fn path(&self, from: Vec3, to: Vec3, snap: f32) -> Option<Vec<Vec3>> {
-        let (start, a) = self.nearest(from, snap)?;
-        let (end, b) = self.nearest(to, snap)?;
+        let (start, a) = self.nearest(from, snap, u32::MAX)?;
+        let (end, b) = self.nearest(to, snap, u32::MAX)?;
         let mut parent = vec![None; self.polygons.len()];
         let mut todo = VecDeque::from([start]);
         parent[start] = Some((start, a));
@@ -482,20 +506,13 @@ fn ordered(v: f32) -> u32 {
     v.max(0.0).to_bits()
 }
 
-/// Simple stupid funnel over portals given in travel order; the portal
-/// endpoint order is normalized so each is (left, right) seen from the path.
+/// Simple stupid funnel over portals given in travel order, each with its
+/// clockwise endpoint (of the travel direction, in x-z) first.
 fn funnel(start: Vec3, end: Vec3, portals: &[(Vec3, Vec3)]) -> Vec<Vec3> {
     let area = |a: Vec3, b: Vec3, c: Vec3| (b.x - a.x) * (c.z - a.z) - (c.x - a.x) * (b.z - a.z);
     let mut list: Vec<(Vec3, Vec3)> = Vec::with_capacity(portals.len() + 2);
     list.push((start, start));
-    let mut prev = start;
-    for &(l, r) in portals {
-        let mid = (l + r) * 0.5;
-        // Left is counter-clockwise of the travel direction.
-        let (l, r) = if area(prev, mid, l) >= 0.0 { (l, r) } else { (r, l) };
-        list.push((l, r));
-        prev = mid;
-    }
+    list.extend_from_slice(portals);
     list.push((end, end));
     let mut out = vec![start];
     let (mut apex, mut left, mut right) = (start, start, start);

@@ -223,7 +223,7 @@ fn type_id(runtime: &Runtime, ty: &TypeHandle) -> Result<SerializedType> {
             culture,
             public_key_token,
             content_type,
-            name: runtime.base_type_name(ty)?,
+            name: (runtime.base_type_name(ty)?).into(),
             generic_arguments: ty
                 .generic_args
                 .iter()
@@ -478,7 +478,7 @@ fn capture_value(
                 && lower_bounds.as_slice() == [0] =>
             {
                 budget.collection(elements.len())?;
-                elements.clone()
+                elements.to_vec()
             }
             _ => return Err(mismatch("array element type/rank/lower bound")),
         };
@@ -486,7 +486,7 @@ fn capture_value(
             element_type: type_id(runtime, &element)?,
             elements: elements
                 .iter()
-                .map(|v| capture_value(runtime, &element, v, budget, active, depth + 1))
+                .map(|v| capture_value(runtime, &element, &v, budget, active, depth + 1))
                 .collect::<Result<Vec<_>>>()?,
         };
         active.remove(&object);
@@ -698,7 +698,7 @@ fn restore_value(
                 element_type: element,
                 lengths: vec![elements.len()],
                 lower_bounds: vec![0],
-                elements,
+                elements: elements.into(),
             },
             roots,
         );

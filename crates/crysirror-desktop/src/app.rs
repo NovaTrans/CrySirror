@@ -111,6 +111,26 @@ pub struct RunOptions {
 
 /// Desktop accessibility/navigation policy is separate from a game's retained
 /// native window request. A standard window keeps its OS title bar by default.
+fn window_is_fullscreen(window: &winit::window::Window) -> bool {
+    #[cfg(target_os = "macos")]
+    if winit::platform::macos::WindowExtMacOS::simple_fullscreen(window) {
+        return true;
+    }
+    window.fullscreen().is_some()
+}
+
+fn apply_game_fullscreen(window: &winit::window::Window, enabled: bool) {
+    #[cfg(target_os = "macos")]
+    if window.fullscreen().is_none() {
+        // In-place AppKit fullscreen preserves the window frame and does not
+        // require a Spaces transition or a new foreground Space on launch.
+        if winit::platform::macos::WindowExtMacOS::set_simple_fullscreen(window, enabled) {
+            return;
+        }
+    }
+    window.set_fullscreen(enabled.then_some(winit::window::Fullscreen::Borderless(None)));
+}
+
 fn window_decorations(requested: bool, fullscreen: bool, allow_borderless: bool) -> bool {
     requested || (!fullscreen && !allow_borderless)
 }
@@ -193,6 +213,7 @@ struct WindowState {
     config: wgpu::SurfaceConfiguration,
     minimized: bool,
     window_policy: Option<(bool, bool)>,
+    applied_fullscreen_request: Option<(u32, bool)>,
     fps_sample: (Instant, u32),
 }
 pub struct App {
@@ -309,7 +330,7 @@ pub fn movie_on(
     Ok(
         serde_json::json!({"movie_frames": frames, "movie_dir": dir, "step_ms": step_ms,
         "hardware_rt_report":renderer.gpu.hardware_rt_report(),
-        "hardware_rt_stats":renderer.hardware_rt_stats(),"vfx":renderer.pbr().map(|p|p.vfx_stats()),"frame_samples":frame_samples,"frame_samples_dropped":frames.saturating_sub(256),"profile":renderer.profile_report_offline()?}),
+        "hardware_rt_stats":renderer.hardware_rt_stats(),"vfx":renderer.pbr().map(|p|p.vfx_stats()),"programs":renderer.pbr().map(|p|p.program_stats()),"frame_samples":frame_samples,"frame_samples_dropped":frames.saturating_sub(256),"profile":renderer.profile_report_offline()?}),
     )
 }
 /// Explicit capture fence on the live renderer, retaining GPU simulation state.
@@ -369,6 +390,7 @@ fn capture_ready_with_renderer(
                 "virtual_shadows": {"requested": v.requested, "resident": v.resident, "rendered": v.rendered, "dropped": v.dropped, "invalidations": v.invalidations},
                 "irradiance_volume": {"probes": g.probes, "refreshed": g.refreshed, "total_refreshed": g.total_refreshed, "sweeps": g.sweeps, "converged": g.converged},
                 "vfx": p.vfx_stats(),
+                "programs": p.program_stats(),
             })
         }
         None => serde_json::json!({}),
@@ -529,7 +551,7 @@ impl App {
         self.core.rt().host.window_focused = Some(self.focused);
         self.core.rt().host.window_minimized=window.is_minimized();
         self.core.rt().host.window_maximized = Some(window.is_maximized());
-        self.core.rt().host.window_fullscreen=Some(window.fullscreen().is_some());
+        self.core.rt().host.window_fullscreen=Some(window_is_fullscreen(&window));
         self.core.rt().host.window_geometry=Some(crysirror_core::service::WindowGeometry{
             inner_size:[window.inner_size().width,window.inner_size().height],
             outer_size:[window.outer_size().width,window.outer_size().height],
@@ -630,6 +652,7 @@ impl App {
             minimized: false,
             fps_sample: (Instant::now(), 0),
             window_policy: None,
+            applied_fullscreen_request: None,
         });
         self.core.rt().host.note_pointer_activity()?;
         self.last_tick = Instant::now();
@@ -755,7 +778,7 @@ impl App {
         self.core.rt().host.engine.ui.pointer_surface=[w.config.width,w.config.height];
         self.core.rt().host.window_minimized=w.window.is_minimized();
         self.core.rt().host.window_maximized = Some(w.window.is_maximized());
-        self.core.rt().host.window_fullscreen=Some(w.window.fullscreen().is_some());
+        self.core.rt().host.window_fullscreen=Some(window_is_fullscreen(&w.window));
         self.core.rt().host.window_geometry=Some(crysirror_core::service::WindowGeometry{
             inner_size:[w.window.inner_size().width,w.window.inner_size().height],
             outer_size:[w.window.outer_size().width,w.window.outer_size().height],
@@ -789,13 +812,22 @@ impl App {
                 log::warn!("pointer warp: {e}");
             }
         }
-        if let Some((_, enabled)) = self.core.rt().host.engine.ui.fullscreen {
-            if w.window.fullscreen().is_some()!=enabled{w.window.set_fullscreen(enabled.then_some(winit::window::Fullscreen::Borderless(None)));}
+        let fullscreen_request = self.core.rt().host.engine.ui.fullscreen;
+        if w.applied_fullscreen_request != fullscreen_request {
+            w.applied_fullscreen_request = fullscreen_request;
+            if let Some((_, enabled)) = fullscreen_request
+                && window_is_fullscreen(&w.window) != enabled
+            {
+                // AppKit changes Spaces asynchronously. Reissuing the request
+                // during that animation can alternate fullscreen and windowed.
+                apply_game_fullscreen(&w.window, enabled);
+                log::debug!("applied game fullscreen request {enabled}");
+            }
         }
         if let Some((_, policy)) = self.core.rt().host.engine.ui.window_policy {
             let decorated = window_decorations(
                 policy.decorated,
-                w.window.fullscreen().is_some(),
+                window_is_fullscreen(&w.window),
                 self.options.allow_borderless,
             );
             // The desktop player permits resizing the presentation independently

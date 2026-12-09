@@ -27,10 +27,10 @@ use world::World;
 
 pub(crate) type R<T> = Result<T, Error>;
 
-/// mscorlib types executed from the player's IL (the runtime's core library
-/// has no implementation of them).
+/// mscorlib types executed from the player's IL to retain its BCL profile.
 pub(crate) const CORLIB_IL_TYPES: &[&str] = &[
     "System.Collections.ObjectModel.ReadOnlyDictionary`2",
+    "System.Buffer",
     "System.ThrowHelper",
     "System.ExceptionArgument",
     "System.ExceptionResource",
@@ -76,9 +76,12 @@ pub(crate) struct Engine {
     pub layouts: math::Layouts,
     pub web: Mutex<bind::web::Requests>,
     pub nav_settings: Mutex<bind::nav_settings::Settings>,
+    pub captures: Mutex<bind::capture::Captures>,
     pub probes: Mutex<bind::probes::Probes>,
     pub dynamics: Mutex<Option<bind::physics::body::Dynamics>>,
     pub physics_meshes: Mutex<bind::physics::MeshCache>,
+    /// Receivers per broadcast message, keyed by `World::membership`.
+    pub broadcast_cache: Mutex<HashMap<String, (u64, Vec<i32>)>>,
     pub loaded: Mutex<HashMap<assets::Source, i32>>,
     pub lifecycle: Mutex<lifecycle::Schedule>,
     pub clock: Mutex<Clock>,
@@ -90,7 +93,7 @@ pub(crate) struct Engine {
     pub settings: Mutex<bind::runtime::Settings>,
     pub input: Mutex<bind::runtime::InputState>,
     /// Product name, company name, version and identifier.
-    pub identity: Vec<String>,
+    pub identity: crate::player_settings::ApplicationInfo,
     pub ops: Mutex<(HashMap<isize, bind::scenes::Operation>, isize)>,
     pub collection_memory: Mutex<bind::collections::Allocations>,
     pub transform_arrays: Mutex<bind::jobs::Arrays>,
@@ -113,6 +116,8 @@ pub(crate) struct Engine {
     pub temp: Mutex<(usize, Vec<crysirror_dotnet::clr::heap::RootedObject>)>,
     pub tags: Vec<String>,
     pub layers: Vec<String>,
+    /// Sorting layers in order: (name, unique id).
+    pub sorting_layers: Vec<(String, u32)>,
     pub build_scenes: Vec<String>,
     pub data_dir: String,
     pub unity_version: String,
@@ -263,3 +268,5 @@ impl Drop for TempScope<'_> {
 }
 
 mod shader_program;
+#[cfg(test)]
+mod shader_corpus_tests;

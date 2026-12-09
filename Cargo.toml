@@ -11,6 +11,7 @@ members = [
     "crates/crysirror-io",
     "crates/crysirror-tasks",
     "crates/crysirror-vfx",
+    "crates/crysirror-dxbc",
     "crates/crysirror-core",
     "crates/crysirror-compat",
     "crates/crysirror-host",
@@ -61,6 +62,13 @@ members = [
     "crates/crysirror-cm3d2",
     "crates/crysirror-naughty-dog",
     "crates/crysirror-exhibit",
+    "crates/crysirror-rgss",
+    "crates/crysirror-win32",
+    "crates/crysirror-x86",
+    "crates/crysirror-ruby",
+    "crates/crysirror-rpg2k",
+    "crates/crysirror-rmmv",
+    "crates/crysirror-effekseer",
     "crates/crysirror-amanatsu",
     "crates/crysirror-unity",
     "crates/crysirror-dotnet",
@@ -79,6 +87,8 @@ members = [
     "crates/crysirror-circus",
     "crates/crysirror-catsystem2",
     "crates/crysirror-cmvs",
+    "crates/crysirror-cmvs-native",
+    "crates/crysirror-cmvs-integrated",
     "crates/crysirror-system4",
     "crates/crysirror-system-nnn",
     "crates/crysirror-majiro",
@@ -91,6 +101,7 @@ members = [
     "crates/crysirror-squirrel",
     "crates/crysirror-rscript",
     "crates/crysirror-willplus",
+    "crates/crysirror-srpgstudio",
     "crates/crysirror-artemis",
     "crates/crysirror-lua",
     "crates/crysirror-python",
@@ -99,6 +110,7 @@ members = [
     "crates/crysirror-tyrano",
     "crates/crysirror-html",
     "crates/crysirror-reallive-dll",
+    "crates/crysirror-aoi",
 ]
 exclude = [
     "vendor/sofar",
@@ -115,6 +127,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 crysirror-willplus = { path = "crates/crysirror-willplus" }
+crysirror-srpgstudio = { path = "crates/crysirror-srpgstudio" }
 crysirror-artemis = { path = "crates/crysirror-artemis" }
 crysirror-lua = { path = "crates/crysirror-lua" }
 crysirror-python = { path = "crates/crysirror-python" }
@@ -134,6 +147,7 @@ crysirror-network = { path = "crates/crysirror-network", default-features = fals
 crysirror-io = { path = "crates/crysirror-io" }
 crysirror-tasks = { path = "crates/crysirror-tasks" }
 crysirror-vfx = { path = "crates/crysirror-vfx" }
+crysirror-dxbc = { path = "crates/crysirror-dxbc" }
 crysirror-core = { path = "crates/crysirror-core" }
 crysirror-compat = { path = "crates/crysirror-compat" }
 crysirror-host = { path = "crates/crysirror-host" }
@@ -151,10 +165,13 @@ crysirror-text-legacy = { path = "crates/crysirror-text-legacy" }
 crysirror-audio = { path = "crates/crysirror-audio" }
 crysirror-acoustics = { path = "crates/crysirror-acoustics" }
 crysirror-scene = { path = "crates/crysirror-scene" }
+crysirror-shaders = { path = "crates/crysirror-shaders" }
 crysirror-console = { path = "crates/crysirror-console" }
 crysirror-capfs = { path = "crates/crysirror-capfs" }
 crysirror-launch = { path = "crates/crysirror-launch" }
 crysirror-cmvs = { path = "crates/crysirror-cmvs" }
+crysirror-cmvs-native = { path = "crates/crysirror-cmvs-native", default-features = false }
+crysirror-cmvs-integrated = { path = "crates/crysirror-cmvs-integrated" }
 crysirror-wgpu-deko3d = { path = "crates/crysirror-wgpu-deko3d" }
 crysirror-wgpu-gxm = { path = "crates/crysirror-wgpu-gxm" }
 crysirror-vita-io = { path = "crates/crysirror-vita-io" }
@@ -183,6 +200,13 @@ crysirror-tjs2 = { path = "crates/crysirror-tjs2" }
 crysirror-kag = { path = "crates/crysirror-kag" }
 crysirror-cm3d2 = { path = "crates/crysirror-cm3d2" }
 crysirror-exhibit = { path = "crates/crysirror-exhibit" }
+crysirror-win32 = { path = "crates/crysirror-win32" }
+crysirror-x86 = { path = "crates/crysirror-x86" }
+crysirror-rgss = { path = "crates/crysirror-rgss" }
+crysirror-ruby = { path = "crates/crysirror-ruby" }
+crysirror-rpg2k = { path = "crates/crysirror-rpg2k" }
+crysirror-rmmv = { path = "crates/crysirror-rmmv" }
+crysirror-effekseer = { path = "crates/crysirror-effekseer" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
 crysirror-unity = { path = "crates/crysirror-unity" }
@@ -190,6 +214,7 @@ crysirror-dotnet = { path = "crates/crysirror-dotnet" }
 crysirror-il2cpp = { path = "crates/crysirror-il2cpp", default-features = false }
 crysirror-rfvp-vm = { path = "crates/crysirror-rfvp-vm", default-features = false, features = ["no_std"] }
 crysirror-author = { path = "crates/crysirror-author" }
+crysirror-aoi = { path = "crates/crysirror-aoi" }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 anyhow = "1.0"
