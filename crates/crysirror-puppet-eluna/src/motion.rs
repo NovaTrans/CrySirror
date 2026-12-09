@@ -197,7 +197,7 @@ impl MotionModel {
         let infos = scene
             .layer_states
             .iter()
-            .map(|s| (&s.draw_frame_info.native_draw_key, &s.draw_frame_info))
+            .map(|s| (s.draw_frame_info.native_draw_key.as_slice(), &s.draw_frame_info))
             .collect();
         let mut parts = Vec::new();
         let mut masks = Vec::new();
@@ -231,7 +231,7 @@ impl MotionModel {
                     "motion mesh exceeds vertex limit"
                 );
             }
-            let (inside, outside) = super::stencil_sources(&scene, &infos, sprite);
+            let (inside, outside, empty_inside) = super::stencil_sources(&scene, &infos, sprite);
             ensure!(
                 inside.is_empty() || outside.is_empty(),
                 "mixed inside/outside motion mask chain unsupported"
@@ -245,9 +245,9 @@ impl MotionModel {
                 "motion stencil wipe requires a shared wipe-mask pass"
             );
             let invert = inside.is_empty() && !outside.is_empty();
-            masks.push((if invert { outside } else { inside }, invert));
+            masks.push((if invert { outside } else { inside }, invert, empty_inside));
             keys.insert(sprite.draw_frame_info.native_draw_key.clone(), parts.len());
-            let mut part = super::sprite_part(sprite, slot);
+            let mut part = super::sprite_part(sprite, slot)?;
             if let Some(rect) = sprite.draw_frame_info.clip_rect {
                 crysirror_puppet::clip_part_rect(&mut part, rect)?;
             }
@@ -265,19 +265,18 @@ impl MotionModel {
                     xs.fold(f32::NEG_INFINITY, f32::max), ys.fold(f32::NEG_INFINITY, f32::max),
                 );
             }
-            for point in &mut part.positions {
-                let [x, y] = *point;
-                *point = [
-                    affine[0] * x + affine[2] * y + affine[4],
-                    affine[1] * x + affine[3] * y + affine[5],
-                ];
-            }
             for color in &mut part.colors {
                 color[3] *= opacity.clamp(0., 1.);
             }
             parts.push(part);
         }
-        for (part, (references, invert)) in parts.iter_mut().zip(masks) {
+        let empty = masks.iter().any(|(_, _, empty)| *empty).then(|| super::append_empty_stencil(&mut parts));
+        for (part, (references, invert, empty_inside)) in parts.iter_mut().zip(masks) {
+            if let Some(index) = empty.filter(|_| empty_inside) {
+                part.masks = vec![index];
+                part.invert_mask = false;
+                continue;
+            }
             part.masks = references
                 .iter()
                 .map(|k| keys.get(k).copied().context("motion mask source missing"))
@@ -289,6 +288,8 @@ impl MotionModel {
             "motion total vertex limit exceeded"
         );
         let frame = PuppetFrame {
+            stored_rgb: false,
+            coverage_masks: false,
             size,
             parts,
             textures: self
@@ -297,7 +298,7 @@ impl MotionModel {
                 .map(|t| format!("motion-texture-{}", t.resource))
                 .collect(),
         };
-        Ok((frame, scene))
+        Ok((frame.into_canvas(size, affine)?, scene))
     }
 }
 /// An independent 60 Hz motion clock. Completion is an edge, delivered once.

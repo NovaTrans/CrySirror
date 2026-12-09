@@ -272,6 +272,8 @@ pub fn bake(source: &mut dyn PuppetSource, options: &BakeOptions) -> Result<(Pup
         format: FORMAT.into(),
         version: VERSION,
         size: source.size(),
+        stored_rgb: base.stored_rgb,
+        coverage_masks: base.coverage_masks,
         textures: textures.iter().map(|t| t.file.clone()).collect(),
         parameters: params.iter().map(|p| Parameter { id: p.id.clone(), min: p.min, max: p.max, default: p.default }).collect(),
         deformers: Vec::new(),

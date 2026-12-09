@@ -20,6 +20,7 @@ mod coverage;
 mod pipeline;
 pub use pipeline::PreparationPending;
 mod puppet;
+mod puppet_backdrop;
 mod ray_geometry;
 mod raytrace;
 mod ray_lite;
@@ -362,6 +363,7 @@ pub struct Renderer {
     profiler: crysirror_tasks::profile::Profiler,
     profile_frame: u64,
     gpu_timings: profile::GpuTimings,
+    profile_intermediate_stages: bool,
     pub gpu: Arc<Gpu>,
     pub format: wgpu::TextureFormat,
     compositor: Option<composite::Compositor>,
@@ -856,6 +858,7 @@ impl Renderer {
             blend_origin: [0.;2],
             histories: frame_history::Provider::new(gpu.clone()),
             gpu_timings: profile::GpuTimings::new(&gpu),
+            profile_intermediate_stages: false,
             profiler: Default::default(),
             profile_frame: 0,
             puppets,
@@ -999,10 +1002,24 @@ impl Renderer {
             p.set_profiler(self.profiler.clone(), frame);
         }
     }
+    /// Also sample the GPU work that produces puppet layer textures before composition.
+    pub fn set_intermediate_gpu_profiling(&mut self, enabled: bool) {
+        self.profile_intermediate_stages = enabled;
+    }
+
     pub fn profile_report(&mut self) -> Result<serde_json::Value> {
         self.gpu_timings.poll(&self.gpu)?;
+        let mut atlases = BTreeSet::new();
+        for primitive in &self.engine_frame {
+            if let Some(puppet) = &primitive.puppet {
+                atlases.extend(puppet.textures.iter().map(|asset| (primitive.owner, asset.as_str())));
+            }
+        }
+        let mut puppets = self.puppets.resource_counts();
+        puppets["referenced_sources"] = atlases.len().into();
+        puppets["output_textures"] = self.textures.keys().filter(|key| key.starts_with("puppet:")).count().into();
         Ok(
-            serde_json::json!({"timings":self.profiler.snapshot(),"cpu_trace":self.profiler.chrome_trace(),"gpu_timestamps_enabled":self.gpu_timings.enabled(),"gpu_samples_pending":self.gpu_timings.pending(),"gpu_samples_dropped":self.gpu_timings.dropped,"gpu_samples_failed":self.gpu_timings.failures,"snapshot_rasterizations":self.snapshot_rasterizations,"frame_history":self.histories.stats()}),
+            serde_json::json!({"timings":self.profiler.snapshot(),"cpu_trace":self.profiler.chrome_trace(),"gpu_timestamps_enabled":self.gpu_timings.enabled(),"gpu_samples_pending":self.gpu_timings.pending(),"gpu_samples_dropped":self.gpu_timings.dropped,"gpu_samples_failed":self.gpu_timings.failures,"snapshot_rasterizations":self.snapshot_rasterizations,"frame_history":self.histories.stats(),"puppets":puppets}),
         )
     }
     /// Explicit capture/shutdown completion; interactive frames use profile_report.
@@ -1805,9 +1822,17 @@ impl Renderer {
                     }
                     let textures = &self.textures;
                     if history_render.get(&(p.owner, p.id)) != Some(&false) {
-                        self.puppets.render(
+                        let mut encoder = self.gpu.device.create_command_encoder(
+                            &wgpu::CommandEncoderDescriptor { label: Some("puppet") },
+                        );
+                        let sample = if self.profile_intermediate_stages {
+                            self.gpu_timings.begin(&mut encoder, self.profiler.clone(), self.profile_frame, "puppet")
+                        } else {
+                            None
+                        };
+                        self.puppets.encode(
                             &self.gpu.device,
-                            &self.gpu.queue,
+                            &mut encoder,
                             &self.draw_pipelines.texture_layout,
                             &self.sampler,
                             &key,
@@ -1821,6 +1846,9 @@ impl Renderer {
                             },
                             &textures[&key].view,
                         )?;
+                        self.gpu_timings.end(&mut encoder, sample);
+                        self.gpu.queue.submit(Some(encoder.finish()));
+                        self.gpu_timings.submitted(&self.gpu, sample);
                         if let Some(mesh) = &p.puppet {
                             self.histories.complete(
                                 p.owner,
@@ -2126,7 +2154,7 @@ impl Renderer {
         }
         let gpu_sample =
             self.gpu_timings
-                .begin(&mut encoder, self.profiler.clone(), self.profile_frame);
+                .begin(&mut encoder, self.profiler.clone(), self.profile_frame, "frame");
         let pbr_active = !self.flushing_target_writes && self.pbr_active();
         // Compose into a retained frame; `transitions.finish` presents it.
         if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device, target.size); }

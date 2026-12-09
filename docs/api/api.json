@@ -28149,7 +28149,7 @@
         },
         {
           "default": null,
-          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. The flags may explicitly normalize an opaque source or an XRGB output target.",
+          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target.",
           "name": "stored_byte",
           "rust_type": "mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool"
         }
@@ -28879,6 +28879,18 @@
         },
         {
           "default": null,
+          "doc": "Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets.",
+          "name": "stored_rgb",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff.",
+          "name": "coverage_masks",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
           "doc": "Texture images, relative to the rig file.",
           "name": "textures",
           "rust_type": "Vec<String>"
@@ -29170,6 +29182,36 @@
           "doc": "",
           "name": "screen",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Darken covered RGB channels toward their minimum, preserving destination alpha.",
+          "name": "darken",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Interpolate the current canvas RGB toward a color dodge, retaining canvas alpha.",
+          "name": "color_dodge",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the current canvas RGB channel.",
+          "name": "overlay",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the modulated source RGB channel.",
+          "name": "hard_light",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Sample the preceding canvas at the center of each square grid cell. The column count sets the cell size in target pixels. Preserve destination alpha.",
+          "name": "pixelate",
+          "rust_type": "columns: std::num::NonZeroU32"
         }
       ],
       "name": "PartBlend",
@@ -31211,7 +31253,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "92a7e24ac30ec7f4",
+  "fingerprint": "4648f72fbdbe3752",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

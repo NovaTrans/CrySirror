@@ -22,7 +22,7 @@ struct Slot {
     resolve: wgpu::Buffer,
     read: wgpu::Buffer,
     pending: Option<Receiver<Result<(), wgpu::BufferAsyncError>>>,
-    sample: Option<(Profiler, u64)>,
+    sample: Option<(Profiler, u64, &'static str)>,
     completed: Option<Receiver<()>>,
 }
 pub(crate) struct GpuTimings {
@@ -196,11 +196,11 @@ impl GpuTimings {
                     };
                     let a = u64::from_le_bytes(data[8..16].try_into().unwrap());
                     let b = u64::from_le_bytes(data[16..24].try_into().unwrap());
-                    if let Some((p, frame)) = s.sample.take() {
+                    if let Some((p, frame, stage)) = s.sample.take() {
                         if b > a && a != 0 {
                             p.gpu_duration(
                                 frame,
-                                "frame",
+                                stage,
                                 (b - a) as f64 * gpu.queue.get_timestamp_period() as f64,
                             );
                         } else {
@@ -222,9 +222,12 @@ impl GpuTimings {
         encoder: &mut wgpu::CommandEncoder,
         p: Profiler,
         frame: u64,
+        stage: &'static str,
     ) -> Option<usize> {
-        let Some(i) = self
-            .slots
+        // Keep one query pair available for the compositor when a frame
+        // contains several optional intermediate-stage measurements.
+        let limit = self.slots.len().saturating_sub(usize::from(stage != "frame"));
+        let Some(i) = self.slots[..limit]
             .iter()
             .position(|s| s.pending.is_none() && s.completed.is_none())
         else {
@@ -234,7 +237,7 @@ impl GpuTimings {
             return None;
         };
         let s = &mut self.slots[i];
-        s.sample = Some((p, frame));
+        s.sample = Some((p, frame, stage));
         self.write_marker(encoder, i, true);
         Some(i)
     }

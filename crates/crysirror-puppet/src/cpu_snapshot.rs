@@ -95,7 +95,9 @@ impl MeshSnapshot {
         );
         let mut target = vec![[0f32; 4]; bytes / 4];
         let transfer = crysirror_image::color::srgb8_transfer();
-        let table: [f32; 256] = std::array::from_fn(|i| transfer.decode(i as u8));
+        let table: [f32; 256] = std::array::from_fn(|i| {
+            if self.frame.stored_rgb { i as f32 / 255. } else { transfer.decode(i as u8) }
+        });
         let scale = [
             size[0] as f32 / self.frame.size[0],
             size[1] as f32 / self.frame.size[1],
@@ -107,13 +109,25 @@ impl MeshSnapshot {
                 continue;
             }
             let texture = &self.textures[part.texture as usize];
-            if rectangles
+            let grid = match part.blend.pixel_cell(size[0]) {
+                Some(1) => continue,
+                Some(cell) => {
+                    let Some(bounds) = crate::BackdropRegion::clipped(&part.positions, scale, [0.; 2], size, cell, self.frame.stored_rgb) else {
+                        continue;
+                    };
+                    Some(PixelGrid::capture(&target, size[0], bounds,
+                        cell, self.frame.stored_rgb, check)?)
+                }
+                None => None,
+            };
+            if rectangles && grid.is_none()
                 && quad::render(
                     part,
                     texture,
                     scale,
                     size,
                     &table,
+                    self.frame.stored_rgb,
                     &mut target,
                     &mut work,
                     check,
@@ -205,13 +219,17 @@ impl MeshSnapshot {
                         });
                         let sample = sample(texture, uv, &table);
                         let alpha = (sample[3] * color[3]).clamp(0., 1.);
-                        let src = [
+                        let mut src = [
                             sample[0] * color[0] * alpha,
                             sample[1] * color[1] * alpha,
                             sample[2] * color[2] * alpha,
                             alpha,
                         ];
-                        blend(&mut target[(y * size[0] + x) as usize], src, part.blend);
+                        if let Some(grid) = &grid {
+                            let Some(sampled) = grid.get(x, y) else { continue };
+                            for k in 0..3 { src[k] = sampled[k] * alpha; }
+                        }
+                        blend(&mut target[(y * size[0] + x) as usize], src, part.blend, self.frame.stored_rgb);
                     }
                 }
             }
@@ -225,7 +243,10 @@ impl MeshSnapshot {
                 rgba.extend_from_slice(&[0; 4]);
                 continue;
             }
-            let encode = |v: f32| transfer.encode(v / p[3]);
+            let encode = |v: f32| {
+                let straight = v / p[3];
+                if self.frame.stored_rgb { (straight.clamp(0., 1.) * 255.).round() as u8 } else { transfer.encode(straight) }
+            };
             rgba.extend_from_slice(&[
                 encode(p[0]),
                 encode(p[1]),
@@ -243,6 +264,57 @@ impl MeshSnapshot {
 fn edge(a: [f32; 2], b: [f32; 2], p: [f32; 2]) -> f32 {
     (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
 }
+struct PixelGrid {
+    region: crate::BackdropRegion,
+    cell: u32,
+    columns: u32,
+    samples: Vec<[f32; 3]>,
+}
+impl PixelGrid {
+    fn capture(
+        target: &[[f32; 4]], stride: u32, region: crate::BackdropRegion,
+        cell: u32, repeat: bool, check: &dyn Fn() -> Result<()>,
+    ) -> Result<Self> {
+        let [columns, rows] = region.extent.map(|length| length.div_ceil(cell));
+        let grid = region.grid_coefficients(cell);
+        let center = |axis: usize, index: u32| {
+            let length = region.extent[axis];
+            region.origin[axis] + if repeat {
+                stored_grid_tap(index, length, grid[axis], grid[axis + 2])
+            } else {
+                (index * cell + cell / 2).min(length - 1)
+            }
+        };
+        let mut samples = Vec::with_capacity(columns as usize * rows as usize);
+        for row in 0..rows {
+            check()?;
+            let y = center(1, row);
+            for column in 0..columns {
+                let x = center(0, column);
+                let [r, g, b, _] = target[(y * stride + x) as usize];
+                samples.push([r, g, b]);
+            }
+        }
+        Ok(Self { region, cell, columns, samples })
+    }
+    fn get(&self, x: u32, y: u32) -> Option<[f32; 3]> {
+        let x = x.checked_sub(self.region.origin[0])?;
+        let y = y.checked_sub(self.region.origin[1])?;
+        (x < self.region.extent[0] && y < self.region.extent[1])
+            .then(|| self.samples[((y / self.cell) * self.columns + x / self.cell) as usize])
+    }
+}
+
+/// The reference point sampler truncates normalized UVs to 21 fractional
+/// bits before multiplying by the clipped texture extent. Its shader uses
+/// a reciprocal and a float MAD for the center of each cell.
+fn stored_grid_tap(index: u32, extent: u32, step: f32, offset: f32) -> u32 {
+    const FRACTION_BITS: u32 = 21;
+    let uv = (index as f32).mul_add(step, offset);
+    let fixed = (uv.fract() * (1u32 << FRACTION_BITS) as f32) as u64;
+    ((fixed * u64::from(extent)) >> FRACTION_BITS) as u32
+}
+
 fn top_left(a: [f32; 2], b: [f32; 2]) -> bool {
     b[1] < a[1] || (b[1] == a[1] && b[0] > a[0])
 }
@@ -284,15 +356,46 @@ fn sample_xy(t: &SnapshotTexture, x: f32, y: f32, table: &[f32; 256]) -> [f32; 4
     })
 }
 #[inline]
-fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
+fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend, stored_rgb: bool) {
     let a = src[3];
+    if a == 0. {
+        return;
+    }
     for i in 0..3 {
         dst[i] = match mode {
-            PartBlend::Normal => src[i] + dst[i] * (1. - a),
+            // The stored-byte texture stage saturates straight RGB before
+            // opacity. Its premultiplied upper bound is the source alpha.
+            PartBlend::Normal if stored_rgb => src[i].clamp(0., a) + dst[i] * (1. - a),
+            PartBlend::Normal | PartBlend::Pixelate { .. } => src[i] + dst[i] * (1. - a),
             PartBlend::Add => src[i] + dst[i],
             PartBlend::Subtract => dst[i] - src[i],
             PartBlend::Multiply => src[i] * dst[i] + dst[i] * (1. - a),
             PartBlend::Screen => src[i] * (1. - dst[i]) + dst[i],
+            // Both inputs are premultiplied. Interpolate toward the minimum
+            // straight colour at the existing destination coverage.
+            PartBlend::Darken => dst[i] - (a * dst[i] - dst[3] * src[i]).max(0.),
+            PartBlend::Overlay | PartBlend::HardLight => {
+                let source = src[i] / a;
+                let dest = dst[i];
+                let selector = if mode == PartBlend::Overlay { dest } else { source };
+                let effected = if selector >= 0.5 {
+                    1. - 2. * (1. - source) * (1. - dest)
+                } else {
+                    2. * source * dest
+                };
+                dest + a * (effected - dest)
+            }
+            PartBlend::ColorDodge => {
+                let source = src[i] / a;
+                // Stored-channel dodge samples the preceding UNORM8 canvas.
+                let dest = if stored_rgb {
+                    (dst[i].clamp(0., 1.) * 255.).round_ties_even() / 255.
+                } else {
+                    dst[i]
+                };
+                let dodged = (dest / (1. - source).max(1e-21)).min(1.);
+                dest + a * (dodged - dest)
+            }
         };
     }
     if mode == PartBlend::Normal {
@@ -304,6 +407,48 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend) {
 mod tests {
     use super::*;
     use crate::FramePart;
+    #[test]
+    fn stored_grid_centers_follow_normalized_sampling_of_the_clipped_texture() {
+        for (index, cell, extent, texel) in [
+            (8, 25, 300, 213), (6, 25, 250, 162), (3, 25, 175, 87),
+            (7, 25, 180, 7), (2, 3, 7, 0), (8, 20, 180, 170),
+        ] {
+            let region = crate::BackdropRegion { origin: [0; 2], extent: [extent; 2] };
+            let grid = region.grid_coefficients(cell);
+            assert_eq!(stored_grid_tap(index, extent, grid[0], grid[2]), texel);
+        }
+    }
+    #[test]
+    fn color_dodge_reads_stored_destination_and_keeps_alpha() {
+        let mut dst = [0.4, 0.4, 0.4, 0.5];
+        blend(&mut dst, [0., 0.1, 0.4, 0.5], PartBlend::ColorDodge, true);
+        for (channel, expected) in dst.into_iter().zip([0.4, 0.45, 0.7, 0.5]) {
+            assert!((channel - expected).abs() < 1e-6);
+        }
+        let mut clear = [0.; 4];
+        blend(&mut clear, [1.; 4], PartBlend::ColorDodge, true);
+        assert_eq!(clear, [0.; 4]);
+        let mut linear = [0.25 / 255., 0.75 / 255., 0., 1.];
+        let mut stored = linear;
+        blend(&mut linear, [1.; 4], PartBlend::ColorDodge, false);
+        blend(&mut stored, [1.; 4], PartBlend::ColorDodge, true);
+        assert_eq!(linear, [1., 1., 0., 1.]);
+        assert_eq!(stored, [0., 1., 0., 1.]);
+    }
+    #[test]
+    fn overlay_and_hard_light_choose_the_branch_per_channel_before_alpha() {
+        let src = [0.4, 0.1, 0.25, 0.5];
+        for (mode, expected) in [
+            (PartBlend::Overlay, [0.26, 0.74, 0.5]),
+            (PartBlend::HardLight, [0.44, 0.56, 0.5]),
+        ] {
+            let mut dst = [0.2, 0.8, 0.5, 0.9];
+            blend(&mut dst, src, mode, false);
+            assert_eq!(dst[3], 0.9);
+            for (v,e) in dst.into_iter().zip(expected) { assert!((v-e).abs() < 1e-6); }
+        }
+    }
+
     fn quad(color: [f32; 4]) -> FramePart {
         FramePart {
             id: "quad".into(),
@@ -321,6 +466,8 @@ mod tests {
     fn snapshot(parts: Vec<FramePart>) -> MeshSnapshot {
         MeshSnapshot::new(
             PuppetFrame {
+                stored_rgb: false,
+                coverage_masks: false,
                 size: [4., 4.],
                 parts,
                 textures: vec!["white".into()],
@@ -359,6 +506,8 @@ mod tests {
         assert!(
             MeshSnapshot::new(
                 PuppetFrame {
+                    stored_rgb: false,
+                    coverage_masks: false,
                     size: [4., 4.],
                     parts: vec![q],
                     textures: vec!["x".into()]
@@ -393,6 +542,10 @@ mod tests {
             PartBlend::Subtract,
             PartBlend::Multiply,
             PartBlend::Screen,
+            PartBlend::Darken,
+            PartBlend::ColorDodge,
+            PartBlend::Overlay,
+            PartBlend::HardLight,
         ] {
             for rect in [
                 [-1.25, -0.5, 6.5, 5.75],
@@ -417,6 +570,8 @@ mod tests {
                     q.blend = blend_mode;
                     let s = MeshSnapshot::new(
                         PuppetFrame {
+                            stored_rgb: false,
+                            coverage_masks: false,
                             size: [4., 4.],
                             textures: vec!["white".into(), "pattern".into()],
                             parts: vec![quad([0.2, 0.4, 0.6, 0.75]), q],
@@ -492,6 +647,8 @@ mod tests {
         feedback.colors = vec![[1., 1., 1., 200. / 255.]; 4];
         let snapshot = MeshSnapshot::new(
             PuppetFrame {
+                stored_rgb: false,
+                coverage_masks: false,
                 size: [1024., 640.],
                 parts: vec![back, feedback],
                 textures: vec!["feedback".into()],

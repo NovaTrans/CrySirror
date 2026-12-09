@@ -598,7 +598,7 @@ pub(crate) fn tick(
             }
             part.indices.extend([base, base + 1, base + 2]);
         }
-        let frame = crysirror_puppet::PuppetFrame { size: [w, h], parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
+        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: [w, h], parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
         host.present_puppet_frame(client, mesh, &serde_json::to_vec(&frame)?)?;
     }
     // 5FFA60, 601030: the grid at this moment of its travel; 5FF8C0 case 5 ends it.
@@ -619,7 +619,7 @@ pub(crate) fn tick(
             part.colors.extend([[1., 1., 1., 1.]; 3]);
             part.indices.extend([base, base + 1, base + 2]);
         }
-        let frame = crysirror_puppet::PuppetFrame { size: grid.size, parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
+        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: grid.size, parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
         host.present_puppet_frame(client, mesh, &serde_json::to_vec(&frame)?)?;
     }
     // 5EDD30: the raster clock wraps at its period.
