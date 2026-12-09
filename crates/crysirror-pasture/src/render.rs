@@ -183,7 +183,8 @@ pub struct TextStyle {
 pub const DIALOGUE_SITE: u32 = 0x1ed90;
 
 /// One screen text draw site (DATA body `0x424270`; the settings body
-/// `0x42f7a0` shares the literal+colour helper for its volume values).
+/// `0x42f7a0`, the item box `0x415790` and the commission board `0x41a720`
+/// share the literal+colour helper for their texts).
 ///
 /// The screen formats its row labels through two `wsprintfW` sites, prints the
 /// empty-record marker from a literal, and draws the label-table texts (action
@@ -249,9 +250,61 @@ pub const DATA_TEXT_SITES: &[TextSite] = &[
         name: "item-record-effect",
         rva: 0x15f2a,
     },
+    TextSite {
+        name: "commission-title",
+        rva: 0x41a8c0,
+    },
+    TextSite {
+        name: "commission-empty",
+        rva: 0x41a91c,
+    },
+    TextSite {
+        name: "commission-row-label",
+        rva: 0x41ac38,
+    },
+    TextSite {
+        name: "commission-day",
+        rva: 0x41acd8,
+    },
+    TextSite {
+        name: "commission-fee-label",
+        rva: 0x41ad5f,
+    },
+    TextSite {
+        name: "commission-fee",
+        rva: 0x41addd,
+    },
+    TextSite {
+        name: "commission-execute",
+        rva: 0x41afff,
+    },
+    TextSite {
+        name: "network-title",
+        rva: 0x4196b4,
+    },
+    TextSite {
+        name: "network-service-label",
+        rva: 0x419aac,
+    },
+    TextSite {
+        name: "skills-title",
+        rva: 0x41fab0,
+    },
+    TextSite {
+        name: "skills-research",
+        rva: 0x41fbae,
+    },
+    TextSite {
+        name: "skills-name",
+        rva: 0x4205ad,
+    },
+    TextSite {
+        name: "skills-description",
+        rva: 0x42064a,
+    },
 ];
 
-/// Resolve one DATA-screen text draw site the same way [`text_site`] resolves
+/// Resolve one screen text draw site the same way [`text_site`] resolves
 /// the `wsprintfW` dispatch set: an unrecorded site fails by name.
 pub fn data_text_site(rva: u32) -> Result<&'static TextSite> {
     DATA_TEXT_SITES
@@ -259,8 +312,8 @@ pub fn data_text_site(rva: u32) -> Result<&'static TextSite> {
         .find(|site| site.rva == rva)
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "Pasture DATA-screen text behaviour at RVA {rva:#x} has no ported path: \
-                 it is not one of the recorded DATA text sites"
+                "Pasture screen text behaviour at RVA {rva:#x} has no ported path: \
+                 it is not one of the recorded screen text sites"
             )
         })
 }

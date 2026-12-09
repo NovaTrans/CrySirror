@@ -162,11 +162,25 @@ those bytes into the port's `GameState` is the residual scope.
   at RVA `0x76398`) has the six measured slots
   (`x in [1168,1246]`, `y = 135 + 82i +/- 39`, hover word `0xc4bdf88`
   1-based): the hovered slot draws highlight segment 6 and the icons are
-  segments `7 + i`. Slot 4 opens the DATA screen in the save direction; slots
-  0–3 store game states 4–7 whose screens are unrecovered and fail by name;
-  slot 5 opens the settings screen (the sixth arm after the SIX-slot loop,
-  `cmp [esi+0x30],6` @ `0x42a340`, store `0x42a3aa`; 08.19 corrects the
-  earlier "no dispatch" reading of `0x42a286`, which is slot 4's own arm).
+  segments `7 + i`. Slot 0 opens the commission board (game screen state 4,
+  entry `0x42a19f`; `crate::game::CommissionScreen`): the four 16-byte records
+  at `0xc4bcef0`, the `x 962..1052 / y = 193 + 81i +/- 21` hit strip, the close
+  box and the right-press close, the per-frame day-expiry shift at `0x426e19`,
+  and the recovered draws (title, empty marker, row label/DAY/fee/execute,
+  hover segments 6/7). The record writer is not located, so a fresh board is
+  empty; the id→action table (1..5 person assignment, 6 skills page, 7
+  page/state) stays a named `Open` at the adapter because those screens are
+  not recovered. Slot 2 opens the network hub (state 6, `crate::game::
+  NetworkScreen`): the eight unlock words at `0xc4bc3cc`, the five service
+  labels at `0x4a2dc0`, the two in-game cell boxes gated on the page word
+  `0xc4bdf6c`, and the recovered page-0 draws; the sub-pages stay `Open`.
+  Slot 3 opens the skills page (state 7, `crate::game::SkillsScreen`): the
+  nine static rows of `0x47bfa8`, the icon strip, the learned seam and the
+  draws; the purchase path stays `Open`. Slot 4 opens the DATA screen in the
+  save direction; slot 5 opens the settings screen (the sixth
+  arm after the SIX-slot loop, `cmp [esi+0x30],6` @ `0x42a340`, store
+  `0x42a3aa`; 08.19 corrects the earlier "no dispatch" reading of `0x42a286`,
+  which is slot 4's own arm).
   Deferred art variants without a
   behaviour of their own: the hovered icon's segment `13 + i` (`0x42c27d`),
   the per-slot alert badge segment `0x2b` (`0x42c3b4`) and the hovered

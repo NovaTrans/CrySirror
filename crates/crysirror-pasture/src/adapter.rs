@@ -75,7 +75,10 @@
 use crate::{
     audio::{self, Group},
     data::SystemTable,
-    game::{CommandBar, CommandDispatch, GameScreen, ItemScreen},
+    game::{
+        CommandBar, CommandDispatch, CommissionScreen, GameScreen, ItemScreen, NetworkScreen,
+        SkillsScreen,
+    },
     input::{self, SampledInput},
     render::{
         FormatArg, NativeDraw, PicTable, Scene, TextStyle, DIALOGUE_COLOR, DIALOGUE_SIZE_PX,
@@ -339,6 +342,9 @@ pub struct Screens {
     data: Option<DataScreen>,
     settings: Option<Settings>,
     item: Option<ItemScreen>,
+    commission: Option<CommissionScreen>,
+    network: Option<NetworkScreen>,
+    skills: Option<SkillsScreen>,
     halted: bool,
 }
 
@@ -359,6 +365,9 @@ impl Screens {
             data: None,
             settings: None,
             item: None,
+            commission: None,
+            network: None,
+            skills: None,
             halted: false,
         }
     }
@@ -403,6 +412,36 @@ impl Screens {
         self.item.as_mut()
     }
 
+    /// The open commission board, if any.
+    pub fn commission(&self) -> Option<&CommissionScreen> {
+        self.commission.as_ref()
+    }
+
+    /// The open commission board, for mutation.
+    pub fn commission_mut(&mut self) -> Option<&mut CommissionScreen> {
+        self.commission.as_mut()
+    }
+
+    /// The open network hub, if any.
+    pub fn network(&self) -> Option<&NetworkScreen> {
+        self.network.as_ref()
+    }
+
+    /// The open network hub, for mutation.
+    pub fn network_mut(&mut self) -> Option<&mut NetworkScreen> {
+        self.network.as_mut()
+    }
+
+    /// The open skills page, if any.
+    pub fn skills(&self) -> Option<&SkillsScreen> {
+        self.skills.as_ref()
+    }
+
+    /// The open skills page, for mutation.
+    pub fn skills_mut(&mut self) -> Option<&mut SkillsScreen> {
+        self.skills.as_mut()
+    }
+
     /// The game screen-state word (`0xc4bdf5c`).
     pub const fn game_screen(&self) -> GameScreen {
         self.game
@@ -422,7 +461,7 @@ impl Screens {
             }
             other => bail!(
                 "the page scheduler stored game screen state {other:#x}: the measured rows \
-                 store 0 (map) and 0x42b50a dispatches 0x14/0x15 through their own paths"
+                 store 0 (map) and 0x42b50a dispatches 4/5/0x14/0x15 through their own paths"
             ),
         }
     }
@@ -458,23 +497,30 @@ impl Screens {
     /// `0x41341`, followed by clearing the title object with `0x407190`
     /// (`0x4134b`). The controller's destination-0 switch reaches the same
     /// state after its fade (`0x40818f`–`0x408206`), which is the in-game
-    /// return-to-title path (design 08.19); both leave the DATA and settings
-    /// screens.
+    /// return-to-title path (design 08.19); both leave the DATA, settings,
+    /// commission, network and skills screens.
     pub fn enter_title(&mut self) {
         self.screen = Screen::Title;
         self.title.clear();
         self.data = None;
         self.settings = None;
+        self.commission = None;
+        self.network = None;
+        self.skills = None;
     }
 
     /// The game stores (`0x408381`, `0x408578`): enter the game with the map
-    /// screen (`0xc4bdf5c = 0`) and leave the DATA and settings screens.
+    /// screen (`0xc4bdf5c = 0`) and leave the DATA, settings, commission,
+    /// network and skills screens.
     pub fn enter_game(&mut self) {
         self.screen = Screen::Game;
         self.game = GameScreen::Map;
         self.bar.clear();
         self.data = None;
         self.settings = None;
+        self.commission = None;
+        self.network = None;
+        self.skills = None;
     }
 
     /// The exit item (`0x4440fe`: `exit(0)`).
@@ -567,6 +613,62 @@ impl Screens {
     /// game screen state 0 and clear the bar hover.
     pub fn close_item(&mut self) -> bool {
         let open = self.item.take().is_some();
+        self.game = GameScreen::Map;
+        self.bar.clear();
+        open
+    }
+
+    /// The commission entry (`0x42a19f`): store screen state 4 and open the
+    /// board. The same arm clears the two hover words the board reads
+    /// (`0xc4bde78` row hover, `0xc4bde80` close hover), which
+    /// [`CommissionScreen::new`] starts with; it also clears `0xc4bde7c` and
+    /// the slot-0 alert badge (`0xc4bc3a0` + 4 * slot), neither of which the
+    /// port models.
+    pub fn open_commission(&mut self, commission: CommissionScreen) {
+        self.game = GameScreen::Commission;
+        self.commission = Some(commission);
+    }
+
+    /// The commission close paths (`0x41a6fe`/`0x41a708`): leave the board,
+    /// store game screen state 0 and clear the bar hover.
+    pub fn close_commission(&mut self) -> bool {
+        let open = self.commission.take().is_some();
+        self.game = GameScreen::Map;
+        self.bar.clear();
+        open
+    }
+
+    /// The network entry (`0x42a22c`): store screen state 6 and open the hub.
+    /// The same arm clears the hover, the sub-page word and the close hover
+    /// (`0xc4bde6c`, `0xc4bde70`, `0xc4bde74`), which [`NetworkScreen::new`]
+    /// starts with.
+    pub fn open_network(&mut self, network: NetworkScreen) {
+        self.game = GameScreen::Network;
+        self.network = Some(network);
+    }
+
+    /// The network close path (`0x41948d`–`0x41949c`): leave the hub, store
+    /// game screen state 0 and clear the bar hover.
+    pub fn close_network(&mut self) -> bool {
+        let open = self.network.take().is_some();
+        self.game = GameScreen::Map;
+        self.bar.clear();
+        open
+    }
+
+    /// The skills entry (`0x42a266`): store screen state 7 and open the page.
+    /// The same arm clears the icon hover and the close hover (`0xc4bdf34`,
+    /// `0xc4bdf38`) and the slot-3 alert badge (`0xc4bc3a0` + 12), which
+    /// [`SkillsScreen::new`] starts with.
+    pub fn open_skills(&mut self, skills: SkillsScreen) {
+        self.game = GameScreen::Skills;
+        self.skills = Some(skills);
+    }
+
+    /// The skills close path (`0x41f8ea`–`0x41f8f4`): leave the page, store
+    /// game screen state 0 and clear the bar hover.
+    pub fn close_skills(&mut self) -> bool {
+        let open = self.skills.take().is_some();
         self.game = GameScreen::Map;
         self.bar.clear();
         open
@@ -1054,6 +1156,16 @@ fn draw_hud(
         settings.draw(scene, host)?;
     } else if let Some(item) = screens.item() {
         item.draw(scene, host, text)?;
+    } else if let Some(commission) = screens.commission() {
+        // The board owns the game frame (`0x42b50a` dispatches state 4 to
+        // `0x41a370`; the draw dispatch reaches `0x41a720`).
+        commission.draw(scene, host, text, image)?;
+    } else if let Some(network) = screens.network() {
+        // State 6 (`0x4191f0` update, `0x419520` draw).
+        network.draw(scene, host, text, image)?;
+    } else if let Some(skills) = screens.skills() {
+        // State 7 (`0x41f5f0` update, `0x41f910` draw).
+        skills.draw(scene, host, text, image)?;
     } else if let Some(data) = screens.data() {
         data.draw(scene, host, text)?;
     } else if screens.command_bar_gate(script_state) || script_state != 0 {
@@ -1089,9 +1201,10 @@ fn consume_pointer(input: &mut InputFrame) {
         | buttons::WHEEL_DOWN);
 }
 
-/// The game's pre-tick input routing: the settings screen or the DATA screen
-/// when one is open, else the command bar's hover and click (`0x42ec50`,
-/// `0x423890`, `0x42a0d0`).
+/// The game's pre-tick input routing: the settings screen, the item box, the
+/// commission board or the DATA screen when one is open, else the command
+/// bar's hover and click (`0x42ec50`, `0x415280`, `0x41a370`, `0x423890`,
+/// `0x42a0d0`).
 fn route_game_ui(
     host: &mut dyn HostServices,
     client: ClientId,
@@ -1122,6 +1235,84 @@ fn route_game_ui(
             .update(&pointer, input::escape_pressed(input));
         if update.close {
             screens.close_item();
+        }
+        if update.hit || update.close {
+            consume_pointer(input);
+        }
+        return Ok(());
+    }
+    if screens.commission().is_some() {
+        let pointer = data_pointer(input);
+        // The board reads the live day counter (`0xc4bc320`) for its expiry
+        // pass (`0x426e19`) and takes the ESC binding through the same
+        // right-press byte, which is its own close path (`0x41a6f5`).
+        let day = machine.hooks().game.day().day();
+        let update = screens
+            .commission_mut()
+            .expect("the commission board is open")
+            .update(&pointer, day);
+        if let Some(action) = update.action {
+            // Every row action targets a screen the port does not hold: the
+            // person assignment (controller destination 3), the skills page
+            // (state 7), and the special page/state behind commission 7. The
+            // record writer is unlocated too, so a real board is always empty;
+            // the action stays a named Open instead of switching a state.
+            bail!(
+                "Open: the commission row action {action:?} is not recovered (click arms \
+                 0x41a4ac-0x41a52d, 0x41a537, 0x41a593 and 0x41a60d; the commission record \
+                 writer at 0xc4bcef0 is unlocated, so a fresh board is empty)"
+            );
+        }
+        if update.close {
+            screens.close_commission();
+        }
+        if update.hit || update.close {
+            consume_pointer(input);
+        }
+        return Ok(());
+    }
+    if screens.network().is_some() {
+        let pointer = data_pointer(input);
+        // The hub reads the two in-game cell boxes and the close paths
+        // (`0x4191f0`); its sub-pages (page 1/2/4/5) are not recovered.
+        let update = screens
+            .network_mut()
+            .expect("the network hub is open")
+            .update(&pointer);
+        if let Some(action) = update.action {
+            bail!(
+                "Open: the network cell action {action:?} is not recovered (the page bodies \
+                 0x41b290, 0x416380 and 0x414000 and their draws 0x41baa0, 0x416a90 and \
+                 0x4144a0 are not read; the port holds the hub only)"
+            );
+        }
+        if update.close {
+            screens.close_network();
+        }
+        if update.hit || update.close {
+            consume_pointer(input);
+        }
+        return Ok(());
+    }
+    if screens.skills().is_some() {
+        let pointer = data_pointer(input);
+        // The page reads the nine icon boxes, the two counters and the close
+        // paths (`0x41f5f0`); the purchase path spends counters the port does
+        // not model and mutates the commission board and a network unlock.
+        let update = screens
+            .skills_mut()
+            .expect("the skills page is open")
+            .update(&pointer);
+        if let Some(action) = update.action {
+            bail!(
+                "Open: the skills action {action:?} is not wired (the purchase path \
+                 0x41f72a-0x41f7a5 spends 0xc4bc34c/0xc4bc318, removes commission 6 at \
+                 0x41f7c0 and unlocks network slot 5 at 0x41f81b; none of those writers \
+                 has a port model)"
+            );
+        }
+        if update.close {
+            screens.close_skills();
         }
         if update.hit || update.close {
             consume_pointer(input);
@@ -1160,9 +1351,27 @@ fn route_game_ui(
     if hit.is_some() && input.buttons_pressed & buttons::MOUSE_LEFT != 0 {
         if let Some(item) = screens.bar().click(input.pointer_x, input.pointer_y)? {
             match item.dispatch()? {
+                Some(CommandDispatch::Commission) => {
+                    // `0x42a19f`: screen state 4 with the two hover words
+                    // cleared. The record writer is unlocated, so the board
+                    // opens empty.
+                    screens.open_commission(CommissionScreen::new());
+                }
                 Some(CommandDispatch::Item) => {
                     // `0x42a1d1`: screen state 5 with both hover words cleared.
                     screens.open_item(ItemScreen::new());
+                }
+                Some(CommandDispatch::Network) => {
+                    // `0x42a22c`: screen state 6 with the hover, the sub-page
+                    // word and the close hover cleared. The unlock and badge
+                    // arrays belong to the save reader, so the hub opens empty.
+                    screens.open_network(NetworkScreen::new());
+                }
+                Some(CommandDispatch::Skills) => {
+                    // `0x42a266`: screen state 7 with the two hover words
+                    // cleared. The learned array belongs to the save reader, so
+                    // the page opens with every skill unlearned.
+                    screens.open_skills(SkillsScreen::new());
                 }
                 Some(CommandDispatch::Data) => {
                     let list = SlotList::scan(host, client)?;

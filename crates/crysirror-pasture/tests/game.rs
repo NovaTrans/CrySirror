@@ -1,7 +1,9 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
 //! Game-screen contracts of the implemented title archive: the six-slot
-//! command bar (`0x42a0d0`/`0x42bf10`) and the shared DATA save/load screen
-//! (`0x423890`/`0x424270`) in its save direction.
+//! command bar (`0x42a0d0`/`0x42bf10`), the shared DATA save/load screen
+//! (`0x423890`/`0x424270`) in its save direction, the commission board
+//! (`0x41a370`/`0x41a720`), the network hub (`0x4191f0`/`0x419520`) and the
+//! skills page (`0x41f5f0`/`0x41f910`).
 //!
 //! Every fixture is synthetic: the executable image carries the recovered
 //! `pic\menu\map.tad` literal, the label-table segments are placeholder units
@@ -28,8 +30,9 @@ use crysirror_pasture::{
     adapter::{Screen, Screens},
     data::{self, SystemTable},
     game::{
-        self, CommandDispatch, CommandItem, CommandBar, GameScreen, ItemScreen, ItemSlot,
-        HIGHLIGHT_SEGMENT, ICON_SEGMENT, ITEMS, SITE,
+        self, CommandBar, CommandDispatch, CommandItem, CommissionAction, CommissionRow,
+        CommissionScreen, GameScreen, HIGHLIGHT_SEGMENT, ICON_SEGMENT, ITEMS, ItemScreen,
+        ItemSlot, NetworkScreen, SkillAction, SkillResources, SkillsScreen, SITE,
     },
     render::{NATIVE_FACE, PicTable, Scene},
     rules::{self, CountingHook, GameState},
@@ -57,7 +60,10 @@ const MAP_RVA: u32 = 0x76398;
 /// RVA of the `pic\menu\item.tad` literal the item box addresses
 /// (`0x4519d`).
 const ITEM_TAD_RVA: u32 = 0x763BC;
-const RDATA_SIZE: usize = (ITEM_TAD_RVA - RDATA_VA) as usize + 0x40;
+/// RVA of the `pic\icon\tech.tad` literal the skills page addresses
+/// (`0x4452ab` pushes `0x47664c`).
+const SKILL_ICON_RVA: u32 = 0x7664C;
+const RDATA_SIZE: usize = (SKILL_ICON_RVA - RDATA_VA) as usize + 0x40;
 /// The fan-patch section the pool scan expects (`text::POOL_SECTIONS`); the
 /// fixture leaves it empty.
 const TRSTR_VA: u32 = 0x77000;
@@ -73,6 +79,38 @@ const ITEM_POOL_IDS: [u32; 12] = [
     0x4CF94, 0x4D014, 0x4D088, 0x4D0E0, 0x4D144, 0x4D1E0, 0x4D25C, 0x4D2C0, 0x4D328, 0x4D378,
     0x4D3F4,
 ];
+
+/// The commission board's own text ids: the title, the empty marker, the DAY
+/// template, the fee label, the fee template and the execute label. Every id
+/// is the RVA of the run the native body pushes; the fixture fills them with
+/// placeholder units, never game text.
+const COMMISSION_TITLE_RVA: u32 = 0x75170;
+const COMMISSION_EMPTY_RVA: u32 = 0x75224;
+const COMMISSION_DAY_RVA: u32 = 0x75230;
+const COMMISSION_FEE_LABEL_RVA: u32 = 0x75248;
+const COMMISSION_EXECUTE_RVA: u32 = 0x75250;
+const COMMISSION_FEE_FORMAT_RVA: u32 = 0x50880;
+
+/// The board title placeholder: two kana so the pool admits the run.
+fn commission_title() -> String {
+    "\u{3042}\u{3044}T".to_owned()
+}
+
+/// The empty-board marker placeholder; one unit, so the draw reads it in place.
+fn commission_empty() -> String {
+    "\u{25cb}".to_owned()
+}
+
+/// One row-label placeholder, by 0-based commission-table row.
+fn commission_label(index: usize) -> String {
+    format!("\u{3042}\u{3044}L{index}")
+}
+
+/// The DAY template placeholder: the test proves the `%d` substitution without
+/// carrying the native template.
+fn commission_day_template() -> String {
+    "D%dZ".to_owned()
+}
 
 /// One fixture placeholder for `ITEM_POOL_IDS`; the units are escapes, never
 /// game text.
@@ -152,6 +190,7 @@ fn pe_with_labels() -> Vec<u8> {
     for (rva, literal) in [
         (MAP_RVA, "pic\\menu\\map.tad"),
         (ITEM_TAD_RVA, "pic\\menu\\item.tad"),
+        (SKILL_ICON_RVA, "pic\\icon\\tech.tad"),
     ] {
         let mut cursor = RDATA_RAW + (rva - RDATA_VA) as usize;
         for unit in literal.encode_utf16() {
@@ -169,6 +208,23 @@ fn pe_with_labels() -> Vec<u8> {
     for (index, id) in ITEM_POOL_IDS.iter().enumerate() {
         let text = item_placeholder(index);
         put_segment(&mut image, *id, &text);
+    }
+    image
+}
+
+/// [`pe_with_labels`] plus the commission board's text ids: the title and the
+/// seven row labels as pooled runs, and the empty marker, DAY template, fee
+/// label, fee template and execute label as short runs the pool leaves out.
+fn pe_with_commission_labels() -> Vec<u8> {
+    let mut image = pe_with_labels();
+    put_segment(&mut image, COMMISSION_TITLE_RVA, &commission_title());
+    put_segment(&mut image, COMMISSION_EMPTY_RVA, &commission_empty());
+    put_segment(&mut image, COMMISSION_DAY_RVA, &commission_day_template());
+    put_segment(&mut image, COMMISSION_FEE_LABEL_RVA, "FEE");
+    put_segment(&mut image, COMMISSION_EXECUTE_RVA, "GO");
+    put_segment(&mut image, COMMISSION_FEE_FORMAT_RVA, "%d P");
+    for (index, id) in game::COMMISSION_LABEL_IDS.iter().enumerate() {
+        put_segment(&mut image, *id, &commission_label(index));
     }
     image
 }
@@ -264,10 +320,14 @@ struct Host {
 impl Host {
     fn with_assets() -> Self {
         let mut files = BTreeMap::new();
-        files.insert("pic/menu/map.tad".to_owned(), tad(5, 13));
+        files.insert("pic/menu/map.tad".to_owned(), tad(5, 44));
         // `pic\menu\item.tad` (literal RVA `0x763bc`): the panel plus the two
-        // cell frames the item body draws.
-        files.insert("pic/menu/item.tad".to_owned(), tad(7, 3));
+        // cell frames the item body draws, and the board's row band, hover
+        // pair and close-button art (segments through `0xf`).
+        files.insert("pic/menu/item.tad".to_owned(), tad(7, 37));
+        // `pic\icon\tech.tad` (literal RVA `0x7664c`): the nine skill icons
+        // the page selects by segment 1..9.
+        files.insert("pic/icon/tech.tad".to_owned(), tad(9, 10));
         Self {
             files,
             ..Self::default()
@@ -671,18 +731,21 @@ fn pasture_game_menu_unknown_item_fails_by_name() {
         assert_eq!(CommandItem::from_index(index).unwrap().index(), index);
     }
 
-    // Slots 0, 2 and 3 open screens whose objects are unrecovered: a named
-    // `Open` with the state they store and the dispatch address range.
-    for index in [0, 2, 3] {
-        let error = CommandItem::from_index(index)
-            .unwrap()
-            .dispatch()
-            .expect_err("an unrecovered screen fails by name");
-        let text = format!("{error:#}");
-        assert!(text.contains("Open"), "{text}");
-        assert!(text.contains("0x42a0d0"), "{text}");
-        assert!(text.contains(&format!("state {}", index + 4)), "{text}");
-    }
+    // Slot 0 opens the recovered commission board (`0x42a19f` stores state 4);
+    // slot 2's arm stores state 6 (`0x42a22c`) and slot 3's state 7
+    // (`0x42a266`), and both screens are recovered.
+    assert_eq!(
+        CommandItem::from_index(0).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Commission)
+    );
+    assert_eq!(
+        CommandItem::from_index(2).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Network)
+    );
+    assert_eq!(
+        CommandItem::from_index(3).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Skills)
+    );
     // Slot 5 opens the settings screen (design 08.19: the sixth arm after the
     // six-slot loop stores state 0x15 @ 0x42a3aa); slot 4 is the DATA entry.
     assert_eq!(
@@ -1515,4 +1578,696 @@ fn pasture_settings_unknown_word_fails_by_name() {
     // three-volume block, not the whole blob.
     assert!(table.word(VOLUME_SLOT + 3).is_ok());
     assert!(settings::gain_word(&table, 3).is_err());
+}
+
+#[test]
+fn pasture_commission_board_opens_and_closes() {
+    // Slot 0's arm: `0x42a18c` tests hover word 1 and `0x42a19f` stores game
+    // screen state 4; the label table's entry 0 is the title (`0x475170`).
+    assert_eq!(GameScreen::Commission.native(), 4);
+    assert_eq!(GameScreen::Commission.name(), "commission");
+    assert_eq!(
+        CommandItem::from_index(0).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Commission)
+    );
+    assert_eq!((game::ROW_HIT_LEFT, game::ROW_HIT_RIGHT), (962, 1052));
+    assert_eq!(
+        (game::ROW_HIT_Y, game::ROW_STEP, game::ROW_HALF),
+        (193, 81, 21)
+    );
+    assert_eq!(game::COMMISSION_ROWS, 4);
+    assert_eq!(game::COMMISSION_RECORD_BYTES, 0x10);
+    assert_eq!(game::EMPTY_BOX, Rect { x: 440, y: 305, width: 400, height: 40 });
+    assert_eq!(game::EMBLEM, Rect { x: 197, y: 97, width: 50, height: 50 });
+
+    // The four row bands, both inclusive edges and the 4-px gaps between them.
+    for slot in 0..game::COMMISSION_ROWS {
+        let centre = 193 + 81 * slot as i32;
+        for (x, y) in [(1007, centre), (962, centre - 21), (1052, centre + 21)] {
+            assert!(game::commission_row_hit(slot, x, y), "({x},{y})");
+        }
+        for (x, y) in [
+            (961, centre),
+            (1053, centre),
+            (1007, centre - 22),
+            (1007, centre + 22),
+        ] {
+            assert!(!game::commission_row_hit(slot, x, y), "({x},{y})");
+        }
+    }
+    assert!(!game::commission_row_hit(game::COMMISSION_ROWS, 1007, 193));
+
+    // The empty board: the frame carries the `item.tad` panel, the `map.tad`
+    // slot-0 emblem, the title, the in-place empty marker and the close art.
+    let image = pe_with_commission_labels();
+    let table = crysirror_pasture::text::scan_pool(&image).unwrap();
+    let mut host = Host::with_assets();
+    let screen = CommissionScreen::new();
+    assert!(screen.is_empty());
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    screen
+        .draw(&mut scene, &mut host, &table, &image)
+        .expect("the board frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(batch.len(), 5, "panel, emblem, title, empty marker, close art");
+    assert_eq!(sprite(&batch[0]).2, game::PANEL, "the shared panel quad");
+    assert_eq!(sprite(&batch[1]).2, game::EMBLEM, "the slot-0 icon quad");
+    assert_eq!(
+        text_runs(&batch),
+        vec![commission_title(), commission_empty()]
+    );
+    let (_, title) = text_visual(&batch[2]);
+    assert_eq!(
+        title.bounds,
+        Rect { x: game::TITLE_BOX.x, y: game::TITLE_BOX.y, width: 200, height: 30 },
+        "the 24 px title box"
+    );
+    let (_, empty) = text_visual(&batch[3]);
+    assert_eq!(
+        empty.bounds,
+        Rect { x: 440, y: 305, width: 400, height: 30 }
+    );
+    assert_eq!(sprite(&batch[4]).2, game::CLOSE_BOX, "the close-button art");
+
+    // Entry and exit words: `0x42a19f` stores state 4, `0x41a6fe`/`0x41a708`
+    // store state 0 and clear the bar hover.
+    let mut screens = Screens::new();
+    screens.enter_game();
+    screens.bar_mut().pointer(1207, 135);
+    assert_eq!(screens.bar().hover(), 1, "slot 0 is hovered");
+    screens.open_commission(CommissionScreen::new());
+    assert_eq!(screens.game_screen(), GameScreen::Commission);
+    assert_eq!(screens.game_screen().native(), 4);
+    assert!(screens.commission().is_some());
+    assert!(screens.close_commission());
+    assert_eq!(screens.game_screen(), GameScreen::Map);
+    assert_eq!(screens.bar().hover(), 0, "the close clears the bar hover");
+    assert!(screens.commission().is_none());
+    // Both game entries drop the board.
+    screens.open_commission(CommissionScreen::new());
+    screens.enter_title();
+    assert!(screens.commission().is_none());
+    screens.enter_game();
+    screens.open_commission(CommissionScreen::new());
+    screens.enter_game();
+    assert!(screens.commission().is_none());
+
+    // Close paths: a right press anywhere (`0x41a6f5`) and a left press inside
+    // the box (`0x41a6e2`–`0x41a6f3`); a left press on the empty table does
+    // nothing (`testl (%edi); jle` @ `0x41a394`).
+    let mut board = CommissionScreen::new();
+    let update = board.update(
+        &DataPointer {
+            x: 640,
+            y: 360,
+            right_pressed: true,
+            ..DataPointer::default()
+        },
+        1,
+    );
+    assert!(!board.close_hover(), "the pointer is outside the box");
+    assert!(update.close && update.hit, "any right press leaves");
+    let update = board.update(&press(1048, 121), 1);
+    assert!(board.close_hover());
+    assert!(update.close && update.hit, "the close box leaves");
+    let update = board.update(&press(1007, 193), 1);
+    assert_eq!(board.hover(), 0, "the empty table has no row to hover");
+    assert!(!update.hit && !update.close, "the empty table consumes nothing");
+    assert_eq!(update.action, None);
+}
+
+#[test]
+fn pasture_commission_rows_draw_and_expire() {
+    // Record ids are the ones the click table dispatches: 1..5, 6 and 7.
+    for id in 0..=8 {
+        let outcome = CommissionRow::new(id, 5, 1, 2);
+        match id {
+            1..=7 => assert_eq!(outcome.unwrap().id(), id),
+            _ => {
+                let text = format!("{:#}", outcome.unwrap_err());
+                assert!(text.contains("0x47bcf0"), "{text}");
+            }
+        }
+    }
+    assert_eq!(game::commission_label_id(1).unwrap(), 0x4C990);
+    assert_eq!(game::commission_label_id(7).unwrap(), 0x4CA88);
+    assert!(game::commission_label_id(0).is_err());
+    assert!(game::commission_label_id(8).is_err());
+    assert_eq!(game::EXECUTION_FEE, 3000, "push $0xbb8 @ 0x41ad69");
+
+    let image = pe_with_commission_labels();
+    let table = crysirror_pasture::text::scan_pool(&image).unwrap();
+
+    // A dated row draws its pooled label, the DAY template's `%d`, the fee
+    // label plus the formatted constant, and the execute label.
+    let row = CommissionRow::new(1, 5, 1, 2).unwrap();
+    let mut board = CommissionScreen::new();
+    let slot = board.insert(row).unwrap();
+    assert_eq!(slot, 0);
+    let update = board.update(&pointer(1007, 193), 4);
+    assert!(!update.hit && update.action.is_none(), "hover alone dispatches nothing");
+    assert_eq!(board.hover(), 1, "0x41a408 stores the 1-based row");
+    let mut host = Host::with_assets();
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    board.draw(&mut scene, &mut host, &table, &image).unwrap();
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(
+        text_runs(&batch),
+        vec![
+            commission_title(),
+            commission_label(0),
+            "D5Z".to_owned(),
+            "FEE".to_owned(),
+            "3000 P".to_owned(),
+            "GO".to_owned(),
+        ]
+    );
+    assert_eq!(
+        game::commission_row_band(0),
+        Rect { x: 207, y: 232, width: 866, height: 5 }
+    );
+    assert_eq!(
+        game::commission_label_box(0, row),
+        Rect { x: 265, y: 157, width: 800, height: 40 }
+    );
+    assert_eq!(
+        game::commission_day_box(0),
+        Rect { x: 265, y: 209, width: 800, height: 40 }
+    );
+    assert_eq!(
+        game::commission_fee_label_box(0),
+        Rect { x: 150, y: 189, width: 800, height: 40 }
+    );
+    assert_eq!(
+        game::commission_fee_box(0),
+        Rect { x: 260, y: 189, width: 400, height: 40 }
+    );
+    assert_eq!(
+        game::commission_execute_box(0),
+        Rect { x: 907, y: 172, width: 200, height: 40 }
+    );
+    assert_eq!(
+        game::commission_hover_band(0, row),
+        Rect { x: 207, y: 136, width: 866, height: 42 }
+    );
+    assert_eq!(
+        game::commission_hover_chip(0, row),
+        Rect { x: 962, y: 136, width: 90, height: 42 }
+    );
+    // The sprites in draw order: panel, emblem, row band, the two hover
+    // quads, the close art.
+    let rects: Vec<Rect> = batch
+        .iter()
+        .filter_map(|command| match command {
+            Command::PutVisual { node, .. } => match &node.visual {
+                Visual::Sprite(sprite) => Some(sprite.bounds),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        rects,
+        vec![
+            game::PANEL,
+            game::EMBLEM,
+            game::commission_row_band(0),
+            game::commission_hover_band(0, row),
+            game::commission_hover_chip(0, row),
+            game::CLOSE_BOX,
+        ]
+    );
+
+    // The click table: 1..5 store destination 3 and target id+1 (`0x41a4ac`),
+    // 6 stores state 7 (`0x41a537`), 7 keeps both outcomes of the item-array
+    // guard (`0x41a593`, `0x41a60d`).
+    let update = board.update(&press(1007, 193), 4);
+    assert!(update.hit && !update.close);
+    assert_eq!(
+        update.action,
+        Some(CommissionAction::Assign { destination: 3, target: 2 })
+    );
+    for (id, action) in [
+        (6, CommissionAction::Skills { state: 7 }),
+        (
+            7,
+            CommissionAction::Special {
+                page: 0x487c80,
+                state: 0xa,
+            },
+        ),
+    ] {
+        let mut board = CommissionScreen::new();
+        board.insert(CommissionRow::new(id, 9, 0, 2).unwrap()).unwrap();
+        let update = board.update(&press(1007, 193), 1);
+        assert_eq!(update.action, Some(action), "commission {id}");
+    }
+
+    // A record with neither deadline nor art segment draws its label only
+    // (`0x41aba7` jumps past the DAY/fee/execute block) at the other anchor.
+    let plain = CommissionRow::new(2, 0, 0, 0).unwrap();
+    let mut board = CommissionScreen::new();
+    board.insert(plain).unwrap();
+    let mut host = Host::with_assets();
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    board.draw(&mut scene, &mut host, &table, &image).unwrap();
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(
+        text_runs(&batch),
+        vec![commission_title(), commission_label(1)]
+    );
+    assert_eq!(
+        game::commission_label_box(0, plain),
+        Rect { x: 265, y: 173, width: 800, height: 40 }
+    );
+
+    // Expiry (`0x426e19`): a record leaves once the live day is not before its
+    // deadline; the native shift skips the record it moves into the vacated
+    // slot, so two consecutive expired rows take two passes.
+    let mut board = CommissionScreen::new();
+    for id in 1..=3 {
+        board.insert(CommissionRow::new(id, if id == 3 { 9 } else { 3 }, 1, 2).unwrap()).unwrap();
+    }
+    assert_eq!(board.expire(2), 0, "day 2 is before both deadlines");
+    assert_eq!(board.rows()[0].unwrap().id(), 1);
+    assert_eq!(board.expire(3), 1, "the first expired row shifts the rest up");
+    assert_eq!(board.rows()[0].unwrap().id(), 2);
+    assert_eq!(board.expire(3), 1, "the shifted row is tested next tick");
+    assert_eq!(board.rows()[0].unwrap().id(), 3);
+    assert_eq!(board.expire(9), 1);
+    assert!(board.is_empty());
+    // The four slots are the whole array: a fifth insert fails by name.
+    let mut full = CommissionScreen::new();
+    for _ in 0..game::COMMISSION_ROWS {
+        full.insert(CommissionRow::new(1, 9, 0, 0).unwrap()).unwrap();
+    }
+    let error = format!(
+        "{:#}",
+        full.insert(CommissionRow::new(1, 9, 0, 0).unwrap())
+            .unwrap_err()
+    );
+    assert!(error.contains("0xc4bcef0"), "{error}");
+}
+
+
+// -- the network hub and the skills page (slots 2 and 3) ---------------------
+
+/// Placeholders for the network hub's pool ids: the title plus the five
+/// service labels.
+fn pe_with_network_labels() -> Vec<u8> {
+    let mut image = pe_with_labels();
+    put_segment(&mut image, game::NETWORK_TITLE_ID, "\u{3042}\u{3044}N");
+    // The native label runs sit 8..16 bytes apart, so each placeholder is one
+    // kana plus one digit: two units, the pool's admission size.
+    for (slot, id) in game::NETWORK_LABEL_IDS.iter().enumerate() {
+        put_segment(&mut image, *id, &format!("\u{3042}{slot}"));
+    }
+    image
+}
+
+/// The low four hex digits of a run id, for a readable fixture placeholder.
+fn hex4(id: u32) -> String {
+    format!("{:04x}", id & 0xffff)
+}
+
+/// Placeholders for the skills page's pool ids: the title, the nine names, the
+/// description runs and the two research templates. The shared empty run
+/// (`0x4c920`) stays unwritten, so its rows have no second line.
+fn pe_with_skill_labels() -> Vec<u8> {
+    let mut image = pe_with_labels();
+    put_segment(&mut image, game::SKILL_TITLE_ID, "\u{3042}\u{3044}S");
+    // Several rows share one description run, so the placeholder is keyed by
+    // the run's RVA rather than by the row that points at it.
+    let mut runs: std::collections::BTreeMap<u32, String> = std::collections::BTreeMap::new();
+    for (slot, row) in game::SKILL_ROWS.iter().enumerate() {
+        runs.insert(row.name(), format!("\u{3042}\u{3044}T{slot}"));
+        runs.insert(row.description(), format!("\u{3042}\u{3044}D{}", hex4(row.description())));
+        if row.effect() != game::SKILL_NO_EFFECT_ID {
+            runs.insert(row.effect(), format!("\u{3042}\u{3044}E{}", hex4(row.effect())));
+        }
+    }
+    for (id, text) in runs {
+        put_segment(&mut image, id, &text);
+    }
+    put_segment(&mut image, game::SKILL_RESEARCH_CONVERT_ID, "P%d>%d");
+    put_segment(&mut image, game::SKILL_RESEARCH_ID, "P%d");
+    image
+}
+
+#[test]
+fn pasture_network_hub_opens_and_closes() {
+    // Slot 2's arm (`0x42a227`) stores state 6 at `0x42a22c`; the title is
+    // label-table entry 2 (`0x4a348c` + 16 -> `0x475180`).
+    assert_eq!(GameScreen::Network.native(), 6);
+    assert_eq!(GameScreen::Network.name(), "network");
+    assert_eq!(game::NETWORK_TITLE_ID, 0x75180);
+    assert_eq!(
+        CommandItem::from_index(2).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Network)
+    );
+
+    // The recovered cell geometry: four columns on row 0 and slot 4 alone on
+    // row 1 (the draw resets its column counter every four cells).
+    assert_eq!((game::NETWORK_CELL_X, game::NETWORK_CELL_STEP_X), (291, 135));
+    assert_eq!((game::NETWORK_CELL_Y, game::NETWORK_CELL_STEP_Y), (231, 157));
+    assert_eq!(game::network_cell(3), (3, 0));
+    assert_eq!(game::network_cell(4), (0, 1));
+    assert_eq!(game::network_centre(1), (426, 231));
+    assert_eq!(game::network_centre(4), (291, 388));
+    assert_eq!(
+        game::network_band(0),
+        Rect { x: 240, y: 190, width: 102, height: 82 }
+    );
+    assert_eq!(
+        game::network_hover(0),
+        Rect { x: 235, y: 185, width: 112, height: 92 }
+    );
+    assert_eq!(
+        game::network_label_box(0),
+        Rect { x: 191, y: 271, width: 200, height: 40 }
+    );
+    assert_eq!(
+        game::network_badge(0),
+        Rect { x: 321, y: 185, width: 26, height: 26 }
+    );
+    assert_eq!(game::NETWORK_LABEL_IDS[0], 0x75DAC);
+    assert!(game::network_label_id(5).is_err(), "the draw caps at five");
+    assert_eq!(
+        (game::NETWORK_SHOP_BOX, game::NETWORK_LIVE_BOX),
+        (
+            Rect { x: 240, y: 187, width: 102, height: 120 },
+            Rect { x: 375, y: 187, width: 102, height: 120 }
+        )
+    );
+
+    // The two in-game boxes: cell 1 under page 0xf, cell 2 under page 0x10.
+    let mut hub = NetworkScreen::new();
+    let _ = hub.update(&pointer(291, 247));
+    assert_eq!(hub.hover(), 0, "no page word set");
+    hub.set_page_word(game::NETWORK_SHOP_GATE);
+    let update = hub.update(&pointer(291, 247));
+    assert_eq!(hub.hover(), 1, "0x41927c stores hover 1");
+    assert!(update.action.is_none(), "hover alone dispatches nothing");
+    let _ = hub.update(&pointer(426, 247));
+    assert_eq!(hub.hover(), 0, "cell 2 needs 0x10");
+    let update = hub.update(&press(291, 247));
+    assert!(update.hit);
+    assert_eq!(
+        update.action,
+        Some(game::NetworkAction::Shop { page: game::NETWORK_SHOP_PAGE })
+    );
+    hub.set_page_word(game::NETWORK_LIVE_GATE);
+    let update = hub.update(&press(426, 247));
+    assert_eq!(
+        update.action,
+        Some(game::NetworkAction::Live { page: game::NETWORK_LIVE_PAGE })
+    );
+    // Inclusive edges of the box.
+    hub.set_page_word(game::NETWORK_SHOP_GATE);
+    let _ = hub.update(&pointer(240, 187));
+    assert_eq!(hub.hover(), 1);
+    let _ = hub.update(&pointer(239, 187));
+    assert_eq!(hub.hover(), 0);
+
+    // The empty hub draws its chrome: the `item.tad` panel, the `map.tad`
+    // slot-2 icon, the title and the close art.
+    let image = pe_with_network_labels();
+    let table = crysirror_pasture::text::scan_pool(&image).unwrap();
+    let mut host = Host::with_assets();
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    NetworkScreen::new()
+        .draw(&mut scene, &mut host, &table, &image)
+        .expect("the hub frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(batch.len(), 4, "panel, icon, title, close art");
+    assert_eq!(sprite(&batch[0]).2, game::PANEL);
+    assert_eq!(sprite(&batch[1]).2, game::EMBLEM, "the slot-2 icon quad");
+    assert_eq!(text_runs(&batch), vec!["\u{3042}\u{3044}N".to_owned()]);
+    assert_eq!(sprite(&batch[3]).2, game::CLOSE_BOX);
+
+    // One unlocked, hovered slot: the hover band, the band, its pooled label,
+    // the badge and the close art.
+    let mut hub = NetworkScreen::new();
+    hub.unlock(0, 1).unwrap();
+    hub.set_page_word(game::NETWORK_SHOP_GATE);
+    let _ = hub.update(&pointer(291, 247));
+    assert_eq!(hub.hover(), 1);
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    hub.draw(&mut scene, &mut host, &table, &image)
+        .expect("the hub frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(
+        text_runs(&batch),
+        vec!["\u{3042}\u{3044}N".to_owned(), "\u{3042}0".to_owned()]
+    );
+    assert_eq!(batch.len(), 8, "panel, icon, title, hover, band, label, badge, close");
+    assert_eq!(sprite(&batch[3]).2, game::network_hover(0));
+    assert_eq!(sprite(&batch[4]).2, game::network_band(0));
+    assert_eq!(sprite(&batch[6]).2, game::network_badge(0));
+
+    // The close paths: a right press and the box both leave; the bar hover is
+    // cleared and the state returns to the map.
+    let mut screens = Screens::new();
+    screens.enter_game();
+    assert_eq!(screens.bar_mut().pointer(1207, 299), Some(2), "slot 2");
+    let item = screens.bar().click(1207, 299).unwrap().unwrap();
+    match item.dispatch().unwrap() {
+        Some(CommandDispatch::Network) => screens.open_network(NetworkScreen::new()),
+        other => panic!("slot 2 dispatched {other:?}"),
+    }
+    assert!(screens.network().is_some());
+    assert_eq!(screens.game_screen(), GameScreen::Network);
+    let update = screens.network_mut().unwrap().update(&DataPointer {
+        right_pressed: true,
+        ..DataPointer::default()
+    });
+    assert!(update.close);
+    assert!(screens.close_network());
+    assert_eq!(screens.game_screen(), GameScreen::Map);
+
+    screens.open_network(NetworkScreen::new());
+    let update = screens
+        .network_mut()
+        .unwrap()
+        .update(&press(game::CLOSE_BOX.x + 4, game::CLOSE_BOX.y + 4));
+    assert!(update.hit && update.close);
+    assert!(screens.close_network());
+    assert!(screens.network().is_none());
+    assert_eq!(screens.bar().hover(), 0, "the close path clears the bar hover");
+}
+
+#[test]
+fn pasture_skills_page_opens_and_closes() {
+    // Slot 3's arm (`0x42a256`) stores state 7 at `0x42a266`; the title is
+    // label-table entry 3 (`0x4a348c` + 24 -> `0x475188`).
+    assert_eq!(GameScreen::Skills.native(), 7);
+    assert_eq!(GameScreen::Skills.name(), "skills");
+    assert_eq!(game::SKILL_TITLE_ID, 0x75188);
+    assert_eq!(game::SKILL_ICON_SITE, 0x7664C);
+    assert_eq!(
+        CommandItem::from_index(3).unwrap().dispatch().unwrap(),
+        Some(CommandDispatch::Skills)
+    );
+
+    // The nine rows of `0x47bfa8`: prerequisite, research cost, funds, ids.
+    assert_eq!(game::SKILL_ROWS.len(), game::SKILLS);
+    assert_eq!(game::SKILL_ROWS[0].prerequisite(), 0);
+    assert_eq!(game::SKILL_ROWS[1].prerequisite(), 1);
+    assert_eq!(game::SKILL_ROWS[2].funds(), 10000);
+    assert_eq!(game::SKILL_ROWS[3].funds(), 30000);
+    assert_eq!(game::SKILL_ROWS[4].points(), 0);
+    assert_eq!(game::SKILL_ROWS[6].prerequisite(), 6);
+    assert_eq!(game::SKILL_ROWS[8].id(), 0xA);
+    assert_eq!(game::SKILL_CENTRES[0], (252, 213));
+    assert_eq!(game::SKILL_CENTRES[4], (990, 213));
+    assert_eq!(game::SKILL_CENTRES[8], (560, 392));
+    assert_eq!(game::SKILL_POINT_VALUE, 500, "imull $0x1f4 @ 0x41f6f6");
+
+    // The icon hit strip is inclusive on the +/-33 extent.
+    assert!(game::skill_hit(0, 252, 213));
+    assert!(game::skill_hit(0, 219, 180));
+    assert!(!game::skill_hit(0, 218, 213));
+    assert!(!game::skill_hit(game::SKILLS, 252, 213));
+
+    // A click checks the prerequisite and the two counters in the native
+    // order; a learned skill does nothing.
+    let mut page = SkillsScreen::new();
+    page.set_resources(SkillResources { points: 20, funds: 0 });
+    let update = page.update(&pointer(252, 213));
+    assert_eq!(page.hover(), 1);
+    assert!(update.action.is_none(), "hover alone dispatches nothing");
+    let update = page.update(&press(252, 213));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Learn {
+            skill: 0,
+            points: 5,
+            funds: 0,
+            removes_commission: None,
+            unlocks_service: None,
+        })
+    );
+    // Skill 3 requires skill 3 (1-based), which is unlearned: se 3.
+    let update = page.update(&press(637, 213));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Requires { skill: 3, prerequisite: 3 })
+    );
+    // Skill 3's 10000-point/30000-fund purchase carries the commission-6
+    // removal (`cmpl $2,%esi` @ 0x41f7b0).
+    page.set_resources(SkillResources { points: 50, funds: 50000 });
+    let update = page.update(&press(497, 213));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Learn {
+            skill: 2,
+            points: 10,
+            funds: 10000,
+            removes_commission: Some(6),
+            unlocks_service: None,
+        })
+    );
+    // With skill 3 learned the prerequisite passes, but 20000 funds are short
+    // of the 30000 the fourth skill costs.
+    page.grant(2).unwrap();
+    page.set_resources(SkillResources { points: 50, funds: 20000 });
+    let update = page.update(&press(637, 213));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Unaffordable { skill: 3, points: 10, funds: 30000 })
+    );
+    // The second side effect: skill 6 unlocks network slot 5 (`0xc4bc3dc`).
+    page.set_resources(SkillResources { points: 50, funds: 50000 });
+    let update = page.update(&press(252, 352));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Learn {
+            skill: 5,
+            points: 5,
+            funds: 0,
+            removes_commission: None,
+            unlocks_service: Some(4),
+        })
+    );
+    // The point-exchange skill (index 4) converts instead of learning, and
+    // with no points held it falls into the failure path.
+    page.set_resources(SkillResources { points: 3, funds: 0 });
+    let update = page.update(&press(990, 213));
+    assert_eq!(
+        update.action,
+        Some(SkillAction::Exchange { skill: 4, points: 3, funds: 1500 })
+    );
+    page.set_resources(SkillResources { points: 0, funds: 0 });
+    let update = page.update(&press(990, 213));
+    assert_eq!(update.action, Some(SkillAction::NoPoints { skill: 4 }));
+    // A learned skill sets the hover and leaves before the press is read.
+    page.grant(0).unwrap();
+    let update = page.update(&press(252, 213));
+    assert!(update.action.is_none(), "a learned skill leaves before the press");
+    assert!(!update.hit, "a learned skill consumes nothing");
+
+    // The empty page draws its chrome, the research line, nine frames, nine
+    // atlas icons and the four availability badges of the prerequisite-free
+    // skills (0, 2, 4 and 5).
+    let image = pe_with_skill_labels();
+    let table = crysirror_pasture::text::scan_pool(&image).unwrap();
+    let mut host = Host::with_assets();
+    let page = SkillsScreen::new();
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    page.draw(&mut scene, &mut host, &table, &image)
+        .expect("the page frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(text_runs(&batch), vec!["\u{3042}\u{3044}S", "P0"]);
+    assert_eq!(batch.len(), 4 + 9 + 9 + 4 + 1, "chrome, frames, icons, badges, close");
+    assert_eq!(
+        sprite(&batch[4]).2,
+        game::square(252, 213, game::SKILL_HIT_HALF),
+        "the unlearned frame"
+    );
+    assert_eq!(
+        sprite(&batch[5]).2,
+        game::square(252, 213, game::SKILL_ICON_HALF),
+        "the atlas icon quad"
+    );
+    assert_eq!(
+        sprite(&batch[6]).2,
+        game::square(252 + game::SKILL_BADGE_X, 213 + game::SKILL_BADGE_Y, game::SKILL_BADGE_HALF),
+        "skill 0's availability badge"
+    );
+
+    // A hovered skill adds its pooled name and the description line; skill 0's
+    // second run is the shared empty run and draws nothing.
+    let mut page = SkillsScreen::new();
+    let _ = page.update(&pointer(252, 213));
+    assert_eq!(page.hover(), 1);
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    page.draw(&mut scene, &mut host, &table, &image)
+        .expect("the page frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(
+        text_runs(&batch),
+        vec![
+            "\u{3042}\u{3044}S".to_owned(),
+            "P0".to_owned(),
+            "\u{3042}\u{3044}T0".to_owned(),
+            format!("\u{3042}\u{3044}D{}", hex4(game::SKILL_ROWS[0].description())),
+        ]
+    );
+    let (_, name) = text_visual(&batch[26]);
+    assert_eq!(
+        (name.bounds.x, name.bounds.y, name.bounds.width),
+        (game::SKILL_INFO_BOX.x, game::SKILL_INFO_BOX.y, game::SKILL_INFO_BOX.width)
+    );
+    let (_, description) = text_visual(&batch[27]);
+    assert_eq!(description.bounds.y, game::SKILL_DESCRIPTION_Y);
+    assert_eq!(sprite(&batch[28]).2, game::CLOSE_BOX);
+
+    // A learned skill swaps the frame's footprint for the 32 px segment 0x23
+    // and its badge stays while the prerequisite is met.
+    page.grant(0).unwrap();
+    let mut scene = Scene::new(CLIENT, PicTable::scan(&image).unwrap());
+    page.draw(&mut scene, &mut host, &table, &image)
+        .expect("the page frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    assert_eq!(
+        sprite(&batch[4]).2,
+        game::square(252, 213, game::SKILL_LEARNED_HALF),
+        "the learned frame is 32 px"
+    );
+
+    // The close paths: a right press and the box both leave; the bar hover is
+    // cleared and the state returns to the map.
+    let mut screens = Screens::new();
+    screens.enter_game();
+    let item = screens.bar().click(1207, 135 + 82 * 3).unwrap().unwrap();
+    match item.dispatch().unwrap() {
+        Some(CommandDispatch::Skills) => screens.open_skills(SkillsScreen::new()),
+        other => panic!("slot 3 dispatched {other:?}"),
+    }
+    assert!(screens.skills().is_some());
+    assert_eq!(screens.game_screen(), GameScreen::Skills);
+    let update = screens.skills_mut().unwrap().update(&DataPointer {
+        right_pressed: true,
+        ..DataPointer::default()
+    });
+    assert!(update.close);
+    assert!(screens.close_skills());
+    assert_eq!(screens.game_screen(), GameScreen::Map);
+
+    screens.open_skills(SkillsScreen::new());
+    let update = screens
+        .skills_mut()
+        .unwrap()
+        .update(&press(game::CLOSE_BOX.x + 4, game::CLOSE_BOX.y + 4));
+    assert!(update.hit && update.close);
+    assert!(screens.close_skills());
+    assert_eq!(screens.bar().hover(), 0, "the close path clears the bar hover");
 }
