@@ -373,6 +373,23 @@ impl Bindings {
         self.key_overrides.clear();
     }
 
+    /// Whether this frame's override words carry a synthesised **push**.
+    ///
+    /// `e:overrideKey{status=…}` writes `(status & 0x3e) | 1` and the three
+    /// bits the `isDown`/`isDownEdge`/`isUpEdge` readers test are `4`/`8`/`16`
+    /// (body 0x143680); the framework's only other status value is `32`
+    /// (`system/adv/vsync.lua:42`, `:48`, `:54`, `:74`, `:100`, `:112`,
+    /// `:129`, `:147`), which writes `0x21` and is the framework's way of
+    /// asking the engine to *generate a key press*: `adv_click` turns a
+    /// click-wait advance into `flg.exclick = 124` (`system/adv/adv.lua:188`)
+    /// and `vsync` converts exactly that into `overrideKey{key=124,
+    /// status=32}`. The native input poll publishes the word as the key's
+    /// push event for that frame, which is what releases the `@` wait
+    /// (`SATD-artemis-input-keys`).
+    pub fn override_push(&self) -> bool {
+        self.key_overrides.values().any(|word| word & 0x20 != 0)
+    }
+
     /// The script status cell (`[engine+0xb60]`).
     pub fn script_status(&self) -> i64 {
         self.script_status

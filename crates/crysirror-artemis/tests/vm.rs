@@ -1011,8 +1011,13 @@ end\n\
     assert_eq!(machine.event_handler(EventSlot::EnterFrame), Some("synthetic_tick"));
 
     // Step 2 fires the handler once — not once per consumed item — then the
-    // stream re-registers for the next tick.
-    let second = machine.step(&mut step_host, Default::default(), 64).expect("second wait");
+    // stream re-registers for the next tick. The `@` before the second
+    // registration is a click wait: it holds until a push arrives
+    // (`docs/validation/artemis-title-interaction.md` §18), so the resume
+    // frame carries one.
+    let mut resume = crysirror_core::service::InputFrame::default();
+    resume.buttons_pressed = crysirror_core::service::buttons::ENTER;
+    let second = machine.step(&mut step_host, resume, 64).expect("second wait");
     assert_eq!(second, VmYield::WaitForInput);
     assert_eq!(counter(&machine, "frame_hits"), 1, "one step fired the handler twice");
     assert_eq!(
@@ -1781,9 +1786,12 @@ fn test_vm_handled_tags_dispatch_to_host_services() {
         host.log.calls()
     );
 
-    // The click wait resumes on the next step, which runs the trailing
-    // `[stop]`.
-    let second = machine.step(&mut host, Default::default(), 256).unwrap();
+    // The click wait holds until a push arrives and the frame that carries one
+    // also runs the trailing `[stop]` (`docs/validation/artemis-title-
+    // interaction.md` §18: the native `@` releases only on a press).
+    let mut resume = crysirror_core::service::InputFrame::default();
+    resume.buttons_pressed = crysirror_core::service::buttons::ENTER;
+    let second = machine.step(&mut host, resume, 256).unwrap();
     assert_eq!(second, VmYield::WaitForInput, "the trailing `[stop]` parks");
     assert!(
         host.log.contains("audio_resource_preparation"),
@@ -2018,6 +2026,36 @@ fn test_vm_lyc_submits_the_pack_entry_without_an_upload() {
             .count(),
         2,
         "each layer names the same pack entry: {calls:?}"
+    );
+}
+
+/// `lydel` erases the named path's subtree: `ui.asb` `game_start` deletes
+/// `id="500"` to clear the title's `500.*` button/logo layers before starting
+/// the game, while a dotted-prefix neighbour (`5000.*`) and a sibling
+/// (`600.*`) keep their nodes.
+#[test]
+fn artemis_lydel_erases_the_named_subtree() {
+    let (_dir, mut machine) = boot_image_machine(
+        "*first\n\
+         [lyc id=\"500.bt.2.0\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"500.bt.3.0\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"600.1\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"5000.1\" file=\"bg/sky.png\"]\n\
+         [lydel id=\"500\"]\n\
+         [stop]\n",
+    );
+    let mut host = ticking_host(16);
+    for _ in 0..8 {
+        machine.step(&mut host, Default::default(), 64).unwrap();
+    }
+    let calls = host.log.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "submit.RemoveVisual")
+            .count(),
+        2,
+        "exactly the two 500.* nodes are erased (not 600.*, not 5000.*): {calls:?}"
     );
 }
 
@@ -3171,7 +3209,10 @@ end\n\
     );
 
     // Down without a press keeps `isDown` true past a wait; the next frame
-    // releases the key and `isUpEdge` observes it exactly once.
+    // releases the key and `isUpEdge` observes it exactly once. The `@` is a
+    // click wait and only releases on a push, so the resume frame carries one
+    // on a key the probe does not watch (`docs/validation/artemis-title-
+    // interaction.md` §18).
     let (_dir, mut machine) = boot_machine(PROBE);
     let mut host2 = fresh_host();
     let mut held = crysirror_core::service::InputFrame::default();
@@ -3183,7 +3224,14 @@ end\n\
     assert!(!truth(&machine, "enter_up"));
 
     let halt = machine
-        .step(&mut host2, Default::default(), 64)
+        .step(
+            &mut host2,
+            crysirror_core::service::InputFrame {
+                buttons_pressed: crysirror_core::service::buttons::SPACE,
+                ..Default::default()
+            },
+            64,
+        )
         .expect("resume and stop");
     assert_eq!(halt, VmYield::WaitForInput, "the trailing `[stop]` parks");
     assert!(!truth(&machine, "enter_down"), "released means not down");
@@ -7505,3 +7553,4 @@ fn scratch_real_boot_click2_enter() {
         if stop != "input" || presses >= 320 { break; }
     }
 }
+

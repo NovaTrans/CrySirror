@@ -181,18 +181,24 @@ id="fontcache"}` (`system/init.lua:424`) — not integers. The adapter maps a
 layer on the shared scene handle `u32` by the `atoi` value and keeps only
 scene layers created through `lyc`; a non-integer path names a tree node that
 flat handle cannot address, so `lyc`/`lyprop` refuse it by name and `lydel`
-skips it (the walk over the adapter's scene map finds nothing). Also
-unestablished: whether the erase spans the named node's sibling range (the
-walker collects a sibling chain before the caller erases each name).
+skips it (the walk over the adapter's scene map finds nothing). Update
+2026-12-09: the erase **subtree** range is measured — `ui.asb` `game_start`
+items 236-240 delete `1`/`500`/`600`/`ui`/`titlecache` expecting the whole
+per-name namespaces gone (the title's `500.*` buttons/logo and the scene's
+`1.*` layers), and `remove_layer` now erases the named path plus every
+`id.`-prefixed key (dotted prefix boundary, so `5000.*` is untouched), taking
+the subtree's detached sheets and layer events with it. The erase's range over
+*siblings* of the named node (if the walker collects a chain) remains
+unestablished.
 
 **Remaining work.** Replace the `u32` layer map with a string-keyed tree (or
 a name registry) so dotted paths and non-integer ids address their native
 nodes; then apply the walk's erase range and decide whether `lysave` should
 capture only the named node. `detached_sheets` is the stop-gap the pump reads:
 a `lyprop` whose id has no `lyc` node keeps its sheet so an ancestor's
-`left`/`top` is still available as a hit origin (batch 9). It carries no
-subtree semantics — `lydel id="500"` still erases only the exact key, and
-`clip` inheritance is not modelled. `visible` inheritance is, for the hit test
+`left`/`top` is still available as a hit origin (batch 9). It now carries the
+measured subtree range: a `lydel` on a dotted prefix drops the subtree's
+sheets and events (update 2026-12-09), and `clip` inheritance is not modelled. `visible` inheritance is, for the hit test
 only: batch 12's `Machine::layer_hidden` walks the dotted parents and treats a
 `visible="0"` ancestor as hiding the child, because `title_page`
 (`system/ui/title.lua:96-107`) toggles the two parent layers `500.bt`/`500.ex`
