@@ -120,6 +120,7 @@ pub struct SharedHost {
     host_tasks: crysirror_tasks::TaskPool,
     //Owner-only capabilities: never serialized from VM/project/save data.
     http_origins: BTreeMap<ClientId, BTreeSet<String>>,
+    audio_capture: BTreeMap<ClientId, Arc<dyn crysirror_core::service::AudioCaptureSource>>,
     pub(crate) published_images: crate::published_images::PublishedImages,
     audio_loop_catalog: crysirror_audio::loop_catalog::AudioLoopCatalog,
     keyboard_locks: BTreeMap<ClientId, crysirror_core::service::KeyboardLockSnapshot>,
@@ -128,6 +129,10 @@ pub struct SharedHost {
     pub scene: SceneState,
     pub engine: crysirror_scene::EngineSystems,
     pub fs: RuntimeStorage,
+    /// Clients whose asset provider mounts still need the renderer's storage
+    /// re-synchronized; drained by the owning `Runtime` before it steps any
+    /// VM (the host seam cannot reach the Runtime-owned asset stores).
+    pending_asset_mounts: BTreeSet<ClientId>,
     mounted_media: BTreeMap<ClientId, crysirror_core::service::MountedMediaCatalog>,
     clock_ms: u64,
     clients: BTreeSet<ClientId>,
@@ -246,6 +251,13 @@ impl SharedHost {
         #[cfg(target_arch="wasm32")]
         {let _=origin;Err(Error::Unsupported("authorized HTTP transport"))}
     }
+    /// Grant a client an audio input. Only the presenting host owner can
+    /// call this; HostServices has no grant method.
+    pub fn grant_audio_capture(&mut self, client: ClientId, source: Arc<dyn crysirror_core::service::AudioCaptureSource>) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {return Err(Error::NotFound);}
+        self.audio_capture.insert(client, source);
+        Ok(())
+    }
     /// Revoke admission of future HTTP jobs. Already admitted exclusive jobs
     /// retain their original deadline/cancellation ownership until dropped.
     pub fn revoke_http_origin(&mut self,client:ClientId,origin:&str)->crysirror_core::Result<()> {
@@ -332,6 +344,23 @@ impl FileSystem for SharedHost {
     }
 }
 impl HostServices for SharedHost {
+    fn mount_asset_provider(
+        &mut self,
+        client: ClientId,
+        point: &str,
+        provider: Arc<dyn crysirror_core::vfs::VfsProvider>,
+    ) -> crysirror_core::Result<()> {
+        if !self.clients.contains(&client) {
+            return Err(crysirror_core::Error::NotFound);
+        }
+        self.fs
+            .mount_provider(client, point, provider)
+            .map_err(|e| crysirror_core::Error::Io(format!("asset provider mount: {e:#}")))?;
+        // The renderer's asset source holds its own storage handle; the
+        // owning Runtime re-synchronizes it before stepping any VM.
+        self.pending_asset_mounts.insert(client);
+        Ok(())
+    }
     fn mounted_media(&mut self, client: ClientId) -> crysirror_core::Result<crysirror_core::service::MountedMediaCatalog> {
         if !self.clients.contains(&client) { return Err(Error::NotFound); }
         self.mounted_media.get(&client).cloned().map(Ok)
@@ -688,6 +717,17 @@ impl HostServices for SharedHost {
         }
         #[cfg(target_arch="wasm32")]
         {let _=origin;Ok(false)}
+    }
+    fn audio_capture_available(&self, client: ClientId) -> bool {
+        self.audio_capture.contains_key(&client)
+    }
+    fn open_audio_capture(&mut self, client: ClientId, rate: u32)
+        -> crysirror_core::Result<Box<dyn crysirror_core::service::AudioCaptureStream>> {
+        if !(8000..=192_000).contains(&rate) {return Err(Error::Invalid("capture sample rate"));}
+        match self.audio_capture.get(&client) {
+            Some(source) => source.open(rate),
+            None => Err(Error::Unsupported("audio capture is not granted")),
+        }
     }
     fn begin_http(&mut self,client:ClientId,request:crysirror_core::service::HttpRequest)
         ->crysirror_core::Result<Box<dyn crysirror_core::service::HttpRequestJob>> {
@@ -2496,6 +2536,13 @@ pub fn asset_root(project_path: &Path, project: &Project) -> Result<PathBuf> {
     Ok(assets)
 }
 impl Runtime {
+    /// Raises or lowers the resident published-image bytes (platform budget;
+    /// the desktop default is 512 MiB and an embedded mobile host may raise
+    /// it when a retail scene holds more, per docs/MEMORY_MANAGEMENT.md).
+    pub fn set_published_image_budget(&mut self, bytes: usize) {
+        self.host.published_images.set_budget(bytes);
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub fn load(path: &Path, writable: &Path) -> Result<Self> {
         Self::with_registry(
@@ -2623,6 +2670,7 @@ impl Runtime {
                 text_input: crate::text_input::TextInputBroker::default(),
                 host_tasks: assets.io_tasks(),
                 http_origins: BTreeMap::new(),
+                audio_capture: BTreeMap::new(),
                 published_images,
                 audio_loop_catalog: Default::default(),
                 keyboard_locks: Default::default(),
@@ -2634,6 +2682,7 @@ impl Runtime {
                 canvas_images: crate::canvas_images::Broker::new(assets.store_id()),
                 capture_canvas,
                 pending_canvas_size: None,
+                pending_asset_mounts: BTreeSet::new(),
                 vfx_image_dependencies: BTreeSet::new(),
                 display: None,
                 window_focused: None,
@@ -2847,6 +2896,7 @@ impl Runtime {
             .any(|session| session.vm.presentation_pending())
     }
     fn tick_inner(&mut self, delta_ms: u64, input: InputFrame, render_audio: bool) -> Result<()> {
+        self.drain_asset_mounts()?;
         ensure!(
             self.audio_frame.is_none() && !self.host.channel_audio.mixer.is_rendering(),
             "audio frame pending before runtime tick"
@@ -3044,6 +3094,19 @@ impl Runtime {
     /// Applies pending puppet commands, advances every puppet layer and
     /// publishes its meshes (ADR 0029). Texture paths become client asset
     /// paths relative to the rig file.
+    /// Re-synchronizes the renderer's asset storage for every client whose
+    /// provider mount landed since the last tick.
+    fn drain_asset_mounts(&mut self) -> Result<()> {
+        let pending: Vec<ClientId> = self.host.pending_asset_mounts.iter().copied().collect();
+        for client in pending {
+            let storage = core(self.host.fs.storage(client))?;
+            self.assets.refresh_storage(client, storage)?;
+            self.physics.invalidate_client(client.0);
+            self.host.pending_asset_mounts.remove(&client);
+        }
+        Ok(())
+    }
+
     fn tick_puppets(&mut self, delta_ms: u64) -> Result<()> {
         for (client, id, asset) in self.host.engine.layers.puppet_layers() {
             let rig = self.puppet_rig(ClientId(client), &asset)?;

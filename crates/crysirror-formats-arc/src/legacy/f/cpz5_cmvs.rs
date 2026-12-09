@@ -80,6 +80,7 @@ struct Header {
     directory_count: u32,
     directory_entries: usize,
     file_entries: usize,
+    index_md5: [u8; 16],
     index_offset: u64,
     index_size: u64,
     master_key: u32,
@@ -119,15 +120,11 @@ fn parse_header(source: &dyn AssetReader) -> Result<Header> {
             .is_some_and(|end| end <= length),
         "CMVS CPZ5 index range"
     );
-    let index = bytes(source, HEADER_BYTES, index_size, MAX_INDEX_BYTES)?;
-    ensure!(
-        crysirror_resource::checksum::md5_legacy(&index) == index_md5,
-        "CMVS CPZ5 index identity"
-    );
     Ok(Header {
         directory_count,
         directory_entries: directory_entries as usize,
         file_entries: file_entries as usize,
+        index_md5,
         index_offset: HEADER_BYTES,
         index_size,
         master_key: le32(&h, 0x30)? ^ 0xae7d_39bf,
@@ -180,12 +177,20 @@ fn index_key(md5: [u32; 4], master: u32) -> [u32; 4] {
     ]
 }
 
-fn parse_index(h: &Header, encrypted: &[u8], scheme: &Scheme) -> Result<Vec<Entry>> {
+fn parse_index(
+    h: &Header,
+    mut index: Vec<u8>,
+    scheme: &Scheme,
+    cx: &DecodeContext,
+) -> Result<Vec<Entry>> {
     ensure!(
-        encrypted.len() == h.directory_entries + h.file_entries,
+        index.len() == h.directory_entries + h.file_entries,
         "CMVS CPZ5 index layout"
     );
-    let mut index = encrypted.to_vec();
+    ensure!(
+        crysirror_resource::checksum::md5_legacy(&index) == h.index_md5,
+        "CMVS CPZ5 index identity"
+    );
     scheme.decrypt_index_stage_1(&mut index, h.master_key ^ 0x3795_b39a);
     let md5 = cmvs_md5(h.cmvs_md5, &scheme.md5_variant)?;
     let mut decoder = Decoder::new(scheme, h.master_key, md5[1]);
@@ -199,11 +204,18 @@ fn parse_index(h: &Header, encrypted: &[u8], scheme: &Scheme) -> Result<Vec<Entr
     for directory_index in 0..h.directory_count {
         let directory_size = decode_varint(&index, directory_offset)? as usize;
         ensure!(
-            directory_size > 0x10 && directory_offset + directory_size <= h.directory_entries,
+            directory_size > 0x10 && directory_size <= h.directory_entries - directory_offset,
             "CMVS CPZ5 directory record"
         );
         let count = decode_varint(&index, directory_offset + 4)? as usize;
         ensure!(count <= 0xffff, "CMVS CPZ5 directory file count");
+        limits(
+            cx,
+            entries
+                .len()
+                .checked_add(count)
+                .context("CMVS CPZ5 entry count")?,
+        )?;
         let entries_offset = decode_varint(&index, directory_offset + 8)? as usize;
         let directory_key = decode_varint(&index, directory_offset + 0x0c)?;
         let directory_name =
@@ -228,7 +240,7 @@ fn parse_index(h: &Header, encrypted: &[u8], scheme: &Scheme) -> Result<Vec<Entr
         for _ in 0..count {
             let record_size = decode_varint(&index, at)? as usize;
             ensure!(
-                record_size > h.entry_name_offset && at + record_size <= end,
+                record_size > h.entry_name_offset && record_size <= end - at,
                 "CMVS CPZ5 entry record"
             );
             let name_at = at + h.entry_name_offset;
@@ -274,8 +286,7 @@ pub(super) fn open(source: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<R
     let scheme = Arc::new(Scheme::read(cx)?);
     let header = parse_header(source)?;
     let encrypted = index(source, cx, header.index_offset, header.index_size)?;
-    let entries = parse_index(&header, &encrypted, &scheme)?;
-    limits(cx, entries.len())?;
+    let entries = parse_index(&header, encrypted, &scheme, cx)?;
     let md5 = cmvs_md5(header.cmvs_md5, &scheme.md5_variant)?;
     let decoder = Arc::new(Decoder::new(&scheme, md5[3], header.master_key));
     let mut rows = Vec::with_capacity(entries.len());

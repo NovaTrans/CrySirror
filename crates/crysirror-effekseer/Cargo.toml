@@ -1,0 +1,11 @@
+[package]
+name = "crysirror-effekseer"
+description = "Effekseer effect playback (efkefc/efk/efkmodel loading, simulation, triangle output) as a device-free shared capability"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+glam.workspace = true

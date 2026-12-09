@@ -7,31 +7,8 @@ module RGSSHost
   end
 end
 
-if $rgss_version < 3
-  class String
-    alias rgss_character_slice []
-    def [](*args)
-      if args.size == 1 && args[0].is_a?(Integer)
-        getbyte(args[0])
-      elsif args[0].is_a?(Integer) || args[0].is_a?(Range)
-        byteslice(*args)
-      else
-        rgss_character_slice(*args)
-      end
-    end
-    alias rgss_string_append <<
-    def <<(other)
-      if other.is_a?(Integer)
-        raise TypeError,"cannot append non-byte integer" unless (0..255).include?(other)
-        return rgss_string_append([other].pack("C"))
-      end
-      rgss_string_append(other)
-    end
-    alias concat <<
-    alias length bytesize
-    alias size bytesize
-  end
-else
+# Ruby 1.8 strings, Ruby 1.9 encodings and Zlib come from crysirror-ruby's compat library.
+if $rgss_version == 3
   module Kernel
     def rgss_main
       begin
@@ -42,39 +19,6 @@ else
     end
   end
   class RGSSReset < Exception; end
-  class Encoding
-    attr_reader :name
-    def initialize(name); @name = name; end
-    def to_s; @name; end
-    UTF_8 = new("UTF-8")
-    ASCII_8BIT = new("ASCII-8BIT")
-    BINARY = ASCII_8BIT
-    US_ASCII = new("US-ASCII")
-    def self.find(name)
-      return name if name.is_a?(Encoding)
-      case name.to_s.upcase
-      when "UTF-8","UTF8"; UTF_8
-      when "ASCII-8BIT","BINARY"; BINARY
-      when "US-ASCII","ASCII"; US_ASCII
-      else; raise ArgumentError,"unsupported RGSS encoding #{name}"
-      end
-    end
-  end
-  class String
-    def encoding
-      return Encoding::US_ASCII if RGSSHost.call(:us_ascii,self)
-      RGSSHost.call(:binary, self) ? Encoding::BINARY : Encoding::UTF_8
-    end
-    def force_encoding(name)
-      enc=Encoding.find(name)
-      raise RuntimeError,"cannot modify frozen String" if frozen?
-      RGSSHost.call(:us_ascii,self,enc==Encoding::US_ASCII)
-      RGSSHost.call(:binary,self,enc!=Encoding::UTF_8)
-      self
-    end
-    def valid_encoding?; RGSSHost.call(:valid,self,encoding.name);end
-    def ascii_only?; RGSSHost.call(:ascii,self);end
-  end
 end
 
 class Rect
@@ -321,12 +265,18 @@ class Sprite
       clip=[0,0,Graphics.width,Graphics.height]; order=[@z,0]
     end
     t=@tone
-    vt=@viewport && !@viewport.rgss_overlay?(self) && @viewport.rgss_tone
-    t=vt if vt && (!t || t.to_a==[0,0,0,0])
     c=@color
     if @rgss_flash_ticks && @rgss_flash_ticks>0
       return unless @rgss_flash
       c=@rgss_flash.dup;c.alpha=c.alpha*@rgss_flash_ticks/@rgss_flash_total
+    end
+    vt=@viewport && !@viewport.rgss_overlay?(self) && @viewport.rgss_tone
+    # The viewport's tone applies after the sprite's own tone and color.
+    vstage=nil
+    if vt && ((t && t.to_a!=[0,0,0,0]) || (c && c.alpha>0))
+      vstage=vt.to_a
+    elsif vt
+      t=vt
     end
     wave=@wave_amp && @wave_amp!=0
     if !wave && !t && !c && @blend_type==0 && @zoom_x==1 && @zoom_y==1 && @angle==0 && !@mirror && @bush_depth==0
@@ -338,8 +288,9 @@ class Sprite
     bush=@bush_depth.to_i.clamp(0,h)
     style=[@zoom_x,@zoom_y,@angle,@mirror ? 1 : 0,@blend_type,*tone,*color]
     style += [@wave_amp,@wave_length,@wave_phase,Graphics.height,h,0] if wave
+    style += vstage if vstage
     RGSSHost.call(:draw,@rgss_id,@bitmap.rgss_id,x,y,sx,sy,w,h-bush,*clip,*order,@opacity,@ox,@oy,*style) if h>bush
-    style[-1]=h-bush if wave && bush>0
+    style[vstage ? -5 : -1]=h-bush if wave && bush>0
     RGSSHost.call(:draw,@rgss_id|0x40000000,@bitmap.rgss_id,x,y+h-bush,sx,sy+h-bush,w,bush,*clip,*order,@opacity*@bush_opacity/255,@ox,@oy-h+bush,*style) if bush>0
   end
 end

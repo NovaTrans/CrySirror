@@ -125,3 +125,44 @@ pub fn mount(rt: &mut crysirror_runtime::Runtime) -> anyhow::Result<()> {
     }
     Ok(())
 }
+
+/// RPG Maker 2000/2003 Run Time Package: a directory with the standard
+/// material folders (`CRYSIRROR_RPG2K_RTP`, `CRYSIRROR_RPG2K3_RTP`), mounted
+/// as a read-only fallback below the game folder. A full-package game skips it.
+pub fn mount_rpg2k(rt: &mut crysirror_runtime::Runtime) -> anyhow::Result<()> {
+    const FOLDERS: &[&str] = &["Backdrop", "Battle", "Battle2", "BattleCharSet", "BattleWeapon", "CharSet", "ChipSet", "FaceSet", "Frame", "GameOver", "Monster", "Movie", "Music", "Panorama", "Picture", "Sound", "System", "System2", "Title"];
+    let clients: Vec<_> = rt
+        .project
+        .clients
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.adapter == "rpg2k" && c.config["full_package"].as_bool() != Some(true))
+        .filter_map(|(i, c)| Some((ClientId(i as u32 + 1), c.config["edition"].as_u64()?)))
+        .collect();
+    for (client, edition) in clients {
+        let var = if edition == 2003 { "CRYSIRROR_RPG2K3_RTP" } else { "CRYSIRROR_RPG2K_RTP" };
+        let Some(path) = std::env::var_os(var) else { continue };
+        let root = PathBuf::from(path).canonicalize()?;
+        for entry in std::fs::read_dir(&root)? {
+            let entry = entry?;
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else { continue };
+            let Some(folder) = FOLDERS.iter().find(|f| f.eq_ignore_ascii_case(&name)) else { continue };
+            let dir = entry.path().canonicalize()?;
+            anyhow::ensure!(dir.starts_with(&root), "RTP material directory outside configured root");
+            if dir.is_dir() {
+                rt.mount_fallback_provider(client, folder, Arc::new(MaterialDirectory(dir)))?;
+            }
+        }
+    }
+    if let Some(bank) = std::env::var_os("CRYSIRROR_MIDI_SOUNDFONT")
+        && rt.project.clients.iter().any(|c| c.adapter == "rpg2k")
+    {
+        let bank = Arc::new(SoundBank(PathBuf::from(bank).canonicalize()?));
+        for i in 0..rt.project.clients.len() {
+            if rt.project.clients[i].adapter == "rpg2k" {
+                rt.mount_provider(ClientId(i as u32 + 1), "__midi", bank.clone())?;
+            }
+        }
+    }
+    Ok(())
+}

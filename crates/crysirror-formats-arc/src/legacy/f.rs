@@ -184,7 +184,8 @@ pub(crate) static FORMATS: &[Legacy] = &[
     },
     Legacy {
         id: "purple-software/cpz5-cmvs",
-        probe: Some(|s| magic(s, 0, b"CPZ5")),
+        // The scheme is selected by the CMVS profile; the magic also matches generic CPZ5.
+        probe: None,
         open: cpz5_cmvs::open,
     },
     Legacy {

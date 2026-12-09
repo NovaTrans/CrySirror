@@ -1,0 +1,13 @@
+LIBRARY testdll.dll
+EXPORTS
+  add = _add@8
+  counts = _counts@0
+  cxx = _cxx@4
+  fill = _fill@8
+  length = _length@4
+  missing = _missing@0
+  mul = _mul@8
+  seh = _seh@4
+  thread_tls = _thread_tls@0
+  tls_next = _tls_next@0
+  fwd_len = kernel32.lstrlenA

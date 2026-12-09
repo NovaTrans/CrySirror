@@ -749,6 +749,26 @@ impl ClientStorage for CapStorage {
         }
         read_limited_virtual(dir, path.relative(), virtual_directory)
     }
+    fn create_file_new(&self, path: &VfsPath) -> Result<bool> {
+        if path.mount() == Mount::Asset { return Err(Error::ReadOnly); }
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true);
+        match self.dir(path.mount()).open_with(path.relative(), &options) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(io(e)),
+        }
+    }
+    fn flush_file(&self, path: &VfsPath) -> Result<()> {
+        if path.mount() == Mount::Asset { return Err(Error::ReadOnly); }
+        let mut options = OpenOptions::new();
+        options.write(true);
+        let file = self.dir(path.mount()).open_with(path.relative(), &options).map_err(io)?;
+        if !file.metadata().map_err(io)?.is_file() {
+            return Err(Error::Invalid("flush requires a regular file"));
+        }
+        file.sync_all().map_err(io)
+    }
     fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> Result<()> {
         if path.mount() == Mount::Asset {
             return Err(Error::ReadOnly);
@@ -935,6 +955,36 @@ mod tests {
         one.write_atomic(&save, b"private").unwrap();
         assert_eq!(one.metadata(Mount::Save, "private.bin").unwrap().unwrap().size, Some(7));
         assert!(fs.storage(ClientId(2)).unwrap().metadata(Mount::Save, "private.bin").unwrap().is_none());
+    }
+    #[test]
+    fn exclusive_creation_and_flush_are_scoped_to_the_writable_file() {
+        let assets = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let mut fs = DiskVfs::new(assets.path(), state.path()).unwrap();
+        fs.register(ClientId(1), "rgss", "one").unwrap();
+        fs.register(ClientId(2), "rgss", "two").unwrap();
+        let storage = fs.storage(ClientId(1)).unwrap();
+        let path = VfsPath::new(Mount::Save, "contended.bin").unwrap();
+        let start = std::sync::Barrier::new(4);
+        let wins = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..4).map(|_| scope.spawn(|| {
+                start.wait();
+                storage.create_file_new(&path).unwrap()
+            })).collect();
+            threads.into_iter().filter_map(|worker|worker.join().unwrap().then_some(())).count()
+        });
+        assert_eq!(wins, 1);
+        storage.write_atomic(&path, b"published").unwrap();
+        assert!(!storage.create_file_new(&path).unwrap());
+        storage.flush_file(&path).unwrap();
+        assert_eq!(storage.read(&path).unwrap(), b"published");
+        let other = fs.storage(ClientId(2)).unwrap();
+        assert!(other.flush_file(&path).is_err());
+        assert!(other.create_file_new(&path).unwrap());
+        assert!(other.read(&path).unwrap().is_empty());
+        let asset = VfsPath::new(Mount::Asset, "original").unwrap();
+        assert!(matches!(storage.create_file_new(&asset), Err(Error::ReadOnly)));
+        assert!(matches!(storage.flush_file(&asset), Err(Error::ReadOnly)));
     }
     #[test]
     fn read_streams_cover_scoped_save_and_cache_without_reading_foreign_clients() {

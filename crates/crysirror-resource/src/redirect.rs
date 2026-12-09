@@ -186,6 +186,12 @@ impl ClientStorage for RedirectStorage {
     fn read_only(&self, mount: Mount, name: &str) -> Result<bool> {
         self.source.read_only(mount, &self.relative(mount, name)?)
     }
+    fn create_file_new(&self, path: &VfsPath) -> Result<bool> {
+        self.source.create_file_new(path)
+    }
+    fn flush_file(&self, path: &VfsPath) -> Result<()> {
+        self.source.flush_file(path)
+    }
     fn write_atomic(&self, path: &VfsPath, bytes: &[u8]) -> Result<()> {
         self.source.write_atomic(path, bytes)
     }

@@ -12,8 +12,11 @@ Mode: `adopt`.
 | DC2PC `0x5769` | Dedicated offset1 MES dispatcher. |
 | DC3 `0x8A71` | Opcode remapping plus original-profile helpers; remaps are listed separately. |
 | DC3WY `0xA09F` | Dedicated offset2 MES dispatcher and shared DC3 handlers. |
-| DC4 `0xAAB6` | Parser recognition only; no execution dispatcher. |
+| DC4 `0xAAB6` | Shared native MES dispatcher with the `0x3B/0x48/0x6E` operand boundaries; title acceptance is separate. |
 | DC4PH `0xABB6` | MES dispatcher, 139 native operations, 42 proven original empty slots and continuation `0x77`. |
+| ADV32 `0xA6B9` | DC4PH executor; the native +3 opcode and operand shift is normalized at parse time. |
+| ADV32 `0x9F9A` | Classic ADV32 opcode remap onto the DC4 inventory; Dal Segno boot/title/opening validation. |
+| ADV32 `0x9E97` | Earlier classic ADV32 remap without the `0x9F9A` retiming; parser/dispatch acceptance only. |
 
 PCs are byte offsets. MES operands retain signed words, shifted CP932 strings,
 version-specific prefixes and continuation records. A subselector belongs to its
@@ -29,8 +32,10 @@ native pending state. Branch/scene changes commit through their native paths.
 | Slots and autosave | Scoped Storage plus native save projection | Capture and live-state projection are distinct; missing layouts fail. |
 
 Limits include parse-only DC4, profile-specific unsupported selectors, and save,
-movie or effect domains rejected in the tables. `Original no-op` is sourced from
-`src/opcodes.rs`; an empty Rust branch alone is insufficient evidence.
+movie or effect domains rejected in the tables. ADV32 `0xA6B9` shares the
+DC4PH dispatcher but has no separate game acceptance yet. `Original no-op` is
+sourced from `src/opcodes.rs`; an empty Rust branch alone is insufficient
+evidence.
 
 Source: [crate and provenance](../../crates/crysirror-circus/),
 [step/Outcome](../../crates/crysirror-circus/src/machine.rs).

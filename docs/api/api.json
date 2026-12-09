@@ -18732,6 +18732,30 @@
         },
         {
           "default": null,
+          "doc": "Open a live General MIDI synthesizer on a channel (a MIDI output device). Worker preparation loads the client's GM SoundFont; messages submitted before it is ready wait in the channel's queue.",
+          "name": "PlayMidiStream",
+          "rust_type": "channel: u32, parameters: AudioParameters"
+        },
+        {
+          "default": null,
+          "doc": "Raw MIDI messages for a live MIDI channel (channel voice messages with running status, GM/GS/XG reset and master-volume system exclusive), applied in order before the next rendered block.",
+          "name": "MidiMessages",
+          "rust_type": "channel: u32, messages: Vec<Vec<u8>>"
+        },
+        {
+          "default": null,
+          "doc": "Play a writable ring of PCM frames (a streaming sound buffer): the voice starts at `start_frame` and, when `parameters.looping`, wraps at the ring's end, else stops there. `PcmRingWrite` updates the ring while it plays. The voice position counts frames from `start_frame`.",
+          "name": "PlayPcmRing",
+          "rust_type": "channel: u32, rate: u32, frames: Vec<[f32; 2]>, start_frame: u32, parameters: AudioParameters"
+        },
+        {
+          "default": null,
+          "doc": "Overwrite ring frames from `offset` (wrapping at the ring's end) of a channel playing a `PlayPcmRing` voice; the change is heard when the mixer next reads that region.",
+          "name": "PcmRingWrite",
+          "rust_type": "channel: u32, offset: u32, frames: Vec<[f32; 2]>"
+        },
+        {
+          "default": null,
           "doc": "Publish a worker-prepared PCM resource without opening a codec.",
           "name": "PlayPcm",
           "rust_type": "channel: u32, source: PcmAudio, parameters: AudioParameters"
@@ -28013,6 +28037,12 @@
           "doc": "Source-sampling distortion, or `null`.",
           "name": "distortion",
           "rust_type": "Option<Distortion>"
+        },
+        {
+          "default": null,
+          "doc": "A translated fragment program (`crysirror_shaders::glsl_filter`) replacing every other stage of this filter.",
+          "name": "program",
+          "rust_type": "Option<LayerProgram>"
         }
       ],
       "name": "LayerFilter",
@@ -28103,6 +28133,18 @@
           "default": null,
           "doc": "Keep the destination only under the source alpha: D·Sa, including alpha. Source RGB is ignored; use inside an isolated Canvas for masks.",
           "name": "destination_in",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Remove the destination under the source alpha: D·(1 - Sa), including alpha. Source RGB is ignored (erasing shapes inside an isolated target).",
+          "name": "destination_out",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Replace the colour and keep the larger alpha: colour (ONE, ZERO) ADD, alpha (ONE, ONE) MAX on straight texels (Effekseer's Opacity blend on WebGL). Pair with `LayerFilter::alpha_test` for its discarded texels.",
+          "name": "opaque",
           "rust_type": ""
         },
         {
@@ -31169,7 +31211,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "9f3f1a7b875494e5",
+  "fingerprint": "92a7e24ac30ec7f4",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

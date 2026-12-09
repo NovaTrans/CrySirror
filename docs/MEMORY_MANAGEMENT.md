@@ -21,6 +21,10 @@ scene changes and restore. One texture with several views has one shared
 backing allocation but may have separate descriptor costs. A CPU-decoded image,
 GPU texture and upload staging are separate allocations even if they represent
 the same pixels. On a unified-memory platform, CPU/GPU labels do not imply two
+allocations or one shared budget; per-platform texture budgets are explicit
+(the renderer admits 256 MiB per presented frame by default, and the embedded
+mobile host raises it to 2048 MiB because a retail scene legitimately held
+325 textures / 268 MB and the first game frame 540 textures / 534 MB and the opening frame sequence 588 textures / 803 MB; console hosts keep the default). The resident CPU lease catalog that keeps uploaded pixels borrowable is budgeted the same way (512 MiB default, raised by the same embedded host).
 independent physical pools.
 
 Keep requested payload size separate from committed/aligned size. Include

@@ -1,0 +1,25 @@
+[package]
+name = "crysirror-artemis"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MPL-2.0"
+publish = false
+description = "Artemis Engine archive, script and binding adapter (adopt)"
+
+[dependencies]
+anyhow.workspace = true
+crysirror-core.workspace = true
+crysirror-resource.workspace = true
+crysirror-lua.workspace = true
+crysirror-runtime.workspace = true
+log = "0.4"
+serde.workspace = true
+serde_json.workspace = true
+sha1 = "0.11"
+# The save container is zlib-compressed (`BOW?` + version 1003 + stream);
+# the same crate already decompresses in the pluto oracle tests.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+
+[dev-dependencies]
+tempfile = "3.12"

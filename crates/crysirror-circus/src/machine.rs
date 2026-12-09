@@ -388,7 +388,7 @@ pub trait NativeHost {
     /// Version-specific original preference payload. Older ABIs must never
     /// pass their shorter source buffer through the DC4PH save projection.
     fn write_profile_system(&mut self, profile:Profile, bytes:&[u8]) -> Result<bool> {
-        if profile==Profile::Dc4PlusHarmony { self.write_system(bytes) }
+        if matches!(profile,Profile::Dc4PlusHarmony|Profile::Adv32A6b9) { self.write_system(bytes) }
         else {bail!("Circus preference persistence for {profile:?} unavailable")}
     }
     fn scene_index(&mut self, _name: &str) -> Result<Option<i32>> {
@@ -1107,8 +1107,11 @@ impl Machine {
         }
         let program = self.program.as_ref().unwrap().clone();
         ensure!(
-            program.profile == Profile::Dc4PlusHarmony,
-            "Circus executor currently requires native ABI 0xabb6"
+            matches!(
+                program.profile,
+                Profile::Dc4 | Profile::Dc4PlusHarmony | Profile::Adv32A6b9 | Profile::Adv32A9f9a | Profile::Adv32A9e97
+            ),
+            "Circus executor requires a modern or ADV32 profile"
         );
         let i = program.instruction(self.state.pc)?.clone();
         self.execute(&program, &i, host, now).with_context(|| {
@@ -2572,6 +2575,17 @@ mod tests {
             assert_eq!(machine.state.instructions,before+1);
             assert!(host.events.is_empty(),"native noop{opcode:02x}");
         }
+    }
+    #[test]
+    fn adv32_a6b9_profile_runs_on_the_dc4_executor() {
+        let (mut machine, mut host) = fixture(vec![(0x01, b(0, 0))]);
+        let mut program = Arc::try_unwrap(host.program.take().unwrap()).unwrap();
+        program.profile = Profile::Adv32A6b9;
+        host.program = Some(Arc::new(program));
+        assert!(matches!(
+            machine.step(&mut host, 0, false).unwrap(),
+            Outcome::Advanced
+        ));
     }
     #[test]
     fn conditional_consumes_marker_and_skips_native_else() {

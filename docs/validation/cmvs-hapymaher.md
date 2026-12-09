@@ -4,9 +4,15 @@
 timestamp `0x6365776c`, 2022-11-05) is the first CPZ5 sample for the
 `Pc20221105X64` profile.
 
+The captures below are the contributor's playback evidence. The default
+`crysirror play` entry uses `crysirror-cmvs-integrated` and its native
+profile registry. The changes in `crysirror-cmvs` apply to the separate
+capability-extraction adapter, which accepts `pc-20221105-x64` and the
+CPZ5 scheme through its client configuration.
+
 | Area | Evidence |
 | --- | --- |
-| Admission | The built-in profile registry reads the PE stamp and selects `pc-20221105-x64`. The installation's `cmvs.profile.json` supplies the CPZ5 scheme; the 96-byte secret stays in the scoped key provider. |
+| Admission | The extraction adapter accepts `pc-20221105-x64` with a supplied archive scheme. Its shared CPZ5 reader obtains the 96-byte key through the scoped key provider. |
 | Archives | `data/pack/*.cpz` are CPZ5. The shared `purple-software/cpz5-cmvs` reader decrypted `bg.cpz` to 175 entries (`pb3/bg000a.pb3` …) and the VM loaded script, image and audio members through the same scoped registry. |
 | Startup | `start.ps3` is a loose PS2A script. The boot reaches the original Purple Software logo, title, load menu and the first story dialogue. |
 | Input | No synthetic input is required for the captures below; the profile runs its native idle timeline. |

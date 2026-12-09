@@ -65,6 +65,14 @@ struct PlayOptions {
     /// for additional origins. Game/project data cannot grant network access.
     #[arg(long = "allow-http-origin")]
     allow_http_origins: Vec<String>,
+    /// Explicitly authorize the default audio input device (a microphone)
+    /// for the game's capture APIs. Without a grant there is no capture device.
+    #[arg(long = "allow-audio-capture")]
+    allow_audio_capture: bool,
+    /// Grant an audio file as the capture input instead of a device, played
+    /// in real time once (deterministic capture for tests and replays).
+    #[arg(long = "audio-capture-file")]
+    audio_capture_file: Option<PathBuf>,
     /// Installed game directory/file, smb://server/share/game, or nfs://server/export/game.
     game: Option<PathBuf>,
     #[arg(long)]
@@ -425,6 +433,8 @@ pub(crate) fn boot_headless_game(
 fn play(options: PlayOptions) -> Result<()> {
     let PlayOptions {
         allow_http_origins,
+        allow_audio_capture,
+        audio_capture_file,
         game,
         data_dir,
         font,
@@ -538,6 +548,23 @@ fn play(options: PlayOptions) -> Result<()> {
     for origin in &allow_http_origins {
         for index in 0..rt.project.clients.len() {
             rt.host.grant_http_origin(crysirror_core::state::ClientId((index+1) as u32),origin)?;
+        }
+    }
+    let audio_input: Option<Arc<dyn crysirror_core::service::AudioCaptureSource>> = match (&audio_capture_file, allow_audio_capture) {
+        (Some(file), _) => {
+            let bytes: Arc<[u8]> = std::fs::read(file).with_context(|| format!("audio capture file {}", file.display()))?.into();
+            let ext = file.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+            Some(Arc::new(crysirror_audio::capture::ReplayCapture::from_encoded(bytes, ext.as_deref())?))
+        }
+        #[cfg(feature = "audio")]
+        (None, true) => Some(Arc::new(crysirror_audio::capture::DeviceCapture)),
+        #[cfg(not(feature = "audio"))]
+        (None, true) => anyhow::bail!("--allow-audio-capture needs a build with audio output"),
+        (None, false) => None,
+    };
+    if let Some(source) = audio_input {
+        for index in 0..rt.project.clients.len() {
+            rt.host.grant_audio_capture(crysirror_core::state::ClientId((index+1) as u32), source.clone())?;
         }
     }
     rt.assets
