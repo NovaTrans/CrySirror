@@ -154,6 +154,13 @@ impl Assets {
             }
         }
     }
+    /// Raises or lowers the encoded-byte cache bound (platform budget; the
+    /// desktop-class default is 256 MiB and an embedded mobile host sizes it
+    /// to the Motion working set, per docs/MEMORY_MANAGEMENT.md).
+    pub fn set_byte_limit(&mut self, bytes: usize) {
+        self.limit = bytes;
+    }
+
     fn cached(&self, key: &str) -> Option<&Arc<[u8]>> {
         self.bytes.get(key).or_else(|| self.models.get(key))
     }
