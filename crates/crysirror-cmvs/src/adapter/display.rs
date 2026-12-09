@@ -263,7 +263,7 @@ impl Display {
     }
 
     pub fn alpha_revision(&self) -> Option<bool> {
-        (self.profile == VmProfile::Pc20211007X64).then_some(self.settings.alpha_revision)
+        (self.profile .is_2021()).then_some(self.settings.alpha_revision)
     }
 
     fn alpha_command(&mut self, vm: &mut CmvsVm) -> Result<()> {
@@ -373,7 +373,7 @@ impl Display {
         client: ClientId,
         canvas: [u32; 2],
     ) -> Result<bool> {
-        let revision = self.profile == VmProfile::Pc20211007X64;
+        let revision = self.profile .is_2021();
         match opcode {
             0x22f9 if revision => self.alpha_command(vm)?,
             0x22ff if self.profile == VmProfile::Pc20160201X64 => {

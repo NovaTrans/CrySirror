@@ -121,6 +121,28 @@ headless player.
 | 2026-11-20 | Moved the VM execution codec into `vm/machine/csp.rs`. Added detached PC/stack/register/bank reconstruction, normal checkpoint capture of callback/timer data, bitmap recipes, ADV fields, movie references, display effects and SE/music records. The bitmap worker reconstructs named frames with their filters and rebakes component stacks. | The same four selectors remain open. Complete live scene reconstruction and publication, sprite and text/glyph records, scratch and callback state, and full slot I/O. |
 | 2026-11-21 | Completed the remaining four checkpoint and slot selectors. The native writer lives in `adapter/cvns/slot.rs`, the detached scene reader in `adapter/cvns/restore.rs` and the VM transfer in `vm/startup/csp.rs`. Cold restores from both checkpoint sites reproduced the same frame. The player also resumed an original x86-generated slot. | The 544-entry syscall inventory has 315 handled selectors and 229 original no-ops. The profile stays open for script-member, instruction, resource-variant and remaining story-route acceptance. |
 
+## SATD-cmvs-20221105-profile
+
+**Scope and current location.** `Pc20221105X64` in [`src/vm.rs`](src/vm.rs),
+the CPZ5 scheme branch in [`src/vm/resources.rs`](src/vm/resources.rs) and the
+shared `purple-software/cpz5-cmvs` reader in
+[`crates/crysirror-formats-arc`](../../crates/crysirror-formats-arc/src/legacy/f/cpz5_cmvs.rs).
+
+**Remaining work.** The VM reuses the reviewed 2021 dispatch table. Audit every
+selector this build actually executes and close the same 2021 gaps against
+this executable. CPZ5 member checksums are not part of the Shinki reader; the
+current parity intentionally does not validate them. The profile requires
+`cmvs.profile.json`; an installation without that file still reports the
+unsupported build instead of guessing a secret.
+
+**Closure evidence.** Replay Hapymaher RE through title, settings, save/load
+and a story route on this profile, and compare the executed selector set with
+the 2021 inventory.
+
+| Date | Change | Remaining scope |
+| --- | --- | --- |
+| 2026-12-07 | Added CPZ5 scheme admission, the shared CPZ5 reader, the `0x6365776c` build mapping and missing-icon parity. Hapymaher RE reaches the title, load menu and story opening; Amatsutsumi's 2016 profile still reaches its title. | The executed-selector audit, native save interchange and the 2021 dispatch gaps above remain. |
+
 ## SATD-cmvs-software-playback-clock
 
 **Scope and current location.** Voice and SE position queries `20aa` and
