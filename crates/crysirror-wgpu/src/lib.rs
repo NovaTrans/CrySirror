@@ -1153,9 +1153,13 @@ impl Renderer {
         );
         let bytes = u64::from(width) * u64::from(height) * 4;
         ensure!(bytes == rgba.len() as u64, "invalid RGBA length");
+        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
         ensure!(
-            self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
-            "GPU texture cache exceeds 256 MiB"
+            held + bytes <= 256 * 1024 * 1024,
+            "GPU texture cache exceeds 256 MiB: `{key}` adds {bytes} bytes ({}x{}) over {held} held and {} textures",
+            width,
+            height,
+            self.textures.len()
         );
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&key),
@@ -1228,9 +1232,13 @@ impl Renderer {
     /// An empty sRGB texture the GPU renders into (puppet layers).
     fn render_texture(&mut self, key: String, size: [u32; 2]) -> Result<()> {
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
+        let held: u64 = self.textures.values().map(|t| t.bytes).sum();
         ensure!(
-            self.textures.values().map(|t| t.bytes).sum::<u64>() + bytes <= 256 * 1024 * 1024,
-            "GPU texture cache exceeds 256 MiB"
+            held + bytes <= 256 * 1024 * 1024,
+            "GPU texture cache exceeds 256 MiB: render target `{key}` adds {bytes} bytes ({}x{}) over {held} held and {} textures",
+            size[0],
+            size[1],
+            self.textures.len()
         );
         let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(&key),
