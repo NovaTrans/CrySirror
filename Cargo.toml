@@ -103,6 +103,7 @@ members = [
     "crates/crysirror-willplus",
     "crates/crysirror-srpgstudio",
     "crates/crysirror-artemis",
+    "crates/crysirror-bishop",
     "crates/crysirror-lua",
     "crates/crysirror-python",
     "crates/crysirror-renpy",
@@ -129,6 +130,7 @@ rust-version = "1.95"
 crysirror-willplus = { path = "crates/crysirror-willplus" }
 crysirror-srpgstudio = { path = "crates/crysirror-srpgstudio" }
 crysirror-artemis = { path = "crates/crysirror-artemis" }
+crysirror-bishop = { path = "crates/crysirror-bishop" }
 crysirror-lua = { path = "crates/crysirror-lua" }
 crysirror-python = { path = "crates/crysirror-python" }
 crysirror-renpy = { path = "crates/crysirror-renpy" }

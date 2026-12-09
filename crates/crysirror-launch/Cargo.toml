@@ -51,6 +51,7 @@ crysirror-tasks.workspace = true
 crysirror-willplus.workspace = true
 crysirror-srpgstudio.workspace = true
 crysirror-artemis.workspace = true
+crysirror-bishop.workspace = true
 crysirror-resource.workspace = true
 crysirror-network = { workspace = true, default-features = false, features = ["http"] }
 crysirror-formats-arc.workspace = true

@@ -56,6 +56,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [WillPlus / AdvHD](native-api/willplus.md) | WS2 V3 scenarios, ARC/PNA resources, Lua system scripts, layers, text, audio and movies. |
 | [Aoi / AGS](native-api/aoi.md) | VFS archives, BOX8 containers, `AOIEV8` event scripts, the shared `aoi/iph`/`aoi/aog` media path, the native `GameStart`/`Title` tasks and the script-reachable `AGS.dll` syscall inventory. 24 of 47 used opcodes dispatch, 22 are recorded, 1 is open ([crate](../crates/crysirror-aoi/README.md)). |
 | [Artemis / pf8](../crates/crysirror-artemis/README.md) | `pf8` volumes with `SHA-1(index)` payload pads, Artemis Script `.iet`/`.asb` tag streams, the Lua 5.1 framework and `CLua` surface, layers, text, audio and native save containers. |
+| [Bishop / BSXX](#bishop) | BSA archives, BSG/GSA images, `BSXScript 3.3` containers on the shared Lua VM, `.layout` panels and `*_anim_sc.txt` playlists over the shared frame clock, the 638-row native denominator (3 `Handled`) and the native save envelope. The retail boot stalls at `LoadExScript` ([crate](../crates/crysirror-bishop/README.md)). |
 
 ## KiriKiri
 
@@ -300,6 +301,30 @@ static native surface has an unknown denominator. Profile, mounts, gaps and the
 platform matrix are in the
 [adapter README](../crates/crysirror-artemis/README.md); the per-name contract
 is [native-api/artemis.md](native-api/artemis.md).
+
+## Bishop
+
+An adoption of the `BSXX` engine's own formats and Lua start-up. Detection reads
+the folder only: `bsxx.ini`, the `data/*.bsa` volumes, a `data/embed.bsa` that
+opens as `bishop/bsa` and carries its `boot.lua`, and a `data/bsxx.dat` that
+begins with `BSXScript 3.3`. The packed engine image is never named and never
+executed.
+
+Supported: BSA index reads (versions 1–3, index at the tail, three bounded
+reads), BSG and GSA pixel decoding with `BSS-Composition` layer spans, the
+`BSXScript 3.3` container, `boot.lua` on the shared Lua 5.1 VM, `.layout` panels
+and `*_anim_sc.txt` playlists over the shared frame clock, and the native save
+envelope.
+
+Not yet: the retail boot stops at `LoadExScript`, because the six unit bodies it
+requests are in no shipped `data/` file, and every BSXScript record fails by name
+with its program counter because the instruction effects are not recovered. 3 of
+the 638 native targets are `Handled` and 635 are `Open` under ten registered
+keys. The engine image is stored and read for analysis only, never run: the
+copy carries no licence file, so the packer's self-check blocks even the
+emulated runtime. See [native-api/bishop.md](native-api/bishop.md), the
+[adapter README](../crates/crysirror-bishop/README.md) and the
+[validation note](validation/bishop.md).
 
 ## Network storage
 

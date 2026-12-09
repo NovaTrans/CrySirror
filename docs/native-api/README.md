@@ -21,6 +21,7 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
 | SRPG Studio | [srpgstudio](srpgstudio.md) | 157 | 0 |
 | Artemis / pf8 | [artemis](artemis.md) | 218 | 6 |
+| Bishop / BSXX | [bishop](bishop.md) | 638 | — |
 
 The Artemis row is hand-synced: `tools/native_api_inventory.py` fails at the
 upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
@@ -28,6 +29,14 @@ upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
 (146 native tags + 49 `CLua` methods + 23 `.ast` commands); the 6 selector
 rules are the names present in both the native catalogue and `tags.*` whose
 precedence decides execution.
+
+Bishop's row is hand-synced: `tools/native_api_inventory.py` fails at the
+upstream baseline (CMVS dispatcher assertion), so no regenerated row exists
+(Ω ruling 2026-12-05). The 638 entries are the 02.1 static denominator: 580
+distinct `op 0x60` immediate targets + 53 variable-operand records + 5 named
+host names/expression operators, with 3 `Handled`. No selector table is
+claimed for it, so that column stays `—`; the rows live in
+`crates/crysirror-bishop/src/system.rs`.
 
 ## Status
 
