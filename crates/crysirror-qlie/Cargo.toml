@@ -28,3 +28,6 @@ crysirror-asset = {workspace=true,optional=true}
 
 [features]
 runtime = ["dep:regex","dep:crysirror-audio","dep:crysirror-image","dep:crysirror-text", "dep:crysirror-runtime", "dep:crysirror-scene", "dep:crysirror-formats-arc", "dep:crysirror-asset"]
+
+[dev-dependencies]
+tempfile = "3.12"

@@ -194,10 +194,12 @@ pub(super) fn read(
     let Some(info) = storage.metadata(Mount::Save, name)? else {
         return Ok(ReadResult::Missing);
     };
-    ensure!(
-        !info.is_directory && info.size.is_none_or(|size| size <= LIMIT),
-        "QLIE original save byte budget/type"
-    );
+    if info.is_directory {
+        return Ok(ReadResult::Missing);
+    }
+    if info.size.is_some_and(|size| size > LIMIT) {
+        return Ok(ReadResult::Invalid("save exceeds the read budget".into()));
+    }
     let reader = storage.open_read(&VfsPath::new(Mount::Save, name)?)?;
     let data = crysirror_resource::read_all(reader.as_ref(), LIMIT)?;
     cancel.check()?;
@@ -305,15 +307,7 @@ impl QlieVm {
         let name = crate::program::canonical(name)?;
         if self.save_query.is_none() {
             let storage = h.storage(self.client)?;
-            // Native5054F4 defaults CodeKey to81789, masks it to24 bits.
-            let key = self.game_settings()
-                .into_iter()
-                .flat_map(|s| s.lines())
-                .filter_map(|line| line.split_once('='))
-                .find(|(key, _)| key.trim().eq_ignore_ascii_case("CodeKey"))
-                .and_then(|(_, value)| crate::expression::parse_integer(value))
-                .unwrap_or(81789) as u32
-                & 0xffffff;
+            let key = self.native_save_key();
             let source = name.clone();
             self.save_query = Some((
                 name.clone(),
@@ -875,6 +869,42 @@ mod save_parse_offload_tests {
             .unwrap()
             .encode()
             .unwrap()
+    }
+
+    #[test]
+    fn slot_metadata_treats_a_directory_as_missing() {
+        use super::{Mount, ReadResult, VfsPath, read};
+        use crysirror_core::state::ClientId;
+        use crysirror_runtime::vfs::DiskVfs;
+
+        let root = tempfile::tempdir().unwrap();
+        let mut vfs = DiskVfs::new(root.path(), root.path()).unwrap();
+        let client = ClientId(1);
+        vfs.register(client, "qlie", "save-fixture").unwrap();
+        let save_root = vfs.desktop_roots(client).unwrap().save;
+        std::fs::create_dir(save_root.join("directory.sav")).unwrap();
+        let storage = vfs.storage(client).unwrap();
+        let key = 7;
+        let slot = VfsPath::new(Mount::Save, "file.sav").unwrap();
+        storage
+            .write_atomic(&slot, &document(b"fixture", key, 0))
+            .unwrap();
+
+        let pool = crysirror_tasks::TaskPool::new("qlie-save-fixture", 1, 1).unwrap();
+        pool.spawn(move |cancel| {
+            assert!(matches!(
+                read(storage.clone(), "directory.sav", key, &cancel)?,
+                ReadResult::Missing
+            ));
+            assert!(matches!(
+                read(storage, slot.relative(), key, &cancel)?,
+                ReadResult::Ready(_)
+            ));
+            Ok(())
+        })
+        .unwrap()
+        .wait()
+        .unwrap();
     }
 
     /// The pool worker decodes exactly what the frame thread would have: the

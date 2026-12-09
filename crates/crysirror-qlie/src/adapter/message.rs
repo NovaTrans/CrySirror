@@ -273,18 +273,11 @@ fn markup(
     fonts: &BTreeMap<i32, FontSlot>,
 ) -> Result<()> {
     let mut rest = text;
-    while !rest.is_empty() {
-        let Some(at) = rest.find('[') else {
-            glyphs(h, message, rest)?;
+    while let Some((prefix, after_open)) = rest.split_once('[') {
+        let Some((body, after_tag)) = after_open.split_once(']') else {
             break;
         };
-        glyphs(h, message, &rest[..at])?;
-        let end = rest[at + 1..]
-            .find(']')
-            .context("QLIE message tag delimiter")?
-            + at
-            + 1;
-        let body = &rest[at + 1..end];
+        glyphs(h, message, prefix)?;
         let args = crate::program::arguments(body)?;
         let tag = args.first().map(String::as_str).unwrap_or("");
         let n = |i: usize, default: i32| -> Result<i32> {
@@ -407,9 +400,9 @@ fn markup(
             }
             _ => bail!("unsupported QLIE message tag [{body}]"),
         }
-        rest = &rest[end + 1..];
+        rest = after_tag;
     }
-    Ok(())
+    glyphs(h, message, rest)
 }
 impl QlieVm {
     pub(super) fn publish_message(&mut self, h: &mut dyn HostServices, id: &str) -> Result<()> {
