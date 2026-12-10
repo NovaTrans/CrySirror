@@ -52,6 +52,8 @@ use std::collections::HashSet;
 
 pub const ATTR_POSITION: u8 = 1;
 pub const ATTR_UV: u8 = 0x11;
+/// The second texture-coordinate attribute; not interchangeable with the diffuse UV.
+pub const ATTR_UV2: u8 = 0x12;
 pub const ATTR_NORMAL: u8 = 0x02;
 /// Three unsigned bytes per vertex with 7–24 distinct values per fragment on
 /// `menu-temple`: layer blend masks of two-layer materials.
@@ -105,8 +107,9 @@ impl Loaded {
         self.pointers.iter().copied()
     }
 
+    #[track_caller]
     pub fn ptr(&self, at: usize) -> Result<usize> {
-        ensure!(self.pointers.contains(&at), "ND word at {at:#x} is not a pointer");
+        ensure!(self.pointers.contains(&at), "ND word at {at:#x} is not a pointer (reader {})", std::panic::Location::caller());
         Ok(be32(&self.data, at)? as usize)
     }
     pub fn u32(&self, at: usize) -> Result<u32> {
@@ -133,6 +136,7 @@ pub struct Fragment {
     /// Instance attribute 0x4c, diffuse light RGB and baked visibility.
     pub placed_light: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
+    pub secondary_uvs: Vec<[f32; 2]>,
     pub triangles: Vec<[u16; 3]>,
     /// Per vertex up to four  influences;
     /// empty for rigid fragments.
@@ -144,12 +148,21 @@ pub struct Material {
     pub name: String,
     /// Texture IDs of pass 0's samplers (`VRAM_DESC` word 3).
     pub samplers: Vec<u32>,
+    /// The color pass uses the original screen irradiance and ambient color
+    /// samplers, without an unknown global texture (not a reflection pass).
+    pub uses_actor_light_buffers: bool,
+    /// Two sampler-free, unconditional constant-output passes supplying full surface depth.
+    pub solid_actor_depth: bool,
     /// Every pass's samplers, pass 0 first.
     pub passes: Vec<Vec<u32>>,
     /// The two-layer blend pass 0's fragment program computes, if any.
     pub layers: Option<crate::rsx::LayerBlend>,
     /// Base and upper specular masks for a recognised dual-Blinn program.
     pub blinn_masks: Option<[u8; 2]>,
+    /// Native cheaper two-colour wall variant; see rsx::paint_mix_program.
+    pub paint_mix: bool,
+    pub directional_probe_blinn:bool,
+    pub window_glass:Option<([usize;4],bool)>,
     /// Pass 0's named fragment-program constants.
     pub parameters: Vec<(String, [f32; 4])>,
     /// Pass 0's render-state word (pass data +0x20). By its values on the
@@ -160,6 +173,14 @@ pub struct Material {
     /// meanings are inferred from these values, not decoded from the RSX
     /// setup.
     pub state: u16,
+    /// Opacity sampler and divisor from the three-pass hair coverage program.
+    pub hair_coverage: Option<(u32, f32)>,
+    /// Separate GREATER alpha prepass: green mask texture and byte threshold.
+    pub depth_cutout: Option<(u32, u8)>,
+    pub player_wet_diffuse: Option<f32>,
+    /// Original material sampler indices (slope, normal and color).
+    pub actor_frost_slots: Option<[usize;3]>,
+    pub planar_water: bool,
 }
 
 pub const STATE_BLEND: u16 = 0x8000;
@@ -203,6 +224,8 @@ pub struct Mesh {
     pub spheres: Vec<[f32; 4]>,
     /// Some fragment carries joint streams beyond its described attributes.
     pub skinned: bool,
+    /// Original mutually exclusive foreground distance tier, in scene metres.
+    pub distance_lod:Option<[f32;2]>,
 }
 
 /// One quantized attribute before its mesh grid is known.
@@ -278,17 +301,23 @@ fn decode_stream<const N: usize>(p: &Loaded, desc: usize, row: &[u8; 8], stream:
 }
 
 /// Placed fragments override the prototype's empty lighting attributes.
-/// The first pointer in the instance fragment's stream list supplies 0x4c.
+/// The placed stream list is compact, in descriptor order: the placed UV
+/// (0x13), irradiance (0x4c), and direction (0x4e) each take one word,
+/// including zero-bit lanes with a null pointer.
 fn placed_light(p: &Loaded, table: Option<usize>, index: usize, f: usize, vertices: usize) -> Result<Vec<[f32; 4]>> {
     let Some(entry) = table.map(|t| t + 8 * index) else { return Ok(Vec::new()) };
     let (Ok(streams), Ok(desc)) = (p.ptr(entry), p.ptr(entry + 4)) else { return Ok(Vec::new()) };
+    let mut placed_slot = 0;
     for k in 0..described(p, f)? {
         let at = desc + 8 + 8 * k;
         let row: [u8; 8] = p.data.get(at..at + 8).context("ND placed descriptor outside package")?.try_into()?;
+        if !matches!(row[0], 0x13 | 0x4c | 0x4e) { continue; }
+        let slot = streams + 4 * placed_slot;
+        placed_slot += 1;
         if row[0] != 0x4c || !matches!(row[1], 0x44 | 0x64) || row[4..7] == [0; 3] {
             continue;
         }
-        let raw = decode_stream(p, desc, &row, p.ptr(streams)?, vertices)?;
+        let raw = decode_stream(p, desc, &row, p.ptr(slot)?, vertices)?;
         let result = dequantize(&raw);
         ensure!(result.iter().flatten().all(|v| v.is_finite()), "ND non-finite placed vertex lighting");
         return Ok(result);
@@ -449,11 +478,13 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     };
     let list = p.ptr(m + 0x10)?;
     let samplers = pass_samplers(p.ptr(list)?)?;
-    let layers = p
-        .ptr(p.ptr(list)? + 0x10)
+    let first=p.ptr(list)?;
+    let paint_column=crate::rsx::paint_column_layers(p,p.ptr(first+16)?)?;
+    let layers = paint_column.or_else(|| p
+        .ptr(first + 0x10)
         .and_then(|data| Ok((crate::rsx::pass_program(p, data)?, crate::rsx::sampler_units(p, data)?)))
         .ok()
-        .and_then(|(code, units)| crate::rsx::layer_blend(&code, &units));
+        .and_then(|(code, units)| crate::rsx::layer_blend(&code, &units)));
     let passes = (0..passes as usize).map(|i| p.ptr(list + 4 * i).and_then(pass_samplers)).collect::<Result<Vec<_>>>().unwrap_or_else(|_| vec![samplers.clone()]);
     let parameters = p.ptr(p.ptr(list)? + 0x10).and_then(|data| crate::rsx::pass_parameters(p, data)).unwrap_or_default();
     let state = p.ptr(p.ptr(list)? + 0x10).and_then(|data| p.u16(data + 0x20)).unwrap_or(0);
@@ -464,7 +495,96 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     } else {
         None
     };
-    Ok(Material { name, samplers, passes, layers, blinn_masks, parameters, state })
+    // The cast face/color program uses the packed alpha channel for light,
+    // not layer opacity. Its two original auxiliary passes rasterize the
+    // entire surface (constant black, then black/one; neither discards).
+    let solid_actor_depth = (|| -> Result<bool> {
+        if passes.len() < 3 || !passes[1].is_empty() || !passes[2].is_empty() { return Ok(false); }
+        for (i, expected) in [(1usize, [0.;4]), (2usize, [0.,0.,0.,1.])] {
+            let desc=p.ptr(p.ptr(list+4*i)?+0x10)?;
+            if p.u16(desc+0x20)? != 0x8180 {return Ok(false);}
+            let code=crate::rsx::pass_program(p,desc)?;
+            let [ins]=code.as_slice() else {return Ok(false)};
+            if ins.op!=crate::rsx::MOV || !ins.half || ins.dst!=0 || ins.mask!=[true;4]
+                || ins.sources[0].operand!=crate::rsx::Operand::Const
+                || !ins.constant.is_some_and(|v|ins.sources[0].swizzle.map(|c|v[c as usize])==expected) { return Ok(false); }
+        }
+        Ok(true)
+    })().unwrap_or(false);
+    let hair_coverage = if passes.len() >= 3 && passes[2].len() == 1 {
+        let pass = p.ptr(list + 8)?;
+        let data = p.ptr(pass + 0x10)?;
+        // Pass ordinals are package-local, e.g. the exact same mask program
+        // occurs under 0x0c (Drake) and 0x0f (Elena). Require the mask to
+        // be bound by the translucent color variant and its depth pass,
+        // and recognize the shader itself, not those numeric ordinals.
+        if passes[1].contains(&passes[2][0]) && !passes[0].contains(&passes[2][0]) {
+            let code = crate::rsx::pass_program(p, data)?;
+            // TEX H0.g, unit 0; DIV_SAT R0.x, H0.g, constant.x, then
+            // compare coverage and kill in the translucent pass.
+            match code.as_slice() {
+                [tex, div, compare, _, kill, _, alpha] if alpha.op == crate::rsx::MOV && alpha.half
+                    && alpha.dst == 0 && alpha.mask == [false,false,false,true] && alpha.sources[0].operand == crate::rsx::Operand::Const
+                    && alpha.sources[0].swizzle == [1;4] && alpha.constant.is_some_and(|c|c[1]==1.) && tex.op == crate::rsx::TEX && tex.texture == 0
+                    && tex.half && tex.mask == [false, true, false, false]
+                    && div.op == crate::rsx::DIV && div.saturate && div.sources[0].swizzle == [1; 4]
+                    && div.sources[0].operand == (crate::rsx::Operand::Temp { half: true, index: tex.dst })
+                    && div.sources[1].operand == crate::rsx::Operand::Const && div.sources[1].swizzle == [0; 4]
+                    && compare.op == 0x0a && kill.op == 0x12 => {
+                        div.constant.map(|v| v[0]).filter(|v| v.is_finite() && *v > 0.).map(|v| (passes[2][0], v))
+                    }
+                _ => None,
+            }
+        } else { None }
+    } else { None };
+    // The colour pass tests depth EQUAL and can legitimately have neither
+    // blending nor a transparency sampler. A preceding alpha-tested depth
+    // pass produced the cutout. Match its state, texture and full program,
+    // not a foliage filename or a package-local shader index.
+    let depth_cutout = if passes.len() >= 3 && passes[1].len() == 1 && passes[1] == passes[2] &&
+        p.u32(p.ptr(list)? + 8)? == 0 && p.u32(p.ptr(list + 4)? + 8)? == 1 && p.u32(p.ptr(list + 8)? + 8)? == 2 {
+        let colour = p.ptr(p.ptr(list)? + 0x10)?;
+        let mask = p.ptr(p.ptr(list + 8)? + 0x10)?;
+        if p.u16(colour + 0x26)? == 0x0202 && p.u16(mask + 0x24)? == 0x0204 {
+            let code = crate::rsx::pass_program(p, mask)?;
+            match code.as_slice() {
+                [tex, mov, rgb] if rgb.op == crate::rsx::MOV && rgb.mask == [true,true,true,false] && rgb.dst == 0 && rgb.half
+                    && rgb.constant.is_some_and(|v| v[0] == 0.) && rgb.sources[0].swizzle == [0;4]
+                    && tex.op == crate::rsx::TEX && tex.texture == 0 && tex.half
+                    && tex.mask == [false, true, false, false] && tex.sources[0].operand == crate::rsx::Operand::Input(4)
+                    && mov.op == crate::rsx::MOV && mov.half && mov.dst == 0 && mov.mask == [false, false, false, true]
+                    && mov.sources[0].operand == (crate::rsx::Operand::Temp { half: true, index: tex.dst })
+                    && mov.sources[0].swizzle == [1; 4] && !mov.sources[0].negate =>
+                    Some((passes[2][0], p.data[mask + 0x22])),
+                _ => None,
+            }
+        } else { None }
+    } else { None };
+    let uses_actor_light_buffers = (|| -> Result<bool> {
+        let data = p.ptr(p.ptr(list)? + 0x10)?;
+        let count = usize::from(p.u16(data + 10)?);
+        ensure!(count <= 256, "ND parameter binding count");
+        let table = p.ptr(data + 0x14)?;
+        let (mut ambient, mut screen) = (false, false);
+        for i in 0..count {
+            let at = table + i*16;
+            if p.u16(at + 6)? != 0x201 { continue; }
+            match cstring(p, p.ptr(at + 8)?)?.as_str() {
+                "AmbientColorSampler" => ambient = true,
+                "FullScreenDiffuseLightSampler" => screen = true,
+                "WorldNormalMapSampler" | "AmbientOcclusionSampler" => {},
+                s if s.starts_with("WetMaskSampler") => {},
+                _ => return Ok(false),
+            }
+        }
+        Ok(ambient && screen)
+    })().unwrap_or(false);
+    let player_wet_diffuse=p.ptr(p.ptr(list)?+0x10).ok().and_then(|data|crate::rsx::player_wet_diffuse(p,data).ok().flatten());
+    let actor_frost_slots = p.ptr(p.ptr(list)?+0x10).ok().and_then(|data| crate::rsx::actor_frost_slots(p,data).ok().flatten());
+    let paint_mix=paint_column.is_some() || layers.is_some() && crate::rsx::paint_mix_program(p,p.ptr(p.ptr(list)?+16)?)?;
+    let directional_probe_blinn=crate::rsx::directional_probe_blinn(p,p.ptr(first+16)?)?;
+    let window_glass=crate::rsx::window_glass_slots(p,p.ptr(first+16)?)?;
+    Ok(Material { name, samplers, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
 }
 
 /// First word of the collision-mesh collections in actor packages (the
@@ -518,6 +638,7 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             // One installed prop (`ice-t-prayer-wheel-gears`) stores
             // coordinates in format 0xb8, not yet decoded: it keeps no UVs.
             let uvs = attribute::<2>(p, f, ATTR_UV, vertices).ok().flatten().unwrap_or_default();
+            let secondary_uvs = attribute::<2>(p, f, ATTR_UV2, vertices).ok().flatten().unwrap_or_default();
             let normals = attribute::<3>(p, f, ATTR_NORMAL, vertices).ok().flatten().unwrap_or_default();
             let masks = attribute::<3>(p, f, ATTR_LAYER_MASK, vertices).ok().flatten().map(|m| m.into_iter().map(|v| v.map(|x| (x + 1.) * 0.5)).collect()).unwrap_or_default();
             let skin = match p.ptr(f + 0x0c) {
@@ -526,7 +647,7 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             };
             let triangles = decode_indices(&p.data[p.ptr(f + 0x48)?..], usize::from(p.u16(f + 0x40)?), vertices)?;
             let placed_light = placed_light(p, lighting_table, i, f, vertices)?;
-            decoded.push(Fragment { positions, normals, masks, placed_light, uvs, triangles, skin });
+            decoded.push(Fragment { positions, normals, masks, placed_light, uvs, secondary_uvs, triangles, skin });
         }
         let fragments = decoded;
         let skinned = (0..usize::from(p.u16(header + 6)?)).any(|i| p.ptr(array + 4 * i).is_ok_and(|f| p.data[f + 0x2f] > p.data[f + 0x20]));
@@ -538,7 +659,7 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             ensure!(first + n <= fragments.len(), "ND mesh group range");
             groups.push(Group { material: material(p, p.ptr(p.ptr(row)?)?)?, fragments: first..first + n });
         }
-        meshes.push(Mesh { fragments, groups, instances, spheres, skinned });
+        meshes.push(Mesh { fragments, groups, instances, spheres, skinned, distance_lod:None });
     }
     Ok(meshes)
 }

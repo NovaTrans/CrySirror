@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored archive fixtures; external title resources remain outside Git.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from arc_unpacker (C) 2016 rr-.
 use super::*;
 
 pub(super) fn probe_link(s: &dyn AssetReader) -> Result<bool> {

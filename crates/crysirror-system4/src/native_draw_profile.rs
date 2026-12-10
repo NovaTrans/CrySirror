@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Original Graph arithmetic profile, read as data on the startup worker.
 //! No module is loaded or executed; unknown modules grant no native profile.
 use crate::bootstrap::{Document, Value};

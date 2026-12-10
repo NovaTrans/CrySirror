@@ -1,7 +1,7 @@
 //! Bounded Ogg decoding for memory-limited hosts. Seeking recreates the codec
 //! and prerolls from zero, preserving the static decoder's sample timeline.
 use std::{io::Cursor, sync::Arc};
-use kira::{Frame, sound::{FromFileError, streaming::{Decoder, StreamingSoundData}}};
+use crate::mixer::{Frame, sound::{FromFileError, streaming::{Decoder, StreamingSoundData}}};
 use symphonia::core::{
     audio::SampleBuffer, codecs::Decoder as CodecDecoder, formats::FormatReader,
     io::MediaSourceStream,

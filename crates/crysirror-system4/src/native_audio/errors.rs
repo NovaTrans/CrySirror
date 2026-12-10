@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Original MusicSystem7730/16C0/1710/18E0/1990
+// MPL-2.0. Original MusicSystem7730/16C0/1710/18E0/1990
 // stores two low bytes; dispatches IDE/debug output and optional error box.
 use super::*;
 use crysirror_core::service::EngineQuery;

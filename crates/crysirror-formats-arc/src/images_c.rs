@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! C-group CPU image formats translated from arc_unpacker at the pin recorded
-//! in docs/arc-images-c.json. Native VM/resource naming remains the caller's job.
+//! Native VM/resource naming remains the caller's job.
 mod common;
 mod elg;
 mod extra;

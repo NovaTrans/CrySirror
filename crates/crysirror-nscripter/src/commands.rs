@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 //! Remaining ONScripter 848a608 script commands (`ScriptParser_command.cpp`,
 //! `ONScripter_command.cpp`) over engine layers, glyph runs, UI, Media and Audio.
 //! Screen copies use the presenter frame capture; native code and Lua never load.

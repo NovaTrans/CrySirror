@@ -251,6 +251,12 @@ impl Reservation {
         self.bytes = next;
         Ok(())
     }
+    fn shrink_to(&mut self, bytes: usize) {
+        if bytes < self.bytes {
+            self.budget.used.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+            self.bytes = bytes;
+        }
+    }
 }
 impl Drop for Reservation {
     fn drop(&mut self) {
@@ -265,6 +271,56 @@ struct QueuedFrame {
 struct AudioTrack {
     pcm: PcmAudio,
     first_pts_ms: i64,
+}
+/// The audio track time-stretched for a playback rate with its pitch kept
+/// (`MediaRequest::SetRate`): the shared phase vocoder over the whole track
+/// on a worker; its position is the source position divided by the rate.
+struct StretchedTrack {
+    rate: f64,
+    pcm: Option<PcmAudio>,
+    rx: Option<Receiver<Result<PcmAudio>>>,
+    cancel: crysirror_tasks::Cancellation,
+}
+impl StretchedTrack {
+    fn spawn(source: &PcmAudio, rate: f64, budget: &Arc<ByteBudget>) -> Self {
+        let cancel = crysirror_tasks::Cancellation::default();
+        let (tx, rx) = mpsc::sync_channel(1);
+        let start = || -> Result<()> {
+            let frames = source.frame_count();
+            let output = (frames as f64 / rate).ceil() as usize;
+            ensure!(output <= crysirror_core::service::MAX_PCM_FRAMES, "time-stretched media audio exceeds the PCM frame limit");
+            // The interleaved input copy and the output are reserved while the
+            // vocoder runs; the output's share then follows the PCM.
+            let mut reservation = budget.reserve(frames.saturating_add(output).saturating_mul(8))?;
+            let (pcm, cancel, tx) = (source.clone(), cancel.clone(), tx.clone());
+            std::thread::Builder::new()
+                .name("media-stretch".into())
+                .spawn(move || {
+                    let run = || -> Result<PcmAudio> {
+                        let input: Vec<f32> = pcm.frames().iter().flatten().copied().collect();
+                        let out = crysirror_audio::phase_vocoder::process(1., (1. / rate) as f32, 4096, 0, pcm.sample_rate(), 2, &input, &cancel)?;
+                        drop(input);
+                        let frames = out.chunks_exact(2).map(|c| [c[0].clamp(-16., 16.), c[1].clamp(-16., 16.)]).collect();
+                        let mut stretched = PcmAudio::new(pcm.sample_rate(), frames).map_err(|e| anyhow!("{e}"))?;
+                        reservation.shrink_to(stretched.byte_len());
+                        stretched.retain_storage(Arc::new(reservation));
+                        Ok(stretched)
+                    };
+                    let _ = tx.send(run());
+                })
+                .context("spawn media audio stretch worker")?;
+            Ok(())
+        };
+        if let Err(error) = start() {
+            let _ = tx.send(Err(error));
+        }
+        Self { rate, pcm: None, rx: Some(rx), cancel }
+    }
+}
+impl Drop for StretchedTrack {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
 }
 enum DecodedSamples {I16(Vec<i16>), F32(Vec<f32>)}
 impl DecodedSamples {
@@ -530,26 +586,26 @@ impl Workers {
                             return Ok(());
                         }
                         let mut reader = AssetCursor::new(source.reader()?)?;
+                        // MP4 and WebM sound tracks go through the shared
+                        // container audio decoder (AAC, Vorbis, Opus).
+                        let mut container = None;
                         if mp4_input(&mut reader)? {
-                            let decoder = isobmff::Mp4Stream::new(reader)?;
-                            ensure!(!decoder.has_audio(),
-                                "MP4 audio tracks are not supported by Media yet; explicitly disable audio for video-only playback");
-                            let _ = tx.send(None);
-                            return Ok(());
+                            container = Some(crysirror_audio::movie_audio::Container::Mp4);
                         }
-                        if imoavi::is_input(&mut reader)? {
+                        if container.is_none() && imoavi::is_input(&mut reader)? {
                             ensure!(!imoavi::info(&mut reader)?.has_audio,
                                 "IMOAVI audio decoding is not implemented; explicitly disable audio for video-only playback");
                             let _ = tx.send(None);
                             return Ok(());
                         }
-                        if webm::is_input(&mut reader)? {
-                            ensure!(!webm::info(&mut reader)?.has_audio,
-                                "WebM audio decoding is not implemented; explicitly disable audio for video-only playback");
-                            let _ = tx.send(None);
-                            return Ok(());
+                        if container.is_none() && webm::is_input(&mut reader)? {
+                            if !webm::info(&mut reader)?.has_audio {
+                                let _ = tx.send(None);
+                                return Ok(());
+                            }
+                            container = Some(crysirror_audio::movie_audio::Container::Matroska);
                         }
-                        if amv::is_input(&mut reader)? {
+                        if container.is_none() && amv::is_input(&mut reader)? {
                             // AlphaMovie carries no audio stream.
                             let _ = tx.send(None);
                             return Ok(());
@@ -583,7 +639,9 @@ impl Workers {
                             samples.append(builder.as_mut().unwrap())?;
                             Ok(true)
                         };
-                        if mgv::is_input(&mut reader)? {
+                        if let Some(container) = container {
+                            crysirror_audio::movie_audio::decode(source.reader()?, container, || stop.load(Ordering::Acquire), |c| accept(c.pts_ms, c.sample_rate, c.channels, DecodedSamples::F32(c.samples)))?;
+                        } else if mgv::is_input(&mut reader)? {
                             if let Some((offset, length)) = mgv::Layout::read(&mut reader)?.audio {
                                 let range = crysirror_resource::subrange(source.reader()?, offset, length)?;
                                 theora::decode_audio(AssetCursor::new(range)?, || stop.load(Ordering::Acquire), |c| accept(c.pts_ms, c.sample_rate, c.channels, DecodedSamples::F32(c.samples)))?;
@@ -656,8 +714,22 @@ struct Slot {
     /// After a seek, pictures already behind the clock are decoded but not
     /// published, so the target appears without a fast-forward flash.
     catching_up: bool,
+    /// Stream milliseconds per clock millisecond since `start_ms` (`set_rate`).
+    rate: f64,
+    preserve_pitch: bool,
+    stretched: Option<StretchedTrack>,
+}
+/// Stream position at clock time `now_ms` (the pause instant while paused)
+/// of a clock anchored at `start` from stream position `seek_ms`.
+fn stream_position(paused_at: Option<u64>, start: u64, now_ms: u64, rate: f64, seek_ms: u64) -> u64 {
+    let wall = paused_at.unwrap_or(now_ms).saturating_sub(start);
+    let scaled = if rate == 1. { wall } else { (wall as f64 * rate) as u64 };
+    scaled.saturating_add(seek_ms)
 }
 impl Slot {
+    fn position(&self, start: u64, now_ms: u64) -> u64 {
+        stream_position(self.paused_at, start, now_ms, self.rate, self.seek_ms)
+    }
     fn clock_ms(&self, engine_ms: u64) -> u64 {
         match self.options.clock {
             MediaClock::Engine => engine_ms,
@@ -708,6 +780,9 @@ impl Slot {
             paused_at: None,
             seek_ms: 0,
             catching_up: false,
+            rate: 1.,
+            preserve_pitch: true,
+            stretched: None,
         }
     }
     fn fail(&mut self, error: String) -> anyhow::Error {
@@ -934,6 +1009,42 @@ impl MediaManager {
         slot.status.paused = false;
         Ok(())
     }
+    /// Scale the clock from the current position on (`MediaRequest::SetRate`).
+    /// Audio restarts at the matching offset with the new rate; a pitch-kept
+    /// rate first stretches the track on a worker.
+    pub fn set_rate(&mut self, client: ClientId, id: u32, rate: f32, preserve_pitch: bool, now_ms: u64) -> Result<()> {
+        ensure!(rate.is_finite() && (0.0..=16.).contains(&rate), "media playback rate");
+        let slot = self
+            .slots
+            .get_mut(&(client, id))
+            .context("media handle not found in client scope")?;
+        let now_ms = slot.clock_ms(now_ms);
+        let rate = f64::from(rate);
+        if rate == slot.rate && preserve_pitch == slot.preserve_pitch {
+            return Ok(());
+        }
+        if let Some(start) = slot.start_ms {
+            slot.seek_ms = slot.position(start, now_ms);
+            slot.start_ms = Some(slot.paused_at.unwrap_or(now_ms));
+        }
+        slot.rate = rate;
+        slot.preserve_pitch = preserve_pitch;
+        if slot.stretched.as_ref().is_some_and(|s| s.rate != rate) {
+            slot.stretched = None;
+        }
+        if slot.audio_sent {
+            self.pending_audio.push(MediaAudioUpdate {
+                client,
+                request: AudioRequest::Stop {
+                    channel: slot.options.audio_channel,
+                    fade_ms: 0.,
+                },
+            });
+            slot.audio_sent = false;
+            slot.status.audio_started = false;
+        }
+        Ok(())
+    }
     /// Restart decoding from the beginning and present from `position_ms`;
     /// earlier pictures are decoded and dropped. Stopped and ended media
     /// restart; a paused resource stays paused at the new position.
@@ -1014,8 +1125,7 @@ impl MediaManager {
             {
                 // Clock queries observe an admitted sample immediately. Frame
                 // publication remains owner-tick work and has its own PTS.
-                status.position_ms = s.paused_at.unwrap_or(now_ms)
-                    .saturating_sub(start).saturating_add(s.seek_ms);
+                status.position_ms = s.position(start, now_ms);
             }
             status
         })
@@ -1116,14 +1226,42 @@ impl MediaManager {
                 slot.status.state = MediaState::Playing;
             }
             let Some(start) = slot.start_ms else { continue };
-            let elapsed = slot
-                .paused_at
-                .unwrap_or(now_ms)
-                .saturating_sub(start)
-                .saturating_add(slot.seek_ms);
+            let elapsed = stream_position(slot.paused_at, start, now_ms, slot.rate, slot.seek_ms);
+            // Pitch-kept audio at a rate waits for its stretched track.
+            if let Some(stretch) = slot.stretched.as_mut().filter(|s| s.pcm.is_none())
+                && let Some(rx) = &stretch.rx
+            {
+                match rx.try_recv() {
+                    Ok(Ok(pcm)) => {
+                        stretch.pcm = Some(pcm);
+                        stretch.rx = None;
+                    }
+                    Ok(Err(error)) => {
+                        log::warn!("media client {} resource {id}: audio at rate {} unavailable: {error:#}", client.0, stretch.rate);
+                        stretch.rx = None;
+                    }
+                    Err(TryRecvError::Empty) => {}
+                    Err(TryRecvError::Disconnected) => {
+                        log::warn!("media client {} resource {id}: audio stretch worker ended without a result", client.0);
+                        stretch.rx = None;
+                    }
+                }
+            }
+            if slot.rate != 1. && slot.preserve_pitch && slot.stretched.is_none()
+                && let Some(track) = &slot.track
+            {
+                slot.stretched = Some(StretchedTrack::spawn(&track.pcm, slot.rate, &self.audio_budget));
+            }
             slot.status.position_ms = elapsed;
-            if !slot.audio_sent && slot.paused_at.is_none() {
-                if let Some(track) = &slot.track {
+            if !slot.audio_sent && slot.paused_at.is_none() && slot.rate > 0. {
+                // The source and its own rate: the track, resampled at the
+                // playback rate, or its pitch-kept stretch (positions /rate).
+                let source = match (&slot.track, slot.rate == 1. || !slot.preserve_pitch) {
+                    (Some(track), true) => Some((track, track.pcm.clone(), slot.rate as f32, 1.)),
+                    (Some(track), false) => slot.stretched.as_ref().and_then(|s| s.pcm.clone()).map(|pcm| (track, pcm, 1., slot.rate)),
+                    (None, _) => None,
+                };
+                if let Some((track, pcm, voice_rate, scale)) = source {
                     let relative = track
                         .first_pts_ms
                         .saturating_sub(slot.first_pts_ms.unwrap_or(track.first_pts_ms));
@@ -1139,11 +1277,12 @@ impl MediaManager {
                             client: *client,
                             request: AudioRequest::PlayPcm {
                                 channel: slot.options.audio_channel,
-                                source: track.pcm.clone(),
+                                source: pcm,
                                 parameters: AudioParameters {
                                     gain: slot.options.gain,
                                     pcm16_gain: slot.pcm16_gain,
-                                    start_ms: skip,
+                                    rate: voice_rate,
+                                    start_ms: (skip as f64 / scale) as u64,
                                     bus: PcmBus::Music,
                                     ..Default::default()
                                 },
@@ -1157,7 +1296,7 @@ impl MediaManager {
             let mut indexed_end = false;
             let mut due_ms = elapsed;
             if let Some(pacing) = &mut workers.indexed {
-                if let Some(track) = slot.track.as_ref().filter(|_| slot.status.published_frames != 0 && slot.paused_at.is_none()) {
+                if let Some(track) = slot.track.as_ref().filter(|_| slot.status.published_frames != 0 && slot.paused_at.is_none() && slot.rate == 1.) {
                     let pcm = track.pcm.info();
                     let track_ms = (pcm.frames as u64 * 1000).div_ceil(u64::from(pcm.sample_rate));
                     match audio_position(*client, slot.options.audio_channel)? {
@@ -1431,37 +1570,29 @@ mod tests {
     }
 
     #[test]
-    fn mp4_audio_is_explicitly_unsupported_instead_of_silently_discarded() {
-        let mut manager = MediaManager::default();
-        let storage = Arc::new(Storage(
-            include_bytes!("../../crysirror-video/tests/fixtures/h264_aac.mp4").to_vec(),
-        ));
-        manager
-            .play(ClientId(4), 9, storage, &path(), MediaOptions::default(), 0)
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            manager
-                .tick(0)
-                .expect("an unsupported audio track must not abort the tick");
-            if manager.status(ClientId(4), 9).unwrap().state == MediaState::Failed {
-                break;
+    fn mp4_and_webm_sound_tracks_play_with_their_pictures() {
+        for (id, bytes) in [
+            (9, &include_bytes!("../../crysirror-video/tests/fixtures/h264_aac.mp4")[..]),
+            (10, &include_bytes!("../../crysirror-video/tests/fixtures/webm_vorbis.webm")[..]),
+            (11, &include_bytes!("../../crysirror-video/tests/fixtures/webm_opus.webm")[..]),
+        ] {
+            let mut manager = MediaManager::default();
+            let storage = Arc::new(Storage(bytes.to_vec()));
+            manager.play(ClientId(4), id, storage, &path(), MediaOptions::default(), 0).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let (mut audio, mut now) = (false, 0);
+            while !audio {
+                // The sound track starts at its first packet's time.
+                now += 1;
+                let updates = manager.tick(now.min(400)).unwrap();
+                audio = updates.audio.iter().any(|u| matches!(u.request, AudioRequest::PlayPcm { .. }));
+                let status = manager.status(ClientId(4), id).unwrap();
+                assert!(status.error.is_none(), "{id}: {:?}", status.error);
+                assert!(Instant::now() < deadline, "{id}: sound track never started");
+                std::thread::sleep(Duration::from_millis(1));
             }
-            assert!(
-                Instant::now() < deadline,
-                "MP4 audio error was not delivered"
-            );
-            std::thread::sleep(Duration::from_millis(1));
+            assert!(manager.status(ClientId(4), id).unwrap().published_frames > 0);
         }
-        assert!(
-            manager
-                .status(ClientId(4), 9)
-                .unwrap()
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("MP4 audio tracks")
-        );
     }
 
     #[test]
@@ -1621,6 +1752,59 @@ mod tests {
         for _ in 0..20 {
             assert!(manager.tick(1040).unwrap().frames.is_empty());
         }
+    }
+    #[test]
+    fn rate_scales_the_clock_from_the_current_position() {
+        let storage: Arc<dyn ClientStorage> = Arc::new(Storage(
+            include_bytes!("../../crysirror-video/tests/fixtures/h264_main.mp4").to_vec(),
+        ));
+        let mut manager = MediaManager::default();
+        let (c, id) = (ClientId(1), 3);
+        manager.play(c, id, storage, &path(), options(), 0).unwrap();
+        wait(&mut manager, |m| m.status(c, id).unwrap().state == MediaState::Playing);
+        manager.pause(c, id, 0).unwrap();
+        manager.resume(c, id, 0).unwrap();
+        manager.tick(100).unwrap();
+        let at = manager.status(c, id).unwrap().position_ms;
+        manager.set_rate(c, id, 2., true, 100).unwrap();
+        manager.tick(150).unwrap();
+        assert_eq!(manager.status(c, id).unwrap().position_ms, at + 100);
+        // Paused time does not advance at any rate; 0 holds the clock.
+        manager.pause(c, id, 150).unwrap();
+        manager.resume(c, id, 400).unwrap();
+        manager.tick(410).unwrap();
+        assert_eq!(manager.status(c, id).unwrap().position_ms, at + 120);
+        manager.set_rate(c, id, 0., true, 410).unwrap();
+        manager.tick(900).unwrap();
+        assert_eq!(manager.status(c, id).unwrap().position_ms, at + 120);
+        manager.set_rate(c, id, 0.5, false, 900).unwrap();
+        manager.tick(940).unwrap();
+        assert_eq!(manager.status(c, id).unwrap().position_ms, at + 140);
+        assert!(manager.set_rate(c, id, 17., true, 940).is_err());
+        assert!(manager.set_rate(c, id, f32::NAN, true, 940).is_err());
+    }
+    #[test]
+    fn pitch_kept_rate_stretches_audio_without_resampling() {
+        // 440 Hz for one second at 48 kHz, stretched for rate 2: half as long,
+        // the same zero-crossing frequency.
+        let rate = 48_000;
+        let frames: Vec<[f32; 2]> = (0..rate).map(|i| {
+            let v = (2. * std::f32::consts::PI * 440. * i as f32 / rate as f32).sin() * 0.5;
+            [v, v]
+        }).collect();
+        let pcm = PcmAudio::new(rate, frames).unwrap();
+        let budget = ByteBudget::new(MAX_RETAINED_AUDIO_BYTES);
+        let stretch = StretchedTrack::spawn(&pcm, 2., &budget);
+        let out = stretch.rx.as_ref().unwrap().recv_timeout(Duration::from_secs(30)).unwrap().unwrap();
+        let n = out.frame_count();
+        assert!((n as i64 - 24_000).abs() < 4096, "stretched to {n} frames");
+        let mid = &out.frames()[n / 4..n * 3 / 4];
+        let crossings = mid.windows(2).filter(|w| (w[0][0] < 0.) != (w[1][0] < 0.)).count();
+        let hz = crossings as f64 / 2. / (mid.len() as f64 / rate as f64);
+        assert!((hz - 440.).abs() < 15., "pitch {hz} Hz");
+        assert!(budget.used.load(Ordering::Acquire) >= out.byte_len());
+        drop(out);
+        assert_eq!(budget.used.load(Ordering::Acquire), 0);
     }
     #[test]
     fn external_clock_owns_progress_and_pause_seek_compensation() {

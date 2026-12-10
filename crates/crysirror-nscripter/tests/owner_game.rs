@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Opt-in local installed game. Game/script/font bytes never enter the repository.
 use crysirror_core::{
     path::{Mount, VfsPath},

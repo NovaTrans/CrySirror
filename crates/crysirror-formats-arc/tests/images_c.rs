@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! All ordinary fixtures are constructed in memory; no game or font is bundled.
 use crysirror_formats_arc::{images_c, register_images};
 use crysirror_image::{DecoderRegistry, ImageDecodeContext, ImageSurface};

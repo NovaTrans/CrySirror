@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
-//
 // Tables translated from FFmpeg libavcodec/wmaprodata.h.  Keeping the codec
 // tables in this separately licensed module makes the provenance explicit.
 

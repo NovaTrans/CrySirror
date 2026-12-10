@@ -1,6 +1,6 @@
 // Native HLL dependency policy from xsystem4 Math.c a85467d78e.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Host jobs belong to NativeAdapter, not cloned VM state.
+// Host jobs belong to NativeAdapter, not cloned VM state.
 use crate::{
     adapter::Dispatch,
     vm::{ExternalCall, ExternalTarget, Machine},

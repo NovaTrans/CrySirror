@@ -237,6 +237,7 @@ impl Renderer {
                 let raster=g.style.map_or(Default::default(),|s|s.raster);
                 let underline=g.style.is_some_and(|s|s.underline);
                 let strikeout=g.style.is_some_and(|s|s.strikeout);
+                let italic=g.style.is_some_and(|s|s.italic);
                 let outline=g.style.map_or(*outline,|s|s.outline);
                 let shadow=g.style.and_then(|s|s.shadow);
                 let horizontal_scale = horizontal_scale(&text, font, g, size)?;
@@ -277,7 +278,7 @@ impl Renderer {
                         bold,
                         glyphs: vec![PositionedGlyph {
                 image: None,
-                            style: Some(crysirror_scene::layer::PositionedGlyphStyle{raster,underline,strikeout,gradient,..Default::default()}), font: None,
+                            style: Some(crysirror_scene::layer::PositionedGlyphStyle{raster,underline,strikeout,italic,gradient,..Default::default()}), font: None,
                             horizontal_scale: Some(horizontal_scale),
                             font_width: None,
                             cell_width: None,
@@ -323,8 +324,16 @@ impl Renderer {
                                 }
                             }
                         }
+                        let (rgba, width, origin) = if italic {
+                            let (out, w, dx) = crysirror_text::glyph_coverage::oblique_rgba(
+                                &rgba, width as usize, cell.height as usize, -cell.origin[1],
+                                crysirror_scene::layer::ITALIC_SLOPE);
+                            (out, w as u32, [cell.origin[0] + dx, cell.origin[1]])
+                        } else {
+                            (rgba, width, cell.origin)
+                        };
                         let mut bitmap = GlyphBitmap {
-                            origin: cell.origin,
+                            origin,
                             width,
                             height: cell.height,
                             rgba,

@@ -82,6 +82,29 @@ impl VramDesc {
         (0..self.levels).map(|l| self.level_bytes(l)).sum::<u64>() * u64::from(self.faces)
     }
 
+    /// Face order is +X, -X, +Y, -Y, +Z, -Z. Each face contains its
+    /// complete mip chain; RSX aligns the start of the next face to 128 B.
+    /// Preserve the texels of all six faces in a 3 by 2 atlas. The material
+    /// shader selects the face and clamps samples to its texel centres.
+    pub(crate) fn cube_atlas(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
+        ensure!(self.faces == 6 && self.width == self.height, "expected square ND cubemap faces");
+        let chain: u64 = (0..self.levels).map(|i|self.level_bytes(i)).sum();
+        let stride = if self.size == chain * 6 { chain } else { chain.next_multiple_of(128) };
+        ensure!(stride * 5 + chain <= self.size, "truncated ND cubemap mip chain");
+        let mut atlas = crysirror_image::ImageSurface::filled(self.width*3, self.height*2, [0;4])?;
+        let pitch = self.width as usize * 4;
+        for face in 0..6 {
+            let mut desc = self.clone();
+            desc.offset = self.offset.checked_add(face * stride).context("ND cubemap offset")?;
+            let surface = desc.decode(source, texture_base)?;
+            for (row, src) in surface.rgba.chunks_exact(pitch).enumerate() {
+                let dest = ((face as usize / 3 * self.height as usize + row) * 3 + face as usize % 3) * pitch;
+                atlas.rgba[dest..dest + pitch].copy_from_slice(src);
+            }
+        }
+        Ok(atlas)
+    }
+
     /// Decode the first level of the first face to RGBA8.
     pub fn decode(&self, source: &dyn AssetReader, texture_base: u64) -> Result<crysirror_image::ImageSurface> {
         let len = self.level_bytes(0) as usize;
@@ -149,6 +172,28 @@ mod tests {
         b[0x14] = format;
         b[0x34..0x38].copy_from_slice(b"t.n\0");
         b
+    }
+
+    #[test]
+    fn cube_atlas_keeps_six_face_mip_offsets_and_orientation() -> Result<()> {
+        let mut data = vec![0; 5 * 128 + 20];
+        // Each 2x2 ARGB face has 16 bytes followed by a four-byte mip.
+        for face in 0..6 {
+            for i in 0..4 {
+                let at = face * 128 + 4 * i;
+                data[at..at + 4].copy_from_slice(&[255, (face * 20) as u8, i as u8, 0]);
+            }
+        }
+        let d = VramDesc { name: "test".into(), id: 0, format: Format::Argb8,
+            width: 2, height: 2, levels: 2, faces: 6, offset: 0, size: data.len() as u64 };
+        let atlas = d.cube_atlas(&MemoryAssetReader(data.into()), 0)?;
+        for face in 0..6 {
+            for i in 0..4 {
+                let at = (((face / 3 * 2 + i / 2) * 6) + face % 3 * 2 + i % 2) * 4;
+                assert_eq!(&atlas.rgba[at..at+4], &[(face * 20) as u8, i as u8, 0, 255]);
+            }
+        }
+        Ok(())
     }
 
     #[test]

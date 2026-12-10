@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 // Fingerprints of on-disk parameters. See the Minori adapter SOURCE.json.
 use super::Fingerprint;
 const FEDCA5F17DB: Fingerprint = Fingerprint::new(

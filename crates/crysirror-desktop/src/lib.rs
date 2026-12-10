@@ -18,6 +18,7 @@ pub(crate) use crysirror_launch::virtual_window;
 mod native_menu;
 mod showcase;
 pub use crysirror_launch::nls;
+#[cfg(feature = "embedded-host")]
 pub use app::embedded;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -82,6 +83,9 @@ struct PlayOptions {
     /// Native text encoding override (options depend on the detected engine).
     #[arg(long)]
     nls: Option<String>,
+    /// Start at a named checkpoint in the original Naughty Dog task graph.
+    #[arg(long)]
+    start_task: Option<String>,
     /// Print the detected engine, project and archive mount plan, then exit.
     #[arg(long)]
     detect_only: bool,
@@ -439,6 +443,7 @@ fn play(options: PlayOptions) -> Result<()> {
         data_dir,
         font,
         detect_only,
+        start_task,
         nls,
         headless,
         frames,
@@ -448,10 +453,11 @@ fn play(options: PlayOptions) -> Result<()> {
         profile,
         allow_borderless,
     } = options;
-    anyhow::ensure!(
-        headless || input_track.is_none(),
-        "--input-track requires --headless"
-    );
+    anyhow::ensure!(headless || input_track.is_none() || frames.is_some(), "a window input replay requires --frames");
+    let window_track=if !headless {
+        input_track.as_ref().map(|p|input_track::InputTrack::load(Some(p.as_path()))).transpose()?
+    } else { None };
+    anyhow::ensure!(window_track.as_ref().is_none_or(|t|!t.has_text()), "committed text replay requires --headless");
     anyhow::ensure!(!headless || profile.is_none(), "--profile requires a window");
     let input = match game {
         Some(path) => path,
@@ -476,6 +482,12 @@ fn play(options: PlayOptions) -> Result<()> {
         .join()
         .map_err(|_| anyhow::anyhow!("engine detection worker panicked"))??;
     log::info!("detected {} game in {}", plan.engine, dir.display());
+    if let Some(task) = start_task {
+        let client = plan.project["clients"].as_array_mut()
+            .and_then(|clients| clients.iter_mut().find(|c| c["adapter"] == "naughty-dog"))
+            .context("--start-task requires a Naughty Dog task graph")?;
+        client["config"]["task"] = task.into();
+    }
     if detect_only {
         nls::apply(&mut plan.project, nls.as_deref())?;
         println!("{}", serde_json::to_string_pretty(&plan)?);
@@ -596,6 +608,7 @@ fn play(options: PlayOptions) -> Result<()> {
     app::App::run(
         core,
         app::RunOptions {
+            window_track,
             font,
             muted: no_audio,
             frames: frames.map(u64::from),
@@ -697,6 +710,7 @@ fn run() -> Result<()> {
             app::App::run(
                 core,
                 app::RunOptions {
+                    window_track:None,
                     font,
                     muted: no_audio,
                     frames,

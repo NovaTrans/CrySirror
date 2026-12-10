@@ -1,4 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-3.0-or-later.
 //! Authored frame catalogs/pixels. No CatSystem VM or proprietary fixtures.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},

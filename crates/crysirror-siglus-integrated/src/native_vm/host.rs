@@ -13,9 +13,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use anyhow::{Context, Result};
-use crate::native_assets::gameexe::{GameexeConfig, GameexeDecodeOptions, decode_gameexe_dat_bytes};
+use crate::native_assets::gameexe::{
+    GameexeConfig, GameexeDecodeOptions, decode_gameexe_dat_bytes,
+};
 use crate::native_assets::scene_pck::{ScenePck, ScenePckDecodeOptions};
+use anyhow::{Context, Result};
 
 use crate::native_vm::render::Renderer;
 use crate::native_vm::runtime::forms::syscom as syscom_form;
@@ -206,8 +208,8 @@ pub struct SiglusHost {
     syscom_suspended_waits: Vec<(usize, VmWait, String)>,
     pending_exit: bool,
     last_step: Option<Instant>,
-    #[cfg(any(feature="nfs", feature="smb"))]
-    network_mount:Option<game_network::fs::Mount>,
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    network_mount: Option<game_network::fs::Mount>,
 }
 
 fn find_scene_pck_for_host(project_dir: &Path) -> Result<PathBuf> {
@@ -252,24 +254,48 @@ impl SiglusHost {
     pub fn install_host_ui(&mut self, backend: Arc<dyn native_ui::NativeUiBackend>) {
         self.vm.ctx.set_native_ui_backend(Some(backend));
     }
-    pub fn host_focus(&mut self, focused:bool) { self.vm.ctx.globals.system.active_flag=focused; }
-    pub fn host_diagnostics(&self)->String { format!("scene={:?} line={} redraws={}",self.vm.current_scene_name(),self.vm.current_line_no(),self.redraw_count) }
-    pub fn render_host_pcm(&mut self, frames: usize) -> Result<Vec<[f32;2]>> {
+    pub fn host_focus(&mut self, focused: bool) {
+        self.vm.ctx.globals.system.active_flag = focused;
+    }
+    pub fn host_diagnostics(&self) -> String {
+        format!(
+            "scene={:?} line={} redraws={}",
+            self.vm.current_scene_name(),
+            self.vm.current_line_no(),
+            self.redraw_count
+        )
+    }
+    pub fn render_host_pcm(&mut self, frames: usize) -> Result<Vec<[f32; 2]>> {
         self.vm.ctx.audio.render_host_pcm(frames)
     }
     /// The caller owns bootstrap scheduling and local user data. Network
     /// archive/audio/movie reads remain random-access and read-only.
-    #[cfg(any(feature="nfs", feature="smb"))]
-    pub fn new_network(config:SiglusHostConfig,renderer:Renderer,url:&str,user_root:&Path)->Result<Self> {
-        Self::new_with_resources(config,renderer, game_network::Directory::connect(url)?,user_root)
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    pub fn new_network(
+        config: SiglusHostConfig,
+        renderer: Renderer,
+        url: &str,
+        user_root: &Path,
+    ) -> Result<Self> {
+        Self::new_with_resources(
+            config,
+            renderer,
+            game_network::Directory::connect(url)?,
+            user_root,
+        )
     }
     /// Use a host's existing read-only capability, without reconnecting.
-    #[cfg(any(feature="nfs",feature="smb"))]
-    pub fn new_with_resources(mut config:SiglusHostConfig,renderer:Renderer, source:game_network::Directory,user_root:&std::path::Path)->anyhow::Result<Self> {
-        let mount=game_network::fs::Mount::from_directory(source,user_root)?;
-        config.project_dir=mount.path().to_owned();
-        let mut host=Self::new_with_renderer_sync(config,renderer)?;
-        host.network_mount=Some(mount);
+    #[cfg(any(feature = "nfs", feature = "smb"))]
+    pub fn new_with_resources(
+        mut config: SiglusHostConfig,
+        renderer: Renderer,
+        source: game_network::Directory,
+        user_root: &std::path::Path,
+    ) -> anyhow::Result<Self> {
+        let mount = game_network::fs::Mount::from_directory(source, user_root)?;
+        config.project_dir = mount.path().to_owned();
+        let mut host = Self::new_with_renderer_sync(config, renderer)?;
+        host.network_mount = Some(mount);
         Ok(host)
     }
 
@@ -280,9 +306,11 @@ impl SiglusHost {
     /// Synchronous constructor for native hosts which own their event loop and
     /// do not use a desktop async executor (Horizon/libnx in particular).
     pub fn new_with_renderer_sync(config: SiglusHostConfig, renderer: Renderer) -> Result<Self> {
-        #[cfg(any(feature="nfs",feature="smb"))]
+        #[cfg(any(feature = "nfs", feature = "smb"))]
         if game_network::fs::is_remote(config.project_dir.as_path()) {
-            game_network::fs::user_root(config.project_dir.as_path())?.ok_or_else(||anyhow::anyhow!("network runtime requires an explicit local user root"))?;
+            game_network::fs::user_root(config.project_dir.as_path())?.ok_or_else(|| {
+                anyhow::anyhow!("network runtime requires an explicit local user root")
+            })?;
         }
 
         switch_startup_marker!(b"siglus_switch: host initial-size begin\n\0");
@@ -303,8 +331,8 @@ impl SiglusHost {
         let capture_backend: FrameCaptureBackendRef = renderer.clone();
         vm.ctx.set_frame_capture_backend(Some(capture_backend));
         Ok(Self {
-            #[cfg(any(feature="nfs", feature="smb"))]
-            network_mount:None,
+            #[cfg(any(feature = "nfs", feature = "smb"))]
+            network_mount: None,
             config,
             boot,
             flow,
@@ -437,7 +465,10 @@ impl SiglusHost {
             let start = Instant::now();
             self.pump_vm()?;
             #[cfg(target_os = "vita")]
-            crate::native_vm::render::vita_stats::phase(crate::native_vm::render::vita_stats::PUMP, start);
+            crate::native_vm::render::vita_stats::phase(
+                crate::native_vm::render::vita_stats::PUMP,
+                start,
+            );
         }
         // eng_main.cpp checks game_end_flag before the presentation phase.
         if self.pending_exit {
@@ -501,6 +532,29 @@ impl SiglusHost {
         self.script_needs_pump = true;
     }
 
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn controller_key_down(&mut self, key: VmKey) -> bool {
+        if self.native_messagebox_pending() {
+            return true;
+        }
+        let consumed = self.vm.ctx.on_compatibility_key_down(key);
+        self.script_needs_pump = true;
+        consumed
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn controller_cursor(&mut self, visible: bool) {
+        self.vm.ctx.controller_cursor_visible = visible;
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub(crate) fn mouse_position(&self) -> Option<(i32, i32)> {
+        let input = &self.vm.ctx.input;
+        input
+            .has_mouse_position()
+            .then_some((input.mouse_x, input.mouse_y))
+    }
+
     pub fn key_down_code(&mut self, code: i32) {
         if let Some(key) = vm_key_from_platform_code(code) {
             self.key_down(key);
@@ -522,11 +576,7 @@ impl SiglusHost {
         if self.native_messagebox_pending() {
             return;
         }
-        if down {
-            self.vm.ctx.script_input.on_joypad_key_down(button);
-        } else {
-            self.vm.ctx.script_input.on_joypad_key_up(button);
-        }
+        self.vm.ctx.on_joypad_button(button, down);
         self.script_needs_pump = true;
     }
 
@@ -1502,7 +1552,9 @@ impl SiglusHost {
                                         false,
                                         proc.save_id.max(0) as usize,
                                     );
-                                    crate::native_vm::runtime::forms::syscom::write_global_save(&self.vm.ctx);
+                                    crate::native_vm::runtime::forms::syscom::write_global_save(
+                                        &self.vm.ctx,
+                                    );
                                 }
                                 SyscomPendingProcKind::Load => {
                                     crate::native_vm::runtime::forms::syscom::menu_load_slot(
@@ -1517,7 +1569,9 @@ impl SiglusHost {
                                         true,
                                         proc.save_id.max(0) as usize,
                                     );
-                                    crate::native_vm::runtime::forms::syscom::write_global_save(&self.vm.ctx);
+                                    crate::native_vm::runtime::forms::syscom::write_global_save(
+                                        &self.vm.ctx,
+                                    );
                                 }
                                 SyscomPendingProcKind::QuickLoad => {
                                     crate::native_vm::runtime::forms::syscom::menu_load_slot(
@@ -1653,7 +1707,10 @@ impl SiglusHost {
             let start = Instant::now();
             self.pump_vm()?;
             #[cfg(target_os = "vita")]
-            crate::native_vm::render::vita_stats::phase(crate::native_vm::render::vita_stats::PUMP, start);
+            crate::native_vm::render::vita_stats::phase(
+                crate::native_vm::render::vita_stats::PUMP,
+                start,
+            );
             #[cfg(target_os = "horizon")]
             if switch_trace_enabled {
                 crate::native_vm::switch_host::report_switch_diagnostic(&format!(
@@ -1683,7 +1740,10 @@ impl SiglusHost {
         let start = Instant::now();
         self.vm.tick_frame()?;
         #[cfg(target_os = "vita")]
-        crate::native_vm::render::vita_stats::phase(crate::native_vm::render::vita_stats::TICK, start);
+        crate::native_vm::render::vita_stats::phase(
+            crate::native_vm::render::vita_stats::TICK,
+            start,
+        );
         #[cfg(target_os = "horizon")]
         if switch_trace_enabled {
             crate::native_vm::switch_host::report_switch_diagnostic(&format!(
@@ -1736,7 +1796,10 @@ impl SiglusHost {
             let start = Instant::now();
             let frame = self.vm.ctx.render_frame_with_effects();
             #[cfg(target_os = "vita")]
-            crate::native_vm::render::vita_stats::phase(crate::native_vm::render::vita_stats::BUILD, start);
+            crate::native_vm::render::vita_stats::phase(
+                crate::native_vm::render::vita_stats::BUILD,
+                start,
+            );
             #[cfg(target_os = "horizon")]
             if switch_trace_enabled {
                 let (wipe_type, wipe_progress, emote_count) = if let Some(wipe) = &frame.wipe {

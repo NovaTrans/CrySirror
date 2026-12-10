@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! XP3's 31-byte Adler-derived rotating XOR filter. The companion is only
 //! statically inspected as PE data; no DLL loading or instruction emulation.
 //! This recognizes a bounded, known compiler shape and verifies every decoded

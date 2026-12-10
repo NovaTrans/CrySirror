@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/xmoezzz/siglus_rs",
-  "revision": "bef39ea90c745a4888a92a09d18be1eecfdd10ca",
+  "revision": "739cd34d34ef00fec9d8f9fd20059d980686dfca",
   "license": "MPL-2.0",
   "mode": "integrated",
   "files": [
@@ -130,7 +130,7 @@
     },
     {
       "source": "crates/siglus_key_recovery/src/lib.rs",
-      "sha256": "64a7a5bcb6fb245965fadf4e9d418445f944cb2371abce0245d1d3df3ce04412"
+      "sha256": "958a47612635944e1027469e743da97325b08994d35ced43966c006af15de1d3"
     },
     {
       "source": "crates/siglus_scene_vm/src/android_host.rs",
@@ -182,11 +182,11 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_chihaya_bench.rs",
-      "sha256": "461beb0d9ee1ce2bc97623eb6c2d91904b983fe2b1a74feb9f07d7d7b3cd0d82"
+      "sha256": "316643e737bc4d6e4f27a94b0fd510068a577b3722cb0840799180864356af96"
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_config.rs",
-      "sha256": "10522ef0a81853ca5754ca3f1af627693ffb2009ed84d6b54a18cce93bd9702f"
+      "sha256": "be97d9ca0b3252c8d155b09719fa08dcf7a46c27f5c8de9af257a3a5744eaa6b"
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_icon.rs",
@@ -194,11 +194,11 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_messagebox.rs",
-      "sha256": "b3347824637230000e99912bba59b689d0f5c1115a6b9dd71fd6f0c3d69382c4"
+      "sha256": "0ce2f3cd2a65763ae2fb3ec94aeafec73b697deb6b2678879207a0aaa34c0298"
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_twitter.rs",
-      "sha256": "bdcac047896e6bdd809c97f1c515ef8095e427023de7d5e257793ee363fcb87a"
+      "sha256": "bb473ed74263686334c393fa01392c176f645cf4b1d6d9e865c79bd7c6f96e6c"
     },
     {
       "source": "crates/siglus_scene_vm/src/desktop_viewport.rs",
@@ -226,7 +226,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/host.rs",
-      "sha256": "2813e11c220e9423ca249b9b242e2677c6da6e5efa4951e7ac72fedcb0fcbada"
+      "sha256": "b41467484001aa120fe7c61e676c916565fc435461d367767bced8619e59c61f"
     },
     {
       "source": "crates/siglus_scene_vm/src/image_manager.rs",
@@ -262,7 +262,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/original_save.rs",
-      "sha256": "6cd0393c9bc02ffce85c826e93deab69fbf7678e5cb2f6385f4897c4dad4dc88"
+      "sha256": "ce9b2b88f3b93079d5a8d64aa1b4f5c76a016e28351aaa2c5d66856f1d278301"
     },
     {
       "source": "crates/siglus_scene_vm/src/platform_time.rs",
@@ -294,7 +294,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/render/mod.rs",
-      "sha256": "792b87cbc93df1683495af806b408770d6975e1639d8657da34be170eec681c2"
+      "sha256": "7043a9198acce73224169bd311289656dfe97aab532a01b3bd620fd35b7c3f89"
     },
     {
       "source": "crates/siglus_scene_vm/src/render/shaders/emote.wgsl",
@@ -473,6 +473,10 @@
       "sha256": "b77b074b5b93759ffdb28e1ef89ea33fd8a7c3ea2ac7f5979e49df475725089b"
     },
     {
+      "source": "crates/siglus_scene_vm/src/runtime/button_navigation.rs",
+      "sha256": "0cf9b022b5e0e17c4a6205c5fd53808994d21bcc52fbd2c1e8b94d807c693732"
+    },
+    {
       "source": "crates/siglus_scene_vm/src/runtime/constants.rs",
       "sha256": "66ecbe21dbe86843aad363b81013e75826d3ca857b70d7f4058bbaa65b0d9fea"
     },
@@ -510,7 +514,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/forms/file.rs",
-      "sha256": "588332cbe4561be8c8bbac804bbc41bb4e5bf9fe5cd83bd48786e14db57e3b5b"
+      "sha256": "675848685685d1770ffb3c64e6c51a6a40c4d3da3fbd58a8e797c0495de35181"
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/forms/frame_action.rs",
@@ -614,7 +618,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/forms/stage.rs",
-      "sha256": "05819b82c7c1a66b010e5fb7d97f326848ddc2c7ea8395a01f5d396046ba34c4"
+      "sha256": "e65d6471f5f79d411cb218436e63337ec8510b5fcb648b5da543b13ea1ed894b"
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/forms/steam.rs",
@@ -654,7 +658,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/globals.rs",
-      "sha256": "8d9129dac044203ce8fa6e0b3249e62f6108e3ddb4eee46236eb54eabab8a662"
+      "sha256": "74d23681adfcd26f57b63b318f015f6d1c4c2b89438263d22f237c86de4efb2b"
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/graphics.rs",
@@ -670,7 +674,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/mod.rs",
-      "sha256": "a72b47ec58707add9176d5e1240c6dfe9866f550c34f7719e77d03822f95bc30"
+      "sha256": "924b8ed16bf91389cca0dd56dfa01abb93a5b08e094265c23b4061387776add8"
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/native_ui.rs",
@@ -710,7 +714,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/ui.rs",
-      "sha256": "927243fb7f772e8b96bb7f9d3016ea25c2780e897c5c5861ec541fb36c0e36e5"
+      "sha256": "3676b8363671ba32df4d652ac883b78a2404fa12c66aa9e04888b7a5e6187c9a"
     },
     {
       "source": "crates/siglus_scene_vm/src/runtime/unknown.rs",
@@ -734,7 +738,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/switch_host.rs",
-      "sha256": "0a658a59c79177c6db1324007d118245a7b27ff7bea010e66e050aba18d6c2d4"
+      "sha256": "d3c49341dde1bd31d2284dacf19f0641e24647d5641a522c7d03cd1f32994558"
     },
     {
       "source": "crates/siglus_scene_vm/src/text_layout.rs",
@@ -742,11 +746,11 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/text_render.rs",
-      "sha256": "a1e31fb6516179cd9dfb94cc742b853d989db6a94482fc1d8dd225bd0894bd55"
+      "sha256": "6fdef128c67fa1ad15420948a8ac542d3e448787939a544bfdaf133cb9cf495a"
     },
     {
       "source": "crates/siglus_scene_vm/src/vm.rs",
-      "sha256": "bceb40ba083f219808eb844649c16b4f68e0a0dfe172b1b82cae047eca50d399"
+      "sha256": "3997441c19806bb1bf4aab7c795a7e9732fe43ef1087f9d881fcc8061b4ccdc4"
     },
     {
       "source": "crates/siglus_scene_vm/src/vm/close.rs",
@@ -762,7 +766,7 @@
     },
     {
       "source": "crates/siglus_scene_vm/src/vm/short_save.rs",
-      "sha256": "189e28c53f0ea361d0841a68f1e0ed4890229e915b94d0af9cac0fb913af5d58"
+      "sha256": "03856c8bda592569be321f7ce8d9ef5d2be86d8f73761e1d26c697f1fa5eb3ec"
     },
     {
       "source": "crates/siglus_scene_vm/src/wasm_entry.rs",
@@ -793,5 +797,6 @@
     "crates/shion-xfile/src": "src/native_xfile (lib.rs becomes mod.rs)",
     "crates/siglus_key_recovery/src/lib.rs": "src/native_assets/key_recovery.rs",
     "paths": "Rewrite crate-relative and sibling-crate references to internal modules."
-  }
+  },
+  "previous_revision": "bef39ea90c745a4888a92a09d18be1eecfdd10ca"
 }

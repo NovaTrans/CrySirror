@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Archive parsing and caller-owned keys/dependencies, ported from arc_unpacker,
-// Copyright (C) 2016 rr-. No title key/filename tables are distributed here.
+// No title key/filename tables are distributed here.
 use super::*;
 use std::collections::BTreeSet;
 fn options<'a>(cx: &'a DecodeContext, id: &str) -> Result<&'a serde_json::Value> {

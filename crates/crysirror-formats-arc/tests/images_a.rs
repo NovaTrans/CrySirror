@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use crysirror_formats_arc::images_a;
 use crysirror_image::{DecoderRegistry, ImageDecodeContext};
 fn decode(id: &str, b: &[u8]) -> anyhow::Result<crysirror_image::ImageSurface> {

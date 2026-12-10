@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Inventory pinned decoder registrations plus explicitly reviewed Rust support.
 
 The external source checkout is read-only. No fixture assets or key material are

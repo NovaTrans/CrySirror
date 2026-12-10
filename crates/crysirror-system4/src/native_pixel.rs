@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native query policy from pinned xsystem4 SACT2.c,
+// Native query policy from pinned xsystem4 SACT2.c,
 // DrawGraph.c and sprite.c (C) Nunuhara Cabbage; Rust (C) 2026 contributors.
 // Shared ImageInput/ImageResource own checked storage access, never this VM.
 use crate::{

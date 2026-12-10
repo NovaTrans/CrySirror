@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Complete original GLEffectCopy5AF0/5D30/5F70 and
+// MPL-2.0. Complete original GLEffectCopy5AF0/5D30/5F70 and
 // RGB-copy35B0 read statically. Only native integer strip/reveal policy.
 use super::*;
 pub(super) fn validate(kind: i32, size: [u32; 2], duration: u32) -> Result<()> {

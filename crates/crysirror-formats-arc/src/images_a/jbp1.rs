@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Safe translation of arc_unpacker JBP1, Copyright (C) 2016 rr-.
 use super::common::*;
 use anyhow::{ensure, Result};
 

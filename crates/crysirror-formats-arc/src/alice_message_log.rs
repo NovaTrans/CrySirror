@@ -1,4 +1,3 @@
-// Copyright (c)2026 CrySirror contributors. GPL-2.0-or-later.
 //! Original System4 MsgLogManager binary record layout. The authorized native
 //! module was inspected as static data only: Save100018a0/record10001130 and
 //! Load10001950/record100011a0. No file, process or engine policy is hosted.

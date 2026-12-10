@@ -1474,6 +1474,10 @@ impl HostServices for SharedHost {
                 .media
                 .seek(client, id, position_ms, self.clock_ms)
                 .map_err(|e| Error::Io(e.to_string()))?,
+            MediaRequest::SetRate { rate, preserve_pitch, .. } => self
+                .media
+                .set_rate(client, id, rate, preserve_pitch, self.clock_ms)
+                .map_err(|e| Error::Io(e.to_string()))?,
         }
         for audio in self.media.take_audio() {
             self.channel_audio
@@ -1595,6 +1599,9 @@ impl HostServices for SharedHost {
     fn begin_desktop_request(&mut self,client:ClientId,request:crysirror_core::service::DesktopRequest)->crysirror_core::Result<Box<dyn crysirror_core::service::DesktopRequestJob>>{
         if !self.clients.contains(&client){return Err(Error::NotFound);}
         request.validate()?;
+        if let crysirror_core::service::DesktopRequest::InputMethod {open} = request {
+            return self.text_input.request_input_method(client,open);
+        }
         self.desktop_provider.as_ref().ok_or(Error::Unsupported("desktop host provider"))?.begin(client,request)
     }
     fn platform_integration(

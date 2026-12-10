@@ -15,6 +15,8 @@ mod exhibit;
 mod rgss;
 mod rpg2k;
 mod rmmv;
+#[cfg(not(target_arch = "wasm32"))]
+mod vnm;
 mod renpy;
 mod amanatsu;
 #[cfg(feature = "unity-player")]
@@ -39,6 +41,7 @@ mod srpgstudio;
 mod artemis;
 mod bishop;
 mod pasture;
+mod livemaker;
 use anyhow::{bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -258,6 +261,8 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = rpg2k::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(plan) = rmmv::detect(dir, &names, &name)? { return Ok(plan); }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(plan) = vnm::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = amanatsu::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = naughty_dog::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = system4::detect(dir, &names, &name)? { return Ok(plan); }
@@ -279,6 +284,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     if let Some(plan) = artemis::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = bishop::detect(dir,&names,&name)? {return Ok(plan);}
     if let Some(plan) = pasture::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = livemaker::detect(dir,&names,&name)? {return Ok(plan);}
     if find(&names, "data.xp3").is_some() || find(&names, "arc").is_some() {
         let archives = krkr_probe::with_archive_directory(dir, &names)?;
         if krkr_probe::startup_archive(&archives).is_some() {

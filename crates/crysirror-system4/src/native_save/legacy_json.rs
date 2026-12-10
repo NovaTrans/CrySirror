@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d savedata.c/resume.c legacy JSON profiles.
+// xsystem4 a85467d savedata.c/resume.c legacy JSON profiles.
 //! Native schema conversion; generic byte-string JSON parsing is shared.
 use super::{
     codec::{Array, Named, Record, Save, Value},

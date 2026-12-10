@@ -1,5 +1,5 @@
 // Copyright (c) 2026 CrySirror contributors.
-// Distributed under the GNU Affero General Public License, version 3 or later.
+// SPDX-License-Identifier: MPL-2.0
 //! CPU-only M2 motion resources and sampling into engine-owned puppet meshes.
 //!
 //! No upstream renderer is used.

@@ -27,12 +27,24 @@ pub struct Ground {
     /// The PAT word of each solid triangle (0, `void`, for render
     /// triangles).
     solid_pat: Vec<u32>,
+    pub(crate) has_snow_receiver: bool,
     nodes: Vec<Node>,
     /// Level climb edges (world space).
     edges: Vec<Edge>,
     /// Spawned art groups, which scripts can move (`animate` root motion):
     /// tested at their current transform.
     bodies: HashMap<u32, Body>,
+    prop_solver:Option<crate::prop_motion::Sim>,
+    solver_level_triangles:std::collections::HashSet<[[u32;3];3]>,
+    active_props:std::collections::BTreeSet<(u32,usize)>,
+}
+
+/// The collision group under the player's feet. Separate rigid bodies on
+/// the same animated entity can move independently.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Support {
+    pub entity: u32,
+    group: usize,
 }
 
 /// A ray hit: fraction along the ray, PAT word and normal.
@@ -45,12 +57,14 @@ pub struct RayHit {
 
 /// A movable set of triangles (an entity's meshes).
 struct Body {
+    freeze_nonphysical: bool,
     local: Vec<[[f32; 3]; 3]>,
     world: Vec<[[f32; 3]; 3]>,
     /// Per triangle: whether it can be stood on (not `NoStand`), and its
     /// PAT word.
     stand: Vec<bool>,
     pat: Vec<u32>,
+    groups: Vec<CollisionGroup>,
     edges_local: Vec<Edge>,
     edges: Vec<Edge>,
     lo: [f32; 3],
@@ -58,16 +72,47 @@ struct Body {
     enabled: bool,
     /// Its edges can be grabbed (`disable-object-features` clears it).
     features: bool,
+    character_collision: bool,
     /// Column-major world transform.
     transform: [f32; 16],
+}
+
+/// Ranges from a single native hkpRigidBody and its own feature database.
+struct CollisionGroup {
+    attachments:Vec<crate::prop_motion::Attachment>,
+    driven:Option<crate::prop_motion::DrivenJoint>,
+    mass:Option<crate::prop_motion::MassFrame>, motion:crate::prop_motion::Motion,
+    motion_type: Option<u8>,
+    bound_world: Mat4,
+    // Handle and inverse original center offset; render and collision consume the same solved frame.
+    solved: Option<(crysirror_physics::BodyHandle, Mat4)>,
+    joint: Option<usize>,
+    triangles: std::ops::Range<usize>,
+    edges: std::ops::Range<usize>,
+    skin: Mat4,
 }
 
 impl Body {
     fn place(&mut self, m: [f32; 16]) {
         self.transform = m;
-        let tf = |p: [f32; 3]| -> [f32; 3] { std::array::from_fn(|c| p[0] * m[c] + p[1] * m[4 + c] + p[2] * m[8 + c] + m[12 + c]) };
-        self.world = self.local.iter().map(|t| t.map(tf)).collect();
-        self.edges = collision::FeatureDb { edges: self.edges_local.clone(), corners: Vec::new() }.transformed(Mat4::from_cols_array(&m)).edges;
+        self.world.resize(self.local.len(), [[0.; 3]; 3]);
+        self.edges.clone_from(&self.edges_local);
+        let entity = Mat4::from_cols_array(&m);
+        for g in &mut self.groups {
+            // In 0x3e6928 an unregistered Havok body, or motion type zero,
+            // may leave the previous binding in place. With a live type-6
+            // body the ordinary bind still runs regardless of the flag.
+            if g.solved.is_none() && !(self.freeze_nonphysical && g.motion_type.is_some() && (!self.enabled || g.motion_type==Some(0))) {
+                g.bound_world=entity*g.skin;
+            }
+            let matrix=g.bound_world;
+            for i in g.triangles.clone() {
+                self.world[i] = self.local[i].map(|v| matrix.transform_point3(Vec3::from_array(v)).to_array());
+            }
+            for i in g.edges.clone() {
+                self.edges[i] = self.edges_local[i].transformed(matrix);
+            }
+        }
         self.lo = [f32::MAX; 3];
         self.hi = [f32::MIN; 3];
         for v in self.world.iter().flatten() {
@@ -155,7 +200,7 @@ impl Ground {
 
     /// Add climb edges in world space.
     pub fn add_edges(&mut self, edges: &[Edge]) {
-        self.edges.extend_from_slice(edges);
+        collision::append_edges(&mut self.edges, edges);
     }
 
     fn add_triangle(&mut self, p: [[f32; 3]; 3], stand: bool, pat: u32) {
@@ -181,6 +226,7 @@ impl Ground {
         if self.solid.len() < MAX_SOLID {
             self.solid.push(p);
             self.solid_pat.push(pat);
+            self.has_snow_receiver |= pat & collision::PAT_SNOW != 0;
             self.nodes.clear();
         }
     }
@@ -205,7 +251,8 @@ impl Ground {
             }
         }
         let (stand, pat) = (vec![true; local.len()], vec![0; local.len()]);
-        let mut body = Body { local, world: Vec::new(), stand, pat, edges_local: Vec::new(), edges: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, transform: [0.; 16] };
+        let groups = vec![CollisionGroup { attachments:vec![],driven:None,solved:None,mass:None,motion:Default::default(),motion_type:None, bound_world:Mat4::IDENTITY, joint: None, triangles: 0..local.len(), edges: 0..0, skin: Mat4::IDENTITY }];
+        let mut body = Body { freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local: Vec::new(), edges: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
     }
@@ -213,20 +260,61 @@ impl Ground {
     /// Add an entity's native collision (art-group frame) and climb edges
     /// as a movable body at column-major `world`.
     pub fn add_body_collision(&mut self, id: u32, triangles: &[Triangle], edges: &[Edge], world: [f32; 16], enabled: bool) {
-        let solid: Vec<&Triangle> = triangles.iter().filter(|t| t.pat & (collision::PAT_PASS_THRU | collision::PAT_WATER) == 0).take(MAX_BODY_TRIANGLES).collect();
-        let local = solid.iter().map(|t| t.vertices.map(|v| v.to_array())).collect();
-        let stand = solid.iter().map(|t| t.pat & collision::PAT_NO_STAND == 0).collect();
-        let pat = solid.iter().map(|t| t.pat).collect();
-        let mut body = Body { local, world: Vec::new(), stand, pat, edges_local: edges.to_vec(), edges: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, transform: [0.; 16] };
+        self.add_groups(id, std::iter::once((None, None, None, triangles, edges)), world, enabled);
+    }
+
+    pub(crate) fn add_art_collision(&mut self, id: u32, objects: &[collision::Object], world: [f32; 16], enabled: bool) {
+        self.add_groups(id, objects.iter().map(|o| (o.joint, o.motion_type, o.mass_frame, o.triangles.as_slice(), o.features.edges.as_slice())), world, enabled);
+        if let Some(b)=self.bodies.get_mut(&id) {for (g,o) in b.groups.iter_mut().zip(objects){
+            g.attachments=o.attachments.clone();g.driven=o.render_joint.clone();
+        }}
+    }
+
+    fn add_groups<'a>(&mut self, id: u32, objects: impl Iterator<Item = (Option<usize>, Option<u8>, Option<crate::prop_motion::MassFrame>, &'a [Triangle], &'a [Edge])>, world: [f32; 16], enabled: bool) {
+        let (mut local, mut stand, mut pat, mut edges_local, mut groups) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        for (joint, motion_type, mass, triangles, edges) in objects {
+            let (start, edge_start) = (local.len(), edges_local.len());
+            for t in triangles.iter().filter(|t| t.pat & (collision::PAT_PASS_THRU | collision::PAT_WATER) == 0).take(MAX_BODY_TRIANGLES - start) {
+                self.has_snow_receiver |= t.pat & collision::PAT_SNOW != 0;
+                local.push(t.vertices.map(|v| v.to_array()));
+                stand.push(t.pat & collision::PAT_NO_STAND == 0);
+                pat.push(t.pat);
+            }
+            collision::append_edges(&mut edges_local, edges);
+            groups.push(CollisionGroup { attachments:vec![],driven:None,solved:None,mass, motion:Default::default(),bound_world:Mat4::IDENTITY, motion_type, joint, triangles: start..local.len(), edges: edge_start..edges_local.len(), skin: Mat4::IDENTITY });
+        }
+        let mut body = Body { freeze_nonphysical:false, local, world: Vec::new(), stand, pat, groups, edges_local, edges: Vec::new(), lo: [0.; 3], hi: [0.; 3], enabled, features: true, character_collision: true, transform: [0.; 16] };
         body.place(world);
         self.bodies.insert(id, body);
+    }
+
+    /// Meshes and feature edges were decoded in bind space. Apply each
+    /// rigid body's own joint palette entry using the same pose as its mesh.
+    pub fn pose_body(&mut self, id: u32, palette: &[Mat4]) {
+        let Some(b) = self.bodies.get_mut(&id) else { return };
+        let mut changed = false;
+        for group in &mut b.groups {
+            if let Some(m) = group.joint.and_then(|j| palette.get(j)) && group.skin != *m {
+                group.skin = *m;
+                changed = true;
+            }
+        }
+        if changed {
+            b.place(b.transform);
+        }
     }
 
     /// Climb edges within `radius` of `point` whose top face points up
     /// (the native query keeps `dot(up, n0) ≥ 0.707`, `sub_4F8318`), with
     /// the body carrying each (`None`: the level).
     pub fn edges_near(&self, point: Vec3, radius: f32) -> Vec<(usize, Edge, Option<u32>)> {
-        let near = |e: &Edge| e.n0.y >= 0.707 && segment_distance(point, e.p0, e.p1) <= radius;
+        self.feature_edges_near(point, radius, |e| e.n0.y >= 0.707)
+    }
+
+    /// Look up enabled feature edges in world space. The native hanging and
+    /// dyno-jump probes use different feature and normal tests.
+    pub(crate) fn feature_edges_near(&self, point: Vec3, radius: f32, accept: impl Fn(&Edge) -> bool) -> Vec<(usize, Edge, Option<u32>)> {
+        let near = |e: &Edge| accept(e) && segment_distance(point, e.p0, e.p1) <= radius;
         let mut out: Vec<(usize, Edge, Option<u32>)> = self.edges.iter().enumerate().filter(|(_, e)| near(e)).map(|(i, e)| (i, *e, None)).collect();
         for (id, b) in self.bodies.iter().filter(|(_, b)| b.enabled && b.features) {
             out.extend(b.edges.iter().enumerate().filter(|(_, e)| near(e)).map(|(i, e)| (i, *e, Some(*id))));
@@ -254,7 +342,7 @@ impl Ground {
 
     /// Move a body to column-major `world`.
     pub fn move_body(&mut self, id: u32, world: [f32; 16]) {
-        if let Some(b) = self.bodies.get_mut(&id) {
+        if let Some(b) = self.bodies.get_mut(&id) && b.transform != world {
             b.place(world);
         }
     }
@@ -266,10 +354,139 @@ impl Ground {
         }
     }
 
-    pub fn enable_body(&mut self, id: u32, enabled: bool) {
-        if let Some(b) = self.bodies.get_mut(&id) {
-            b.enabled = enabled;
+    pub(crate) fn predict_bound_motion(&mut self,id:u32,on:bool) {
+        if let Some(b)=self.bodies.get_mut(&id) {
+            for g in &mut b.groups {
+                if on && !g.motion.predict && let Some(m)=g.mass {g.motion.sample(g.bound_world*m.bind,0.);}
+                g.motion.predict=on;
+            }
         }
+    }
+    pub(crate) fn sample_bound_motion(&mut self,dt:f32) {
+        for b in self.bodies.values_mut() {
+            for g in &mut b.groups {
+                if g.motion.predict && g.solved.is_none() && let Some(m)=g.mass {g.motion.sample(g.bound_world*m.bind,dt);}
+            }
+        }
+    }
+    /// Script wrapper 0x143ea8 explicitly passes falloff=false. Native
+    /// support function chooses the extreme point toward the origin, not a
+    /// bounding-box center. The direction from blast to that point supplies
+    /// both translation and torque (0x3e55f8/0x3e130c).
+    pub(crate) fn explosion_impulse(&mut self,id:u32,origin:Vec3,strength:f32)->anyhow::Result<usize> {
+        anyhow::ensure!(origin.is_finite()&&strength.is_finite(),"invalid explosion");
+        let Some(b)=self.bodies.get_mut(&id).filter(|b|b.enabled) else{return Ok(0)};
+        let mut applied=0;
+        for (i,g) in b.groups.iter_mut().enumerate() {
+            let Some(m)=g.mass.filter(|m|m.convex && m.inverse_mass.is_finite()&&m.inverse_mass>0.&&m.inverse_inertia.is_finite()&&m.local_center.is_finite()) else{continue};
+            let pose=g.bound_world*m.bind;
+            let center=pose.transform_point3(m.local_center);
+            let (_,rot,_)=pose.to_scale_rotation_translation();
+            let to_source=origin-center;
+            let tri:Vec<_>=b.world[g.triangles.clone()].iter().map(|t|t.map(Vec3::from_array)).collect();
+            let Some(point)=tri.iter().flatten().copied().max_by(|a,b|a.dot(to_source).total_cmp(&b.dot(to_source))) else{continue};
+            let Some(dir)=(point-origin).try_normalize() else{continue};
+            let impulse=dir*strength;
+            if self.prop_solver.is_none(){self.prop_solver=Some(crate::prop_motion::Sim::new()?);}
+            let sim=self.prop_solver.as_mut().expect("prop world");
+            let mut motion=g.motion;
+            if let Some((h,_))=g.solved {let s=sim.world.state(h)?; motion.linear=s.linear_velocity;motion.angular=s.angular_velocity;}
+            motion.impulse(pose,m,point,impulse);
+            if let Some((h,_))=g.solved {sim.world.set_velocity(h,motion.linear,motion.angular,true)?;}
+            else {
+                let h=sim.dynamic(center,rot,m.inverse_mass.recip(),&tri,motion)?;
+                let center_to_binding=Mat4::from_rotation_translation(rot,center).inverse()*g.bound_world;
+                g.solved=Some((h,center_to_binding)); self.active_props.insert((id,i));
+            }
+            g.motion=motion; applied+=1;
+        }
+        Ok(applied)
+    }
+
+    /// Submit nearby original static triangle leaves once. The simulated
+    /// props collide through the shared engine solver, not an invented
+    /// height plane. Every new world-space pose also updates the ground BVH's
+    /// movable groups (raycasts, cover edges and character contact).
+    pub(crate) fn step_prop_motion(&mut self,dt:f32)->anyhow::Result<Vec<(u32,Option<String>,Mat4)>> {
+        if self.active_props.is_empty() || dt<1e-5 {return Ok(Vec::new());}
+        self.prepare();
+        let sim=self.prop_solver.as_mut().expect("active prop solver");
+        let mut terrain=Vec::new();
+        for &(id,i) in &self.active_props {
+            let Some(b)=self.bodies.get(&id).filter(|b|b.enabled) else{continue};
+            let Some((h,_))=b.groups[i].solved else{continue};
+            let s=sim.world.state(h)?;
+            let radius=(Vec3::from_array(b.hi)-Vec3::from_array(b.lo)).length()+s.linear_velocity.length()*dt+2.;
+            let c=s.pose.translation;let lo=c-Vec3::splat(radius);let hi=c+Vec3::splat(radius);
+            let mut stack=if self.nodes.is_empty(){vec![]}else{vec![0usize]};
+            while let Some(k)=stack.pop(){let n=&self.nodes[k];
+                if Vec3::from_array(n.lo).cmpgt(hi).any()|| Vec3::from_array(n.hi).cmplt(lo).any(){continue;}
+                if n.count==0 {stack.extend([n.start as usize,n.start as usize+1]);} else {
+                    for ix in n.start..n.start+n.count {let j=ix as usize;let t=self.solid[j];
+                        if self.solid_pat[j]&(collision::PAT_PASS_THRU|collision::PAT_WATER)==0 && self.solver_level_triangles.insert(t.map(|v|v.map(f32::to_bits))){
+                            terrain.push(t.map(Vec3::from_array));
+                        }
+                    }
+                }
+            }
+        }
+        sim.fixed(&terrain)?;
+        // Do not force game time to run at the display refresh; split long frames.
+        let n=(dt/(1./60.)).ceil().max(1.) as u32;for _ in 0..n {
+            sim.world.step_fixed(dt/n as f32)?;
+            for &(id,i) in &self.active_props {
+                let Some(b)=self.bodies.get(&id).filter(|b|b.enabled)else{continue};
+                let g=&b.groups[i];
+                if let (Some((h,_)),Some(m))=(g.solved,g.mass) {
+                    sim.constrain(h,m,Mat4::from_cols_array(&b.transform),&g.attachments)?;
+                }
+            }
+        }
+        let mut changed=std::collections::BTreeSet::new();
+        for &(id,i) in &self.active_props { let Some(b)=self.bodies.get_mut(&id) else{continue};
+            let g=&mut b.groups[i];let Some((h,offset))=g.solved else{continue};let s=sim.world.state(h)?;
+            g.bound_world=Mat4::from_rotation_translation(s.pose.rotation,s.pose.translation)*offset;
+            g.motion.linear=s.linear_velocity; g.motion.angular=s.angular_velocity;changed.insert(id);
+        }
+        let mut roots=Vec::new();
+        for id in changed{let b=self.bodies.get_mut(&id).expect("live prop");
+            // One unskinned body owns the full art group. Do not arbitrarily
+            // move a complete multi-body skeleton by its first fragment.
+            if b.groups.len()==1 && b.groups[0].joint.is_none(){roots.push((id,None,b.groups[0].bound_world));}
+            let model_inverse=Mat4::from_cols_array(&b.transform).inverse();
+            for g in &b.groups{if let Some(j)=g.driven.as_ref().filter(|_|g.solved.is_some()){
+                roots.push((id,Some(j.name.clone()),j.parent_bind_inverse*model_inverse*g.bound_world*j.joint_bind));
+            }}
+            b.place(b.transform);
+        }
+        Ok(roots)
+    }
+
+    pub(crate) fn freeze_nonphysical_binding(&mut self,id:u32,freeze:bool) {
+        if let Some(b)=self.bodies.get_mut(&id) && b.freeze_nonphysical!=freeze {
+            b.freeze_nonphysical=freeze;
+            if !freeze {b.place(b.transform);}
+        }
+    }
+
+    pub fn enable_body(&mut self, id: u32, enabled: bool) {
+        if let Some(b) = self.bodies.get_mut(&id) && b.enabled!=enabled {
+            if !enabled && let Some(sim)=self.prop_solver.as_mut() {
+                for (i,g) in b.groups.iter_mut().enumerate(){
+                    if let Some((h,_))=g.solved.take() {
+                        if let Ok(k)=sim.world.key(h) {let _=sim.world.remove(k);}
+                    }
+                    self.active_props.remove(&(id,i));
+                    g.motion.reset_binding_history();
+                }
+            }
+            b.enabled=enabled;
+            if enabled && b.freeze_nonphysical { b.place(b.transform); }
+        }
+    }
+
+    pub(crate) fn enable_character_collision(&mut self, id: u32, enabled: bool) {
+        if let Some(body) = self.bodies.get_mut(&id) { body.character_collision = enabled; }
     }
 
     fn live_bodies(&self) -> impl Iterator<Item = &Body> {
@@ -328,9 +545,64 @@ impl Ground {
     /// The first triangle hit along `from → to`: its fraction, PAT word and
     /// unit normal facing the ray's origin.
     pub fn raycast_hit(&self, from: [f32; 3], to: [f32; 3]) -> Option<RayHit> {
+        self.raycast_filtered(from, to, false)
+    }
+
+    pub(crate) fn character_ray(&self, from: [f32; 3], to: [f32; 3]) -> Option<RayHit> {
+        self.raycast_filtered(from, to, true)
+    }
+
+    /// Cast the character query sphere against the same retail PAT triangles
+    /// used for ground contact. The BVH bounds the work to the cast volume.
+    pub(crate) fn sphere_cast(&self, from: Vec3, offset: Vec3, radius: f32) -> anyhow::Result<Option<RayHit>> {
+        use crysirror_physics::{Pose, Shape, ShapeQuery};
+        let length = offset.length();
+        if !from.is_finite() || !length.is_finite() || length <= 0. { return Ok(None); }
+        let ball = ShapeQuery::new(&Shape::Ball { radius }, Pose::at(from))?;
+        let lo = from.min(from + offset) - Vec3::splat(radius);
+        let hi = from.max(from + offset) + Vec3::splat(radius);
+        let overlaps = |a: Vec3, b: Vec3| lo.cmple(b).all() && hi.cmpge(a).all();
+        let indices = std::sync::Arc::new(vec![[0, 1, 2]]);
+        let mut nearest = None::<RayHit>;
+        let mut test = |points: [[f32; 3]; 3], pat| -> anyhow::Result<()> {
+            let [a, b, c] = points.map(Vec3::from_array);
+            if !overlaps(a.min(b).min(c), a.max(b).max(c)) || (b-a).cross(c-a).length_squared() < 1e-18 { return Ok(()); }
+            let tri = ShapeQuery::new(&Shape::TriMesh { vertices: std::sync::Arc::new(vec![a, b, c]), indices: indices.clone() }, Pose::default())?;
+            let separation = from - tri.closest_point(from);
+            let limit = nearest.map_or(length, |hit| hit.t * length);
+            let hit = if separation.length_squared() <= radius * radius {
+                let normal = separation.try_normalize().unwrap_or_else(|| (b-a).cross(c-a).normalize());
+                (normal.dot(offset) <= 0.).then_some((0., normal))
+            } else {
+                ball.sweep(offset, limit, &tri)?.map(|hit| (hit.distance / length, hit.normal))
+            };
+            if let Some((t, normal)) = hit.filter(|(t, _)| nearest.is_none_or(|prev| *t < prev.t)) {
+                nearest = Some(RayHit { t, normal: normal.to_array(), pat });
+            }
+            Ok(())
+        };
+        let mut stack = Vec::new();
+        if !self.nodes.is_empty() { stack.push(0); }
+        while let Some(i) = stack.pop() {
+            let node = &self.nodes[i as usize];
+            if !overlaps(node.lo.into(), node.hi.into()) { continue; }
+            if node.count == 0 { stack.extend([node.start, node.start + 1]); }
+            else {
+                for k in node.start as usize..(node.start + node.count) as usize {
+                    test(self.solid[k], self.solid_pat[k])?;
+                }
+            }
+        }
+        for body in self.live_bodies().filter(|b| b.character_collision && overlaps(b.lo.into(), b.hi.into())) {
+            for (&tri, &pat) in body.world.iter().zip(&body.pat) { test(tri, pat)?; }
+        }
+        Ok(nearest)
+    }
+
+    fn raycast_filtered(&self, from: [f32; 3], to: [f32; 3], character: bool) -> Option<RayHit> {
         let d = sub(to, from);
         let mut nearest: Option<(f32, [[f32; 3]; 3], u32)> = None;
-        for b in self.live_bodies() {
+        for b in self.live_bodies().filter(|b| !character || b.character_collision) {
             let (mut t0, mut t1) = (0f32, 1f32);
             for k in 0..3 {
                 let inv = 1. / d[k];
@@ -398,21 +670,63 @@ impl Ground {
         hit
     }
 
+    /// Advance horizontal movement against the level, sliding along one
+    /// unblocked axis and respecting the player's maximum step and drop.
+    pub(crate) fn move_character(&self, position: &mut [f32; 3], travel: Vec3, grounded: bool, in_flight: bool) {
+        let (dx, dz) = (travel.x, travel.z);
+        // Walls stop the player (rays at knee and chest height,
+        // 0.3 m ahead); blocked moves slide along one axis. Step up
+        // at most 0.6 m; a missing surface ahead blocks.
+        for (mx, mz) in [(dx, dz), (dx, 0.), (0., dz)] {
+            if mx == 0. && mz == 0. {
+                continue;
+            }
+            let next = [position[0] + mx, position[2] + mz];
+            let len = (mx * mx + mz * mz).sqrt();
+            let reach = (len + 0.3) / len;
+            let wall = [0.4, 1.2].iter().any(|h| {
+                let from = [position[0], position[1] + h, position[2]];
+                self.character_ray(from, [from[0] + mx * reach, from[1], from[2] + mz * reach]).is_some()
+            });
+            let floor = self.height(next[0], next[1], position[1] + 0.6);
+            if !wall && (floor.is_some_and(|h| h > position[1] - 3. || !grounded) || self.is_empty() || in_flight) {
+                position[0] = next[0];
+                position[2] = next[1];
+                break;
+            }
+        }
+    }
+
     /// The highest walkable surface at `(x, z)` not above `top`.
     pub fn height(&self, x: f32, z: f32, top: f32) -> Option<f32> {
         self.support(x, z, top).map(|(h, _)| h)
     }
 
-    /// A body's column-major world transform.
     pub fn body_transform(&self, id: u32) -> Option<Mat4> {
         self.bodies.get(&id).map(|b| Mat4::from_cols_array(&b.transform))
+    }
+
+    pub(crate) fn support_transform(&self, contact: Support) -> Option<Mat4> {
+        let body = self.bodies.get(&contact.entity).filter(|b| b.enabled && b.character_collision)?;
+        Some(body.groups.get(contact.group)?.bound_world)
     }
 
     /// [`Ground::height`] with the body that surface belongs to (`None`:
     /// the level).
     pub fn support(&self, x: f32, z: f32, top: f32) -> Option<(f32, Option<u32>)> {
-        let mut best: Option<(f32, Option<u32>)> = None;
-        let bodies = self.bodies.iter().filter(|(_, b)| b.enabled && (b.lo[0]..=b.hi[0]).contains(&x) && (b.lo[2]..=b.hi[2]).contains(&z)).flat_map(|(id, b)| b.world.iter().zip(&b.stand).filter(|(t, s)| **s && walkable(t)).map(move |(t, _)| (t, Some(*id))));
+        self.contact_at(x, z, top).map(|(h, contact)| (h, contact.map(|c| c.entity)))
+    }
+
+    pub(crate) fn contact_at(&self, x: f32, z: f32, top: f32) -> Option<(f32, Option<Support>)> {
+        let mut best: Option<(f32, Option<Support>)> = None;
+        let bodies = self.bodies.iter()
+            .filter(|(_, b)| b.enabled && b.character_collision && (b.lo[0]..=b.hi[0]).contains(&x) && (b.lo[2]..=b.hi[2]).contains(&z))
+            .flat_map(|(&entity, b)| b.groups.iter().enumerate().flat_map(move |(group, g)| {
+                g.triangles.clone().filter_map(move |i| {
+                    let triangle = &b.world[i];
+                    (b.stand[i] && walkable(triangle)).then_some((triangle, Some(Support { entity, group })))
+                })
+            }));
         let fixed = self.cells.get(&(cell(x), cell(z))).into_iter().flatten().map(|id| (&self.tris[*id as usize], None));
         for (&[a, b, c], owner) in fixed.chain(bodies) {
             let d = (b[2] - c[2]) * (a[0] - c[0]) + (c[0] - b[0]) * (a[2] - c[2]);
@@ -453,7 +767,7 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 }
 
 /// Möller–Trumbore: the ray parameter of the hit, both faces.
-fn ray_triangle(o: [f32; 3], d: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
+pub(crate) fn ray_triangle(o: [f32; 3], d: [f32; 3], [a, b, c]: [[f32; 3]; 3]) -> Option<f32> {
     let cross = |u: [f32; 3], v: [f32; 3]| [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
     let dot = |u: [f32; 3], v: [f32; 3]| u[0] * v[0] + u[1] * v[1] + u[2] * v[2];
     let (e1, e2) = (sub(b, a), sub(c, a));

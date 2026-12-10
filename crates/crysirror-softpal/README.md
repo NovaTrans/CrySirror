@@ -1,6 +1,7 @@
 # SoftPAL integrated runtime
 
-Mode: `integrated`.
+Mode: `integrated`. The maintained runtime is pinned to
+`5ea58b0a02bd591b0267c8b48b6969147c76ccd3`. See [SOURCE.json](SOURCE.json) and [UPSTREAM.md](UPSTREAM.md).
 
 ## Optional Vita output
 

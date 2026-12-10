@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Native image-resource archives adapted from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 use crysirror_image::{encode_png_uncompressed, png_uncompressed_len, rgba_len, ImageSurface};
 #[derive(Clone)]

@@ -1,5 +1,5 @@
 // Copyright (C)2023 kichikuou; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. libsys4 b14839f savefile.c/savefile.h RSM records.
+// libsys4 b14839f savefile.c/savefile.h RSM records.
 //! Original resume payload, not a framework snapshot or serialized host object.
 use anyhow::{ensure, Context, Result};
 const BYTES: usize = 64 * 1024 * 1024;

@@ -34,6 +34,7 @@ crysirror-n2system = {workspace=true,features=["runtime"]}
 crysirror-reallive.workspace = true
 crysirror-avg32.workspace = true
 crysirror-aoi.workspace = true
+crysirror-livemaker.workspace = true
 crysirror-krkr.workspace = true
 crysirror-rfvp.workspace = true
 crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
@@ -70,6 +71,7 @@ encoding_rs = "0.8"
 anyhow.workspace = true
 serde_json.workspace = true
 serde.workspace = true
+tempfile = "3.12"
 image.workspace = true
 log = "0.4"
 
@@ -85,10 +87,10 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 crysirror-rgss.workspace = true
 crysirror-rpg2k.workspace = true
 crysirror-rmmv.workspace = true
+crysirror-vnm.workspace = true
 bzip2 = "0.6.1"
 sha2 = "0.10"
 
 [dev-dependencies]
-tempfile = "3.12"
 wgpu.workspace = true
 pollster.workspace = true

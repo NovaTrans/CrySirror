@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// WPX byte sections translated from arc_unpacker, Copyright (C) 2016 rr-.
 use super::compression::{copy, Bits};
 use super::{at, u32at};
 use anyhow::{ensure, Context, Result};

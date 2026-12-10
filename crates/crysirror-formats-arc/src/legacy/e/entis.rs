@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Entis ERISA-N / BSHF codecs translated from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 use crate::images_a::common::Bits;
 #[derive(Clone)]

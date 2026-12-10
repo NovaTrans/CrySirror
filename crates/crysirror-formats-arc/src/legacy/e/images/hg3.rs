@@ -1,5 +1,3 @@
-// Copyright (C) 2016 rr-; Copyright (c) 2026 CrySirror contributors.
-// GPL-3.0-or-later. Control-plane codec derived from pinned arc_unpacker.
 //! HG3 frame catalog and lazy pixels. Native IDs, origins and centers remain
 //! metadata; shared Image owns bitmap copy/PNG/JPEG operations. No VM required.
 use super::*;

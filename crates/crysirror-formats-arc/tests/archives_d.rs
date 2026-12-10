@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored native indexes and ciphertext, without distributed game data.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},

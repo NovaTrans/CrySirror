@@ -1,4 +1,4 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 //! ASCII casing at encoded character boundaries; DBCS trails are never folded.
 use super::*;
 impl ByteStringContext<'_> {

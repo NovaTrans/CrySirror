@@ -124,7 +124,7 @@ fn arg(args: &[JsValue], i: usize) -> JsValue {
 }
 
 fn to_json(v: &JsValue, ctx: &mut Context) -> J {
-    v.to_json(ctx).unwrap_or(J::Null)
+    v.to_json(ctx).ok().flatten().unwrap_or(J::Null)
 }
 
 /// `pm` of a `startTag` call: own enumerable properties as strings.
@@ -199,7 +199,7 @@ impl Js {
     fn global_fn(&mut self, name: &str) -> Result<boa_engine::JsObject> {
         let g = self.ctx.global_object();
         let v = g.get(JsString::from(name), &mut self.ctx).map_err(|e| anyhow!("{e}"))?;
-        v.as_object().cloned().ok_or_else(|| anyhow!("{name} is not a function"))
+        v.as_object().ok_or_else(|| anyhow!("{name} is not a function"))
     }
 
     /// `kag.evalScript`: runs statements; the error text on failure.
@@ -356,7 +356,7 @@ impl Js {
 
     pub fn mp(&mut self) -> Vec<(String, String)> {
         let o = self.path_value("TYRANO.kag.stat.mp");
-        let Some(o) = o.as_object().cloned() else { return Vec::new() };
+        let Some(o) = o.as_object() else { return Vec::new() };
         let mut out = Vec::new();
         if let Ok(keys) = o.own_property_keys(&mut self.ctx) {
             for k in keys {
@@ -383,7 +383,7 @@ impl Js {
     /// Mirror a scalar engine state field scripts read (`stat.current_scenario`, …).
     pub fn stat_set(&mut self, key: &str, value: J) {
         let g = self.path_value("TYRANO.kag.stat");
-        if let Some(o) = g.as_object().cloned()
+        if let Some(o) = g.as_object()
             && let Ok(v) = JsValue::from_json(&value, &mut self.ctx)
         {
             let _ = o.set(JsString::from(key), v, false, &mut self.ctx);

@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from arc_unpacker (C) 2016 rr-; MT19937 originally Matsumoto/Nishimura.
+// MT19937 originally Matsumoto/Nishimura.
 use super::*;
 use std::collections::BTreeMap;
 fn crypt(b: &mut [u8], mut a: u8, mut key: u8, delta: u8) {

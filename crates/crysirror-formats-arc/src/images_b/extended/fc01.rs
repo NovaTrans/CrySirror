@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 fn custom_lzss(b: &[u8], size: usize) -> Result<Vec<u8>> {
     limit(size)?;

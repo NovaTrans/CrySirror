@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored fixtures. Optional external corpus tests read ignored local
 //! reference data at runtime; no upstream or game data is copied into this tree.
 use crysirror_core::{

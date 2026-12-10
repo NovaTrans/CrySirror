@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Full pinned MsgLogManager.c/MsgLogViewer.c plus authorized
+// Full pinned MsgLogManager.c/MsgLogViewer.c plus authorized
 // original DLL static class methods (SOURCE.json). Public warning stubs and
 // simplified viewer voice/separator defaults are not used as implementations.
 //! Native message tags and VM fields over shared bounded record sequences.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! wgpu backend, independent of winit and native VM instruction sets.
 #![deny(unsafe_code)]
+mod backdrop_mips;
 mod composite;
 mod texture_cache;
 mod clip_sampling;
@@ -376,6 +377,8 @@ pub struct Renderer {
     filter_binds: std::collections::HashMap<(String, String), wgpu::BindGroup>,
     engine_frame: Vec<Primitive>,
     sampler: wgpu::Sampler,
+    /// Level builder of mipmapped backdrops, made on first use.
+    backdrop_mips: Option<backdrop_mips::Generator>,
     /// Admissible GPU texture bytes. Desktop-class hosts keep the 256 MiB
     /// default; an embedded mobile host may raise it through
     /// [`Renderer::set_texture_budget`] when a retail frame legitimately
@@ -874,6 +877,7 @@ impl Renderer {
             filter_binds: std::collections::HashMap::new(),
             engine_frame: Vec::new(),
             sampler,
+            backdrop_mips: None,
             texture_budget: DEFAULT_TEXTURE_BUDGET,
             textures: BTreeMap::new(),
             snapshot_readbacks: Default::default(),
@@ -1136,7 +1140,7 @@ impl Renderer {
                 ensure!(allocation.owner == p.owner && allocation.generation != 0, "render target owner/generation");
             }
             ensure!(p.output.is_none() || !stored_blend::uses_stored(p), "stored-byte routed blending requires target-scoped destination capture");
-            ensure!(p.output.is_none() || (p.coverage == crysirror_scene::layer::coverage::Operation::None && p.composite.is_none() && matches!(p.paint, Paint::Solid {..} | Paint::Image {..} | Paint::Text {..} | Paint::GlyphRun {..} | Paint::ProjectedMesh {..})), "unsupported routed composition payload");
+            ensure!(p.output.is_none() || (p.coverage == crysirror_scene::layer::coverage::Operation::None && p.composite.is_none() && matches!(p.paint, Paint::Solid {..} | Paint::Image {..} | Paint::Text {..} | Paint::GlyphRun {..} | Paint::ProjectedMesh {..} | Paint::Mesh {..})), "unsupported routed composition payload");
             if let Some(filter) = p.filter.as_ref().filter(|filter| {
                 cfg!(target_os = "vita")
                     && (filter.stencil.is_some()
@@ -1193,7 +1197,7 @@ impl Renderer {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: raw,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[format],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
@@ -1207,6 +1211,52 @@ impl Renderer {
         });
         let bytes = u64::from(size[0]) * u64::from(size[1]) * 4;
         self.textures.insert(BACKDROP_KEY.to_owned(), Texture { bind, view, texture, bytes });
+        Ok(())
+    }
+    /// A mipmapped backdrop (`Paint::Backdrop { mip_canvas }`): the canvas
+    /// at `scale` frame multiples (within the device limit) with a full mip
+    /// chain, sampled trilinearly through the frame's view format.
+    fn ensure_backdrop_mips(&mut self, scale: [f32; 2], frame: [u32; 2]) -> Result<()> {
+        let Some((_, raw, format)) = self.transitions.composing() else { return Ok(()) };
+        let max = self.gpu.device.limits().max_texture_dimension_2d;
+        let size = [0, 1].map(|i| ((frame[i].max(1) as f32 * scale[i]).ceil() as u32).clamp(1, max));
+        let key = backdrop_mips::key(scale);
+        if self.textures.get(&key).is_some_and(|t| { let s = t.texture.size(); [s.width, s.height] == size && t.texture.format() == raw }) {
+            return Ok(());
+        }
+        if self.backdrop_mips.as_ref().is_none_or(|g| g.format() != raw) {
+            self.backdrop_mips = Some(backdrop_mips::Generator::new(&self.gpu.device, raw));
+        }
+        let levels = 32 - size[0].max(size[1]).leading_zeros();
+        let texture = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(&key),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: raw,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[format],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor { format: Some(format), ..Default::default() });
+        let sampler = self.gpu.device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("backdrop trilinear"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+        let bind = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&key),
+            layout: &self.draw_pipelines.texture_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
+            ],
+        });
+        // Level 0 plus the chain: 4/3 of the canvas.
+        let bytes = u64::from(size[0]) * u64::from(size[1]) * 4 * 4 / 3;
+        self.textures.insert(key, Texture { bind, view, texture, bytes });
         Ok(())
     }
     /// The target `Paint::WorldView` samples: the World at the frame's
@@ -1565,6 +1615,7 @@ impl Renderer {
                 Paint::ProjectedMesh { .. } => Ok("solid:white".to_string()),
                 Paint::LegacyMesh { .. } => anyhow::bail!("legacy mesh must be evaluated by shared layer extraction"),
                 Paint::CoverageWrite{..}|Paint::CoverageReset{..}|Paint::GlyphView{..}|Paint::Group { .. } | Paint::OrderedState { .. } => anyhow::bail!("composition command must be consumed by shared layer extraction"),
+                Paint::Backdrop { mip_canvas: Some(scale), .. } => Ok(backdrop_mips::key(*scale)),
                 Paint::Backdrop { .. } => Ok(BACKDROP_KEY.to_string()),
                 Paint::WorldView => Ok(WORLD_VIEW_KEY.to_string()),
                 Paint::Snapshot { size, layers } => {
@@ -1603,7 +1654,8 @@ impl Renderer {
             })
             .collect::<Result<Vec<_>>>()?;
         let mut used: BTreeSet<String> = keys.iter().cloned().collect();
-        if frame.iter().any(stored_blend::uses_stored) { used.insert(BACKDROP_KEY.into()); }
+        // A mipmapped backdrop is copied from the plain capture.
+        if frame.iter().any(stored_blend::uses_stored) || used.iter().any(|k| backdrop_mips::is_key(k)) { used.insert(BACKDROP_KEY.into()); }
         // Sampling aliases share the admitted image allocation. Keep its base
         // key resident so alias creation never requires a second image upload.
         for p in &frame {
@@ -1724,7 +1776,7 @@ impl Renderer {
                 continue;
             }
             // The capture exists from the first frame a Backdrop layer has drawn.
-            if tex_keys.iter().any(|key| key == BACKDROP_KEY && !self.textures.contains_key(key)) {
+            if tex_keys.iter().any(|key| (key == BACKDROP_KEY || backdrop_mips::is_key(key)) && !self.textures.contains_key(key)) {
                 continue;
             }
             if fkeys.as_ref().is_some_and(|(a, b)| {
@@ -1948,7 +2000,7 @@ impl Renderer {
                 range: start..start + 6,
                 clip: p.clip,
                 blend: p.blend,
-                capture_after: matches!(p.paint, Paint::Backdrop { history: true }),
+                capture_after: matches!(p.paint, Paint::Backdrop { history: true, .. }),
                 filter: fkeys,
             });
         }
@@ -2084,9 +2136,14 @@ impl Renderer {
         self.mask_viewport=[target.size[0] as f32/blend_viewport.width,target.size[1] as f32/blend_viewport.height,
             blend_viewport.x/blend_viewport.width,blend_viewport.y/blend_viewport.height];
         self.blend_origin=[blend_viewport.x.max(0.).floor(),blend_viewport.y.max(0.).floor()];
-        if self.engine_frame.iter().any(stored_blend::uses_stored) {
+        // A layer program over a Backdrop paint binds the capture texture
+        // while preparing, so it is admitted at its size before too.
+        if self.engine_frame.iter().any(|p| stored_blend::uses_stored(p) || matches!(p.paint, Paint::Backdrop { .. })) {
             let vp=Viewport::with_mode(canvas,target.size,self.presentation_scale);
-            self.ensure_backdrop([vp.width.ceil() as u32,vp.height.ceil() as u32])?;
+            let size=[vp.width.ceil() as u32,vp.height.ceil() as u32];
+            self.ensure_backdrop(size)?;
+            let scales:Vec<[f32;2]>=self.engine_frame.iter().filter_map(|p|match p.paint {Paint::Backdrop{mip_canvas:Some(scale),..}=>Some(scale),_=>None}).collect();
+            for scale in scales { self.ensure_backdrop_mips(scale,size)?; }
         }
         let owners=self.engine_frame.iter().filter(|p|p.coverage!=crysirror_scene::layer::coverage::Operation::None).map(|p|p.owner).collect();
         self.ensure_coverage(&owners,target.size)?;
@@ -2158,7 +2215,7 @@ impl Renderer {
         let pbr_active = !self.flushing_target_writes && self.pbr_active();
         // Compose into a retained frame; `transitions.finish` presents it.
         if !self.flushing_target_writes { self.transitions.begin(&self.gpu.device, target.size); }
-        let backdrop_source = if draws.iter().any(|draw| draw.key == BACKDROP_KEY || matches!(draw.blend,Blend::StoredByte{..})) {
+        let backdrop_source = if draws.iter().any(|draw| draw.key == BACKDROP_KEY || backdrop_mips::is_key(&draw.key) || matches!(draw.blend,Blend::StoredByte{..})) {
             self.ensure_backdrop([vp.width.ceil() as u32, vp.height.ceil() as u32])?;
             self.transitions.composing()
         } else {
@@ -2403,9 +2460,19 @@ impl Renderer {
                         let extent=destination.size();let origin=[draw_vp.x.max(0.)as u32,draw_vp.y.max(0.)as u32];
                         let copy=wgpu::Extent3d{width:extent.width.min(source.width().saturating_sub(origin[0])),height:extent.height.min(source.height().saturating_sub(origin[1])),depth_or_array_layers:1};
                         encoder.copy_texture_to_texture(wgpu::TexelCopyTextureInfo{texture:&source,mip_level:0,origin:wgpu::Origin3d{x:origin[0],y:origin[1],z:0},aspect:wgpu::TextureAspect::All},wgpu::TexelCopyTextureInfo{texture:destination,mip_level:0,origin:wgpu::Origin3d::ZERO,aspect:wgpu::TextureAspect::All},copy);
+                        // A mipmapped backdrop: the capture at its canvas
+                        // origin (the rest stays transparent), then levels.
+                        if backdrop_mips::is_key(&draw.key) {
+                            let mips=&self.textures.get(&draw.key).context("mipmapped backdrop texture")?.texture;
+                            let size=mips.size();
+                            let copy=wgpu::Extent3d{width:copy.width.min(size.width),height:copy.height.min(size.height),depth_or_array_layers:1};
+                            encoder.copy_texture_to_texture(destination.as_image_copy(),mips.as_image_copy(),copy);
+                            self.backdrop_mips.as_ref().context("backdrop mip generator")?.generate(&self.gpu.device,encoder,mips);
+                        }
                     }Ok(())
                 };
-                if draw.key==BACKDROP_KEY&&!draw.capture_after||matches!(draw.blend,Blend::StoredByte{..}){open=None;capture(&mut encoder)?;}
+                let backdrop=draw.key==BACKDROP_KEY||backdrop_mips::is_key(&draw.key);
+                if backdrop&&!draw.capture_after||matches!(draw.blend,Blend::StoredByte{..}){open=None;capture(&mut encoder)?;}
                 let target_key=(if writing {Some(format!("coverage:{}",draw.owner))}else{draw.output.as_ref().map(|(key,_,_)|key.clone())},draw.depth.is_some());
                 if open.as_ref().is_none_or(|(key,_)|*key!=target_key) {
                     open=None;
@@ -2495,7 +2562,7 @@ impl Renderer {
                 }
                 pass.draw(draw.range.clone(), 0..1);
 
-                if draw.key==BACKDROP_KEY&&draw.capture_after{open=None;capture(&mut encoder)?;}
+                if backdrop&&draw.capture_after{open=None;capture(&mut encoder)?;}
             }
             drop(open);
         }

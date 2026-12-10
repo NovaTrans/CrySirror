@@ -1,4 +1,4 @@
-// xsystem4 a85467d vm.c/page.c A_FIND/SH_A_FIND_SREF semantics (GPL2+).
+// xsystem4 a85467d vm.c/page.c A_FIND/SH_A_FIND_SREF semantics.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // Native value ownership and callback continuation, not a hosted C interpreter.
 use super::*;

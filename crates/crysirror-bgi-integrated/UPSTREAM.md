@@ -5,10 +5,12 @@ Mode: `integrated`.
 | Item | Recorded value |
 | --- | --- |
 | Repository | [https://github.com/xmoezzz/ethornell-rs](https://github.com/xmoezzz/ethornell-rs) |
-| Complete-runtime base | `0bc6d1c0d5b662acc9006be94896324600ad05f1` |
+| Complete-runtime base | `904a7296b5e9756473e174cf204feb5393f238e2` |
 | Source record | [SOURCE.json](SOURCE.json) |
 
-Previous synchronized revision: `2f8a9272a8f7ca075d82ac88fb802fa7247b3a99`.
+Previous synchronized revision: `0bc6d1c0d5b662acc9006be94896324600ad05f1`.
+
+The update includes script API profile detection, archive name encoding, font fallback, HiDPI text support and Vita rendering and movie changes.
 
 ## Changes retained in CrySirror
 
@@ -25,4 +27,4 @@ Later selected imports, rendering/output paths and platform boundaries are in
 observed behavior belong in the linked validation notes, separately from the
 imported source revision.
 
-Latest synchronization: [2026-11-16 validation](../../docs/validation/bgi-upstream-sync-2026-11-16.md).
+Latest synchronization: [2026-12-10 validation](../../docs/validation/integrated-upstream-sync-2026-12-10.md).

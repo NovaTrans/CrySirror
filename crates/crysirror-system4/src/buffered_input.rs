@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Native event-dispatch policy over the engine-owned logical InputBuffer.
 //! It retains framed input during a native peek lock; no OS event loop, private
 //! event queue implementation or fabricated pointer/focus data is introduced.

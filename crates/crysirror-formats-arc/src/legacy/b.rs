@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts ported from arc_unpacker, Copyright (C) 2016 rr-:
 // yuris/ypf, yuka-script/ykc, triangle/med, kiss/{arc,plg},
 // liar-soft/{xfl,lwg}, nsystem/fjsys, propeller/mpk, silky/arc.
 use super::*;

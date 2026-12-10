@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Complete native11E80/17190/172B0/17480/11E50
+// MPL-2.0. Complete native11E80/17190/172B0/17480/11E50
 //and1F80 blending, radius generation and pixel-conversion asm read statically.
 //! Native53's radius-angle curve; shared Image owns geometry and pixel work.
 use super::*;

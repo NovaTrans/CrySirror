@@ -1,9 +1,9 @@
-use std::sync::Arc;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::native_asset::{AssetSource, LoadedAsset, Nls, ResourceManager};
@@ -11,24 +11,26 @@ use crate::native_script::extsig::{lookup_registered_sig, lookup_sig, observed_p
 use crate::native_script::opcodes::{ext_opcode, primary_opcode};
 use crate::native_script::{Operand, OperandKind, PointTable, ScriptImage};
 
+use crate::native_vm::PalSheetAnimationDesc;
 use crate::native_vm::assets::{CoreAssets, FileDatLayout};
 use crate::native_vm::audio::{
-    audio_lookup_key, decode_game_audio, parse_bgm_csv, parse_mix_playlist, AudioHandle, AudioSystem, BgmLoop,
-    PalSoundGroup, PalVolume,
+    AudioHandle, AudioSystem, BgmLoop, PalSoundGroup, PalVolume, audio_lookup_key,
+    decode_game_audio, parse_bgm_csv, parse_mix_playlist,
 };
 use crate::native_vm::config::{
-    ini_graphics_size, parse_system_ini, IniFile, IniValue, TextLang, TEXT_FIELD_SEPARATOR,
+    IniFile, IniValue, TEXT_FIELD_SEPARATOR, TextLang, ini_graphics_size, parse_system_ini,
 };
 use crate::native_vm::effect::PalEffectSystem;
 use crate::native_vm::font::{PalFontProfile, PalFontSystem};
-use crate::native_vm::image::{decode_image, decode_image_with_resolver, DecodedImage};
+use crate::native_vm::image::{DecodedImage, decode_image, decode_image_with_resolver};
 use crate::native_vm::input::{PalInputState, PalKey, PalMouseButton};
-use crate::native_vm::msprite::{MSpriteHandle, MSpriteSystem, MSPRITE_STATE_FINISHED};
+use crate::native_vm::msprite::{MSPRITE_STATE_FINISHED, MSpriteHandle, MSpriteSystem};
 use crate::native_vm::save_format::{
+    DEFAULT_THUMB_HEIGHT, DEFAULT_THUMB_WIDTH, HEADER_BEFORE_PIXELS,
+    LOAD_THUMBNAIL_CAPTURE_SENTINEL, MOSAIC_FACTOR, OriginalSavePrefix, ThumbnailSprite,
     composite_thumbnail, decode_original_save, encode_original_save, mosaic_rgba,
     original_prefix_len, original_save_filename, original_save_path, read_lock_dword,
-    read_original_text_value, OriginalSavePrefix, ThumbnailSprite, DEFAULT_THUMB_HEIGHT,
-    DEFAULT_THUMB_WIDTH, HEADER_BEFORE_PIXELS, LOAD_THUMBNAIL_CAPTURE_SENTINEL, MOSAIC_FACTOR,
+    read_original_text_value,
 };
 use crate::native_vm::scene::{FrameScene, SceneTextureId, SolidQuad};
 use crate::native_vm::sprite::{
@@ -38,7 +40,6 @@ use crate::native_vm::sprite::{
 use crate::native_vm::system::PalRandomState;
 use crate::native_vm::system::PalSystemState;
 use crate::native_vm::task::{TaskHandle, TaskSystem};
-use crate::native_vm::PalSheetAnimationDesc;
 
 mod actions;
 use actions::ActionSubsystemState;
@@ -46,16 +47,16 @@ mod history_query;
 mod host_queries;
 mod text_animation;
 use text_animation::{TextAnimationMode, TextThresholdMap};
-mod registered_system;
+mod children;
 mod registered_audio;
 mod registered_images;
-mod children;
+mod registered_system;
 use registered_system::SePrefixInfo;
 mod input_control;
 mod movies;
-use movies::FullMovieState;
-use input_control::InputControlState;
 use history_query::FrozenHistoryText;
+use input_control::InputControlState;
+use movies::FullMovieState;
 mod bgv;
 use bgv::{BgvState, SavedBgvTrack};
 mod native_helpers;
@@ -73,21 +74,21 @@ fn primary_extcall_for_profile(opcode: u16, registered: bool) -> Option<(u16, u1
         primary_extcall(opcode)
     }
 }
-mod select;
-mod sprite_surface;
-mod font_resource;
+mod button_extensions;
 #[cfg(test)]
 mod button_mode_tests;
 mod buttons;
-mod button_extensions;
+mod font_resource;
 mod history_icons;
-mod ui_snapshot;
-mod host_checkpoint;
 mod history_navigation;
+mod host_checkpoint;
+mod select;
+mod sprite_surface;
+mod ui_snapshot;
 use buttons::{ButtonSounds, PendingButtonReaction};
 mod tips;
-use tips::{SavedTipsState, TipsState};
 use select::SelectSubsystemState;
+use tips::{SavedTipsState, TipsState};
 
 const DEFAULT_VAR_COUNT: usize = 0x10000;
 const DEFAULT_STACK_LIMIT: usize = 0x10000;
@@ -128,9 +129,16 @@ fn debug_vm_pc_bound(name: &str) -> Option<u32> {
 
 fn pal_boot_random_seed() -> u32 {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-    { (js_sys::Date::now() / 1000.0) as u64 as u32 }
+    {
+        (js_sys::Date::now() / 1000.0) as u64 as u32
+    }
     #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
-    { SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as u32 }
+    {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as u32
+    }
 }
 
 fn clamp_percent(value: i32) -> i32 {
@@ -694,6 +702,7 @@ struct GameButtonEntry {
 
 #[derive(Clone, Debug, Default)]
 struct GameButtonGroup {
+    adv_voice_index: Option<i32>,
     normal_image: i32,
     hover_image: i32,
     onmouse_index: i32,
@@ -711,7 +720,6 @@ struct GameSystemButtonEntry {
     image: i32,
     state: i32,
     enabled: bool,
-
 }
 
 /// Outcome of per-frame button/shortcut input routing, telling the engine
@@ -1102,7 +1110,7 @@ const SAVE_SPRITE_CAP: usize = 128;
 const SAVE_SPRITE_BYTES_CAP: usize = 8 * 1024 * 1024;
 const SAVE_MEMDAT_CAP: usize = 65_536;
 const SAVE_NAME_CAP: usize = 256;
-const PORTABLE_SAVE_VERSION: u32 = 16;
+const PORTABLE_SAVE_VERSION: u32 = 17;
 const CHECKPOINT_SPRITE_BYTES_CAP: usize = 256 * 1024 * 1024;
 /// BGM slots are a handful in practice; cap the serialized list regardless.
 const SAVE_BGM_TRACK_CAP: usize = 64;
@@ -1162,6 +1170,7 @@ struct SavedButton {
 #[derive(Clone, Debug)]
 struct SavedButtonGroup {
     group: i32,
+    adv_voice_index: Option<i32>,
     normal_image: i32,
     hover_image: i32,
     onmouse_index: i32,
@@ -1225,6 +1234,7 @@ struct RuntimeSaveSnapshot {
     history_texts: Vec<Option<FrozenHistoryText>>,
     text_args: [i32; 4],
     text_base: i32,
+    text_button_group: i32,
     text_mode: i32,
     /// ADV window alpha (category 2 index 11). The script re-establishes it
     /// whenever a scene or background changes, so a save restored mid-scene
@@ -1364,7 +1374,12 @@ impl ThreadWaitState {
         }
     }
 
-    fn is_complete(&mut self, now_ms: u32, input: Option<&PalInputState>, sprites: Option<&SpriteSystem>) -> bool {
+    fn is_complete(
+        &mut self,
+        now_ms: u32,
+        input: Option<&PalInputState>,
+        sprites: Option<&SpriteSystem>,
+    ) -> bool {
         match self.request {
             WaitRequest::Frame(frames) => {
                 if frames < 0 {
@@ -1379,8 +1394,10 @@ impl ThreadWaitState {
             WaitRequest::Time(ms) | WaitRequest::TextReveal(ms) => {
                 now_ms.wrapping_sub(self.started_ms) >= ms
             }
-            WaitRequest::SpriteFx(handle) => input.is_some_and(PalInputState::click_push)
-                || sprites.is_some_and(|sprites| sprites.sprite_fx_effect_state(handle) == 0),
+            WaitRequest::SpriteFx(handle) => {
+                input.is_some_and(PalInputState::click_push)
+                    || sprites.is_some_and(|sprites| sprites.sprite_fx_effect_state(handle) == 0)
+            }
             WaitRequest::Click => input.is_some_and(PalInputState::click_push),
             WaitRequest::ClickOrTime(ms) | WaitRequest::AutoClickOrTime(ms) => {
                 input.is_some_and(PalInputState::click_push)
@@ -1658,7 +1675,8 @@ impl ScriptRuntime {
         text_dat_multilingual: bool,
     ) {
         if text_dat_multilingual && self.font_state.profile() != PalFontProfile::Totsulover {
-            self.font_state.set_profile(PalFontProfile::LocalizedReference);
+            self.font_state
+                .set_profile(PalFontProfile::LocalizedReference);
         }
         let name = self
             .system_ini
@@ -1666,7 +1684,10 @@ impl ScriptRuntime {
             .and_then(|ini| ini_first_str(ini, "add_fontname"))
             .unwrap_or_else(|| "default_font".to_owned());
         match open_resource_variant(resource_manager, &name, FONT_DATA_EXTENSIONS) {
-            Ok(asset) => match self.font_state.load_named_bitmap_font(&asset.name, asset.bytes, nls) {
+            Ok(asset) => match self
+                .font_state
+                .load_named_bitmap_font(&asset.name, asset.bytes, nls)
+            {
                 Ok(()) => {
                     if let Some(font_type) = self
                         .system_ini
@@ -1706,7 +1727,9 @@ impl ScriptRuntime {
         let Some(path) = path else {
             return false;
         };
-        match crate::native_asset::vfs::read_all(&path).map_err(|e|std::io::Error::other(e.to_string())) {
+        match crate::native_asset::vfs::read_all(&path)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+        {
             Ok(bytes) => {
                 if self.font_state.load_external_font(bytes) {
                     log::debug!("[trace-text] loaded external font {}", path.display());
@@ -1790,7 +1813,8 @@ impl ScriptRuntime {
                         }
                     } else if let Some(slot) = key.strip_prefix("voice_ex_volume_percent_") {
                         if let Ok(slot) = slot.parse::<i32>() {
-                            self.voice_ex_volume_percent.insert(slot, clamp_percent(value));
+                            self.voice_ex_volume_percent
+                                .insert(slot, clamp_percent(value));
                         }
                     } else if let Some(slot) = key.strip_prefix("voice_ex_enabled_") {
                         if let Ok(slot) = slot.parse::<i32>() {
@@ -1813,7 +1837,9 @@ impl ScriptRuntime {
     /// state into system.dat; sena-rs stores its own portable companion file.
     fn load_portable_system_mem(&mut self, root: &Path) {
         let path = portable_system_mem_path(root);
-        let Ok(bytes) = crate::native_asset::vfs::read_all(&path).map_err(|e|std::io::Error::other(e.to_string())) else {
+        let Ok(bytes) = crate::native_asset::vfs::read_all(&path)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+        else {
             return;
         };
         match decode_portable_system_mem(&bytes) {
@@ -1866,7 +1892,9 @@ impl ScriptRuntime {
     /// system.dat; sena-rs stores a portable companion file).
     fn load_portable_read_lines(&mut self, root: &Path) {
         let path = portable_read_lines_path(root);
-        let Ok(bytes) = crate::native_asset::vfs::read_all(&path).map_err(|e|std::io::Error::other(e.to_string())) else {
+        let Ok(bytes) = crate::native_asset::vfs::read_all(&path)
+            .map_err(|e| std::io::Error::other(e.to_string()))
+        else {
             return;
         };
         match decode_portable_read_lines(&bytes) {
@@ -1911,7 +1939,10 @@ impl ScriptRuntime {
             text.push_str(&format!("voice_ex_volume_percent_{slot}={percent}\n"));
         }
         for (slot, enabled) in &self.voice_ex_enabled {
-            text.push_str(&format!("voice_ex_enabled_{slot}={}\n", i32::from(*enabled)));
+            text.push_str(&format!(
+                "voice_ex_enabled_{slot}={}\n",
+                i32::from(*enabled)
+            ));
         }
         std::fs::write(&path, text)?;
         log::debug!("[trace-save] wrote portable system data {}", path.display());
@@ -2244,11 +2275,26 @@ impl ScriptRuntime {
 
     pub fn advance_msprites(&mut self, sprites: &mut SpriteSystem, delta_ms: u32) {
         for update in self.msprite_system.advance(delta_ms) {
-            let sprite = self.full_movie.as_ref().filter(|movie| movie.handle == update.handle).map(|movie| movie.sprite)
-                .or_else(|| self.game_msprites.iter().find(|(_, state)| state.handle == Some(update.handle))
-                    .and_then(|(slot, _)| self.game_sprites.get(slot).copied()));
+            let sprite = self
+                .full_movie
+                .as_ref()
+                .filter(|movie| movie.handle == update.handle)
+                .map(|movie| movie.sprite)
+                .or_else(|| {
+                    self.game_msprites
+                        .iter()
+                        .find(|(_, state)| state.handle == Some(update.handle))
+                        .and_then(|(slot, _)| self.game_sprites.get(slot).copied())
+                });
             if let Some(sprite) = sprite {
-                sprites.replace_msprite_frame(sprite, update.handle, update.width, update.height, update.rgba, update.source_name);
+                sprites.replace_msprite_frame(
+                    sprite,
+                    update.handle,
+                    update.width,
+                    update.height,
+                    update.rgba,
+                    update.source_name,
+                );
             }
         }
     }
@@ -2432,20 +2478,35 @@ impl ScriptRuntime {
             self.text_state.dirty = false;
             self.text_state.presented_frame = None;
             rebuilt = true;
+            let voice = self.text_voice_value();
+            self.sync_adv_voice_button(voice != 0 && voice != 0x0FFF_FFFF, sprites);
             self.sync_adv_name_sprite(&name, sprites);
         }
         self.apply_pending_text_alpha_actions(sprites);
         let reveal_limit = self.adv_text_reveal_limit();
-        let animation_progress = self.text_state.render_cache.as_ref()
+        let animation_progress = self
+            .text_state
+            .render_cache
+            .as_ref()
             .and_then(|cache| cache.thresholds.as_ref())
             .filter(|_| self.text_state.reveal_enabled)
             .map(|map| {
-                let elapsed = self.pal_time_ms.wrapping_sub(self.text_state.reveal_start_ms);
-                (u64::from(elapsed) * u64::from(map.extent) / u64::from(self.text_state.reveal_duration_ms.max(1))) as u32
+                let elapsed = self
+                    .pal_time_ms
+                    .wrapping_sub(self.text_state.reveal_start_ms);
+                (u64::from(elapsed) * u64::from(map.extent)
+                    / u64::from(self.text_state.reveal_duration_ms.max(1))) as u32
             });
-        let reveal_limit = if animation_progress.is_some() { None } else { reveal_limit };
+        let reveal_limit = if animation_progress.is_some() {
+            None
+        } else {
+            reveal_limit
+        };
         self.activate_tips_records(false);
-        let wait_frame = if self.text_state.show_wait_mark && reveal_limit.is_none() && animation_progress.is_none() {
+        let wait_frame = if self.text_state.show_wait_mark
+            && reveal_limit.is_none()
+            && animation_progress.is_none()
+        {
             Some(self.pal_time_ms / 180)
         } else {
             None
@@ -2522,8 +2583,11 @@ impl ScriptRuntime {
     ) {
         let saved_size = self.font_state.font_size();
         let saved_color = self.font_state.color();
-        let native_text_size = self.text_state.init_font_size().max(1) as u16;
-        self.font_state.set_font_size(native_text_size.max(22));
+        let native_text_size = self
+            .text_state
+            .init_font_size()
+            .clamp(1, i32::from(u16::MAX)) as u16;
+        self.font_state.set_font_size(native_text_size);
         self.font_state.set_color(
             self.text_state.text_color,
             self.text_state.text_effect_color,
@@ -2542,7 +2606,14 @@ impl ScriptRuntime {
             panel_text_height,
         );
         self.capture_tips_layout(body, &lines);
-        self.apply_tips_colors(body, &full_lines, &lines, text_width, text_height, &mut text_rgba);
+        self.apply_tips_colors(
+            body,
+            &full_lines,
+            &lines,
+            text_width,
+            text_height,
+            &mut text_rgba,
+        );
         let full_char_count = lines.iter().map(|line| line.char_count).sum();
         if let Some(manager) = resource_manager.as_mut() {
             self.ensure_wait_mark_sheet(manager);
@@ -2587,10 +2658,13 @@ impl ScriptRuntime {
             558
         };
         let text_origin_x = text_draw_x.saturating_sub(x).max(0) as u32;
-        // PAL leaves one line-gap above the ADV glyph cell. The bitmap font's
-        // tallest glyphs start at row zero, so omitting this leading makes the
-        // line sit visibly higher than the original renderer.
-        let text_leading = (u32::from(native_text_size) / 4).max(1);
+        // Keep the legacy bitmap leading. The localized TrueType cell
+        // already includes the space above the glyph at its own baseline.
+        let text_leading = if self.font_state.profile() == PalFontProfile::LocalizedReference {
+            0
+        } else {
+            (u32::from(native_text_size) / 4).max(1)
+        };
         let text_origin_y =
             (text_draw_y.saturating_sub(y).max(0) as u32).saturating_add(text_leading);
         let min_width = self.text_state.init_text_width().max(760) as u32;
@@ -2618,7 +2692,15 @@ impl ScriptRuntime {
             panel_height,
             panel_rgba,
             text_width,
-            thresholds: self.registered_text_animation.map(|mode| TextThresholdMap::build(mode, text_width, text_height, &lines, self.font_state.effect())),
+            thresholds: self.registered_text_animation.map(|mode| {
+                TextThresholdMap::build(
+                    mode,
+                    text_width,
+                    text_height,
+                    &lines,
+                    self.font_state.effect(),
+                )
+            }),
             text_rgba,
             text_origin_x,
             text_origin_y,
@@ -2640,8 +2722,17 @@ impl ScriptRuntime {
         }
         let saved_size = self.font_state.font_size();
         let saved_color = self.font_state.color();
-        self.font_state.set_font_size(22);
-        let (name, _) = parse_pal_text_directives(name);
+        let (name, temporary_size) = parse_pal_text_directives(name);
+        let native_size = self
+            .text_state
+            .init_font_size()
+            .clamp(1, i32::from(u16::MAX)) as u16;
+        self.font_state
+            .set_font_size(temporary_size.unwrap_or(native_size));
+        self.font_state.set_color(
+            self.text_state.text_color,
+            self.text_state.text_effect_color,
+        );
         let (name_width, name_height, name_rgba) = self.font_state.rasterize(&name);
         self.font_state.set_font_size(saved_size);
         self.font_state.set_color(saved_color.0, saved_color.1);
@@ -2651,42 +2742,35 @@ impl ScriptRuntime {
             Some(cache) => (cache.sprite_x, cache.sprite_y),
             None => return,
         };
-        let native_text_size = self.text_state.init_font_size().max(1) as u16;
-        let text_leading = (u32::from(native_text_size) / 4).max(1);
         let name_x = if self.text_state.init_name_x() != 0 {
             self.text_state.init_name_x()
         } else {
             x + 18
         };
-        let name_y = if self.text_state.init_name_y() != 0 {
+        let default_name_y = if self.text_state.init_name_y() != 0 {
             self.text_state.init_name_y()
         } else {
             y.saturating_sub(name_surface_height as i32 + 8)
         }
-        .saturating_add(text_leading as i32);
-        // The native name text is painted over the nameplate/VOICE button
-        // surface. Anchor the synthetic sprite just above whichever visible
-        // ADV chrome button sits under the name origin, so popup screens and
-        // their lanes still cover the name when the text window is hidden.
-        let name_z = self
-            .game_buttons
-            .iter()
-            .filter(|((group, _), entry)| *group == 0 && entry.visible)
-            .filter_map(|(_, entry)| {
-                let sprite = sprites.get(entry.handle)?;
-                if !sprite.visible {
-                    return None;
-                }
-                let pos = sprite.effective_position();
-                let right = pos.x.saturating_add(sprite.source_rect.width());
-                let bottom = pos.y.saturating_add(sprite.source_rect.height());
-                let center_x = name_x.saturating_add(name_surface_width as i32 / 2);
-                let center_y = name_y.saturating_add(name_surface_height as i32 / 2);
-                (center_x >= pos.x && center_x < right && center_y >= pos.y && center_y < bottom)
-                    .then(|| sprite.effective_priority())
+        .saturating_add(i32::from(self.text_state.init_mode() != 1) * 2);
+        // Center the painted glyphs inside the registered plate cell. The
+        // raster's transparent ascent and descent padding is face-dependent.
+        let nameplate = self
+            .adv_voice_button_key()
+            .and_then(|key| self.game_buttons.get(&key))
+            .and_then(|entry| sprites.get(entry.handle));
+        let name_y = nameplate
+            .and_then(|plate| {
+                centered_adv_name_y(
+                    &name_rgba,
+                    name_surface_width,
+                    plate.effective_position().y,
+                    plate.source_rect.height(),
+                )
             })
-            .max()
-            .map(|priority| priority.saturating_add(1))
+            .unwrap_or(default_name_y);
+        let name_z = nameplate
+            .map(|sprite| sprite.effective_priority().saturating_add(1))
             .unwrap_or_else(|| {
                 adv_text_render_priority(self.sprite_priority_cursor).saturating_add(1)
             });
@@ -2754,6 +2838,39 @@ impl ScriptRuntime {
         None
     }
 
+    fn adv_voice_button_key(&self) -> Option<(i32, i32)> {
+        let group = self.text_state.button;
+        if let Some(index) = self
+            .button_groups
+            .get(&group)
+            .and_then(|entry| entry.adv_voice_index)
+        {
+            return self
+                .game_buttons
+                .contains_key(&(group, index))
+                .then_some((group, index));
+        }
+        // Older portable saves contain the button resource but no role table.
+        self.game_buttons.iter().find_map(|(&key, entry)| {
+            (key.0 == group && entry.name.eq_ignore_ascii_case("MAIN_BTN_VOICE")).then_some(key)
+        })
+    }
+
+    fn sync_adv_voice_button(&mut self, has_voice: bool, sprites: &mut SpriteSystem) {
+        let Some(key) = self.adv_voice_button_key() else {
+            return;
+        };
+        let Some(entry) = self.game_buttons.get_mut(&key) else {
+            return;
+        };
+        let row = if has_voice { 0 } else { 3 };
+        if entry.toggle != row || entry.enabled != has_voice {
+            entry.toggle = row;
+            entry.enabled = has_voice;
+            sprites.rect_set_pos(entry.handle, 0, row);
+        }
+    }
+
     fn sync_adv_button_chrome_visibility(&mut self, sprites: &mut SpriteSystem) {
         let chrome_visible = self.text_state.initialized
             && self.text_state.visible
@@ -2780,8 +2897,14 @@ impl ScriptRuntime {
             .filter_map(|(_, entry)| sprites.get(entry.handle).map(|sprite| sprite.color.alpha()))
             .max()
             .unwrap_or(0);
-        for ((group, _), entry) in self.game_buttons.iter() {
-            if *group != 0 {
+        let voice_button = self.adv_voice_button_key();
+        for (&key @ (group, _), entry) in &self.game_buttons {
+            if Some(key) == voice_button {
+                let show_plate = self.text_state.name_sprite.is_some() || entry.enabled;
+                sprites.view_ctrl(entry.handle, chrome_visible && entry.visible && show_plate);
+                continue;
+            }
+            if group != 0 {
                 continue;
             }
             // A paired compact/expanded base defines an ADV menu. Keep its
@@ -2817,18 +2940,27 @@ impl ScriptRuntime {
     }
 
     fn adv_menu_bases(&self, sprites: &SpriteSystem) -> Option<(SpriteHandle, SpriteHandle, i32)> {
-        let compact = self.game_buttons.iter().find(|((group, _), entry)| {
-            *group == 0 && entry.name.eq_ignore_ascii_case("MAIN_BTN_BASE0")
-        })?.1;
-        let expanded = self.game_buttons.iter().find(|((group, _), entry)| {
-            *group == 0 && entry.name.eq_ignore_ascii_case("MAIN_BTN_BASE1")
-        })?.1;
+        let compact = self
+            .game_buttons
+            .iter()
+            .find(|((group, _), entry)| {
+                *group == 0 && entry.name.eq_ignore_ascii_case("MAIN_BTN_BASE0")
+            })?
+            .1;
+        let expanded = self
+            .game_buttons
+            .iter()
+            .find(|((group, _), entry)| {
+                *group == 0 && entry.name.eq_ignore_ascii_case("MAIN_BTN_BASE1")
+            })?
+            .1;
         let panel_left = sprites.get(expanded.handle)?.effective_position().x;
         Some((compact.handle, expanded.handle, panel_left))
     }
 
     pub fn consume_text_reveal_push(&mut self, input: &PalInputState) -> bool {
-        if !(input.click_push() || input.fast_forward_held()) || self.text_reveal_remaining_ms() == 0
+        if !(input.click_push() || input.fast_forward_held())
+            || self.text_reveal_remaining_ms() == 0
         {
             return false;
         }
@@ -2858,9 +2990,15 @@ impl ScriptRuntime {
     ///   scene-skip latch -> -1; skip byte -> bit 0; wheel-down or
     ///   Space/Return/left-click push -> bit 3; held Ctrl -> bit 2.
     pub fn skip_state(&self, input: &PalInputState) -> i32 {
-        if self.history_navigation.target.is_some() { return -17; }
+        if self.history_navigation.target.is_some() {
+            return -17;
+        }
         if self.scene_skip_active {
-            return if self.input_registered_profile { -33 } else { -1 };
+            return if self.input_registered_profile {
+                -33
+            } else {
+                -1
+            };
         }
         let mut state = 0i32;
         if self.text_skip_enabled {
@@ -2869,7 +3007,11 @@ impl ScriptRuntime {
         if input.wheel_delta() > 0.0 {
             state |= 8;
         }
-        let advance = if self.button_release_mode { input.raw_key_pull() } else { input.raw_key_push() };
+        let advance = if self.button_release_mode {
+            input.raw_key_pull()
+        } else {
+            input.raw_key_push()
+        };
         if input.raw_key_on() & (1 << 5) == 0 && advance & 0x800006 != 0 {
             state |= 8;
         }
@@ -2896,7 +3038,9 @@ impl ScriptRuntime {
     /// read lines skip.  Ctrl fast-forward bypasses the gate and is
     /// composed by the caller.
     fn skip_engaged(&self) -> bool {
-        if self.history_navigation.target.is_some() { return true; }
+        if self.history_navigation.target.is_some() {
+            return true;
+        }
         if !(self.text_skip_enabled || self.scene_skip_active) {
             return false;
         }
@@ -2948,14 +3092,19 @@ impl ScriptRuntime {
     /// read-gated like skip_engaged so transitions do not skip through
     /// unread text in read-only mode.
     fn dispatch_skip_state(&self) -> i32 {
-        if self.history_navigation.target.is_some() { return -17; }
+        if self.history_navigation.target.is_some() {
+            return -17;
+        }
         if self.scene_skip_active && (self.system_state.skip_gate() != 0 || self.current_line_read)
         {
-            return if self.input_registered_profile { -33 } else { -1 };
+            return if self.input_registered_profile {
+                -33
+            } else {
+                -1
+            };
         }
         let mut state = self.last_skip_state;
-        if self.text_skip_enabled
-            && (self.system_state.skip_gate() != 0 || self.current_line_read)
+        if self.text_skip_enabled && (self.system_state.skip_gate() != 0 || self.current_line_read)
         {
             state |= 1;
         }
@@ -3038,8 +3187,8 @@ impl ScriptRuntime {
                 let plate_top = body_top.max(0) as u32;
                 let plate_height = record.body_height as u32;
                 let plate_left = (body_x - 8).max(0) as u32;
-                let plate_right = (body_x + wrap_width as i32 + font_size as i32)
-                    .clamp(0, width as i32) as u32;
+                let plate_right =
+                    (body_x + wrap_width as i32 + font_size as i32).clamp(0, width as i32) as u32;
                 for by in plate_top..(plate_top + plate_height).min(height) {
                     for bx in plate_left..plate_right {
                         let di = ((by * width + bx) * 4) as usize;
@@ -3153,12 +3302,13 @@ impl ScriptRuntime {
     fn try_play_text_voice(
         &mut self,
         voice_value: i32,
+        looping: bool,
         assets: &CoreAssets,
         nls: Nls,
         mut resource_manager: Option<&mut ResourceManager>,
         mut audio: Option<&mut AudioSystem>,
     ) {
-        if voice_value == 0x0FFF_FFFF || !self.text_state.voice_enabled {
+        if matches!(voice_value, 0 | 0x0FFF_FFFF) || !self.text_state.voice_enabled {
             log::debug!(
                 "[trace-audio] text_voice skip value=0x{voice_value:08X} enabled={}",
                 self.text_state.voice_enabled
@@ -3178,8 +3328,8 @@ impl ScriptRuntime {
             log::debug!("[trace-audio] text_voice skip name={name:?}");
             return;
         }
-        // Game.exe 0x43C2C0 releases all eight ADV voice lanes before a
-        // new line, including every member of the previous MIX.
+        // Starting or replaying ADV voice replaces all eight voice lanes,
+        // including every member of the previous MIX.
         if let Some(audio) = audio.as_deref_mut() {
             self.release_adv_voice_slots(audio);
         }
@@ -3188,22 +3338,18 @@ impl ScriptRuntime {
             .and_then(|rm| self.voice_unit_slot_for_name(rm, &name))
             .map(|slot| self.voice_unit_channel_percent(slot))
             .unwrap_or(100);
-        let outcome = self.audio_load_and_play(
-            13,
+        let loaded = self.load_voice_audio(
             0,
             PalSoundGroup::GROUP1,
-            voice_value,
-            0,
+            &name,
+            i32::from(looping),
             unit_percent,
             true,
-            None,
-            assets,
-            nls,
+            0,
             resource_manager,
             audio,
-            0,
         );
-        log::debug!("[trace-audio] text_voice name={name:?} outcome={outcome:?}");
+        log::debug!("[trace-audio] text_voice name={name:?} loaded={loaded} looping={looping}");
     }
 
     fn ensure_wait_mark_sheet(&mut self, resource_manager: &mut ResourceManager) {
@@ -3219,7 +3365,10 @@ impl ScriptRuntime {
             Ok(asset) => match decode_image(&asset.bytes) {
                 Ok(image) => {
                     if let Err(error) = self.font_state.load_extended_font(&asset.bytes) {
-                        log::warn!("[trace-text] native extended font {:?} rejected: {error}", asset.name);
+                        log::warn!(
+                            "[trace-text] native extended font {:?} rejected: {error}",
+                            asset.name
+                        );
                     }
                     log::debug!(
                         "[trace-text] wait mark sheet {:?} {}x{}",
@@ -3347,7 +3496,11 @@ impl ScriptRuntime {
             )
         } else {
             let view = (self.history_state.rect[2] - self.history_state.rect[0]).max(1);
-            (24, (view - layout[0].max(0) - layout[2].max(0)).max(1) as u32, 0)
+            (
+                24,
+                (view - layout[0].max(0) - layout[2].max(0)).max(1) as u32,
+                0,
+            )
         };
         let pitch = font_size as i32 + if pitch_extra != 0 { pitch_extra } else { 2 };
         (
@@ -3515,8 +3668,13 @@ impl ScriptRuntime {
             return;
         }
         let frozen = self.resolve_history_text(text_args, assets, nls);
-        self.history_state.texts.resize(self.history_state.records.len(), None);
-        self.history_state.icons.records.resize(self.history_state.records.len(), Default::default());
+        self.history_state
+            .texts
+            .resize(self.history_state.records.len(), None);
+        self.history_state
+            .icons
+            .records
+            .resize(self.history_state.records.len(), Default::default());
         // Native history records carry text/name/voice/face fields.  Store the
         // script string handles in source order so the history UI and save-data
         // layer can recover the same resources later.  The native record array
@@ -3528,12 +3686,17 @@ impl ScriptRuntime {
             self.history_state.icons.records.remove(0);
         }
         self.history_state.texts.push(Some(frozen));
-        self.history_state.icons.records.push(history_icons::RecordIcons {
-            face: self.history_state.icons.config.face_capture,
-            checkpoint: if self.history_state.icons.config.secondary_enabled {
-                self.history_state.icons.current_checkpoint
-            } else { -1 },
-        });
+        self.history_state
+            .icons
+            .records
+            .push(history_icons::RecordIcons {
+                face: self.history_state.icons.config.face_capture,
+                checkpoint: if self.history_state.icons.config.secondary_enabled {
+                    self.history_state.icons.current_checkpoint
+                } else {
+                    -1
+                },
+            });
         self.history_state.records.push([
             text_args[0],
             text_args[1],
@@ -3646,15 +3809,20 @@ impl ScriptRuntime {
     }
 
     pub(crate) fn update_button_input_state_with_audio(
-        &mut self, sprites: &mut SpriteSystem, input: &PalInputState,
+        &mut self,
+        sprites: &mut SpriteSystem,
+        input: &PalInputState,
         audio: Option<&mut AudioSystem>,
     ) -> ButtonInputOutcome {
-        if self.system_button_blocked_at.is_some_and(|start|
-            self.pal_time_ms.wrapping_sub(start) >= self.button_input_block_duration) {
+        if self.system_button_blocked_at.is_some_and(|start| {
+            self.pal_time_ms.wrapping_sub(start) >= self.button_input_block_duration
+        }) {
             self.system_button_blocked_at = None;
             self.button_input_block_duration = 0;
         }
-        if self.button_run_skip != 0 { return ButtonInputOutcome::default(); }
+        if self.button_run_skip != 0 {
+            return ButtonInputOutcome::default();
+        }
         let outcome = self.poll_button_input_state(sprites, input, audio);
         // Native locked groups only clear their elapsed latch on this visit;
         // reaction polling resumes on the following visit.
@@ -3663,12 +3831,17 @@ impl ScriptRuntime {
     }
 
     fn poll_button_input_state(
-        &mut self, sprites: &mut SpriteSystem, input: &PalInputState,
+        &mut self,
+        sprites: &mut SpriteSystem,
+        input: &PalInputState,
         mut audio: Option<&mut AudioSystem>,
     ) -> ButtonInputOutcome {
-        if !input.mouse_on(PalMouseButton::Left) { self.pressed_button = None; }
-        if self.system_button_blocked_at.is_some_and(|start|
-            self.pal_time_ms.wrapping_sub(start) < self.button_input_block_duration) {
+        if !input.mouse_on(PalMouseButton::Left) {
+            self.pressed_button = None;
+        }
+        if self.system_button_blocked_at.is_some_and(|start| {
+            self.pal_time_ms.wrapping_sub(start) < self.button_input_block_duration
+        }) {
             return ButtonInputOutcome::default();
         }
         let completed_reaction = self.poll_button_reactions(audio.as_deref_mut(), input);
@@ -3697,16 +3870,18 @@ impl ScriptRuntime {
         }
         if input.mouse_push(PalMouseButton::Left)
             && self.adv_menu_expanded
-            && self.adv_menu_bases(sprites).is_some_and(|(_, expanded, _)| {
-                sprites.get(expanded).is_some_and(|sprite| {
-                    let pos = sprite.effective_position();
-                    sprite.visible
-                        && mouse_x >= pos.x
-                        && mouse_x < pos.x.saturating_add(sprite.source_rect.width())
-                        && mouse_y >= pos.y
-                        && mouse_y < pos.y.saturating_add(40)
+            && self
+                .adv_menu_bases(sprites)
+                .is_some_and(|(_, expanded, _)| {
+                    sprites.get(expanded).is_some_and(|sprite| {
+                        let pos = sprite.effective_position();
+                        sprite.visible
+                            && mouse_x >= pos.x
+                            && mouse_x < pos.x.saturating_add(sprite.source_rect.width())
+                            && mouse_y >= pos.y
+                            && mouse_y < pos.y.saturating_add(40)
+                    })
                 })
-            })
         {
             self.adv_menu_expanded = false;
             self.sync_adv_button_chrome_visibility(sprites);
@@ -3718,16 +3893,33 @@ impl ScriptRuntime {
         // The EXE polls groups in ascending order. Overlapping groups each
         // retain hover state; the first pending physical reaction clears the
         // input snapshot before subsequent groups can react to that edge.
-        let groups: BTreeSet<_> = self.button_groups.keys().copied()
-            .chain(self.game_buttons.keys().map(|&(group, _)| group)).collect();
-        let hovered_by_group: Vec<_> = groups.into_iter().filter(|group|
-            !self.button_groups.get(group).is_some_and(|g| g.locked)
-                && !self.pending_button_reactions.contains_key(group))
-            .map(|group| (group, self.button_hit_at(sprites, mouse_x, mouse_y, group).map(|(_, i)| i)))
+        let groups: BTreeSet<_> = self
+            .button_groups
+            .keys()
+            .copied()
+            .chain(self.game_buttons.keys().map(|&(group, _)| group))
             .collect();
-        let hovered = hovered_by_group.iter().find_map(|&(group, index)| index.map(|i| (group, i)));
+        let hovered_by_group: Vec<_> = groups
+            .into_iter()
+            .filter(|group| {
+                !self.button_groups.get(group).is_some_and(|g| g.locked)
+                    && !self.pending_button_reactions.contains_key(group)
+            })
+            .map(|group| {
+                (
+                    group,
+                    self.button_hit_at(sprites, mouse_x, mouse_y, group)
+                        .map(|(_, i)| i),
+                )
+            })
+            .collect();
+        let hovered = hovered_by_group
+            .iter()
+            .find_map(|&(group, index)| index.map(|i| (group, i)));
         let held = input.mouse_on(PalMouseButton::Left);
-        if !held { self.pressed_button = None; }
+        if !held {
+            self.pressed_button = None;
+        }
         let mut outcome = ButtonInputOutcome {
             consumed_mouse_capture: pending_reaction,
             consumed_push_edge: completed_reaction,
@@ -3736,43 +3928,61 @@ impl ScriptRuntime {
         let left_push_hit_button = input.mouse_push(PalMouseButton::Left) && hovered.is_some();
         if left_push_hit_button {
             self.pressed_button = hovered;
-            if self.button_release_mode { outcome.consumed_mouse_capture = true; }
+            if self.button_release_mode {
+                outcome.consumed_mouse_capture = true;
+            }
         }
-        let reaction = if pending_reaction { None } else if self.button_release_mode {
+        let reaction = if pending_reaction {
+            None
+        } else if self.button_release_mode {
             if held {
                 for &(group, index) in &hovered_by_group {
-                    if let Some(index) = index { self.button_group_release_capture.insert(group, index); }
-                    else { self.button_group_release_capture.remove(&group); }
+                    if let Some(index) = index {
+                        self.button_group_release_capture.insert(group, index);
+                    } else {
+                        self.button_group_release_capture.remove(&group);
+                    }
                 }
                 self.button_release_capture = hovered;
                 None
             } else {
-                let result = hovered_by_group.iter().find_map(|&(group, index)|
-                    index.filter(|_| self.button_group_release_capture.contains_key(&group)).map(|i| (group, i)));
+                let result = hovered_by_group.iter().find_map(|&(group, index)| {
+                    index
+                        .filter(|_| self.button_group_release_capture.contains_key(&group))
+                        .map(|i| (group, i))
+                });
                 self.button_group_release_capture.clear();
                 self.button_release_capture = None;
                 result
             }
         } else {
-            hovered_by_group.iter().find_map(|&(group, index)| index.and_then(|index| {
-                let entry = self.game_buttons.get(&(group, index))?;
-                let eligible = if entry.native_flags & 1 != 0 {
-                    input.mouse_push(PalMouseButton::Left)
-                } else {
-                    entry.native_flags & 2 != 0
-                        && (input.raw_key_push() | input.raw_key_on_ex()) & (1 << 23) != 0
-                };
-                eligible.then_some((group, index))
-            }))
+            hovered_by_group.iter().find_map(|&(group, index)| {
+                index.and_then(|index| {
+                    let entry = self.game_buttons.get(&(group, index))?;
+                    let eligible = if entry.native_flags & 1 != 0 {
+                        input.mouse_push(PalMouseButton::Left)
+                    } else {
+                        entry.native_flags & 2 != 0
+                            && (input.raw_key_push() | input.raw_key_on_ex()) & (1 << 23) != 0
+                    };
+                    eligible.then_some((group, index))
+                })
+            })
         };
         if let Some((group, index)) = reaction {
             self.button_sound_hover.insert(group, index);
             self.begin_button_reaction(group, index, false, audio.as_deref_mut());
             outcome.consumed_mouse_capture = true;
-            log::debug!("[trace-button] pending group={group} index={index} release={} pos=({mouse_x},{mouse_y})", self.button_release_mode);
+            log::debug!(
+                "[trace-button] pending group={group} index={index} release={} pos=({mouse_x},{mouse_y})",
+                self.button_release_mode
+            );
         }
-        let hover_callbacks: Vec<_> = hovered_by_group.iter().copied()
-            .filter(|(group, _)| reaction.is_none_or(|(pending, _)| pending != *group)).collect();
+        let hover_callbacks: Vec<_> = hovered_by_group
+            .iter()
+            .copied()
+            .filter(|(group, _)| reaction.is_none_or(|(pending, _)| pending != *group))
+            .collect();
         for &(group, index) in &hover_callbacks {
             self.update_button_hover_sound(group, index, audio.as_deref_mut());
         }
@@ -3780,16 +3990,29 @@ impl ScriptRuntime {
         // Native shortcut polling walks slots in ascending order and dispatches
         // only the first match. Older EXEs reject every stable held key; the
         // registered build permits held arrows. Repeat is a PAL output mask.
-        let held_gate = if self.input_registered_profile { !0x780 } else { u32::MAX };
-        let blocked = self.system_button_blocked_at.is_some_and(|start|
-            self.pal_time_ms.wrapping_sub(start) < 50);
+        let held_gate = if self.input_registered_profile {
+            !0x780
+        } else {
+            u32::MAX
+        };
+        let blocked = self
+            .system_button_blocked_at
+            .is_some_and(|start| self.pal_time_ms.wrapping_sub(start) < 50);
         if !self.button_reaction_pending() && !blocked && input.raw_key_on() & held_gate == 0 {
             let release = self.input_release_shortcuts && self.button_release_mode;
             for slot in 0..32 {
-                let Some(entry) = self.system_buttons.get(&slot) else { continue; };
-                if !entry.enabled { continue; }
+                let Some(entry) = self.system_buttons.get(&slot) else {
+                    continue;
+                };
+                if !entry.enabled {
+                    continue;
+                }
                 let mouse_slot = slot == 0 || slot == 3;
-                let edges = if mouse_slot && release { input.raw_key_pull() } else { input.raw_key_push() };
+                let edges = if mouse_slot && release {
+                    input.raw_key_pull()
+                } else {
+                    input.raw_key_push()
+                };
                 let candidate = edges | (entry.state as u32 & input.raw_key_on_ex());
                 let mask = match slot {
                     0 => 1 << 24,
@@ -3845,7 +4068,10 @@ impl ScriptRuntime {
             // "selected" frame at once.
             let state = if reaction == Some((group, index)) {
                 2
-            } else if hovered_by_group.iter().any(|&(g, i)| g == group && i == Some(index)) {
+            } else if hovered_by_group
+                .iter()
+                .any(|&(g, i)| g == group && i == Some(index))
+            {
                 1
             } else {
                 0
@@ -3857,8 +4083,12 @@ impl ScriptRuntime {
 
     /// Queue the first eligible shortcut and arm the shared 50 ms idle gate.
     fn queue_system_button_shortcut(&mut self, slot: i32, input: &PalInputState) -> bool {
-        let Some(entry) = self.system_buttons.get(&slot) else { return false; };
-        if !entry.enabled || entry.image == 0 { return false; }
+        let Some(entry) = self.system_buttons.get(&slot) else {
+            return false;
+        };
+        if !entry.enabled || entry.image == 0 {
+            return false;
+        }
         let point_id = entry.image as u32;
         if self.skip_state(input) == 0 {
             self.system_button_blocked_at = Some(self.pal_time_ms);
@@ -3891,7 +4121,12 @@ impl ScriptRuntime {
         config: &ScriptRuntimeConfig,
     ) -> Result<RuntimeTick, RuntimeError> {
         if self.movie_active() {
-            return Ok(RuntimeTick { executed: 0, status: self.status.clone(), wait_request: None, frame_events: Vec::new() });
+            return Ok(RuntimeTick {
+                executed: 0,
+                status: self.status.clone(),
+                wait_request: None,
+                frame_events: Vec::new(),
+            });
         }
         self.begin_script_input_frame();
         // A restored save re-arms its BGM before any wait-state early return,
@@ -3991,7 +4226,9 @@ impl ScriptRuntime {
                 audio.as_deref_mut(),
                 input,
             );
-            if let Some(audio) = audio.as_deref_mut() { self.msprite_system.sync_audio(audio); }
+            if let Some(audio) = audio.as_deref_mut() {
+                self.msprite_system.sync_audio(audio);
+            }
             match result {
                 Ok(StepResult::Continue) => {
                     executed += 1;
@@ -4243,7 +4480,13 @@ impl ScriptRuntime {
         audio: Option<&mut AudioSystem>,
         input: Option<&PalInputState>,
     ) -> Result<StepResult, RuntimeError> {
-        if self.finish_history_replay(assets, resource_manager.as_deref().map_or(Nls::ShiftJis, ResourceManager::nls), sprites.as_deref()) {
+        if self.finish_history_replay(
+            assets,
+            resource_manager
+                .as_deref()
+                .map_or(Nls::ShiftJis, ResourceManager::nls),
+            sprites.as_deref(),
+        ) {
             return Ok(StepResult::Blocked);
         }
         let filtered_input = input.map(|input| self.filter_script_input(input));
@@ -4347,26 +4590,35 @@ impl ScriptRuntime {
             22 => {
                 self.vm_trace(format_args!("  op nop"));
             }
-            op if op == 23 || ((assets.registered_softpal || (op != 252 && op != 253))
-                && primary_extcall_for_profile(op, assets.registered_softpal).is_some()) => {
+            op if op == 23
+                || ((assets.registered_softpal || (op != 252 && op != 253))
+                    && primary_extcall_for_profile(op, assets.registered_softpal).is_some()) =>
+            {
                 let (raw, dst_slot_raw) = if op == 23 {
                     (self.fetch_u32(script)?, self.fetch_u32(script)?)
                 } else {
-                    let (category, index) = primary_extcall_for_profile(op, assets.registered_softpal).unwrap();
+                    let (category, index) =
+                        primary_extcall_for_profile(op, assets.registered_softpal).unwrap();
                     (((category as u32) << 16) | index as u32, 0)
                 };
                 self.extcall_instruction_size = if op == 23 { 12 } else { 4 };
                 let category = ((raw >> 16) & 0xFFFF) as u16;
                 let index = (raw & 0xFFFF) as u16;
-                let registered_sig = assets.registered_softpal.then(|| lookup_registered_sig(category, index)).flatten();
-                let name = registered_sig.map(|sig| sig.name)
+                let registered_sig = assets
+                    .registered_softpal
+                    .then(|| lookup_registered_sig(category, index))
+                    .flatten();
+                let name = registered_sig
+                    .map(|sig| sig.name)
                     .or_else(|| ext_opcode(category, index).and_then(|meta| meta.name));
                 self.vm_trace(format_args!(
                     "  op extcall raw=0x{raw:08X} ext_{category:04X}_{index:04X}.{} dst_raw=0x{dst_slot_raw:08X} stack_before={:?}",
                     name.unwrap_or("?"),
                     self.stack
                 ));
-                let writes_destination = op == 23 && !(category == 11 && index == 3) && registered_sig.and_then(|sig| sig.writes_destination) != Some(false);
+                let writes_destination = op == 23
+                    && !(category == 11 && index == 3)
+                    && registered_sig.and_then(|sig| sig.writes_destination) != Some(false);
                 // Store for extcall handlers that need it
                 self.extcall_dst_raw = dst_slot_raw;
                 if category == 2 && index == 2 {
@@ -4405,7 +4657,9 @@ impl ScriptRuntime {
                     ExtCallOutcome::Continue => {}
                     ExtCallOutcome::Yield { value } => {
                         if writes_destination {
-                            if let Some(value) = value { let _ = self.write_extcall_dst(dst_slot_raw, value); }
+                            if let Some(value) = value {
+                                let _ = self.write_extcall_dst(dst_slot_raw, value);
+                            }
                         }
                         return Ok(StepResult::Blocked);
                     }
@@ -4413,13 +4667,17 @@ impl ScriptRuntime {
                         self.vm_trace(format_args!(
                             "  extcall write dst_slot[{dst_slot_raw}] value={v}"
                         ));
-                        if writes_destination { let _ = self.write_extcall_dst(dst_slot_raw, v); }
+                        if writes_destination {
+                            let _ = self.write_extcall_dst(dst_slot_raw, v);
+                        }
                     }
                     ExtCallOutcome::Wait { value, request } => {
                         self.vm_trace(format_args!(
                             "  extcall wait dst_slot[{dst_slot_raw}] value={value} request={request:?}"
                         ));
-                        if writes_destination { let _ = self.write_extcall_dst(dst_slot_raw, value); }
+                        if writes_destination {
+                            let _ = self.write_extcall_dst(dst_slot_raw, value);
+                        }
                         self.status = match request {
                             WaitRequest::Click
                             | WaitRequest::ClickOrTime(_)
@@ -4429,9 +4687,7 @@ impl ScriptRuntime {
                             WaitRequest::Frame(_)
                             | WaitRequest::Time(_)
                             | WaitRequest::TextReveal(_)
-                            | WaitRequest::SpriteFx(_) => {
-                                RuntimeStatus::WaitFrame { pc: self.pc }
-                            }
+                            | WaitRequest::SpriteFx(_) => RuntimeStatus::WaitFrame { pc: self.pc },
                         };
                         if self.frame_events.len() < MAX_FRAME_EVENTS {
                             self.frame_events.push(FrameEvent::WaitEmitted {
@@ -4443,9 +4699,11 @@ impl ScriptRuntime {
                     }
                     ExtCallOutcome::Skip => {
                         let name_str = name.unwrap_or("?");
-                        let cleanup_count = registered_sig.map(|sig| sig.pop_count).or_else(|| lookup_sig(category, index)
-                            .map(|sig| sig.pop_count)
-                            .or_else(|| observed_pop_count(category, index)));
+                        let cleanup_count = registered_sig.map(|sig| sig.pop_count).or_else(|| {
+                            lookup_sig(category, index)
+                                .map(|sig| sig.pop_count)
+                                .or_else(|| observed_pop_count(category, index))
+                        });
                         if let Some(count) = cleanup_count {
                             let dropped = self.pop_ext_args(count);
                             self.vm_trace(format_args!(
@@ -4470,7 +4728,9 @@ impl ScriptRuntime {
                         self.vm_trace(format_args!(
                             "  extcall skip write dst_slot[{dst_slot_raw}] value=0"
                         ));
-                        if writes_destination { let _ = self.write_extcall_dst(dst_slot_raw, 0); }
+                        if writes_destination {
+                            let _ = self.write_extcall_dst(dst_slot_raw, 0);
+                        }
                     }
                     ExtCallOutcome::Block => {
                         let name_owned = name.map(str::to_owned);
@@ -4560,11 +4820,18 @@ impl ScriptRuntime {
                 }
                 if let ExtCallOutcome::Wait { request, .. } = self.dispatch_wait_ext(opcode - 252) {
                     self.status = match request {
-                        WaitRequest::Click | WaitRequest::ClickOrTime(_) | WaitRequest::AutoClickOrTime(_) => RuntimeStatus::WaitClick { pc: self.pc },
+                        WaitRequest::Click
+                        | WaitRequest::ClickOrTime(_)
+                        | WaitRequest::AutoClickOrTime(_) => {
+                            RuntimeStatus::WaitClick { pc: self.pc }
+                        }
                         _ => RuntimeStatus::WaitFrame { pc: self.pc },
                     };
                     if self.frame_events.len() < MAX_FRAME_EVENTS {
-                        self.frame_events.push(FrameEvent::WaitEmitted { pc: insn_pc, kind: request });
+                        self.frame_events.push(FrameEvent::WaitEmitted {
+                            pc: insn_pc,
+                            kind: request,
+                        });
                     }
                     return Ok(StepResult::BlockedWithWait(request));
                 }
@@ -5071,12 +5338,18 @@ impl ScriptRuntime {
     ) -> ExtCallOutcome {
         self.input_registered_profile = assets.registered_softpal;
         self.input_release_shortcuts = assets.registered_softpal || assets.text_dat_multilingual;
-        if let Some(audio) = audio.as_deref() { self.msprite_system.set_audio_levels(audio); }
-        self.effect_system.set_registered_profile(assets.registered_softpal, assets.extended_softpal);
+        if let Some(audio) = audio.as_deref() {
+            self.msprite_system.set_audio_levels(audio);
+        }
+        self.effect_system
+            .set_registered_profile(assets.registered_softpal, assets.extended_softpal);
         // Script metadata distinguishes the three audited releases; it is not
         // a universal PAL version detector for unknown games.
         self.set_font_profile(assets.registered_softpal, assets.text_dat_multilingual);
-        let nls = resource_manager.as_ref().map(|manager| manager.nls()).unwrap_or(Nls::ShiftJis);
+        let nls = resource_manager
+            .as_ref()
+            .map(|manager| manager.nls())
+            .unwrap_or(Nls::ShiftJis);
         if let Some(sprites) = sprites.as_deref_mut() {
             sprites.set_registered_profile(assets.registered_softpal);
         }
@@ -5085,26 +5358,51 @@ impl ScriptRuntime {
                 (11, 8..=13) => return self.dispatch_movie_control(index, audio),
                 (2, 47) => {
                     let args = self.pop_ext_args(3);
-                    if args.len() != 3 { return ExtCallOutcome::Block; }
-                    self.registered_text_animation = Some(TextAnimationMode { kind: args[0], fade: args[1] != 0, space_skip: args[2] != 0 });
+                    if args.len() != 3 {
+                        return ExtCallOutcome::Block;
+                    }
+                    self.registered_text_animation = Some(TextAnimationMode {
+                        kind: args[0],
+                        fade: args[1] != 0,
+                        space_skip: args[2] != 0,
+                    });
                     self.text_state.dirty = true;
                     return ExtCallOutcome::Continue;
                 }
                 (9, 63) => return ExtCallOutcome::Value(i32::from(self.host_active)),
                 (18, 127) => return ExtCallOutcome::Value(self.last_window_mode_change_ms as i32),
-                (18, 96) => return ExtCallOutcome::Value(if self.host_gpu_renderer { 8 } else { 0 }),
-                (18, 88) => return ExtCallOutcome::Value(host_queries::network_status().unwrap_or(0) as i32),
+                (18, 96) => {
+                    return ExtCallOutcome::Value(if self.host_gpu_renderer { 8 } else { 0 });
+                }
+                (18, 88) => {
+                    return ExtCallOutcome::Value(host_queries::network_status().unwrap_or(0) as i32);
+                }
                 (18, 89) => return ExtCallOutcome::Value(i32::from(self.host_touch_available)),
                 (5, 8..=12) => return self.dispatch_registered_se_info(index, assets, nls),
-                (5, 0..=7 | 13..=18) => return self.dispatch_registered_se(index, assets, nls, resource_manager, audio, input),
+                (5, 0..=7 | 13..=18) => {
+                    return self.dispatch_registered_se(
+                        index,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
                 (18, 97 | 98) => {
                     let args = self.pop_ext_args(2);
-                    if args.len() != 2 { return ExtCallOutcome::Block; }
+                    if args.len() != 2 {
+                        return ExtCallOutcome::Block;
+                    }
                     let value = if index == 97 {
                         host_queries::memory_status(args[0])
                     } else {
-                        resource_manager.as_ref().and_then(|manager| host_queries::disk_status(args[0], manager.root()))
-                    }.unwrap_or(0) >> 20;
+                        resource_manager
+                            .as_ref()
+                            .and_then(|manager| host_queries::disk_status(args[0], manager.root()))
+                    }
+                    .unwrap_or(0)
+                        >> 20;
                     // Native shifts the complete 64-bit value before writing
                     // its high word, even for memory-load selector zero.
                     if args[1] >= 0 {
@@ -5116,12 +5414,22 @@ impl ScriptRuntime {
                 }
                 (18, 99) => {
                     let args = self.pop_ext_args(1);
-                    let Some(&selector) = args.first() else { return ExtCallOutcome::Block; };
-                    return ExtCallOutcome::Value(host_queries::os_version(selector).unwrap_or(0) as i32);
+                    let Some(&selector) = args.first() else {
+                        return ExtCallOutcome::Block;
+                    };
+                    return ExtCallOutcome::Value(
+                        host_queries::os_version(selector).unwrap_or(0) as i32
+                    );
                 }
                 (18, 90) => return self.dispatch_registered_debug(assets, nls),
                 (3, 82..=84) => return self.dispatch_target_render(index, sprites),
-                (10, 37..=39) => return self.dispatch_history_navigation(index, resource_manager.as_deref(), sprites),
+                (10, 37..=39) => {
+                    return self.dispatch_history_navigation(
+                        index,
+                        resource_manager.as_deref(),
+                        sprites,
+                    );
+                }
                 (18, 54) => {
                     self.capture_save_checkpoint(assets, nls, sprites.as_deref());
                     self.capture_history_checkpoint(sprites.as_deref());
@@ -5129,17 +5437,23 @@ impl ScriptRuntime {
                 }
                 (9, 57) => {
                     let args = self.pop_ext_args(1);
-                    let Some(&target) = args.first() else { return ExtCallOutcome::Block; };
+                    let Some(&target) = args.first() else {
+                        return ExtCallOutcome::Block;
+                    };
                     self.history_navigation.target = Some(target as u32);
                     return ExtCallOutcome::Continue;
                 }
                 (3, 59) => {
-                    if self.pop_ext_args(2).len() != 2 { return ExtCallOutcome::Block; }
+                    if self.pop_ext_args(2).len() != 2 {
+                        return ExtCallOutcome::Block;
+                    }
                     return ExtCallOutcome::Continue;
                 }
                 (18, 91) => {
                     let args = self.pop_ext_args(1);
-                    let Some(&enabled) = args.first() else { return ExtCallOutcome::Block; };
+                    let Some(&enabled) = args.first() else {
+                        return ExtCallOutcome::Block;
+                    };
                     self.system_state.set_touch_enabled(enabled != 0);
                     return ExtCallOutcome::Value(1);
                 }
@@ -5153,9 +5467,13 @@ impl ScriptRuntime {
 
         if category == 9 && index == 44 {
             let args = self.pop_ext_args(1);
-            let Some(&profile) = args.first() else { return ExtCallOutcome::Block; };
+            let Some(&profile) = args.first() else {
+                return ExtCallOutcome::Block;
+            };
             self.system_state.clear_system_paths();
-            let Some(manager) = resource_manager else { return ExtCallOutcome::Value(0); };
+            let Some(manager) = resource_manager else {
+                return ExtCallOutcome::Value(0);
+            };
             let result = manager.select_archive_profile(profile as usize);
             if let Err(err) = &result {
                 log::warn!("set_system_path({profile}) failed: {err}");
@@ -5165,21 +5483,35 @@ impl ScriptRuntime {
 
         if category == 16 && index == 5 {
             let args = self.pop_ext_args(4);
-            if args.len() != 4 { return ExtCallOutcome::Block; }
+            if args.len() != 4 {
+                return ExtCallOutcome::Block;
+            }
             if let Some(sprites) = sprites {
-                if sprites.start_global_raster(game_sprite_priority(args[0], self.sprite_priority_cursor),
-                    crate::native_vm::fx::RasterSource { period_ms: args[3] as u32,
+                if sprites.start_global_raster(
+                    game_sprite_priority(args[0], self.sprite_priority_cursor),
+                    crate::native_vm::fx::RasterSource {
+                        period_ms: args[3] as u32,
                         undulate_x: (args[1] as u32) as f32 * 0.01,
-                        undulate_y: (args[2] as u32) as f32 * 0.01 }, args[3] as u32) {
+                        undulate_y: (args[2] as u32) as f32 * 0.01,
+                    },
+                    args[3] as u32,
+                ) {
                     self.pending_global_fx_release = false;
                 }
             }
-            return ExtCallOutcome::Wait { value: 1, request: WaitRequest::Frame(1) };
+            return ExtCallOutcome::Wait {
+                value: 1,
+                request: WaitRequest::Frame(1),
+            };
         }
         if category == 16 && index == 0 {
             let count = self.stack.len();
             if count >= 2 && self.stack[count - 1] & 0x10 != 0 {
-                let duration = if self.dispatch_skip_state() != 0 { 0 } else { self.stack[count - 2] as u32 };
+                let duration = if self.dispatch_skip_state() != 0 {
+                    0
+                } else {
+                    self.stack[count - 2] as u32
+                };
                 if let Some(sprites) = sprites {
                     if sprites.global_raster_state() == 1 {
                         sprites.stop_global_raster(duration);
@@ -5234,140 +5566,140 @@ impl ScriptRuntime {
                     return self.dispatch_text_stub(0, assets, nls, resource_manager, audio);
                 }
                 "text_set_icon" => {
-                    return self.dispatch_text_stub(1, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(1, assets, nls, resource_manager, audio);
                 }
                 "text" => return self.dispatch_text_stub(2, assets, nls, resource_manager, audio),
                 "text_hide" => {
-                    return self.dispatch_text_stub(3, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(3, assets, nls, resource_manager, audio);
                 }
                 "text_show" => {
-                    return self.dispatch_text_stub(4, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(4, assets, nls, resource_manager, audio);
                 }
                 "text_set_btn" => {
-                    return self.dispatch_text_stub(5, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(5, assets, nls, resource_manager, audio);
                 }
                 "text_uninit" => {
-                    return self.dispatch_text_stub(6, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(6, assets, nls, resource_manager, audio);
                 }
                 "text_set_rect_invalid_param" => {
-                    return self.dispatch_text_stub(7, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(7, assets, nls, resource_manager, audio);
                 }
                 "text_clear" => {
-                    return self.dispatch_text_stub(8, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(8, assets, nls, resource_manager, audio);
                 }
                 "text_get_time" => {
-                    return self.dispatch_text_stub(10, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(10, assets, nls, resource_manager, audio);
                 }
                 "text_window_set_alpha" => {
-                    return self.dispatch_text_stub(11, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(11, assets, nls, resource_manager, audio);
                 }
                 "text_voice_play" => {
-                    return self.dispatch_text_stub(12, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(12, assets, nls, resource_manager, audio);
                 }
                 "text_set_icon_animation_time" => {
-                    return self.dispatch_text_stub(14, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(14, assets, nls, resource_manager, audio);
                 }
                 "text_w" => {
-                    return self.dispatch_text_stub(15, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(15, assets, nls, resource_manager, audio);
                 }
                 "text_a" => {
-                    return self.dispatch_text_stub(16, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(16, assets, nls, resource_manager, audio);
                 }
                 "text_wa" => {
-                    return self.dispatch_text_stub(17, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(17, assets, nls, resource_manager, audio);
                 }
                 "text_n" => {
-                    return self.dispatch_text_stub(18, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(18, assets, nls, resource_manager, audio);
                 }
                 "text_cat" => {
-                    return self.dispatch_text_stub(19, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(19, assets, nls, resource_manager, audio);
                 }
                 "set_history" => {
-                    return self.dispatch_text_stub(20, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(20, assets, nls, resource_manager, audio);
                 }
                 "is_text_visible" => {
-                    return self.dispatch_text_stub(21, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(21, assets, nls, resource_manager, audio);
                 }
                 "text_set_base" => {
-                    return self.dispatch_text_stub(22, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(22, assets, nls, resource_manager, audio);
                 }
                 "enable_voice_cut" => {
-                    return self.dispatch_text_stub(23, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(23, assets, nls, resource_manager, audio);
                 }
                 "is_voice_cut" => {
-                    return self.dispatch_text_stub(24, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(24, assets, nls, resource_manager, audio);
                 }
                 "texttimecheckset" => {
-                    return self.dispatch_text_stub(25, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(25, assets, nls, resource_manager, audio);
                 }
                 "text_set_color" => {
-                    return self.dispatch_text_stub(28, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(28, assets, nls, resource_manager, audio);
                 }
                 "textredraw" => {
-                    return self.dispatch_text_stub(29, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(29, assets, nls, resource_manager, audio);
                 }
                 "set_text_mode" => {
-                    return self.dispatch_text_stub(30, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(30, assets, nls, resource_manager, audio);
                 }
                 "text_init_visualnovelmode" => {
-                    return self.dispatch_text_stub(31, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(31, assets, nls, resource_manager, audio);
                 }
                 "text_set_icon_mode" => {
-                    return self.dispatch_text_stub(32, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(32, assets, nls, resource_manager, audio);
                 }
                 "text_vn_br" => {
-                    return self.dispatch_text_stub(33, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(33, assets, nls, resource_manager, audio);
                 }
                 "voice_set_volume" => {
-                    return self.dispatch_text_stub(50, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(50, assets, nls, resource_manager, audio);
                 }
                 "voice_get_volume" => {
-                    return self.dispatch_text_stub(51, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(51, assets, nls, resource_manager, audio);
                 }
                 "voice_enable" => {
-                    return self.dispatch_text_stub(53, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(53, assets, nls, resource_manager, audio);
                 }
                 "is_voice_enable" => {
-                    return self.dispatch_text_stub(54, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(54, assets, nls, resource_manager, audio);
                 }
                 "bgv_enable" => {
-                    return self.dispatch_text_stub(58, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(58, assets, nls, resource_manager, audio);
                 }
                 "get_voice_ex_volume" => {
-                    return self.dispatch_text_stub(59, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(59, assets, nls, resource_manager, audio);
                 }
                 "set_voice_ex_volume" => {
-                    return self.dispatch_text_stub(60, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(60, assets, nls, resource_manager, audio);
                 }
                 "voice_check_enable" => {
-                    return self.dispatch_text_stub(61, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(61, assets, nls, resource_manager, audio);
                 }
                 "voice_autopan_initialize" => {
-                    return self.dispatch_text_stub(62, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(62, assets, nls, resource_manager, audio);
                 }
                 "voice_autopan_enable" => {
-                    return self.dispatch_text_stub(63, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(63, assets, nls, resource_manager, audio);
                 }
                 "set_voice_autopan_size_over" => {
-                    return self.dispatch_text_stub(64, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(64, assets, nls, resource_manager, audio);
                 }
                 "is_voice_autopan_enable" => {
-                    return self.dispatch_text_stub(65, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(65, assets, nls, resource_manager, audio);
                 }
                 "bgv_mute" => {
-                    return self.dispatch_text_stub(68, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(68, assets, nls, resource_manager, audio);
                 }
                 "set_bgv_volume" => {
-                    return self.dispatch_text_stub(69, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(69, assets, nls, resource_manager, audio);
                 }
                 "get_bgv_volume" => {
-                    return self.dispatch_text_stub(70, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(70, assets, nls, resource_manager, audio);
                 }
                 "set_bgv_auto_volume" => {
-                    return self.dispatch_text_stub(71, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(71, assets, nls, resource_manager, audio);
                 }
                 "voice_mute" => {
-                    return self.dispatch_text_stub(72, assets, nls, resource_manager, audio)
+                    return self.dispatch_text_stub(72, assets, nls, resource_manager, audio);
                 }
                 "wait" => return self.dispatch_wait_ext(0),
                 "wait_click" => return self.dispatch_wait_ext(1),
@@ -5394,10 +5726,10 @@ impl ScriptRuntime {
                 "is_enable_window_change" => return self.dispatch_font_system_stub(47, input),
                 "history_skip" => return self.dispatch_font_system_stub(57, input),
                 "save" => {
-                    return self.dispatch_save_stub(0, assets, nls, resource_manager, sprites)
+                    return self.dispatch_save_stub(0, assets, nls, resource_manager, sprites);
                 }
                 "load" => {
-                    return self.dispatch_save_stub(1, assets, nls, resource_manager, sprites)
+                    return self.dispatch_save_stub(1, assets, nls, resource_manager, sprites);
                 }
                 "save_set_title" => {
                     return self.dispatch_save_stub(2, assets, nls, resource_manager, sprites);
@@ -5458,43 +5790,93 @@ impl ScriptRuntime {
                 }
                 "system_btn_set" if category == 12 => return self.dispatch_system_button_stub(0),
                 "system_btn_release" if category == 12 => {
-                    return self.dispatch_system_button_stub(1)
+                    return self.dispatch_system_button_stub(1);
                 }
                 "system_btn_enable" if category == 12 => {
-                    return self.dispatch_system_button_stub(2)
+                    return self.dispatch_system_button_stub(2);
                 }
                 "history_init_0x_0x" => {
-                    return self.dispatch_history_stub(0, assets, nls, resource_manager, audio, input)
-                }
-                "historybegin_lpbyte_ptagdata_sztext" => {
-                    return self.dispatch_history_stub(1, assets, nls, resource_manager, audio, input)
-                }
-                "history_end" => {
-                    return self.dispatch_history_stub(2, assets, nls, resource_manager, audio, input)
-                }
-                "history_get_height" => {
-                    return self.dispatch_history_stub(5, assets, nls, resource_manager, audio, input)
-                }
-                "history_set_rect" => {
-                    return self.dispatch_history_stub(10, assets, nls, resource_manager, audio, input)
-                }
-                "history_clear" => {
-                    return self.dispatch_history_stub(11, assets, nls, resource_manager, audio, input)
-                }
-                "history_set" => {
-                    return self.dispatch_history_stub(12, assets, nls, resource_manager, audio, input)
-                }
-                "history_get_text" => {
-                    return self.dispatch_history_stub(20, assets, nls, resource_manager, audio, input)
-                }
-                "movie_play" => {
-                    return self.ext_movie_play(
+                    return self.dispatch_history_stub(
+                        0,
                         assets,
                         nls,
                         resource_manager,
-                        sprites,
                         audio,
+                        input,
                     );
+                }
+                "historybegin_lpbyte_ptagdata_sztext" => {
+                    return self.dispatch_history_stub(
+                        1,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_end" => {
+                    return self.dispatch_history_stub(
+                        2,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_get_height" => {
+                    return self.dispatch_history_stub(
+                        5,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_set_rect" => {
+                    return self.dispatch_history_stub(
+                        10,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_clear" => {
+                    return self.dispatch_history_stub(
+                        11,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_set" => {
+                    return self.dispatch_history_stub(
+                        12,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "history_get_text" => {
+                    return self.dispatch_history_stub(
+                        20,
+                        assets,
+                        nls,
+                        resource_manager,
+                        audio,
+                        input,
+                    );
+                }
+                "movie_play" => {
+                    return self.ext_movie_play(assets, nls, resource_manager, sprites, audio);
                 }
                 "msp_set_loop_sp_ep" => {
                     return self.ext_msp_set_loop_sp_ep(
@@ -5569,7 +5951,15 @@ impl ScriptRuntime {
                 _ => ExtCallOutcome::Skip,
             },
             7 => self.dispatch_wait_ext(index),
-            8 => self.dispatch_button_ext(index, assets, nls, resource_manager, sprites, input, audio),
+            8 => self.dispatch_button_ext(
+                index,
+                assets,
+                nls,
+                resource_manager,
+                sprites,
+                input,
+                audio,
+            ),
             9 => self.dispatch_font_system_stub(index, input),
             10 => self.dispatch_save_stub(index, assets, nls, resource_manager, sprites),
             12 => self.dispatch_system_button_stub(index),
@@ -5587,7 +5977,6 @@ impl ScriptRuntime {
             23 => self.dispatch_message_stub(index, point_table),
             _ => ExtCallOutcome::Skip,
         };
-
 
         outcome
     }
@@ -6081,10 +6470,7 @@ impl ScriptRuntime {
             19 => {
                 let args = self.pop_ext_args(2);
                 if args.len() >= 2 {
-                    self.font_state.set_color(
-                        args[0] as u32,
-                        args[1] as u32,
-                    );
+                    self.font_state.set_color(args[0] as u32, args[1] as u32);
                 }
                 ExtCallOutcome::Value(1)
             }
@@ -6285,7 +6671,7 @@ impl ScriptRuntime {
                 self.text_state.visible = true;
                 self.text_state.dirty = true;
                 self.push_history_text_record(ordered, assets, nls);
-                self.try_play_text_voice(ordered[3], assets, nls, resource_manager, audio);
+                self.try_play_text_voice(ordered[3], false, assets, nls, resource_manager, audio);
                 let reveal_ms = self.text_state.reveal_duration_ms;
                 log::debug!("[trace-text] text args={ordered:?} reveal_ms={}", reveal_ms);
                 // Game.exe AdvCommandText updates the text context, sets the
@@ -6392,9 +6778,20 @@ impl ScriptRuntime {
             }
             12 => {
                 let args = self.pop_ext_args(1);
-                let voice_value = args.first().copied().unwrap_or(0);
-                self.text_state.last_text_value = voice_value;
-                self.try_play_text_voice(voice_value, assets, nls, resource_manager, audio);
+                if !self.text_state.initialized {
+                    return ExtCallOutcome::Value(0);
+                }
+                // The replay operand selects looping for the current ADV
+                // voice. It does not address the text or resource table.
+                let looping = args.first().copied().unwrap_or(0) != 0;
+                self.try_play_text_voice(
+                    self.text_voice_value(),
+                    looping,
+                    assets,
+                    nls,
+                    resource_manager,
+                    audio,
+                );
                 ExtCallOutcome::Value(1)
             }
             13 => {
@@ -6432,7 +6829,7 @@ impl ScriptRuntime {
                 self.text_state.visible = true;
                 self.text_state.dirty = true;
                 self.push_history_text_record(ordered, assets, nls);
-                self.try_play_text_voice(ordered[3], assets, nls, resource_manager, audio);
+                self.try_play_text_voice(ordered[3], false, assets, nls, resource_manager, audio);
                 let reveal_ms = self.text_state.reveal_duration_ms;
                 log::debug!(
                     "[trace-text] text_wait index={index} args={ordered:?} reveal_ms={}",
@@ -6605,7 +7002,8 @@ impl ScriptRuntime {
             }
             62 => {
                 let args = self.pop_ext_args(1);
-                self.text_state.voice_autopan_limit = args.first().copied().unwrap_or(0).wrapping_mul(100);
+                self.text_state.voice_autopan_limit =
+                    args.first().copied().unwrap_or(0).wrapping_mul(100);
                 ExtCallOutcome::Value(1)
             }
             63 => {
@@ -6661,9 +7059,19 @@ impl ScriptRuntime {
     ) -> ExtCallOutcome {
         let preserve_destination = assets.legacy_koikake()
             && matches!(index, 0 | 1 | 3..=8 | 10 | 11 | 13..=16 | 18..=22 | 24 | 26);
-        let result = self.dispatch_button_ext_impl(index, assets, nls, resource_manager, sprites, input, audio);
-        if index == 12 && (assets.legacy_koikake() || assets.registered_softpal)
-            && result == ExtCallOutcome::Value(0) {
+        let result = self.dispatch_button_ext_impl(
+            index,
+            assets,
+            nls,
+            resource_manager,
+            sprites,
+            input,
+            audio,
+        );
+        if index == 12
+            && (assets.legacy_koikake() || assets.registered_softpal)
+            && result == ExtCallOutcome::Value(0)
+        {
             return ExtCallOutcome::Yield { value: Some(0) };
         }
         if preserve_destination && matches!(result, ExtCallOutcome::Value(_)) {
@@ -6688,20 +7096,26 @@ impl ScriptRuntime {
                 let result = self.ext_btn_init();
                 self.prepare_button_audio(assets, nls, resource_manager, audio);
                 return result;
-            },
+            }
             1 => {
                 let result = self.ext_btn_uninit(sprites);
-                if let Some(audio) = audio { self.flush_button_audio_releases(audio); }
+                if let Some(audio) = audio {
+                    self.flush_button_audio_releases(audio);
+                }
                 return result;
-            },
+            }
             3 => return self.ext_btn_set(assets, nls, resource_manager, sprites),
             4 => return self.ext_btn_view_ctrl(false, sprites),
             8 => return self.ext_btn_release(index, sprites),
             5 => return self.ext_btn_view_ctrl(true, sprites),
             6 => return self.ext_btn_set_pos(sprites),
             7 => return self.ext_btn_set_rect(sprites),
-            9 if assets.legacy_koikake() || assets.registered_softpal => return self.ext_btn_slider_get_native(input, sprites),
-            10 if assets.legacy_koikake() || assets.registered_softpal => return self.ext_btn_slider_set_native(sprites),
+            9 if assets.legacy_koikake() || assets.registered_softpal => {
+                return self.ext_btn_slider_get_native(input, sprites);
+            }
+            10 if assets.legacy_koikake() || assets.registered_softpal => {
+                return self.ext_btn_slider_set_native(sprites);
+            }
             9 => return self.ext_btn_slider_get(input, sprites),
             10 => return self.ext_btn_slider_set(sprites),
             11 => return self.ext_btn_slider_begin(input),
@@ -6730,10 +7144,14 @@ impl ScriptRuntime {
                 return ExtCallOutcome::Value(1);
             }
             37 => return self.ext_btn_get_alpha(sprites.as_deref()),
-            38 if assets.registered_softpal => return self.ext_btn_get_reaction(sprites, input, audio),
+            38 if assets.registered_softpal => {
+                return self.ext_btn_get_reaction(sprites, input, audio);
+            }
             39 if assets.registered_softpal => return self.ext_btn_get_toggle(),
             40 if assets.registered_softpal => return self.ext_btn_get_info(sprites.as_deref()),
-            42..=48 if assets.registered_softpal => return self.dispatch_button_extensions(index, sprites, input),
+            42..=48 if assets.registered_softpal => {
+                return self.dispatch_button_extensions(index, sprites, input);
+            }
             41 => {
                 // The table-driven button constructor carries the regular
                 // btn_set fields followed by its source rectangle dimensions.
@@ -6748,7 +7166,10 @@ impl ScriptRuntime {
                 let index = args[1];
                 let name_value = args[2];
                 let callback = args[3];
-                log::debug!("[trace-button] btn_register_frame group={group} index={index} resource={name_value} resolved={:?}", self.resolve_resource_string(name_value, assets, nls));
+                log::debug!(
+                    "[trace-button] btn_register_frame group={group} index={index} resource={name_value} resolved={:?}",
+                    self.resolve_resource_string(name_value, assets, nls)
+                );
                 self.stack.extend_from_slice(&[
                     args[6], args[5], args[4], callback, name_value, index, group,
                 ]);
@@ -6844,7 +7265,7 @@ impl ScriptRuntime {
         assets: &CoreAssets,
         nls: Nls,
         mut resource_manager: Option<&mut ResourceManager>,
-        mut sprites: Option<&mut SpriteSystem>,
+        sprites: Option<&mut SpriteSystem>,
     ) -> ExtCallOutcome {
         match index {
             0 => {
@@ -6896,18 +7317,26 @@ impl ScriptRuntime {
                     snapshot.thumb_height = self.save_state.thumbnail_size[1];
                     snapshot.thumb_pixels = self.save_state.thumbnail_pixels.clone();
                 }
-                self.save_state.snapshots.insert(slot, snapshot.clone());
-                if let Some(manager) = resource_manager.as_deref() {
+                let persisted = resource_manager.as_deref().is_some_and(|manager| {
                     match self.write_original_save(manager.root(), slot, &snapshot, nls) {
-                        Ok(path) => log::debug!(
-                            "[trace-save] save slot={slot} pc=0x{:08X} file={}",
-                            snapshot.pc,
-                            path.display()
-                        ),
+                        Ok(path) => {
+                            log::debug!(
+                                "[trace-save] save slot={slot} pc=0x{:08X} file={}",
+                                snapshot.pc,
+                                path.display()
+                            );
+                            true
+                        }
                         Err(err) => {
-                            log::warn!("[trace-save] save slot={slot} file failed: {err}")
+                            log::warn!("[trace-save] save slot={slot} file failed: {err}");
+                            false
                         }
                     }
+                });
+                if persisted {
+                    self.save_state.snapshots.remove(&slot);
+                } else {
+                    self.save_state.snapshots.insert(slot, snapshot);
                 }
                 self.save_state.last_result = 1;
                 ExtCallOutcome::Value(1)
@@ -6921,52 +7350,23 @@ impl ScriptRuntime {
                     .and_then(|manager| read_runtime_save_snapshot(manager.root(), slot).ok())
                     .or_else(|| self.save_state.snapshots.get(&slot).cloned());
                 if let Some(snapshot) = snapshot {
-                    let scene = snapshot.clone();
-                    let resume_wait_click = snapshot.resume_wait_click;
-                    self.restore_save_snapshot(snapshot);
-                    if let Some(sprites) = sprites.as_deref_mut() {
-                        self.restore_checkpoint_scene(&scene, sprites);
-                    }
-                    self.wait_task_handle = None;
-                    self.wait_task_kind = None;
-                    self.save_state.last_result = 1;
                     log::debug!(
                         "[trace-save] load slot={slot} pc=0x{:08X} sprites={}",
-                        self.pc,
-                        scene.sprites.len()
+                        snapshot.pc,
+                        snapshot.sprites.len()
                     );
-                    return if resume_wait_click {
-                        ExtCallOutcome::Wait {
-                            value: 1,
-                            request: WaitRequest::Click,
-                        }
-                    } else {
-                        ExtCallOutcome::Value(1)
-                    };
+                    return self.restore_game_save(snapshot, sprites);
                 }
                 // Exact audited Koikake saves restore native scene records.
                 // Other profiles retain the historical header-only fallback.
-                if let Some(snapshot) = resource_manager
-                    .as_deref_mut()
-                    .and_then(|manager| self.import_original_save_with_resources(manager, slot, assets))
-                {
-                    let resume_pc = snapshot.pc;
-                    let resume_wait_click = snapshot.resume_wait_click;
-                    self.save_state.snapshots.insert(slot, snapshot.clone());
-                    let scene = snapshot.clone();
-                    self.restore_save_snapshot(snapshot);
-                    if let Some(sprites) = sprites.as_deref_mut() {
-                        self.restore_checkpoint_scene(&scene, sprites);
-                    }
-                    self.wait_task_handle = None;
-                    self.wait_task_kind = None;
-                    self.save_state.last_result = 1;
+                if let Some(snapshot) = resource_manager.as_deref_mut().and_then(|manager| {
+                    self.import_original_save_with_resources(manager, slot, assets)
+                }) {
                     log::debug!(
-                        "[trace-save] load slot={slot} imported original save, resume pc=0x{resume_pc:08X}"
+                        "[trace-save] load slot={slot} imported original save, resume pc=0x{:08X}",
+                        snapshot.pc
                     );
-                    return if resume_wait_click {
-                        ExtCallOutcome::Wait { value: 1, request: WaitRequest::Click }
-                    } else { ExtCallOutcome::Value(1) };
+                    return self.restore_game_save(snapshot, sprites);
                 }
                 let has_file = resource_manager
                     .as_ref()
@@ -7061,18 +7461,22 @@ impl ScriptRuntime {
                     // Native is_save(-1) (Game.sqlite sub_432620) scans slots
                     // 0..=999 and reports whether any save%03d.dat exists; it
                     // never looks at continue.dat.
-                    let has_snapshot = self.save_state.snapshots.keys().any(|key| (0..=999).contains(key));
+                    let has_snapshot = self
+                        .save_state
+                        .snapshots
+                        .keys()
+                        .any(|key| (0..=999).contains(key));
                     has_snapshot
-                        || resource_manager
-                            .as_ref()
-                            .is_some_and(|manager| (0..=999).any(|candidate| {
+                        || resource_manager.as_ref().is_some_and(|manager| {
+                            (0..=999).any(|candidate| {
                                 portable_save_path(manager.root(), candidate).is_file()
                                     || find_loose_save_file(
                                         manager.root(),
                                         &original_save_filename(candidate),
                                     )
                                     .is_some()
-                            }))
+                            })
+                        })
                 } else {
                     let has_portable_snapshot = self.save_state.snapshots.contains_key(&slot);
                     let has_loose_file = resource_manager
@@ -7306,32 +7710,58 @@ impl ScriptRuntime {
         }
     }
 
-    pub(crate) fn save_host_checkpoint(&self, root: &Path, slot: i32,
-        sprites: &SpriteSystem, nls: Nls) -> anyhow::Result<PathBuf> {
+    pub(crate) fn save_host_checkpoint(
+        &self,
+        root: &Path,
+        slot: i32,
+        sprites: &SpriteSystem,
+        nls: Nls,
+    ) -> anyhow::Result<PathBuf> {
         anyhow::ensure!((0..1000).contains(&slot), "invalid checkpoint slot");
         let mut snapshot = self.capture_resumable_scene(Some(sprites));
         snapshot.host_checkpoint = Some(self.capture_host_state()?);
-        snapshot.sprites = self.game_sprites.iter().filter_map(|(&slot, &handle)|
-            saved_sprite_with_limit(sprites, slot, handle, CHECKPOINT_SPRITE_BYTES_CAP)).collect();
-        for (&slot,&handle) in &self.game_sprite_transition_sources {
-            if let Some(mut sprite)=saved_sprite_with_limit(sprites,slot,handle,CHECKPOINT_SPRITE_BYTES_CAP) {
-                sprite.transition_source=true;snapshot.sprites.push(sprite);
+        snapshot.sprites = self
+            .game_sprites
+            .iter()
+            .filter_map(|(&slot, &handle)| {
+                saved_sprite_with_limit(sprites, slot, handle, CHECKPOINT_SPRITE_BYTES_CAP)
+            })
+            .collect();
+        for (&slot, &handle) in &self.game_sprite_transition_sources {
+            if let Some(mut sprite) =
+                saved_sprite_with_limit(sprites, slot, handle, CHECKPOINT_SPRITE_BYTES_CAP)
+            {
+                sprite.transition_source = true;
+                snapshot.sprites.push(sprite);
             }
         }
-        eprintln!("[checkpoint-save] live_pc={:#x} worker_pc={:?} sprites={} raw_bytes={}",self.pc,
-            self.thread_state.target_pc,snapshot.sprites.len(),snapshot.sprites.iter().map(|s|s.rgba.len()).sum::<usize>());
+        eprintln!(
+            "[checkpoint-save] live_pc={:#x} worker_pc={:?} sprites={} raw_bytes={}",
+            self.pc,
+            self.thread_state.target_pc,
+            snapshot.sprites.len(),
+            snapshot.sprites.iter().map(|s| s.rgba.len()).sum::<usize>()
+        );
         Ok(self.write_original_save(root, slot, &snapshot, nls)?)
     }
 
-    pub(crate) fn load_host_checkpoint(&mut self, root: &Path, slot: i32,
-        sprites: &mut SpriteSystem) -> anyhow::Result<(Option<WaitRequest>,u32)> {
+    pub(crate) fn load_host_checkpoint(
+        &mut self,
+        root: &Path,
+        slot: i32,
+        sprites: &mut SpriteSystem,
+    ) -> anyhow::Result<(Option<WaitRequest>, u32)> {
         let snapshot = read_runtime_save_snapshot(root, slot)?;
-        let state=snapshot.host_checkpoint.clone().ok_or_else(||anyhow::anyhow!("not a host diagnostic checkpoint"))?;
+        let state = snapshot
+            .host_checkpoint
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("not a host diagnostic checkpoint"))?;
         self.restore_save_snapshot(snapshot.clone());
         self.restore_checkpoint_scene(&snapshot, sprites);
         self.restore_host_state(&state);
-        self.wait_task_handle=None;self.wait_task_kind=None;
-        Ok((state.wait,state.clock))
+        self.wait_task_handle = None;
+        self.wait_task_kind = None;
+        Ok((state.wait, state.clock))
     }
 
     fn write_original_save(
@@ -7395,27 +7825,32 @@ impl ScriptRuntime {
         let save_slot = args[1];
         let x = args[2];
         let y = args[3];
-        let prefix = resource_manager
-            .as_deref()
-            .and_then(|manager| read_original_save_prefix(manager.root(), save_slot).ok())
-            .or_else(|| {
-                (self.save_state.last_slot == save_slot
-                    && !self.save_state.thumbnail_pixels.is_empty())
-                .then(|| self.current_save_prefix(save_slot))
-            });
-        let Some(prefix) = prefix else {
-            log::debug!("[trace-save] thumbnail_set slot={slot} save_slot={save_slot} missing");
-            return ExtCallOutcome::Value(1);
-        };
         let Some(sprites) = sprites else {
             return ExtCallOutcome::Value(1);
         };
         if let Some(old) = self.save_state.thumbnail_sprites.remove(&(slot, x, y)) {
             sprites.release(old);
         }
-        let width = prefix.thumb_width.max(1) as u32;
-        let height = prefix.thumb_height.max(1) as u32;
-        let mut pixels = prefix.pixels;
+        let thumbnail = resource_manager
+            .as_deref()
+            .and_then(|manager| read_original_save_prefix(manager.root(), save_slot).ok())
+            .map(|prefix| (prefix.thumb_width, prefix.thumb_height, prefix.pixels))
+            .or_else(|| {
+                let snapshot = self.save_state.snapshots.get(&save_slot)?;
+                (!snapshot.thumb_pixels.is_empty()).then(|| {
+                    (
+                        snapshot.thumb_width,
+                        snapshot.thumb_height,
+                        snapshot.thumb_pixels.clone(),
+                    )
+                })
+            });
+        let Some((width, height, mut pixels)) = thumbnail else {
+            log::debug!("[trace-save] thumbnail_set slot={slot} save_slot={save_slot} missing");
+            return ExtCallOutcome::Value(1);
+        };
+        let width = width.max(1) as u32;
+        let height = height.max(1) as u32;
         let expected = width as usize * height as usize * 4;
         if pixels.len() != expected {
             pixels.resize(expected, 0);
@@ -7465,9 +7900,7 @@ impl ScriptRuntime {
             false
         };
         if copied {
-            if let Some(snapshot) = self.save_state.snapshots.get(&src).cloned() {
-                self.save_state.snapshots.insert(dest, snapshot);
-            }
+            self.save_state.snapshots.remove(&dest);
             if let Some(lock) = self.save_state.locks.get(&src).copied() {
                 self.save_state.locks.insert(dest, lock);
             }
@@ -7822,7 +8255,8 @@ impl ScriptRuntime {
         let path = find_loose_save_file(manager.root(), &original_save_filename(slot))
             .unwrap_or_else(|| original_save_path(manager.root(), slot));
         let writable = original_save_path(manager.root(), slot);
-        let deleted = path.is_file() && writable.is_file() && std::fs::remove_file(&writable).is_ok();
+        let deleted =
+            path.is_file() && writable.is_file() && std::fs::remove_file(&writable).is_ok();
         if deleted {
             self.save_state.snapshots.remove(&slot);
         }
@@ -8046,9 +8480,13 @@ impl ScriptRuntime {
                         }
                         self.history_state.hovered_record = hovered;
                         if let Some(record_index) = hovered {
-                            if if self.button_release_mode { input.mouse_pull(PalMouseButton::Left) }
-                                else { input.mouse_push(PalMouseButton::Left) } {
-                                clicked_voice = Some(self.history_record_text(record_index, assets, nls).voice);
+                            if if self.button_release_mode {
+                                input.mouse_pull(PalMouseButton::Left)
+                            } else {
+                                input.mouse_push(PalMouseButton::Left)
+                            } {
+                                clicked_voice =
+                                    Some(self.history_record_text(record_index, assets, nls).voice);
                             }
                         }
                     }
@@ -8125,8 +8563,9 @@ impl ScriptRuntime {
                 let args = self.pop_ext_args(1);
                 self.history_state.current_text_value = args.first().copied().unwrap_or(0);
                 self.history_state.icons.config.voice_icon_enabled = true;
-                self.history_state.icons.config.voice_icon_name = self.resolve_resource_string(
-                    self.history_state.current_text_value, assets, nls).unwrap_or_default();
+                self.history_state.icons.config.voice_icon_name = self
+                    .resolve_resource_string(self.history_state.current_text_value, assets, nls)
+                    .unwrap_or_default();
                 log::debug!(
                     "[trace-history] history_set resource_or_text={}",
                     self.history_state.current_text_value
@@ -8247,24 +8686,43 @@ impl ScriptRuntime {
     /// queues/flushed stacked transition state.  Return value is integer success;
     /// blocking runs emit a wait request.  Evidence comes from Game.sqlite run
     /// handlers, PAL effect exports, and runtime trace compare.
-    fn dispatch_fx_ext(&mut self, index: u16, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
+    fn dispatch_fx_ext(
+        &mut self,
+        index: u16,
+        sprites: Option<&mut SpriteSystem>,
+    ) -> ExtCallOutcome {
         // Reference Game.exe 0x4BAFE0[4..7]: clear, stop, wait, raster start.
-        let count = match index { 4 | 6 => 1, 5 => 2, 7 => 4, _ => return ExtCallOutcome::Skip };
+        let count = match index {
+            4 | 6 => 1,
+            5 => 2,
+            7 => 4,
+            _ => return ExtCallOutcome::Skip,
+        };
         if self.stack.len() < count {
             return ExtCallOutcome::Block;
         }
         let args = self.pop_ext_args(count);
-        let handle = self.game_sprites.get(&args[0]).copied()
+        let handle = self
+            .game_sprites
+            .get(&args[0])
+            .copied()
             .or_else(|| self.packed_button_sprite_handle(args[0]));
         let (Some(handle), Some(sprites)) = (handle, sprites) else {
             return ExtCallOutcome::Value(1);
         };
         match index {
-            4 => { sprites.release_sprite_fx_effect(handle); }
-            5 => { sprites.set_sprite_fx_effect(handle, 0, 2, args[1]); }
+            4 => {
+                sprites.release_sprite_fx_effect(handle);
+            }
+            5 => {
+                sprites.set_sprite_fx_effect(handle, 0, 2, args[1]);
+            }
             6 => {
                 if sprites.sprite_fx_effect_state(handle) != 0 && self.dispatch_skip_state() == 0 {
-                    return ExtCallOutcome::Wait { value: 1, request: WaitRequest::SpriteFx(handle) };
+                    return ExtCallOutcome::Wait {
+                        value: 1,
+                        request: WaitRequest::SpriteFx(handle),
+                    };
                 }
             }
             7 => {
@@ -8407,7 +8865,9 @@ impl ScriptRuntime {
             4 => {
                 // Native 0x411090 always pops eight, including in release
                 // mode where the debug-output formatting is skipped.
-                if self.pop_ext_args(8).len() != 8 { return ExtCallOutcome::Block; }
+                if self.pop_ext_args(8).len() != 8 {
+                    return ExtCallOutcome::Block;
+                }
             }
             5 => {
                 let args = self.pop_ext_args(1);
@@ -8862,8 +9322,11 @@ impl ScriptRuntime {
     }
 
     fn create_button_from_name(
-        &mut self, args: &[i32], name: String,
-        resource_manager: Option<&mut ResourceManager>, sprites: Option<&mut SpriteSystem>,
+        &mut self,
+        args: &[i32],
+        name: String,
+        resource_manager: Option<&mut ResourceManager>,
+        sprites: Option<&mut SpriteSystem>,
     ) -> ExtCallOutcome {
         let (group, index, entry_flag) = (args[0], args[1], args[6]);
         if name.is_empty() {
@@ -8894,8 +9357,8 @@ impl ScriptRuntime {
                 Ok(surface) => surface,
                 Err(err) => {
                     log::warn!(
-                            "[trace-button] btn_set group={group} index={index} solid surface failed: {err}"
-                        );
+                        "[trace-button] btn_set group={group} index={index} solid surface failed: {err}"
+                    );
                     return ExtCallOutcome::Value(0);
                 }
             };
@@ -8948,8 +9411,8 @@ impl ScriptRuntime {
                 Ok(asset) => asset,
                 Err(err) => {
                     log::warn!(
-                            "[trace-button] btn_set group={group} index={index} name={name:?} open failed: {err}"
-                        );
+                        "[trace-button] btn_set group={group} index={index} name={name:?} open failed: {err}"
+                    );
                     return ExtCallOutcome::Value(0);
                 }
             };
@@ -8957,9 +9420,9 @@ impl ScriptRuntime {
                 Ok(decoded) => decoded,
                 Err(err) => {
                     log::warn!(
-                            "[trace-button] btn_set group={group} index={index} asset={:?} decode failed: {err}",
-                            asset.name
-                        );
+                        "[trace-button] btn_set group={group} index={index} asset={:?} decode failed: {err}",
+                        asset.name
+                    );
                     return ExtCallOutcome::Value(0);
                 }
             };
@@ -9023,11 +9486,16 @@ impl ScriptRuntime {
                 name: name.clone(),
                 visible: true,
                 enabled: true,
-                locked: self.button_groups.get(&group).is_some_and(|group| group.locked),
+                locked: self
+                    .button_groups
+                    .get(&group)
+                    .is_some_and(|group| group.locked),
                 toggle: 0,
                 alpha: 255,
                 slider_offset: 0,
-                base_position: sprites.get(handle).map_or([0; 2], |s| [s.position.x as i32, s.position.y as i32]),
+                base_position: sprites
+                    .get(handle)
+                    .map_or([0; 2], |s| [s.position.x as i32, s.position.y as i32]),
                 slider_position: [0; 2],
                 hit_rect: None,
                 gosub_point,
@@ -9082,7 +9550,9 @@ impl ScriptRuntime {
             return ExtCallOutcome::Block;
         }
         let group = args[0];
-        if self.button_groups.contains_key(&group) { return ExtCallOutcome::Continue; }
+        if self.button_groups.contains_key(&group) {
+            return ExtCallOutcome::Continue;
+        }
         if group == 0 {
             self.adv_menu_expanded = false;
         }
@@ -9091,6 +9561,7 @@ impl ScriptRuntime {
         self.button_groups.insert(
             group,
             GameButtonGroup {
+                adv_voice_index: None,
                 normal_image,
                 hover_image,
                 onmouse_index: 0,
@@ -9118,11 +9589,15 @@ impl ScriptRuntime {
         let args = self.pop_ext_args(1);
         let group = args.first().copied().unwrap_or(-1);
         self.clear_button_capture(group, -1);
-        self.button_children.retain(|&(g, _), _| group >= 0 && g != group);
+        self.button_children
+            .retain(|&(g, _), _| group >= 0 && g != group);
         self.retire_button_sounds(group);
-        self.pending_button_reactions.retain(|&g, _| group >= 0 && g != group);
-        self.button_callback_hover.retain(|&g, _| group >= 0 && g != group);
-        self.button_sound_hover.retain(|&g, _| group >= 0 && g != group);
+        self.pending_button_reactions
+            .retain(|&g, _| group >= 0 && g != group);
+        self.button_callback_hover
+            .retain(|&g, _| group >= 0 && g != group);
+        self.button_sound_hover
+            .retain(|&g, _| group >= 0 && g != group);
         if group < 0 || group == 0 {
             self.adv_menu_expanded = false;
         }
@@ -9170,12 +9645,18 @@ impl ScriptRuntime {
         let group = args.first().copied().unwrap_or(-1);
         let index = args.get(1).copied().unwrap_or(-1);
         self.clear_button_capture(group, index);
-        let hovered: Vec<_> = self.button_callback_hover.iter()
+        let hovered: Vec<_> = self
+            .button_callback_hover
+            .iter()
             .filter(|(g, i)| (group < 0 || **g == group) && (index < 0 || **i == index))
-            .map(|(&g, _)| g).collect();
-        for group in hovered { self.leave_button_hover(group); }
-        self.pending_button_reactions.retain(|&g, pending|
-            !((group < 0 || g == group) && (index < 0 || pending.index == index)));
+            .map(|(&g, _)| g)
+            .collect();
+        for group in hovered {
+            self.leave_button_hover(group);
+        }
+        self.pending_button_reactions.retain(|&g, pending| {
+            !((group < 0 || g == group) && (index < 0 || pending.index == index))
+        });
         if group < 0 || (group == 0 && index < 0) {
             self.adv_menu_expanded = false;
         }
@@ -9206,10 +9687,20 @@ impl ScriptRuntime {
     }
 
     /// Koikake 0x40E700 reads the stored hover-callback index, without polling.
-    fn ext_btn_get_onmouse(&mut self, _input: Option<&PalInputState>, _sprites: Option<&SpriteSystem>) -> ExtCallOutcome {
+    fn ext_btn_get_onmouse(
+        &mut self,
+        _input: Option<&PalInputState>,
+        _sprites: Option<&SpriteSystem>,
+    ) -> ExtCallOutcome {
         let args = self.pop_ext_args(1);
-        let Some(&group) = args.first() else { return ExtCallOutcome::Block; };
-        ExtCallOutcome::Value(self.button_groups.get(&group).map_or(0, |g| g.onmouse_index))
+        let Some(&group) = args.first() else {
+            return ExtCallOutcome::Block;
+        };
+        ExtCallOutcome::Value(
+            self.button_groups
+                .get(&group)
+                .map_or(0, |g| g.onmouse_index),
+        )
     }
 
     fn ext_btn_set_pos(&mut self, sprites: Option<&mut SpriteSystem>) -> ExtCallOutcome {
@@ -9225,7 +9716,12 @@ impl ScriptRuntime {
         for entry in self.matching_button_entries_mut(group, index) {
             entry.base_position = [x, y];
             if let Some(sprites) = sprites.as_deref_mut() {
-                sprites.set_pos(entry.handle, x.wrapping_add(entry.slider_position[0]), y.wrapping_add(entry.slider_position[1]), 0);
+                sprites.set_pos(
+                    entry.handle,
+                    x.wrapping_add(entry.slider_position[0]),
+                    y.wrapping_add(entry.slider_position[1]),
+                    0,
+                );
             }
         }
         log::debug!("[trace-button] btn_set_pos group={group} index={index} pos=({x}, {y})");
@@ -9276,16 +9772,12 @@ impl ScriptRuntime {
                             mouse_x - anchor.0 - (size.width() / 2)
                         };
                         offset = raw.clamp(0, max_offset);
-                        if snap_to_100
-                            && max_offset >= 100
-                            && offset != 0
-                            && offset != max_offset
-                        {
+                        if snap_to_100 && max_offset >= 100 && offset != 0 && offset != max_offset {
                             // Native hundred-step snapping: round the offset so
                             // the script-side `offset * 100 / max` percent is
                             // integral.
-                            let percent = (offset as i64 * 100 + max_offset as i64 / 2)
-                                / max_offset as i64;
+                            let percent =
+                                (offset as i64 * 100 + max_offset as i64 / 2) / max_offset as i64;
                             offset = (percent * max_offset as i64 / 100) as i32;
                         }
                         knob_handle = Some(entry.handle);
@@ -9369,25 +9861,42 @@ impl ScriptRuntime {
     /// Koikake 0x40EBD0 stores the group slider-end latch from stable held/pull.
     fn ext_btn_slider_begin(&mut self, input: Option<&PalInputState>) -> ExtCallOutcome {
         let args = self.pop_ext_args(2);
-        if args.len() != 2 { return ExtCallOutcome::Block; }
-        self.button_groups.entry(args[0]).or_default().slider_ended = input.is_none_or(|input|
-            input.raw_key_on() & (1 << 23) == 0 || input.raw_key_pull() & (1 << 23) != 0);
+        if args.len() != 2 {
+            return ExtCallOutcome::Block;
+        }
+        self.button_groups.entry(args[0]).or_default().slider_ended = input.is_none_or(|input| {
+            input.raw_key_on() & (1 << 23) == 0 || input.raw_key_pull() & (1 << 23) != 0
+        });
         ExtCallOutcome::Continue
     }
 
     /// Koikake 0x40EB20 returns -1 after the group latch/pull, otherwise 0.
-    fn ext_btn_on_check(&mut self, input: Option<&PalInputState>, _sprites: Option<&SpriteSystem>) -> ExtCallOutcome {
+    fn ext_btn_on_check(
+        &mut self,
+        input: Option<&PalInputState>,
+        _sprites: Option<&SpriteSystem>,
+    ) -> ExtCallOutcome {
         let args = self.pop_ext_args(2);
-        if args.len() != 2 { return ExtCallOutcome::Block; }
+        if args.len() != 2 {
+            return ExtCallOutcome::Block;
+        }
         let group = self.button_groups.entry(args[0]).or_default();
-        if input.is_some_and(|i| i.raw_key_pull() & (1 << 23) != 0) { group.slider_ended = true; }
+        if input.is_some_and(|i| i.raw_key_pull() & (1 << 23) != 0) {
+            group.slider_ended = true;
+        }
         ExtCallOutcome::Value(if group.slider_ended { -1 } else { 0 })
     }
 
     /// Koikake 0x40E770 reads the completed-callback latch without consuming it.
-    fn ext_btn_get_push(&mut self, _input: Option<&PalInputState>, _sprites: Option<&SpriteSystem>) -> ExtCallOutcome {
+    fn ext_btn_get_push(
+        &mut self,
+        _input: Option<&PalInputState>,
+        _sprites: Option<&SpriteSystem>,
+    ) -> ExtCallOutcome {
         let args = self.pop_ext_args(1);
-        let Some(&group) = args.first() else { return ExtCallOutcome::Block; };
+        let Some(&group) = args.first() else {
+            return ExtCallOutcome::Block;
+        };
         ExtCallOutcome::Value(self.button_groups.get(&group).map_or(0, |g| g.push_index))
     }
 
@@ -9445,7 +9954,9 @@ impl ScriptRuntime {
         let group = args.first().copied().unwrap_or(-1);
         let duration_ms = args.get(1).copied().unwrap_or(0);
         for (&id, state) in &mut self.button_groups {
-            if group >= 0 && id != group { continue; }
+            if group >= 0 && id != group {
+                continue;
+            }
             state.locked = true;
             state.lock_started_ms = self.pal_time_ms;
             state.lock_duration_ms = duration_ms as u32;
@@ -9464,7 +9975,9 @@ impl ScriptRuntime {
         let args = self.pop_ext_args(1);
         let group = args.first().copied().unwrap_or(-1);
         for (&id, state) in &mut self.button_groups {
-            if group < 0 || id == group { state.locked = false; }
+            if group < 0 || id == group {
+                state.locked = false;
+            }
         }
         for entry in self.matching_button_entries_mut(group, -1) {
             entry.locked = false;
@@ -9524,7 +10037,9 @@ impl ScriptRuntime {
         };
         self.write_temp_mem_absolute(x_slot, x);
         self.write_temp_mem_absolute(y_slot, y);
-        log::debug!("[trace-button] btn_get_pos group={group} index={index} slots=({x_slot},{y_slot}) pos=({x},{y})");
+        log::debug!(
+            "[trace-button] btn_get_pos group={group} index={index} slots=({x_slot},{y_slot}) pos=({x},{y})"
+        );
         ExtCallOutcome::Value(1)
     }
 
@@ -9680,39 +10195,26 @@ impl ScriptRuntime {
         let mode = args[0];
         let index = args[1];
         let state = args[2];
-        if mode == 0 {
-            match index {
-                // MAIN_BTN_SKIP/AUTO are registered as compact sprite buttons; the
-                // expansion call selects their visual row/state after the script
-                // has made the base controls transparent.
-                0 | 1 => {
-                    for entry in self.matching_button_entries_mut(0, index) {
-                        entry.toggle = state;
-                    }
-                    if let Some(sprites) = sprites {
-                        for handle in self.matching_button_handles(0, index) {
-                            sprites.rect_set_pos(handle, 0, state);
-                        }
-                    }
+        if state == 2 {
+            // Registers the group control updated by ADV when a voiced line
+            // is submitted. PalButtonCtrl changes input, not sprite visibility.
+            self.button_groups.entry(mode).or_default().adv_voice_index = Some(index);
+            self.text_state.dirty = true;
+        } else if state == 4 && self.font_state.profile() == PalFontProfile::LocalizedReference {
+            // The localized wrapper assigns native depth 0x1306.
+            if let Some(sprites) = sprites {
+                for handle in self.matching_button_handles(mode, index) {
+                    sprites.set_priority(handle, -0x1306);
                 }
-                // MAIN_BTN_VOICE is a wide pop-out strip. State 2/4 in the normal
-                // ADV setup means it is registered for later use but not drawn as
-                // the default text-window chrome.
-                14 => {
-                    for entry in self.matching_button_entries_mut(0, 14) {
-                        entry.enabled = false;
-                        entry.alpha = 0;
-                    }
-                    if let Some(sprites) = sprites {
-                        for handle in self.matching_button_handles(0, 14) {
-                            sprites.view_ctrl(handle, false);
-                            if let Some(sprite) = sprites.get_mut(handle) {
-                                sprite.color = PalColor::from_argb(sprite.color.0 & 0x00FF_FFFF);
-                            }
-                        }
-                    }
+            }
+        } else if mode == 0 && matches!((index, state), (0, 1) | (1, 3)) {
+            for entry in self.matching_button_entries_mut(0, index) {
+                entry.toggle = state;
+            }
+            if let Some(sprites) = sprites {
+                for handle in self.matching_button_handles(0, index) {
+                    sprites.rect_set_pos(handle, 0, state);
                 }
-                _ => {}
             }
         }
         log::debug!(
@@ -9869,9 +10371,7 @@ impl ScriptRuntime {
                 // voice_get_volume(): native sub_4445A0 does not pop a slot.
                 ExtCallOutcome::Value(self.text_state.voice_volume)
             }
-            4 => {
-                self.ext_set_voice_info(assets, nls)
-            }
+            4 => self.ext_set_voice_info(assets, nls),
             5 => {
                 // voice_enable(slot, enabled, extra): category 13 index 5 is
                 // observed popping three values; the SOUND menu per-character
@@ -9906,7 +10406,9 @@ impl ScriptRuntime {
                 // Game.exe 0x444190 stores ctx+660028: the enable gate read
                 // by the voice-info consumer at 0x4425F0, not a fade time.
                 let args = self.pop_ext_args(1);
-                let Some(&enabled) = args.first() else { return ExtCallOutcome::Block; };
+                let Some(&enabled) = args.first() else {
+                    return ExtCallOutcome::Block;
+                };
                 self.text_state.voice_info_enabled = Some(enabled != 0);
                 ExtCallOutcome::Value(1)
             }
@@ -9942,7 +10444,8 @@ impl ScriptRuntime {
             }
             14 => {
                 let args = self.pop_ext_args(1);
-                self.text_state.voice_autopan_limit = args.first().copied().unwrap_or(0).wrapping_mul(100);
+                self.text_state.voice_autopan_limit =
+                    args.first().copied().unwrap_or(0).wrapping_mul(100);
                 ExtCallOutcome::Value(1)
             }
             15 => {
@@ -10019,7 +10522,7 @@ impl ScriptRuntime {
                             } else {
                                 *audio_slot == slot
                             })
-                            .then_some(*handle)
+                        .then_some(*handle)
                     })
                     .collect::<Vec<_>>();
                 let any_playing = audio.is_some_and(|audio| {
@@ -10142,7 +10645,9 @@ impl ScriptRuntime {
         }
         if is_resource_clear_sentinel(&name) {
             if let Some(state) = self.game_msprites.remove(&slot) {
-                if let Some(handle) = state.handle { self.msprite_system.release(handle); }
+                if let Some(handle) = state.handle {
+                    self.msprite_system.release(handle);
+                }
             }
             if let Some(transition) = self.game_sprite_transitions.remove(&slot) {
                 if let Some(sprites) = sprites.as_deref_mut() {
@@ -10263,7 +10768,12 @@ impl ScriptRuntime {
                 sprites.release(old);
             }
         }
-        let loaded = registered_images::load_sprite_resource(resource_manager, &mut self.msprite_system, &name, assets.extended_softpal || assets.registered_softpal);
+        let loaded = registered_images::load_sprite_resource(
+            resource_manager,
+            &mut self.msprite_system,
+            &name,
+            assets.extended_softpal || assets.registered_softpal,
+        );
         let (asset, decoded, movie) = match loaded {
             Ok(asset) => asset,
             Err(err) => {
@@ -10304,12 +10814,7 @@ impl ScriptRuntime {
         };
         let project_native_draw = initial_visual.project_native_draw;
         let (x, y, z, scale) = if project_native_draw {
-            (
-                native_x,
-                native_y,
-                native_z,
-                pal_scale_to_factor(100),
-            )
+            (native_x, native_y, native_z, pal_scale_to_factor(100))
         } else {
             render_from_native_wrapper(initial_visual, logical_width, logical_height)
         };
@@ -10324,7 +10829,9 @@ impl ScriptRuntime {
             Ok(surface) => surface,
             Err(err) => {
                 log::warn!("[trace-sprite] sp_set slot={slot} surface failed: {err}");
-                if let Some(decoder) = movie { self.msprite_system.release(decoder); }
+                if let Some(decoder) = movie {
+                    self.msprite_system.release(decoder);
+                }
                 return ExtCallOutcome::Value(0);
             }
         };
@@ -10358,10 +10865,19 @@ impl ScriptRuntime {
         }
         self.game_sprites.insert(slot, handle);
         if let Some(decoder) = movie {
-            self.game_msprites.insert(slot, GameMSpriteState {
-                handle: Some(decoder), playing: false, locked: false, loop_mode: 0,
-                loop_start: 0, loop_end: 0, last_play: 0, finished: false,
-            });
+            self.game_msprites.insert(
+                slot,
+                GameMSpriteState {
+                    handle: Some(decoder),
+                    playing: false,
+                    locked: false,
+                    loop_mode: 0,
+                    loop_start: 0,
+                    loop_end: 0,
+                    last_play: 0,
+                    finished: false,
+                },
+            );
         }
         self.game_sprite_native_scales.insert(slot, 100);
         self.game_sprite_base_alpha.entry(slot).or_insert(255);
@@ -10952,10 +11468,15 @@ impl ScriptRuntime {
         }
 
         let flags = match sprites.get(handle) {
-            Some(sprite) if sprite.frame_count(crate::native_vm::sprite::PalAnimationAxis::Horizontal) > 1 => {
+            Some(sprite)
+                if sprite.frame_count(crate::native_vm::sprite::PalAnimationAxis::Horizontal)
+                    > 1 =>
+            {
                 PalAnimationFlags::HORIZONTAL
             }
-            Some(sprite) if sprite.frame_count(crate::native_vm::sprite::PalAnimationAxis::Vertical) > 1 => {
+            Some(sprite)
+                if sprite.frame_count(crate::native_vm::sprite::PalAnimationAxis::Vertical) > 1 =>
+            {
                 PalAnimationFlags::VERTICAL
             }
             Some(_) => {
@@ -11213,7 +11734,9 @@ impl ScriptRuntime {
         }
         if slot == -1 {
             for state in self.game_msprites.values() {
-                if let Some(handle) = state.handle { self.msprite_system.release(handle); }
+                if let Some(handle) = state.handle {
+                    self.msprite_system.release(handle);
+                }
             }
             self.game_msprites.clear();
             // The priority cursor is sprite-system state; a full clear resets
@@ -11913,8 +12436,17 @@ impl ScriptRuntime {
         if args.len() < 9 {
             return ExtCallOutcome::Block;
         }
-        let [slot, dst_x, dst_y, width, height, resource_value, src_x, src_y, mode]: [i32; 9] =
-            args.try_into().expect("nine surface-image arguments");
+        let [
+            slot,
+            dst_x,
+            dst_y,
+            width,
+            height,
+            resource_value,
+            src_x,
+            src_y,
+            mode,
+        ]: [i32; 9] = args.try_into().expect("nine surface-image arguments");
         let (Some(resource_manager), Some(sprites)) = (resource_manager, sprites) else {
             return ExtCallOutcome::Value(0);
         };
@@ -12322,9 +12854,9 @@ impl ScriptRuntime {
                 value: (slot == -1).then_some(0),
             };
         }
-        let handle = self.packed_button_sprite_handle(slot).or_else(|| {
-            self.game_sprites.get(&slot).copied()
-        });
+        let handle = self
+            .packed_button_sprite_handle(slot)
+            .or_else(|| self.game_sprites.get(&slot).copied());
         let live = handle
             .and_then(|handle| sprites.as_deref().and_then(|sprites| sprites.get(handle)))
             .is_some();
@@ -12363,7 +12895,9 @@ impl ScriptRuntime {
     /// Game.exe `0x47ABA0` masks the tag and group to four bits and the index
     /// to sixteen bits; bits 16..19 are not part of the button index.
     fn packed_button_sprite_handle(&self, slot: i32) -> Option<SpriteHandle> {
-        self.game_buttons.get(&Self::packed_button_key(slot)?).map(|entry| entry.handle)
+        self.game_buttons
+            .get(&Self::packed_button_key(slot)?)
+            .map(|entry| entry.handle)
     }
 
     fn packed_button_key(slot: i32) -> Option<(i32, i32)> {
@@ -13009,6 +13543,7 @@ impl ScriptRuntime {
             history_texts: self.history_state.texts.clone(),
             text_args: self.text_state.last_text_args,
             text_base: self.text_state.base,
+            text_button_group: self.text_state.button,
             text_mode: self.text_state.mode,
             text_alpha: Some(self.text_state.alpha),
             text_visible: self.text_state.visible,
@@ -13097,6 +13632,7 @@ impl ScriptRuntime {
                 .iter()
                 .map(|(&group, entry)| SavedButtonGroup {
                     group,
+                    adv_voice_index: entry.adv_voice_index,
                     normal_image: entry.normal_image,
                     hover_image: entry.hover_image,
                     onmouse_index: entry.onmouse_index,
@@ -13123,7 +13659,9 @@ impl ScriptRuntime {
     fn capture_sprite_records(&self, sprites: &SpriteSystem) -> Vec<SavedSprite> {
         let mut records = Vec::new();
         for (&slot, &handle) in &self.game_sprites {
-            if let Some(record) = saved_sprite_from_handle(sprites, slot, handle) {
+            if let Some(record) =
+                saved_sprite_with_limit(sprites, slot, handle, CHECKPOINT_SPRITE_BYTES_CAP)
+            {
                 records.push(record);
             }
             if records.len() >= SAVE_SPRITE_CAP {
@@ -13247,13 +13785,45 @@ impl ScriptRuntime {
         Some(snapshot)
     }
 
+    fn restore_game_save(
+        &mut self,
+        snapshot: RuntimeSaveSnapshot,
+        sprites: Option<&mut SpriteSystem>,
+    ) -> ExtCallOutcome {
+        let resume_wait_click = snapshot.resume_wait_click;
+        self.restore_save_snapshot(snapshot.clone());
+        if let Some(sprites) = sprites {
+            self.restore_checkpoint_scene(&snapshot, sprites);
+        }
+        // A load can happen before the first savepoint (from the title menu)
+        // or replace a different story branch's existing checkpoint.
+        self.save_state.armed = true;
+        self.save_state.checkpoint = Some(snapshot);
+        self.save_state.resume_checkpoint = None;
+        self.wait_task_handle = None;
+        self.wait_task_kind = None;
+        self.save_state.last_result = 1;
+        if resume_wait_click {
+            ExtCallOutcome::Wait {
+                value: 1,
+                request: WaitRequest::Click,
+            }
+        } else {
+            ExtCallOutcome::Value(1)
+        }
+    }
+
     fn restore_save_snapshot(&mut self, snapshot: RuntimeSaveSnapshot) {
         self.history_navigation.target = None;
         if let Some((strings, cursor)) = snapshot.dynamic_strings {
             self.dynamic_strings = strings;
             self.dynamic_string_cursor = cursor;
         }
-        self.queue_restored_bgv(if snapshot.version >= 10 { snapshot.bgv_tracks.clone() } else { Vec::new() });
+        self.queue_restored_bgv(if snapshot.version >= 10 {
+            snapshot.bgv_tracks.clone()
+        } else {
+            Vec::new()
+        });
         self.restore_tips_snapshot(snapshot.tips);
         self.pc = snapshot.pc;
         self.call_stack = snapshot.call_stack;
@@ -13263,7 +13833,9 @@ impl ScriptRuntime {
         self.mem_dat_words = snapshot.mem_dat_words;
         self.history_state.records = snapshot.history_records;
         self.history_state.texts = snapshot.history_texts;
-        self.history_state.texts.resize(self.history_state.records.len(), None);
+        self.history_state
+            .texts
+            .resize(self.history_state.records.len(), None);
         self.restore_ui(snapshot.ui.as_ref());
         self.history_state.records_generation += 1;
         self.history_state.layout_cache = None;
@@ -13271,6 +13843,7 @@ impl ScriptRuntime {
         self.text_state.last_text_args = snapshot.text_args;
         self.text_state.last_text_value = snapshot.text_args[1];
         self.text_state.base = snapshot.text_base;
+        self.text_state.button = snapshot.text_button_group;
         self.text_state.mode = snapshot.text_mode;
         // The script hides and re-shows the ADV window when a scene or
         // background changes (`text_window_set_alpha` around `text_set_base`),
@@ -13343,7 +13916,11 @@ impl ScriptRuntime {
                 continue;
             };
             if let Some(scale_y) = record.scale_y_bits {
-                let _ = sprites.set_scale_xy(handle, f32::from_bits(record.scale_bits), f32::from_bits(scale_y));
+                let _ = sprites.set_scale_xy(
+                    handle,
+                    f32::from_bits(record.scale_bits),
+                    f32::from_bits(scale_y),
+                );
             } else {
                 let _ = sprites.set_scale(handle, f32::from_bits(record.scale_bits));
             }
@@ -13369,14 +13946,19 @@ impl ScriptRuntime {
                 };
             }
             sprites.restore_option(handle, record.option_type, &record.option_backup);
-            if record.transition_source { self.game_sprite_transition_sources.insert(record.slot,handle); }
-            else { self.game_sprites.insert(record.slot, handle); }
+            if record.transition_source {
+                self.game_sprite_transition_sources
+                    .insert(record.slot, handle);
+            } else {
+                self.game_sprites.insert(record.slot, handle);
+            }
         }
         self.button_groups.clear();
         for group in &snapshot.button_groups {
             self.button_groups.insert(
                 group.group,
                 GameButtonGroup {
+                    adv_voice_index: group.adv_voice_index,
                     normal_image: group.normal_image,
                     hover_image: group.hover_image,
                     onmouse_index: group.onmouse_index,
@@ -13390,7 +13972,13 @@ impl ScriptRuntime {
                 },
             );
         }
-        self.next_button_registration = snapshot.buttons.iter().map(|button| button.registration_order).max().unwrap_or(0).wrapping_add(1);
+        self.next_button_registration = snapshot
+            .buttons
+            .iter()
+            .map(|button| button.registration_order)
+            .max()
+            .unwrap_or(0)
+            .wrapping_add(1);
         for record in &snapshot.buttons {
             let Some(handle) = sprites.create_rgba_sprite(
                 record.width,
@@ -13426,7 +14014,10 @@ impl ScriptRuntime {
                     name: record.name.clone(),
                     visible: record.visible,
                     enabled: record.enabled,
-                    locked: self.button_groups.get(&record.group).is_some_and(|group| group.locked),
+                    locked: self
+                        .button_groups
+                        .get(&record.group)
+                        .is_some_and(|group| group.locked),
                     toggle: record.base_row,
                     alpha: record.alpha,
                     slider_offset: 0,
@@ -13526,55 +14117,104 @@ impl ScriptRuntime {
     }
 
     fn bgm_wrapper_result(assets: &CoreAssets, slot: i32) -> ExtCallOutcome {
-        if assets.extended_softpal || assets.registered_softpal { ExtCallOutcome::Value(slot) }
-        else { ExtCallOutcome::Continue }
+        if assets.extended_softpal || assets.registered_softpal {
+            ExtCallOutcome::Value(slot)
+        } else {
+            ExtCallOutcome::Continue
+        }
     }
 
     fn bgm_fade_duration(&self, flags: i32, duration: i32) -> i32 {
-        let duration = if self.dispatch_skip_state() != 0 { (duration as u32) >> 4 } else { duration as u32 };
+        let duration = if self.dispatch_skip_state() != 0 {
+            (duration as u32) >> 4
+        } else {
+            duration as u32
+        };
         duration.wrapping_mul((flags & 4) as u32) as i32
     }
 
     fn load_bgm_native(
-        &mut self, assets: &CoreAssets, slot: i32, name: &str, flags: i32,
-        resources: Option<&mut ResourceManager>, audio: &mut AudioSystem,
+        &mut self,
+        assets: &CoreAssets,
+        slot: i32,
+        name: &str,
+        flags: i32,
+        resources: Option<&mut ResourceManager>,
+        audio: &mut AudioSystem,
     ) -> bool {
-        if let Some(old) = self.game_audio.remove(&(4, slot)) { let _ = audio.release(old); }
-        let skip_mask = if assets.registered_softpal || assets.extended_softpal { 0x30 } else { 0x10 };
+        if let Some(old) = self.game_audio.remove(&(4, slot)) {
+            let _ = audio.release(old);
+        }
+        let skip_mask = if assets.registered_softpal || assets.extended_softpal {
+            0x30
+        } else {
+            0x10
+        };
         let suppress_load = self.dispatch_skip_state() & skip_mask != 0;
         let loaded = if suppress_load {
             if assets.registered_softpal {
                 let raw = audio.load_set_reserved(0, 3);
                 if raw != 0 {
-                    self.game_audio.insert((4, slot), AudioHandle::from_raw(raw).unwrap());
+                    self.game_audio
+                        .insert((4, slot), AudioHandle::from_raw(raw).unwrap());
                 }
             }
             false
         } else {
-            self.load_named_audio(4, slot, PalSoundGroup::GROUP3, name, flags, 100,
-                false, None, resources, Some(audio))
+            self.load_named_audio(
+                4,
+                slot,
+                PalSoundGroup::GROUP3,
+                name,
+                flags,
+                100,
+                false,
+                None,
+                resources,
+                Some(audio),
+            )
         };
         // The EXE retains its script description even when PAL returns zero or
         // reserves an empty entry. PAL itself stores no deferred filename.
-        self.bgm_slots.insert(slot, BgmSlotState { name: name.to_owned(), native_flags: flags,
-            looping: flags & 1 != 0, playing: false, loop_samples: None });
+        self.bgm_slots.insert(
+            slot,
+            BgmSlotState {
+                name: name.to_owned(),
+                native_flags: flags,
+                looping: flags & 1 != 0,
+                playing: false,
+                loop_samples: None,
+            },
+        );
         if assets.registered_softpal {
             let other = 1 - slot;
-            if self.game_audio.get(&(4, slot)).is_some_and(|handle| self.game_audio.get(&(4, other)) == Some(handle)) {
-                self.game_audio.remove(&(4, other)); self.bgm_slots.remove(&other);
+            if self
+                .game_audio
+                .get(&(4, slot))
+                .is_some_and(|handle| self.game_audio.get(&(4, other)) == Some(handle))
+            {
+                self.game_audio.remove(&(4, other));
+                self.bgm_slots.remove(&other);
             }
         }
         loaded
     }
 
     fn ext_bgm_play(
-        &mut self, assets: &CoreAssets, nls: Nls,
-        resource_manager: Option<&mut ResourceManager>, audio: Option<&mut AudioSystem>,
+        &mut self,
+        assets: &CoreAssets,
+        nls: Nls,
+        resource_manager: Option<&mut ResourceManager>,
+        audio: Option<&mut AudioSystem>,
     ) -> ExtCallOutcome {
         let args = self.pop_ext_args(7);
-        if args.len() != 7 { return ExtCallOutcome::Block; }
+        if args.len() != 7 {
+            return ExtCallOutcome::Block;
+        }
         let slot = if args[0] == -1 { 0 } else { args[0] };
-        if !(0..2).contains(&slot) { return ExtCallOutcome::Continue; }
+        if !(0..2).contains(&slot) {
+            return ExtCallOutcome::Continue;
+        }
         let Some(name) = self.resolve_resource_string(args[1], assets, nls) else {
             return Self::bgm_wrapper_result(assets, slot);
         };
@@ -13585,20 +14225,37 @@ impl ScriptRuntime {
         if args[0] == -1 {
             if assets.registered_softpal {
                 for previous_slot in 0..2 {
-                    let preload = self.bgm_slots.get(&previous_slot).is_some_and(|state| state.native_flags & 0x2000_0000 != 0);
-                    if !preload && audio.sound_param_by_type(3, previous_slot as u32, 18).unwrap_or(0) == 0 {
-                        self.game_audio.remove(&(4, previous_slot)); self.bgm_slots.remove(&previous_slot);
+                    let preload = self
+                        .bgm_slots
+                        .get(&previous_slot)
+                        .is_some_and(|state| state.native_flags & 0x2000_0000 != 0);
+                    if !preload
+                        && audio
+                            .sound_param_by_type(3, previous_slot as u32, 18)
+                            .unwrap_or(0)
+                            == 0
+                    {
+                        self.game_audio.remove(&(4, previous_slot));
+                        self.bgm_slots.remove(&previous_slot);
                     }
                 }
             }
             let free = audio.free_channel_count(PalSoundGroup::GROUP3);
             if free == 0 {
                 let _ = audio.release_group(PalSoundGroup::GROUP3);
-                self.game_audio.remove(&(4, 0)); self.game_audio.remove(&(4, 1));
-                self.bgm_slots.remove(&0); self.bgm_slots.remove(&1);
-            } else if free == 1 && (!assets.registered_softpal || !self.game_audio.contains_key(&(4, 1))) {
-                if let Some(previous) = self.game_audio.remove(&(4, 0)) { self.game_audio.insert((4, 1), previous); }
-                if let Some(previous) = self.bgm_slots.remove(&0) { self.bgm_slots.insert(1, previous); }
+                self.game_audio.remove(&(4, 0));
+                self.game_audio.remove(&(4, 1));
+                self.bgm_slots.remove(&0);
+                self.bgm_slots.remove(&1);
+            } else if free == 1
+                && (!assets.registered_softpal || !self.game_audio.contains_key(&(4, 1)))
+            {
+                if let Some(previous) = self.game_audio.remove(&(4, 0)) {
+                    self.game_audio.insert((4, 1), previous);
+                }
+                if let Some(previous) = self.bgm_slots.remove(&0) {
+                    self.bgm_slots.insert(1, previous);
+                }
             }
         }
         // A normal native Play loads into a free PAL bank entry without first
@@ -13607,9 +14264,12 @@ impl ScriptRuntime {
         self.bgm_slots.remove(&slot);
         if self.load_bgm_native(assets, slot, &name, args[2], resource_manager, audio) {
             let handle = self.game_audio[&(4, slot)];
-            let range = crate::native_vm::abi::PalSoundLoadRange32 { enabled: (args[2] & 0x10) as u32,
-                initial_start_bytes: args[4] as u32, loop_start_bytes: args[5] as u32,
-                loop_end_bytes: args[6] as u32 };
+            let range = crate::native_vm::abi::PalSoundLoadRange32 {
+                enabled: (args[2] & 0x10) as u32,
+                initial_start_bytes: args[4] as u32,
+                loop_start_bytes: args[5] as u32,
+                loop_end_bytes: args[6] as u32,
+            };
             if let Err(error) = audio.set_load_range(handle, range) {
                 log::warn!("[trace-audio] BGM native range could not be applied: {error}");
             }
@@ -13627,13 +14287,20 @@ impl ScriptRuntime {
     }
 
     fn ext_bgm_load(
-        &mut self, assets: &CoreAssets, nls: Nls,
-        resource_manager: Option<&mut ResourceManager>, audio: Option<&mut AudioSystem>,
+        &mut self,
+        assets: &CoreAssets,
+        nls: Nls,
+        resource_manager: Option<&mut ResourceManager>,
+        audio: Option<&mut AudioSystem>,
     ) -> ExtCallOutcome {
         let args = self.pop_ext_args(5);
-        if args.len() != 5 { return ExtCallOutcome::Block; }
+        if args.len() != 5 {
+            return ExtCallOutcome::Block;
+        }
         let slot = args[0];
-        if !(0..2).contains(&slot) { return ExtCallOutcome::Continue; }
+        if !(0..2).contains(&slot) {
+            return ExtCallOutcome::Continue;
+        }
         let Some(name) = self.resolve_resource_string(args[1], assets, nls) else {
             return Self::bgm_wrapper_result(assets, slot);
         };
@@ -13642,22 +14309,35 @@ impl ScriptRuntime {
         };
         if self.load_bgm_native(assets, slot, &name, 0x2000_0000, resource_manager, audio) {
             let handle = self.game_audio[&(4, slot)];
-            let range = crate::native_vm::abi::PalSoundLoadRange32 { enabled: u32::from(args[2] | args[3] | args[4] != 0),
-                initial_start_bytes: args[2] as u32, loop_start_bytes: args[3] as u32,
-                loop_end_bytes: args[4] as u32 };
+            let range = crate::native_vm::abi::PalSoundLoadRange32 {
+                enabled: u32::from(args[2] | args[3] | args[4] != 0),
+                initial_start_bytes: args[2] as u32,
+                loop_start_bytes: args[3] as u32,
+                loop_end_bytes: args[4] as u32,
+            };
             if let Err(error) = audio.set_load_range(handle, range) {
                 log::warn!("[trace-audio] BGM preload range could not be applied: {error}");
             }
-            if let Some(state) = self.bgm_slots.get_mut(&slot) { state.loop_samples = audio.loop_samples(handle).ok(); }
+            if let Some(state) = self.bgm_slots.get_mut(&slot) {
+                state.loop_samples = audio.loop_samples(handle).ok();
+            }
         }
         Self::bgm_wrapper_result(assets, slot)
     }
 
-    fn ext_bgm_play_loaded(&mut self, assets: &CoreAssets, audio: Option<&mut AudioSystem>) -> ExtCallOutcome {
+    fn ext_bgm_play_loaded(
+        &mut self,
+        assets: &CoreAssets,
+        audio: Option<&mut AudioSystem>,
+    ) -> ExtCallOutcome {
         let args = self.pop_ext_args(3);
-        if args.len() != 3 { return ExtCallOutcome::Block; }
+        if args.len() != 3 {
+            return ExtCallOutcome::Block;
+        }
         let slot = args[0];
-        if !(0..2).contains(&slot) { return ExtCallOutcome::Continue; }
+        if !(0..2).contains(&slot) {
+            return ExtCallOutcome::Continue;
+        }
         let duration = self.bgm_fade_duration(args[1], args[2]);
         if let (Some(handle), Some(audio)) = (self.game_audio.get(&(4, slot)).copied(), audio) {
             audio.set_pal_time(self.pal_time_ms);
@@ -13667,22 +14347,37 @@ impl ScriptRuntime {
             }
             if let Some(state) = self.bgm_slots.get_mut(&slot) {
                 state.playing = played.is_ok() && audio.channel_volume(handle).is_ok();
-                state.looping = args[1] & 1 != 0; state.native_flags = args[1];
+                state.looping = args[1] & 1 != 0;
+                state.native_flags = args[1];
             }
         }
         Self::bgm_wrapper_result(assets, slot)
     }
 
-    fn ext_bgm_stop(&mut self, assets: &CoreAssets, audio: Option<&mut AudioSystem>) -> ExtCallOutcome {
+    fn ext_bgm_stop(
+        &mut self,
+        assets: &CoreAssets,
+        audio: Option<&mut AudioSystem>,
+    ) -> ExtCallOutcome {
         let args = self.pop_ext_args(2);
-        if args.len() != 2 { return ExtCallOutcome::Block; }
-        let duration = if self.dispatch_skip_state() != 0 { (args[1] as u32) >> 4 } else { args[1] as u32 };
+        if args.len() != 2 {
+            return ExtCallOutcome::Block;
+        }
+        let duration = if self.dispatch_skip_state() != 0 {
+            (args[1] as u32) >> 4
+        } else {
+            args[1] as u32
+        };
         if let Some(audio) = audio {
             audio.set_pal_time(self.pal_time_ms);
             for slot in 0..2 {
-                if args[0] != -1 && args[0] != slot { continue; }
+                if args[0] != -1 && args[0] != slot {
+                    continue;
+                }
                 if let Some(&handle) = self.game_audio.get(&(4, slot)) {
-                    if assets.registered_softpal { audio.set_reserved(3, handle.raw(), 0); }
+                    if assets.registered_softpal {
+                        audio.set_reserved(3, handle.raw(), 0);
+                    }
                     let _ = audio.stop_fade(handle, duration);
                 }
                 self.bgm_slots.remove(&slot);
@@ -13819,7 +14514,6 @@ impl ScriptRuntime {
     }
 
     fn apply_bgm_group_volume(&self, audio: Option<&mut AudioSystem>) {
-
         if let Some(audio) = audio {
             let volume = if self.bgm_muted {
                 PalVolume::MIN
@@ -13998,9 +14692,7 @@ impl ScriptRuntime {
                 Ok(_) => continue,
                 Err(_) => header,
             };
-            if lower.starts_with(&prefix)
-                && best.is_none_or(|(_, len)| prefix.len() > len)
-            {
+            if lower.starts_with(&prefix) && best.is_none_or(|(_, len)| prefix.len() > len) {
                 best = Some((index, prefix.len()));
             }
         }
@@ -14027,16 +14719,30 @@ impl ScriptRuntime {
         if !self.text_state.voice_autopan_enabled || flags & 0x80 != 0 {
             return None;
         }
-        self.text_state.voice_autopan_entries.range(0..16).map(|(_, entry)| entry)
-            .find(|entry| !entry.name.is_empty()
-                && name.get(..entry.name.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(&entry.name)))
+        self.text_state
+            .voice_autopan_entries
+            .range(0..16)
+            .map(|(_, entry)| entry)
+            .find(|entry| {
+                !entry.name.is_empty()
+                    && name
+                        .get(..entry.name.len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(&entry.name))
+            })
     }
 
-    fn voice_autopan_value(&self, entry: &VoiceAutopanEntry, sprites: Option<&SpriteSystem>) -> Option<i32> {
+    fn voice_autopan_value(
+        &self,
+        entry: &VoiceAutopanEntry,
+        sprites: Option<&SpriteSystem>,
+    ) -> Option<i32> {
         let center = if entry.mode != 0 {
             entry.target.clamp(0, 20) as f32 * 96.0
-        } else if let Some(sprite) = self.game_sprites.get(&entry.target)
-            .and_then(|handle| sprites.and_then(|sprites| sprites.get(*handle))) {
+        } else if let Some(sprite) = self
+            .game_sprites
+            .get(&entry.target)
+            .and_then(|handle| sprites.and_then(|sprites| sprites.get(*handle)))
+        {
             sprite.position.x as i32 as f32 + (sprite.texture_size.width >> 1) as f32
         } else {
             let visual = self.game_sprite_wrapper_visuals.get(&entry.target)?;
@@ -14048,11 +14754,20 @@ impl ScriptRuntime {
 
     /// Native AdvMessageProc (0x4457F0) updates all nine active voice slots,
     /// including while ADV execution is parked waiting for player input.
-    fn update_voice_autopan(&mut self, sprites: Option<&SpriteSystem>, audio: Option<&mut AudioSystem>) {
-        let Some(audio) = audio else { return; };
-        if !self.text_state.voice_autopan_enabled { return; }
-        self.text_state.voice_autopan_playing.retain(|slot, (handle, _)|
-            self.game_audio.get(&(13, *slot)) == Some(handle));
+    fn update_voice_autopan(
+        &mut self,
+        sprites: Option<&SpriteSystem>,
+        audio: Option<&mut AudioSystem>,
+    ) {
+        let Some(audio) = audio else {
+            return;
+        };
+        if !self.text_state.voice_autopan_enabled {
+            return;
+        }
+        self.text_state
+            .voice_autopan_playing
+            .retain(|slot, (handle, _)| self.game_audio.get(&(13, *slot)) == Some(handle));
         for (handle, entry) in self.text_state.voice_autopan_playing.values() {
             if let Some(pan) = self.voice_autopan_value(entry, sprites) {
                 if audio.channel_pan(*handle).ok() != Some(pan.clamp(-10_000, 10_000)) {
@@ -14323,8 +15038,17 @@ impl ScriptRuntime {
             }
         }
         if category == 13 {
-            return if self.load_voice_audio(slot, group, &name, flags, volume_percent,
-                play, voice_fade_ms, resource_manager, audio) {
+            return if self.load_voice_audio(
+                slot,
+                group,
+                &name,
+                flags,
+                volume_percent,
+                play,
+                voice_fade_ms,
+                resource_manager,
+                audio,
+            ) {
                 ExtCallOutcome::Value(slot)
             } else {
                 ExtCallOutcome::Value(0)
@@ -14371,19 +15095,34 @@ impl ScriptRuntime {
         let mix = if name.to_ascii_lowercase().ends_with(".mix") {
             resources.open(name).ok()
         } else {
-            resources.open(&format!("{name}.mix"))
-                .or_else(|_| resources.open(&format!("{name}.MIX"))).ok()
+            resources
+                .open(&format!("{name}.mix"))
+                .or_else(|_| resources.open(&format!("{name}.MIX")))
+                .ok()
         };
         let Some(mix) = mix else {
-            let percent = self.native_voice_channel_percent(name, flags)
+            let percent = self
+                .native_voice_channel_percent(name, flags)
                 .unwrap_or(volume_percent);
-            let loaded = self.load_named_audio(13, slot, group, name, flags,
-                percent, false,
-                None, Some(resources), Some(audio));
+            let loaded = self.load_named_audio(
+                13,
+                slot,
+                group,
+                name,
+                flags,
+                percent,
+                false,
+                None,
+                Some(resources),
+                Some(audio),
+            );
             if loaded && play {
                 let handle = self.game_audio[&(13, slot)];
-                if let Err(error) = audio.play_fade(handle, flags & 1 != 0,
-                    if flags & 4 != 0 { fade_ms } else { 0 }) {
+                if let Err(error) = audio.play_fade(
+                    handle,
+                    flags & 1 != 0,
+                    if flags & 4 != 0 { fade_ms } else { 0 },
+                ) {
                     log::warn!("[trace-audio] voice play failed: {error}");
                 }
             }
@@ -14396,19 +15135,35 @@ impl ScriptRuntime {
         self.release_adv_voice_slots(audio);
         let mut handles = Vec::new();
         for (lane, member) in members.iter().take(8).enumerate() {
-            let percent = self.native_voice_channel_percent(member, flags).unwrap_or_else(|| {
-                self.voice_unit_slot_for_name(resources, member)
-                    .map(|unit| self.voice_unit_channel_percent(unit)).unwrap_or(100)
-            });
-            if self.load_named_audio(13, lane as i32, group, member, flags,
-                percent, false, None, Some(resources), Some(audio)) {
+            let percent = self
+                .native_voice_channel_percent(member, flags)
+                .unwrap_or_else(|| {
+                    self.voice_unit_slot_for_name(resources, member)
+                        .map(|unit| self.voice_unit_channel_percent(unit))
+                        .unwrap_or(100)
+                });
+            if self.load_named_audio(
+                13,
+                lane as i32,
+                group,
+                member,
+                flags,
+                percent,
+                false,
+                None,
+                Some(resources),
+                Some(audio),
+            ) {
                 handles.push(self.game_audio[&(13, lane as i32)]);
             }
         }
         if play {
             for &handle in &handles {
-                if let Err(error) = audio.play_fade(handle, flags & 1 != 0,
-                    if flags & 4 != 0 { fade_ms } else { 0 }) {
+                if let Err(error) = audio.play_fade(
+                    handle,
+                    flags & 1 != 0,
+                    if flags & 4 != 0 { fade_ms } else { 0 },
+                ) {
                     log::warn!("[trace-audio] MIX member play failed: {error}");
                 }
             }
@@ -14455,11 +15210,17 @@ impl ScriptRuntime {
             // The slot's previous track is gone even if the new load fails.
             self.bgm_slots.remove(&slot);
         }
-        let extensions = if category == bgv::BGV_NAMESPACE { bgv::BGV_EXTENSIONS } else { AUDIO_EXTENSIONS };
+        let extensions = if category == bgv::BGV_NAMESPACE {
+            bgv::BGV_EXTENSIONS
+        } else {
+            AUDIO_EXTENSIONS
+        };
         let asset = match open_resource_variant(resource_manager, name, extensions) {
             Ok(asset) => asset,
             Err(err) => {
-                log::warn!("[trace-audio] open category={category} slot={slot} name={name:?} failed: {err}");
+                log::warn!(
+                    "[trace-audio] open category={category} slot={slot} name={name:?} failed: {err}"
+                );
                 return false;
             }
         };
@@ -14468,7 +15229,9 @@ impl ScriptRuntime {
             .then(|| audio.load_streaming_ogg(asset.name.clone(), &asset.bytes, group));
         #[cfg(not(target_os = "vita"))]
         let streaming: Option<anyhow::Result<AudioHandle>> = None;
-        let loaded = if let Some(loaded) = streaming { loaded } else {
+        let loaded = if let Some(loaded) = streaming {
+            loaded
+        } else {
             // MIX playlists and non-Ogg sources retain their existing decoder.
             let decoded = decode_game_audio(&asset.bytes, &mut |member| {
                 let opened = open_resource_variant(resource_manager, member, AUDIO_EXTENSIONS)?;
@@ -14484,23 +15247,32 @@ impl ScriptRuntime {
                     return false;
                 }
             };
-            let source_format = match crate::native_vm::audio::source_pcm_format(&asset.bytes, &data) {
-                Ok(format) => format,
-                Err(error) => {
-                    log::warn!("[trace-audio] source PCM metadata unavailable for {:?}: {error}", asset.name);
-                    None
-                }
-            };
-            let gain = if category == 5 && (0..16).contains(&slot) && group == PalSoundGroup::GROUP4 {
+            let source_format =
+                match crate::native_vm::audio::source_pcm_format(&asset.bytes, &data) {
+                    Ok(format) => format,
+                    Err(error) => {
+                        log::warn!(
+                            "[trace-audio] source PCM metadata unavailable for {:?}: {error}",
+                            asset.name
+                        );
+                        None
+                    }
+                };
+            let gain = if category == 5 && (0..16).contains(&slot) && group == PalSoundGroup::GROUP4
+            {
                 self.registered_se_controls[slot as usize].load_gain()
-            } else { 0.0 };
+            } else {
+                0.0
+            };
             let loaded = if gain > 1.0 {
                 audio.load_static_data_ex(asset.name.clone(), data, group, gain)
             } else {
                 audio.load_static_data(asset.name.clone(), data, group)
             };
             loaded.map(|handle| {
-                if let Some(format) = source_format { let _ = audio.set_source_format(handle, format); }
+                if let Some(format) = source_format {
+                    let _ = audio.set_source_format(handle, format);
+                }
                 handle
             })
         };
@@ -14524,7 +15296,9 @@ impl ScriptRuntime {
                 if let Some(pan) = self.voice_autopan_value(&entry, None) {
                     let _ = audio.set_channel_pan(handle, pan);
                 }
-                self.text_state.voice_autopan_playing.insert(slot, (handle, entry));
+                self.text_state
+                    .voice_autopan_playing
+                    .insert(slot, (handle, entry));
             }
         }
         let effective_volume = audio
@@ -14699,10 +15473,20 @@ impl ScriptRuntime {
         if !is_dynamic_string_handle(dst) || start < 0 || count < -1 {
             return ExtCallOutcome::Continue;
         }
-        let source = self.resolve_script_string(source, assets, nls).unwrap_or_default();
-        let Ok(bytes) = nls.encode(&source) else { return ExtCallOutcome::Continue; };
-        let Some(suffix) = bytes.get(start as usize..) else { return ExtCallOutcome::Continue; };
-        let length = if count == -1 { suffix.len() } else { count as usize };
+        let source = self
+            .resolve_script_string(source, assets, nls)
+            .unwrap_or_default();
+        let Ok(bytes) = nls.encode(&source) else {
+            return ExtCallOutcome::Continue;
+        };
+        let Some(suffix) = bytes.get(start as usize..) else {
+            return ExtCallOutcome::Continue;
+        };
+        let length = if count == -1 {
+            suffix.len()
+        } else {
+            count as usize
+        };
         // Native buffers have a 2047-byte stride. Reject invalid encoding
         // boundaries and bound the copy instead of reproducing memory damage.
         let length = length.min(suffix.len()).min(2046);
@@ -15722,8 +16506,7 @@ impl ScriptRuntime {
                 continue;
             };
             let pos = sprite.effective_position();
-            let distance =
-                (pos.x - expected.0).abs() as i64 + (pos.y - expected.1).abs() as i64;
+            let distance = (pos.x - expected.0).abs() as i64 + (pos.y - expected.1).abs() as i64;
             if best.map_or(true, |(best_distance, _)| distance < best_distance) {
                 best = Some((distance, (pos.x, pos.y)));
             }
@@ -15759,10 +16542,16 @@ impl ScriptRuntime {
     }
 
     fn button_hit_at_with_lock(
-        &self, sprites: &SpriteSystem, mouse_x: i32, mouse_y: i32,
-        group: i32, respect_lock: bool,
+        &self,
+        sprites: &SpriteSystem,
+        mouse_x: i32,
+        mouse_y: i32,
+        group: i32,
+        respect_lock: bool,
     ) -> Option<(i32, i32)> {
-        if mouse_x < 0 || mouse_y < 0 { return None; }
+        if mouse_x < 0 || mouse_y < 0 {
+            return None;
+        }
         let mut best: Option<(i32, i32, i32, u64)> = None;
         for ((button_group, button_index), entry) in &self.game_buttons {
             if group >= 0 && *button_group != group {
@@ -15778,22 +16567,38 @@ impl ScriptRuntime {
                 continue;
             }
             let hit = if let Some(rect) = entry.hit_rect {
-                mouse_x >= rect[0] && mouse_x < rect[2]
-                    && mouse_y >= rect[1] && mouse_y < rect[3]
+                mouse_x >= rect[0] && mouse_x < rect[2] && mouse_y >= rect[1] && mouse_y < rect[3]
             } else {
-                sprites.hit(entry.handle, mouse_x, mouse_y,
-                    self.effective_button_flags(entry.native_flags) & 0x10000) != 0
+                sprites.hit(
+                    entry.handle,
+                    mouse_x,
+                    mouse_y,
+                    self.effective_button_flags(entry.native_flags) & 0x10000,
+                ) != 0
             };
-            if !hit { continue; }
+            if !hit {
+                continue;
+            }
             // Game adapters invert native depth. PAL compares stored priority,
             // not the Z/action-adjusted priority used by the render list.
             let priority = sprite.base_priority;
-            if best.is_none_or(|(_, _, best_priority, order)| priority > best_priority || (priority == best_priority && entry.registration_order >= order)) {
-                best = Some((*button_group, *button_index, priority, entry.registration_order));
+            if best.is_none_or(|(_, _, best_priority, order)| {
+                priority > best_priority
+                    || (priority == best_priority && entry.registration_order >= order)
+            }) {
+                best = Some((
+                    *button_group,
+                    *button_index,
+                    priority,
+                    entry.registration_order,
+                ));
             }
         }
         best.and_then(|(group, index, _, _)| {
-            self.game_buttons.get(&(group, index)).filter(|entry| entry.enabled).map(|_| (group, index))
+            self.game_buttons
+                .get(&(group, index))
+                .filter(|entry| entry.enabled)
+                .map(|_| (group, index))
         })
     }
 
@@ -15916,10 +16721,18 @@ impl ScriptRuntime {
                 "[trace-buttons]   group={group} index={index} name={:?} \
                  rect=[{},{},{},{}] vis={} en={} lock={} alpha={}/{} tog={} prio={} handle={}{hit_str}",
                 entry.name,
-                rect[0], rect[1], rect[2], rect[3],
-                visible, entry.enabled, entry.locked,
-                entry.alpha, sprite_alpha,
-                entry.toggle, priority, entry.handle.0,
+                rect[0],
+                rect[1],
+                rect[2],
+                rect[3],
+                visible,
+                entry.enabled,
+                entry.locked,
+                entry.alpha,
+                sprite_alpha,
+                entry.toggle,
+                priority,
+                entry.handle.0,
                 hit_str = if hit { " [HIT]" } else { why_no_hit },
             );
         }
@@ -15947,16 +16760,16 @@ impl ScriptRuntime {
     }
 
     fn clear_button_capture(&mut self, group: i32, index: i32) {
-        let matches = |key: (i32, i32)| {
-            (group < 0 || group == key.0) && (index < 0 || index == key.1)
-        };
+        let matches =
+            |key: (i32, i32)| (group < 0 || group == key.0) && (index < 0 || index == key.1);
         if self.pressed_button.is_some_and(matches) {
             self.pressed_button = None;
         }
         if self.button_release_capture.is_some_and(matches) {
             self.button_release_capture = None;
         }
-        self.button_group_release_capture.retain(|&g, i| !matches((g, *i)));
+        self.button_group_release_capture
+            .retain(|&g, i| !matches((g, *i)));
     }
 
     fn forget_button_handles(&mut self, group: i32, index: i32) {
@@ -16290,8 +17103,7 @@ fn is_named_animation_resource(name: &str) -> bool {
 }
 
 fn is_fullscreen_solid_layer(name: &str) -> bool {
-    name.eq_ignore_ascii_case("BK_BLACK")
-        || name.eq_ignore_ascii_case("BK_WHITE")
+    name.eq_ignore_ascii_case("BK_BLACK") || name.eq_ignore_ascii_case("BK_WHITE")
 }
 
 fn expanded_solid_extent(base: u32, raw_offset: i32) -> u32 {
@@ -16443,7 +17255,10 @@ const PORTABLE_SYSTEM_MEM_VERSION: u32 = 1;
 
 fn encode_portable_system_mem(words: &[i32]) -> Vec<u8> {
     // Trim trailing zeros so the file stays small; zeros are the default state.
-    let count = words.iter().rposition(|value| *value != 0).map_or(0, |i| i + 1);
+    let count = words
+        .iter()
+        .rposition(|value| *value != 0)
+        .map_or(0, |i| i + 1);
     let mut bytes = Vec::with_capacity(12 + count * 4);
     bytes.extend_from_slice(PORTABLE_SYSTEM_MEM_MAGIC);
     bytes.extend_from_slice(&PORTABLE_SYSTEM_MEM_VERSION.to_le_bytes());
@@ -16558,6 +17373,7 @@ fn encode_runtime_save_snapshot(snapshot: &RuntimeSaveSnapshot) -> std::io::Resu
         write_u32(&mut bytes, group.lock_started_ms)?;
         write_u32(&mut bytes, group.lock_duration_ms)?;
         write_i32(&mut bytes, group.raw_toggle)?;
+        write_i32(&mut bytes, group.adv_voice_index.unwrap_or(i32::MIN))?;
     }
     bytes.write_all(&[u8::from(snapshot.resume_wait_click)])?;
     write_u32(
@@ -16582,7 +17398,8 @@ fn encode_runtime_save_snapshot(snapshot: &RuntimeSaveSnapshot) -> std::io::Resu
     children::write(&mut bytes, &snapshot.children)?;
     ui_snapshot::write(&mut bytes, snapshot.ui.as_ref())?;
     ui_snapshot::write_strings(&mut bytes, snapshot.dynamic_strings.as_ref())?;
-    host_checkpoint::write(&mut bytes,snapshot.host_checkpoint.as_ref())?;
+    host_checkpoint::write(&mut bytes, snapshot.host_checkpoint.as_ref())?;
+    write_i32(&mut bytes, snapshot.text_button_group)?;
     Ok(bytes)
 }
 
@@ -16629,12 +17446,16 @@ fn read_runtime_save_snapshot(root: &Path, slot: i32) -> std::io::Result<Runtime
             Ok(snapshot) => return Ok(snapshot),
             Err(error) => Some(error),
         }
-    } else { None };
+    } else {
+        None
+    };
     let legacy = portable_save_path(root, slot);
     if legacy.is_file() {
         return read_snapshot_file(&legacy);
     }
-    if let Some(error) = original_error { return Err(error); }
+    if let Some(error) = original_error {
+        return Err(error);
+    }
     Err(std::io::Error::new(
         std::io::ErrorKind::NotFound,
         "save snapshot not found",
@@ -16753,13 +17574,39 @@ fn decode_runtime_save_snapshot(reader: &mut impl Read) -> std::io::Result<Runti
                 normal_image: read_i32_from(reader)?,
                 hover_image: read_i32_from(reader)?,
                 onmouse_index: read_i32_from(reader)?,
-                offmouse_index: if version >= 12 { read_i32_from(reader)? } else { 0 },
-                push_index: if version >= 12 { read_i32_from(reader)? } else { 0 },
+                offmouse_index: if version >= 12 {
+                    read_i32_from(reader)?
+                } else {
+                    0
+                },
+                push_index: if version >= 12 {
+                    read_i32_from(reader)?
+                } else {
+                    0
+                },
                 slider_ended: version >= 12 && read_u32_from(reader)? != 0,
                 locked: version >= 12 && read_u32_from(reader)? != 0,
-                lock_started_ms: if version >= 12 { read_u32_from(reader)? } else { 0 },
-                lock_duration_ms: if version >= 12 { read_u32_from(reader)? } else { 0 },
-                raw_toggle: if version >= 14 { read_i32_from(reader)? } else { 0 },
+                lock_started_ms: if version >= 12 {
+                    read_u32_from(reader)?
+                } else {
+                    0
+                },
+                lock_duration_ms: if version >= 12 {
+                    read_u32_from(reader)?
+                } else {
+                    0
+                },
+                raw_toggle: if version >= 14 {
+                    read_i32_from(reader)?
+                } else {
+                    0
+                },
+                adv_voice_index: if version >= 17 {
+                    let index = read_i32_from(reader)?;
+                    (index != i32::MIN).then_some(index)
+                } else {
+                    None
+                },
             });
         }
         if version >= 3 {
@@ -16815,7 +17662,12 @@ fn decode_runtime_save_snapshot(reader: &mut impl Read) -> std::io::Result<Runti
             snapshot.dynamic_strings = ui_snapshot::read_strings(reader)?;
         }
     }
-    if version>=16 { snapshot.host_checkpoint=host_checkpoint::read(reader)?; }
+    if version >= 16 {
+        snapshot.host_checkpoint = host_checkpoint::read(reader)?;
+    }
+    if version >= 17 {
+        snapshot.text_button_group = read_i32_from(reader)?;
+    }
     Ok(snapshot)
 }
 
@@ -16889,10 +17741,12 @@ fn write_saved_sprites(out: &mut Vec<u8>, sprites: &[SavedSprite]) -> std::io::R
         let next = shared.len() as u32;
         let id = *shared.entry(pointer).or_insert(next);
         write_u32(out, id)?;
-        if id == next { write_bytes(out, &sprite.rgba, CHECKPOINT_SPRITE_BYTES_CAP)?; }
+        if id == next {
+            write_bytes(out, &sprite.rgba, CHECKPOINT_SPRITE_BYTES_CAP)?;
+        }
         write_u32(out, u32::from(sprite.scale_y_bits.is_some()))?;
         write_u32(out, sprite.scale_y_bits.unwrap_or(0))?;
-        write_u32(out,u32::from(sprite.transition_source))?;
+        write_u32(out, u32::from(sprite.transition_source))?;
     }
     Ok(())
 }
@@ -16926,8 +17780,16 @@ fn write_saved_buttons(out: &mut Vec<u8>, buttons: &[SavedButton]) -> std::io::R
         out.write_all(&button.registration_order.to_le_bytes())?;
         write_u32(out, button.native_flags)?;
         write_i32(out, button.base_row)?;
-        for callback in button.hover_callbacks { write_u32(out, callback.unwrap_or(0))?; }
-        for word in button.base_position.into_iter().chain(button.slider_position) { write_i32(out, word)?; }
+        for callback in button.hover_callbacks {
+            write_u32(out, callback.unwrap_or(0))?;
+        }
+        for word in button
+            .base_position
+            .into_iter()
+            .chain(button.slider_position)
+        {
+            write_i32(out, word)?;
+        }
     }
     Ok(())
 }
@@ -16997,7 +17859,8 @@ fn validate_saved_rgba(width: u32, height: u32, rgba: &[u8]) -> std::io::Result<
     let expected = (width as usize)
         .checked_mul(height as usize)
         .and_then(|pixels| pixels.checked_mul(4));
-    if !matches!(expected, Some(len) if len != 0 && len <= CHECKPOINT_SPRITE_BYTES_CAP && len == rgba.len()) {
+    if !matches!(expected, Some(len) if len != 0 && len <= CHECKPOINT_SPRITE_BYTES_CAP && len == rgba.len())
+    {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             "save texture dimensions do not match its RGBA data",
@@ -17039,7 +17902,8 @@ fn read_saved_sprites(reader: &mut impl Read, version: u32) -> std::io::Result<V
             let project_y = f32::from_bits(read_u32_from(reader)?);
             let mut center = [0_u8; 1];
             reader.read_exact(&mut center)?;
-            let projection = (project_x >= 0.0 && project_y >= 0.0).then_some((project_x, project_y));
+            let projection =
+                (project_x >= 0.0 && project_y >= 0.0).then_some((project_x, project_y));
             (projection, center[0] != 0)
         } else {
             (None, false)
@@ -17047,13 +17911,21 @@ fn read_saved_sprites(reader: &mut impl Read, version: u32) -> std::io::Result<V
         let rgba = if version >= 16 {
             let id = read_u32_from(reader)? as usize;
             if id > shared.len() {
-                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid shared save texture"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid shared save texture",
+                ));
             }
             if id == shared.len() {
-                shared.push(Arc::new(read_bytes_capped(reader, CHECKPOINT_SPRITE_BYTES_CAP)?));
+                shared.push(Arc::new(read_bytes_capped(
+                    reader,
+                    CHECKPOINT_SPRITE_BYTES_CAP,
+                )?));
             }
             shared[id].clone()
-        } else { Arc::new(read_bytes_capped(reader, SAVE_SPRITE_BYTES_CAP)?) };
+        } else {
+            Arc::new(read_bytes_capped(reader, SAVE_SPRITE_BYTES_CAP)?)
+        };
         validate_saved_rgba(width, height, &rgba)?;
         let scale_y_bits = if version >= 12 {
             let present = read_u32_from(reader)? != 0;
@@ -17062,7 +17934,7 @@ fn read_saved_sprites(reader: &mut impl Read, version: u32) -> std::io::Result<V
         } else {
             None
         };
-        let transition_source=version>=16 && read_u32_from(reader)?!=0;
+        let transition_source = version >= 16 && read_u32_from(reader)? != 0;
         sprites.push(SavedSprite {
             slot,
             transition_source,
@@ -17132,9 +18004,21 @@ fn read_saved_buttons(reader: &mut impl Read, version: u32) -> std::io::Result<V
         let name = String::from_utf8_lossy(&read_bytes_capped(reader, SAVE_NAME_CAP)?).into_owned();
         let rgba = read_bytes_capped(reader, SAVE_SPRITE_BYTES_CAP)?;
         validate_saved_rgba(width, height, &rgba)?;
-        let registration_order = if version >= 12 { read_i64_from(reader)? as u64 } else { buttons.len() as u64 };
-        let native_flags = if version >= 12 { read_u32_from(reader)? } else { 1 };
-        let base_row = if version >= 12 { read_i32_from(reader)? } else { 0 };
+        let registration_order = if version >= 12 {
+            read_i64_from(reader)? as u64
+        } else {
+            buttons.len() as u64
+        };
+        let native_flags = if version >= 12 {
+            read_u32_from(reader)?
+        } else {
+            1
+        };
+        let base_row = if version >= 12 {
+            read_i32_from(reader)?
+        } else {
+            0
+        };
         let mut hover_callbacks = [None; 2];
         if version >= 12 {
             for callback in &mut hover_callbacks {
@@ -17143,8 +18027,13 @@ fn read_saved_buttons(reader: &mut impl Read, version: u32) -> std::io::Result<V
             }
         }
         let (base_position, slider_position) = if version >= 14 {
-            ([read_i32_from(reader)?, read_i32_from(reader)?], [read_i32_from(reader)?, read_i32_from(reader)?])
-        } else { ([x, y], [0; 2]) };
+            (
+                [read_i32_from(reader)?, read_i32_from(reader)?],
+                [read_i32_from(reader)?, read_i32_from(reader)?],
+            )
+        } else {
+            ([x, y], [0; 2])
+        };
         buttons.push(SavedButton {
             base_position,
             slider_position,
@@ -17191,16 +18080,12 @@ fn install_i32_words(dst: &mut Vec<i32>, src: &[i32], min_len: usize) {
     }
 }
 
-fn saved_sprite_from_handle(
+fn saved_sprite_with_limit(
     sprites: &SpriteSystem,
     slot: i32,
     handle: SpriteHandle,
+    limit: usize,
 ) -> Option<SavedSprite> {
-    saved_sprite_with_limit(sprites, slot, handle, SAVE_SPRITE_BYTES_CAP)
-}
-
-fn saved_sprite_with_limit(sprites: &SpriteSystem, slot: i32, handle: SpriteHandle,
-    limit: usize) -> Option<SavedSprite> {
     let sprite = sprites.get(handle)?;
     let surface = sprites.surface(sprite.surface)?;
     let texture = surface.to_scene_texture();
@@ -17233,7 +18118,10 @@ fn saved_sprite_with_limit(sprites: &SpriteSystem, slot: i32, handle: SpriteHand
         center_scale: sprite.center_scale,
         rgba: texture.pixels.clone(),
         option_type: sprite.option_type,
-        option_backup: sprites.option_backup(sprite.handle).unwrap_or_default().to_vec(),
+        option_backup: sprites
+            .option_backup(sprite.handle)
+            .unwrap_or_default()
+            .to_vec(),
     })
 }
 
@@ -17396,6 +18284,18 @@ fn format_save_day(modified: SystemTime, format_mode: i32) -> String {
     format!("{date} ({week})")
 }
 
+fn centered_adv_name_y(rgba: &[u8], width: u32, plate_y: i32, plate_height: i32) -> Option<i32> {
+    if plate_height <= 0 {
+        return None;
+    }
+    let stride = (width as usize).checked_mul(4)?.max(4);
+    let has_ink = |row: &[u8]| row.chunks_exact(4).any(|pixel| pixel[3] != 0);
+    let top = rgba.chunks_exact(stride).position(has_ink)? as i32;
+    let bottom = rgba.chunks_exact(stride).rposition(has_ink)? as i32 + 1;
+    let top_padding = (plate_height - (bottom - top)).div_euclid(2);
+    Some(plate_y.saturating_add(top_padding).saturating_sub(top))
+}
+
 fn parse_pal_text_directives(text: &str) -> (String, Option<u16>) {
     let directive = if let Some(rest) = text.strip_prefix('<') {
         if let Some(end) = rest.find('>') {
@@ -17408,7 +18308,10 @@ fn parse_pal_text_directives(text: &str) -> (String, Option<u16>) {
     };
     let mut size = None;
     if let Some(directive) = directive {
-        if let Some(value) = directive.strip_prefix('s').and_then(|value| value.parse::<u16>().ok()) {
+        if let Some(value) = directive
+            .strip_prefix('s')
+            .and_then(|value| value.parse::<u16>().ok())
+        {
             size = Some(value.max(1));
         }
         for part in directive.split(|ch| ch == ';' || ch == ',' || ch == ' ') {
@@ -17578,7 +18481,9 @@ fn rasterize_text_block_with_layout(
 fn is_pal_text_tag(tag: &str) -> bool {
     let normalized = tag.trim().trim_start_matches('/').to_ascii_lowercase();
     normalized.is_empty()
-        || normalized.strip_prefix('d').is_some_and(|value| value.chars().all(|ch| ch.is_ascii_digit()))
+        || normalized
+            .strip_prefix('d')
+            .is_some_and(|value| value.chars().all(|ch| ch.is_ascii_digit()))
         || normalized.starts_with("s")
         || normalized.starts_with("size=")
         || normalized.starts_with("color")
@@ -17694,10 +18599,7 @@ fn compose_adv_text_frame(
             mark_w,
             mark_h,
             cache.text_origin_x.saturating_add(mark_x),
-            cache
-                .text_origin_y
-                .saturating_add(mark_y)
-                .saturating_add(4),
+            cache.text_origin_y.saturating_add(mark_y).saturating_add(4),
         );
     }
     (width, height, rgba, cache.sprite_x, cache.sprite_y)
@@ -17823,7 +18725,12 @@ fn blit_rgba(
     }
 }
 
-fn read_text_record_string(bytes: &[u8], offset: usize, nls: Nls, multilingual: bool) -> Option<String> {
+fn read_text_record_string(
+    bytes: &[u8],
+    offset: usize,
+    nls: Nls,
+    multilingual: bool,
+) -> Option<String> {
     let start = offset.checked_add(4)?;
     if multilingual {
         read_utf16_c_string(bytes, start)
@@ -18286,16 +19193,30 @@ impl fmt::Display for RuntimeStatus {
             Self::WaitClick { pc } => write!(f, "wait click (task) pc=0x{pc:08X}"),
             Self::Halted { pc } => write!(f, "halted pc=0x{pc:08X}"),
             Self::UnsupportedCommand { pc, opcode, name } => match name {
-                Some(name) => write!(f, "unsupported command pc=0x{pc:08X} opcode={}({})", opcode, name),
+                Some(name) => write!(
+                    f,
+                    "unsupported command pc=0x{pc:08X} opcode={}({})",
+                    opcode, name
+                ),
                 None => write!(f, "unsupported command pc=0x{pc:08X} opcode={}", opcode),
             },
-            Self::UnsupportedExtCall { pc, category, index, name, dst_slot } => match name {
+            Self::UnsupportedExtCall {
+                pc,
+                category,
+                index,
+                name,
+                dst_slot,
+            } => match name {
                 Some(name) => write!(
                     f,
                     "unsupported extcall pc=0x{pc:08X} ext_{category:04X}_{index:04X}.{} dst_slot={}",
                     name, dst_slot
                 ),
-                None => write!(f, "unsupported extcall pc=0x{pc:08X} ext_{category:04X}_{index:04X} dst_slot={}", dst_slot),
+                None => write!(
+                    f,
+                    "unsupported extcall pc=0x{pc:08X} ext_{category:04X}_{index:04X} dst_slot={}",
+                    dst_slot
+                ),
             },
             Self::Faulted { pc, message } => write!(f, "faulted pc=0x{pc:08X}: {message}"),
         }
@@ -18451,11 +19372,7 @@ impl fmt::Display for RuntimeError {
 impl std::error::Error for RuntimeError {}
 
 fn bool_to_i32(value: bool) -> i32 {
-    if value {
-        1
-    } else {
-        0
-    }
+    if value { 1 } else { 0 }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -18477,14 +19394,28 @@ mod tests {
         let mut sprites = SpriteSystem::new();
         let handle = sprites
             .create_rgba_sprite(
-                64, 32, vec![255; 64 * 32 * 4], PalVec3::default(), 0, "ABI fixture",
+                64,
+                32,
+                vec![255; 64 * 32 * 4],
+                PalVec3::default(),
+                0,
+                "ABI fixture",
             )
             .unwrap();
         sprites.set_offset_rect(handle, 16, 16);
         vm.game_sprites.insert(0, handle);
         vm.stack = vec![991, -1, 65_536, 0];
         let outcome = vm.dispatch_extcall(
-            3, 15, &[], &assets, &points, None, Some(&mut sprites), None, None, None,
+            3,
+            15,
+            &[],
+            &assets,
+            &points,
+            None,
+            Some(&mut sprites),
+            None,
+            None,
+            None,
         );
         assert!(matches!(outcome, ExtCallOutcome::Value(1)));
         assert_eq!(vm.stack, vec![991]);
@@ -18537,9 +19468,18 @@ mod tests {
         let picked = |lang, style| pick_face_for(&shipped, lang, Some(style));
         // Each language keeps its own script: the Chinese 黑体 row reaches the
         // Chinese sans face, the Japanese one the Japanese sans face.
-        assert_eq!(picked(TextLang::Cn, FaceStyle::Sans), Some(shipped[1].clone()));
-        assert_eq!(picked(TextLang::Tc, FaceStyle::Sans), Some(shipped[1].clone()));
-        assert_eq!(picked(TextLang::Jp, FaceStyle::Sans), Some(shipped[0].clone()));
+        assert_eq!(
+            picked(TextLang::Cn, FaceStyle::Sans),
+            Some(shipped[1].clone())
+        );
+        assert_eq!(
+            picked(TextLang::Tc, FaceStyle::Sans),
+            Some(shipped[1].clone())
+        );
+        assert_eq!(
+            picked(TextLang::Jp, FaceStyle::Sans),
+            Some(shipped[0].clone())
+        );
         // Both languages share the one serif face.
         for lang in [TextLang::Jp, TextLang::Cn, TextLang::Tc] {
             assert_eq!(picked(lang, FaceStyle::Serif), Some(shipped[2].clone()));
@@ -18581,7 +19521,11 @@ mod tests {
             "SourceHanSerif-Medium.ttf",
         ];
         for name in shipped {
-            std::fs::write(fonts.join(name), crate::native_vm::font::runtime_test_font_bytes()).unwrap();
+            std::fs::write(
+                fonts.join(name),
+                crate::native_vm::font::runtime_test_font_bytes(),
+            )
+            .unwrap();
         }
         let (assets, points) = empty_core_assets(true);
         let mut runtime = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
@@ -18595,7 +19539,10 @@ mod tests {
         let outcome =
             runtime.dispatch_extcall(9, 17, &[], &assets, &points, None, None, None, None, None);
         assert!(matches!(outcome, ExtCallOutcome::Value(1)));
-        assert!(runtime.stack.is_empty(), "the font type argument is consumed");
+        assert!(
+            runtime.stack.is_empty(),
+            "the font type argument is consumed"
+        );
         assert_eq!(runtime.font_state.font_type(), 0);
         assert_eq!(runtime.loaded_face_path, Some(fonts.join(shipped[2])));
         assert!(runtime.text_state.dirty, "the parked line re-typesets");
@@ -18720,6 +19667,97 @@ mod tests {
     }
 
     #[test]
+    fn adv_name_is_centered_by_ink_instead_of_transparent_font_padding() {
+        let mut rgba = [0; 4 * 12];
+        for row in 6..10 {
+            rgba[4 * row + 3] = 255;
+        }
+        let y = centered_adv_name_y(&rgba, 1, 100, 20).unwrap();
+        assert_eq!((y + 6, y + 10), (108, 112));
+        assert_eq!(centered_adv_name_y(&[0; 48], 1, 100, 20), None);
+        assert_eq!(centered_adv_name_y(&rgba, 1, 100, 0), None);
+    }
+
+    #[test]
+    fn adv_voice_plate_renders_without_enabling_voice_and_survives_save() {
+        let mut runtime = ScriptRuntime::boot(0, ScriptRuntimeConfig::default());
+        let mut sprites = SpriteSystem::new();
+        let plate = sprites
+            .create_rgba_sprite(4, 16, vec![255; 4 * 16 * 4], PalVec3::default(), 0, "plate")
+            .unwrap();
+        sprites.set_offset_rect(plate, 4, 4);
+        runtime.text_state.initialized = true;
+        runtime.text_state.visible = true;
+        runtime.text_state.button = 3;
+        let body = sprites
+            .create_rgba_sprite(1, 1, vec![255; 4], PalVec3::default(), 0, "adv:text")
+            .unwrap();
+        runtime.text_state.sprite = Some(body);
+        runtime.text_state.name_sprite = Some(body);
+        runtime.game_buttons.insert(
+            (3, 7),
+            GameButtonEntry {
+                registration_order: 0,
+                native_flags: 1,
+                hover_callbacks: [None; 2],
+                handle: plate,
+                name: "plate".into(),
+                visible: true,
+                enabled: true,
+                locked: false,
+                toggle: 0,
+                alpha: 255,
+                slider_offset: 0,
+                base_position: [0; 2],
+                slider_position: [0; 2],
+                hit_rect: None,
+                gosub_point: None,
+                anim_resource: None,
+                anim_play_flag: 0,
+            },
+        );
+        runtime.stack.extend_from_slice(&[2, 7, 3]);
+        assert!(matches!(
+            runtime.ext_btn_expansion(Some(&mut sprites)),
+            ExtCallOutcome::Value(1)
+        ));
+
+        runtime.sync_adv_voice_button(false, &mut sprites);
+        runtime.sync_adv_button_chrome_visibility(&mut sprites);
+        assert!(sprites.get(plate).unwrap().visible);
+        assert!(!runtime.game_buttons[&(3, 7)].enabled);
+        assert_eq!(sprites.get(plate).unwrap().source_rect.top, 12);
+
+        runtime.text_state.name_sprite = None;
+        runtime.sync_adv_button_chrome_visibility(&mut sprites);
+        assert!(!sprites.get(plate).unwrap().visible);
+
+        runtime.sync_adv_voice_button(true, &mut sprites);
+        runtime.sync_adv_button_chrome_visibility(&mut sprites);
+        assert!(sprites.get(plate).unwrap().visible);
+        assert!(runtime.game_buttons[&(3, 7)].enabled);
+        assert_eq!(sprites.get(plate).unwrap().source_rect.top, 0);
+
+        let old_name = sprites
+            .create_rgba_sprite(1, 1, vec![255; 4], PalVec3::new(0, 24, 0), 0, "old name")
+            .unwrap();
+        runtime.text_state.name_sprite = Some(old_name);
+        let snapshot = runtime.capture_resumable_scene(Some(&sprites));
+        let encoded = encode_runtime_save_snapshot(&snapshot).unwrap();
+        let restored = decode_runtime_save_snapshot(&mut encoded.as_slice()).unwrap();
+        runtime.restore_save_snapshot(restored.clone());
+        runtime.restore_checkpoint_scene(&restored, &mut sprites);
+        assert_eq!(runtime.adv_voice_button_key(), Some((3, 7)));
+
+        let name = sprites
+            .create_rgba_sprite(1, 1, vec![255; 4], PalVec3::new(0, 2, 0), 0, "rebuilt name")
+            .unwrap();
+        runtime.text_state.name_sprite = Some(name);
+        runtime.advance_actions(&mut sprites);
+        assert_eq!(sprites.get(name).unwrap().effective_position().y, 2);
+    }
+
+    #[test]
     fn inline_quick_buttons_follow_toolbar_alpha() {
         let mut runtime = ScriptRuntime::boot(0, ScriptRuntimeConfig::default());
         let mut sprites = SpriteSystem::new();
@@ -18796,13 +19834,11 @@ mod tests {
 
     #[test]
     fn pgd_default_offsets_use_native_stage_coordinates() {
-        let (x, y, z) =
-            native_place_sprite(5, 0xFFFF, 0xFFFF, 70, 464, 144, 408, 288, 1280, 720);
+        let (x, y, z) = native_place_sprite(5, 0xFFFF, 0xFFFF, 70, 464, 144, 408, 288, 1280, 720);
         assert_eq!((x, y, z), (612.0, 432.0, 70.0));
         // The FHD releases author the same artwork and its default offsets in
         // their own 1920x1080 stage, so there the offsets are already native.
-        let (x, y, z) =
-            native_place_sprite(5, 0xFFFF, 0xFFFF, 70, 634, 208, 627, 370, 1920, 1080);
+        let (x, y, z) = native_place_sprite(5, 0xFFFF, 0xFFFF, 70, 634, 208, 627, 370, 1920, 1080);
         assert_eq!((x, y, z), (627.0, 370.0, 70.0));
     }
 
@@ -18817,8 +19853,8 @@ mod tests {
             (7, 0),
             GameButtonEntry {
                 registration_order: 0,
-            native_flags: 1,
-            hover_callbacks: [None; 2],
+                native_flags: 1,
+                hover_callbacks: [None; 2],
                 handle,
                 name: "button".to_owned(),
                 visible: true,
@@ -18827,8 +19863,8 @@ mod tests {
                 toggle: 0,
                 alpha: 255,
                 slider_offset: 0,
-            base_position: [0; 2],
-            slider_position: [0; 2],
+                base_position: [0; 2],
+                slider_position: [0; 2],
                 hit_rect: None,
                 gosub_point: None,
                 anim_resource: None,
@@ -18927,8 +19963,8 @@ mod tests {
             (6, 0),
             GameButtonEntry {
                 registration_order: 0,
-            native_flags: 1,
-            hover_callbacks: [None; 2],
+                native_flags: 1,
+                hover_callbacks: [None; 2],
                 handle,
                 name: "SOUND_SLIDE_BASE_UNIT".to_owned(),
                 visible: true,
@@ -18937,8 +19973,8 @@ mod tests {
                 toggle: 0,
                 alpha: 255,
                 slider_offset: 0,
-            base_position: [0; 2],
-            slider_position: [0; 2],
+                base_position: [0; 2],
+                slider_position: [0; 2],
                 hit_rect: None,
                 gosub_point: None,
                 anim_resource: None,
@@ -19001,7 +20037,8 @@ mod tests {
     fn bgv_volume_dispatch_preserves_cached_level_through_mute() {
         let (assets, points) = empty_core_assets(false);
         let mut runtime = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
-        let mut audio = AudioSystem::new(crate::native_vm::audio::AudioConfig { enabled: false }).unwrap();
+        let mut audio =
+            AudioSystem::new(crate::native_vm::audio::AudioConfig { enabled: false }).unwrap();
         runtime.stack.push(0x123456);
         for (category, index, argument, expected_gain, expected_cached) in [
             (13, 21, 37, 3700, 37),
@@ -19013,13 +20050,42 @@ mod tests {
             (2, 68, 0, 2300, 23),
         ] {
             runtime.stack.push(argument);
-            assert_eq!(runtime.dispatch_extcall(category, index, &[], &assets, &points,
-                None, None, None, Some(&mut audio), None), ExtCallOutcome::Value(1));
+            assert_eq!(
+                runtime.dispatch_extcall(
+                    category,
+                    index,
+                    &[],
+                    &assets,
+                    &points,
+                    None,
+                    None,
+                    None,
+                    Some(&mut audio),
+                    None
+                ),
+                ExtCallOutcome::Value(1)
+            );
             assert_eq!(runtime.stack, vec![0x123456]);
-            assert_eq!(audio.group_volume(PalSoundGroup::GROUP2).raw(), expected_gain);
+            assert_eq!(
+                audio.group_volume(PalSoundGroup::GROUP2).raw(),
+                expected_gain
+            );
             assert_eq!(audio.group_volume(PalSoundGroup::GROUP1), PalVolume::MAX);
-            assert_eq!(runtime.dispatch_extcall(13, 22, &[], &assets, &points,
-                None, None, None, Some(&mut audio), None), ExtCallOutcome::Value(expected_cached));
+            assert_eq!(
+                runtime.dispatch_extcall(
+                    13,
+                    22,
+                    &[],
+                    &assets,
+                    &points,
+                    None,
+                    None,
+                    None,
+                    Some(&mut audio),
+                    None
+                ),
+                ExtCallOutcome::Value(expected_cached)
+            );
             assert_eq!(runtime.stack, vec![0x123456]);
         }
     }
@@ -19034,13 +20100,23 @@ mod tests {
             (253, vec![777, -1], None),
         ] {
             let (mut assets, points) = empty_core_assets(false);
-            assets.script.bytes = [b"Sv20".as_slice(), &0u32.to_le_bytes(), &12u32.to_le_bytes(), &(0x10000 | opcode).to_le_bytes()].concat();
+            assets.script.bytes = [
+                b"Sv20".as_slice(),
+                &0u32.to_le_bytes(),
+                &12u32.to_le_bytes(),
+                &(0x10000 | opcode).to_le_bytes(),
+            ]
+            .concat();
             let script = assets.script_image().unwrap();
             let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
             vm.stack = stack;
-            let result = vm.step(&script, &points, &[], &assets, None, None, None, None, None).unwrap();
+            let result = vm
+                .step(&script, &points, &[], &assets, None, None, None, None, None)
+                .unwrap();
             match expected {
-                Some(request) => assert!(matches!(result, StepResult::BlockedWithWait(actual) if actual == request)),
+                Some(request) => assert!(
+                    matches!(result, StepResult::BlockedWithWait(actual) if actual == request)
+                ),
                 None => assert!(matches!(result, StepResult::Continue)),
             }
             assert_eq!(vm.pc, 16);
@@ -19051,9 +20127,15 @@ mod tests {
     #[test]
     fn direct_wait_sync_dispatch_has_no_destination_and_uses_four_byte_continuation() {
         let (mut assets, _) = empty_core_assets(false);
-        assets.script.bytes = [b"Sv20".as_slice(), &0u32.to_le_bytes(), &12u32.to_le_bytes(),
-            &(0x10000u32 | 254).to_le_bytes(), &(0x10000u32 | 257).to_le_bytes(),
-            &(0x10000u32 | 21).to_le_bytes()].concat();
+        assets.script.bytes = [
+            b"Sv20".as_slice(),
+            &0u32.to_le_bytes(),
+            &12u32.to_le_bytes(),
+            &(0x10000u32 | 254).to_le_bytes(),
+            &(0x10000u32 | 257).to_le_bytes(),
+            &(0x10000u32 | 21).to_le_bytes(),
+        ]
+        .concat();
         let config = ScriptRuntimeConfig::default();
         let mut vm = ScriptRuntime::boot(12, config.clone());
         vm.vars[0] = 777;
@@ -19074,27 +20156,77 @@ mod tests {
         let (assets, points) = empty_core_assets(false);
         let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
         let mut sprites = SpriteSystem::new();
-        let background: Vec<u8> = (0..32*32).flat_map(|i| [(i%32*8) as u8, (i/32*8) as u8, 0, 255]).collect();
-        sprites.create_rgba_sprite(32, 32, background, PalVec3::default(), -5000, "background").unwrap();
-        let ui = sprites.create_rgba_sprite(8, 8, [255,0,0,255].repeat(64), PalVec3 { x: 12.0, y: 12.0, z: 0.0 }, -100, "ui").unwrap();
+        let background: Vec<u8> = (0..32 * 32)
+            .flat_map(|i| [(i % 32 * 8) as u8, (i / 32 * 8) as u8, 0, 255])
+            .collect();
+        sprites
+            .create_rgba_sprite(32, 32, background, PalVec3::default(), -5000, "background")
+            .unwrap();
+        let ui = sprites
+            .create_rgba_sprite(
+                8,
+                8,
+                [255, 0, 0, 255].repeat(64),
+                PalVec3 {
+                    x: 12.0,
+                    y: 12.0,
+                    z: 0.0,
+                },
+                -100,
+                "ui",
+            )
+            .unwrap();
         vm.stack = vec![777, 100, 20, 40, 10];
-        assert!(matches!(vm.dispatch_extcall(16, 5, &[], &assets, &points, None, Some(&mut sprites), None, None, None),
-            ExtCallOutcome::Wait { request: WaitRequest::Frame(1), .. }));
+        assert!(matches!(
+            vm.dispatch_extcall(
+                16,
+                5,
+                &[],
+                &assets,
+                &points,
+                None,
+                Some(&mut sprites),
+                None,
+                None,
+                None
+            ),
+            ExtCallOutcome::Wait {
+                request: WaitRequest::Frame(1),
+                ..
+            }
+        ));
         sprites.tick_fx_effects(0);
         sprites.tick_fx_effects(75);
         let mut scene = FrameScene::boot().with_logical_size(32, 32);
         scene.commands = sprites.commands();
         scene.textures = sprites.textures().collect();
         scene.raster_stage = sprites.global_raster_stage();
-        assert_eq!(scene.raster_stage.unwrap().priority, game_sprite_priority(10, 0));
+        assert_eq!(
+            scene.raster_stage.unwrap().priority,
+            game_sprite_priority(10, 0)
+        );
         let actual = crate::native_vm::scene::rasterize_scene_rgba(&scene);
         scene.raster_stage = None;
         let plain = crate::native_vm::scene::rasterize_scene_rgba(&scene);
         assert_ne!(actual, plain);
-        assert_eq!(&actual[(16*32+16)*4..(16*32+16)*4+4], &[255,0,0,255]);
+        assert_eq!(
+            &actual[(16 * 32 + 16) * 4..(16 * 32 + 16) * 4 + 4],
+            &[255, 0, 0, 255]
+        );
         assert!(sprites.get(ui).unwrap().fx_effect.is_none());
         vm.stack.extend([25, 0x10]);
-        vm.dispatch_extcall(16, 0, &[], &assets, &points, None, Some(&mut sprites), None, None, None);
+        vm.dispatch_extcall(
+            16,
+            0,
+            &[],
+            &assets,
+            &points,
+            None,
+            Some(&mut sprites),
+            None,
+            None,
+            None,
+        );
         sprites.tick_fx_effects(99);
         assert!(sprites.global_raster_stage().is_some());
         sprites.tick_fx_effects(100);
@@ -19111,20 +20243,37 @@ mod tests {
         let (assets, points) = empty_core_assets(false);
         let mut vm = ScriptRuntime::boot(12, ScriptRuntimeConfig::default());
         let mut sprites = SpriteSystem::new();
-        let handle = sprites.create_rgba_sprite(4, 4, vec![255; 64], PalVec3::default(), 0, "fx-test").unwrap();
+        let handle = sprites
+            .create_rgba_sprite(4, 4, vec![255; 64], PalVec3::default(), 0, "fx-test")
+            .unwrap();
         vm.game_sprites.insert(3, handle);
         vm.stack = vec![777, 200, 20, 40, 3];
-        let outcome = vm.dispatch_extcall(22, 7, &[], &assets, &points, None, Some(&mut sprites), None, None, None);
+        let outcome = vm.dispatch_extcall(
+            22,
+            7,
+            &[],
+            &assets,
+            &points,
+            None,
+            Some(&mut sprites),
+            None,
+            None,
+            None,
+        );
         assert!(matches!(outcome, ExtCallOutcome::Value(1)));
         assert_eq!(vm.stack, [777]);
         sprites.tick_fx_effects(100);
-        let crate::native_vm::scene::DrawCommand::Sprite(draw) = &sprites.commands()[0] else { panic!() };
+        let crate::native_vm::scene::DrawCommand::Sprite(draw) = &sprites.commands()[0] else {
+            panic!()
+        };
         assert!((draw.raster_fx.unwrap().undulate_x - 0.2).abs() < 0.00001);
         vm.stack.extend([50, 3]);
         vm.dispatch_fx_ext(5, Some(&mut sprites));
         assert_eq!(sprites.sprite_fx_effect_state(handle), 2);
         vm.stack.push(3);
-        assert!(matches!(vm.dispatch_fx_ext(6, Some(&mut sprites)), ExtCallOutcome::Wait { request: WaitRequest::SpriteFx(h), .. } if h == handle));
+        assert!(
+            matches!(vm.dispatch_fx_ext(6, Some(&mut sprites)), ExtCallOutcome::Wait { request: WaitRequest::SpriteFx(h), .. } if h == handle)
+        );
         let mut tasks = TaskSystem::new();
         let wait = tasks.create_wait_sprite_fx(handle).unwrap();
         let input = PalInputState::new();
@@ -19171,16 +20320,28 @@ mod tests {
 
     #[test]
     fn voice_mix_uses_independent_native_lanes_and_replaces_the_whole_adv_group() {
-        let root = std::env::temp_dir().join(format!("sena_voice_mix_{}_{}",
-            std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!(
+            "sena_voice_mix_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let mut wav = Vec::new();
-        wav.extend_from_slice(b"RIFF"); wav.extend_from_slice(&40u32.to_le_bytes());
-        wav.extend_from_slice(b"WAVEfmt "); wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); wav.extend_from_slice(&1u16.to_le_bytes());
-        wav.extend_from_slice(&8000u32.to_le_bytes()); wav.extend_from_slice(&16000u32.to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes()); wav.extend_from_slice(&16u16.to_le_bytes());
-        wav.extend_from_slice(b"data"); wav.extend_from_slice(&4u32.to_le_bytes());
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&40u32.to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&8000u32.to_le_bytes());
+        wav.extend_from_slice(&16000u32.to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&4u32.to_le_bytes());
         wav.extend_from_slice(&[0, 0, 0, 0]);
         let mut mix = vec![0u8; 64 * 9];
         for lane in 0..9 {
@@ -19202,16 +20363,45 @@ mod tests {
         runtime.text_state.voice_autopan_enabled = true;
         runtime.text_state.voice_autopan_limit = 3000;
         for (slot, target) in [(0, 0), (1, 20)] {
-            runtime.text_state.voice_autopan_entries.insert(slot, VoiceAutopanEntry {
-                target, mode: 1, name_value: 0, name: format!("speaker{slot}"),
-            });
+            runtime.text_state.voice_autopan_entries.insert(
+                slot,
+                VoiceAutopanEntry {
+                    target,
+                    mode: 1,
+                    name_value: 0,
+                    name: format!("speaker{slot}"),
+                },
+            );
         }
-        assert!(runtime.load_named_audio(13, 8, PalSoundGroup::GROUP1, "speaker8_line",
-            0, 100, false, None, Some(&mut resources), Some(&mut audio)));
+        assert!(runtime.load_named_audio(
+            13,
+            8,
+            PalSoundGroup::GROUP1,
+            "speaker8_line",
+            0,
+            100,
+            false,
+            None,
+            Some(&mut resources),
+            Some(&mut audio)
+        ));
         let independent = runtime.game_audio[&(13, 8)];
-        assert!(runtime.load_voice_audio(7, PalSoundGroup::GROUP1, "chorus", 0, 100,
-            true, 0, Some(&mut resources), Some(&mut audio)));
-        assert_eq!(runtime.game_audio.len(), 9, "eight MIX lanes plus independent slot 8");
+        assert!(runtime.load_voice_audio(
+            7,
+            PalSoundGroup::GROUP1,
+            "chorus",
+            0,
+            100,
+            true,
+            0,
+            Some(&mut resources),
+            Some(&mut audio)
+        ));
+        assert_eq!(
+            runtime.game_audio.len(),
+            9,
+            "eight MIX lanes plus independent slot 8"
+        );
         assert_eq!(runtime.game_audio[&(13, 8)], independent);
         assert_eq!(audio.loaded_channel_count(PalSoundGroup::GROUP1), 9);
         let first = runtime.game_audio[&(13, 0)];
@@ -19221,8 +20411,17 @@ mod tests {
         assert_eq!(audio.channel_volume(second).unwrap().raw(), 0);
         assert_eq!(audio.channel_pan(first).unwrap(), -3000);
         assert_eq!(audio.channel_pan(second).unwrap(), 3000);
-        assert!(runtime.load_voice_audio(0, PalSoundGroup::GROUP1, "chorus", 0xC0, 100,
-            false, 0, Some(&mut resources), Some(&mut audio)));
+        assert!(runtime.load_voice_audio(
+            0,
+            PalSoundGroup::GROUP1,
+            "chorus",
+            0xC0,
+            100,
+            false,
+            0,
+            Some(&mut resources),
+            Some(&mut audio)
+        ));
         for slot in 0..8 {
             let handle = runtime.game_audio[&(13, slot)];
             assert_eq!(audio.channel_volume(handle).unwrap().raw(), 10000);
@@ -19231,12 +20430,52 @@ mod tests {
         // A following ordinary ADV line releases every member of the chorus.
         let (assets, _) = empty_core_assets(false);
         let voice = runtime.store_dynamic_string("speaker0_line.wav".into());
-        runtime.try_play_text_voice(voice, &assets, Nls::ShiftJis,
-            Some(&mut resources), Some(&mut audio));
+        runtime.try_play_text_voice(
+            voice,
+            false,
+            &assets,
+            Nls::ShiftJis,
+            Some(&mut resources),
+            Some(&mut audio),
+        );
         assert_eq!(runtime.game_audio.len(), 2);
         assert!(runtime.game_audio.contains_key(&(13, 0)));
         assert_eq!(runtime.game_audio[&(13, 8)], independent);
         assert_eq!(audio.loaded_channel_count(PalSoundGroup::GROUP1), 2);
+
+        // The replay callback supplies a loop flag. The voice comes from the
+        // saved ADV arguments and the displayed line stays parked.
+        runtime.text_state.initialized = true;
+        runtime.text_state.last_text_args = [0, 1234, 0, voice];
+        runtime.text_state.last_text_value = 1234;
+        let snapshot = runtime.capture_save_snapshot();
+        runtime.restore_save_snapshot(snapshot);
+        let prior_voice = runtime.game_audio[&(13, 0)];
+        audio
+            .set_channel_volume(prior_voice, PalVolume::from_raw(1000))
+            .unwrap();
+        runtime.stack.extend_from_slice(&[77, 0]);
+        assert!(matches!(
+            runtime.dispatch_text_stub(
+                12,
+                &assets,
+                Nls::ShiftJis,
+                Some(&mut resources),
+                Some(&mut audio),
+            ),
+            ExtCallOutcome::Value(1)
+        ));
+        assert_eq!(runtime.stack, [77]);
+        assert_eq!(runtime.text_state.last_text_value, 1234);
+        assert_eq!(runtime.text_voice_value(), voice);
+        assert_eq!(
+            audio
+                .channel_volume(runtime.game_audio[&(13, 0)])
+                .unwrap()
+                .raw(),
+            2500
+        );
+
         // voice_stop(-1) uses the same map and releases the complete group.
         runtime.stack = vec![0, -1];
         runtime.ext_audio_stop(13, PalSoundGroup::GROUP1, Some(&mut audio));
@@ -19263,16 +20502,26 @@ mod tests {
         runtime.text_state.voice_autopan_enabled = true;
         runtime.text_state.voice_autopan_limit = 3000;
         for (slot, name, target) in [(1, "VO", 5), (2, "VO01", 20)] {
-            runtime.text_state.voice_autopan_entries.insert(slot, VoiceAutopanEntry {
-                name: name.into(), target, mode: 1, name_value: 0,
-            });
+            runtime.text_state.voice_autopan_entries.insert(
+                slot,
+                VoiceAutopanEntry {
+                    name: name.into(),
+                    target,
+                    mode: 1,
+                    name_value: 0,
+                },
+            );
         }
         let entry = runtime.voice_autopan_match("vo01_clip", 0).unwrap();
         assert_eq!(entry.target, 5);
         assert_eq!(runtime.voice_autopan_value(entry, None), Some(-1500));
         assert!(runtime.voice_autopan_match("vo01_clip", 0x80).is_none());
         for (target, expected) in [(-1, -3000), (0, -3000), (10, 0), (20, 3000), (21, 3000)] {
-            let entry = VoiceAutopanEntry { target, mode: 1, ..Default::default() };
+            let entry = VoiceAutopanEntry {
+                target,
+                mode: 1,
+                ..Default::default()
+            };
             assert_eq!(runtime.voice_autopan_value(&entry, None), Some(expected));
         }
     }
@@ -19287,18 +20536,29 @@ mod tests {
         desc.position.x = 860.0;
         let sprite = sprites.create(desc);
         runtime.game_sprites.insert(7, sprite);
-        let mut audio = AudioSystem::new(crate::native_vm::audio::AudioConfig { enabled: false }).unwrap();
-        let data = kira::sound::static_sound::StaticSoundData {
+        let mut audio =
+            AudioSystem::new(crate::native_vm::audio::AudioConfig { enabled: false }).unwrap();
+        let data = crate::mixer::sound::static_sound::StaticSoundData {
             sample_rate: 44100,
-            frames: vec![kira::Frame::new(0.0, 0.0); 16].into(),
+            frames: vec![crate::mixer::Frame::new(0.0, 0.0); 16].into(),
             settings: Default::default(),
             slice: None,
         };
-        let handle = audio.load_static_data("voice", data, PalSoundGroup::GROUP1).unwrap();
+        let handle = audio
+            .load_static_data("voice", data, PalSoundGroup::GROUP1)
+            .unwrap();
         runtime.game_audio.insert((13, 0), handle);
-        runtime.text_state.voice_autopan_playing.insert(0, (handle, VoiceAutopanEntry {
-            target: 7, mode: 0, ..Default::default()
-        }));
+        runtime.text_state.voice_autopan_playing.insert(
+            0,
+            (
+                handle,
+                VoiceAutopanEntry {
+                    target: 7,
+                    mode: 0,
+                    ..Default::default()
+                },
+            ),
+        );
         runtime.update_voice_autopan(Some(&sprites), Some(&mut audio));
         assert_eq!(audio.channel_pan(handle).unwrap(), 0);
         sprites.get_mut(sprite).unwrap().position.x = 1820.0;
@@ -19356,8 +20616,10 @@ mod tests {
         let (assets, points) = empty_core_assets(false);
         let mut vm = ScriptRuntime::boot(0x6B4EC, ScriptRuntimeConfig::default());
         vm.stack = vec![99, 0, 6548];
-        assert_eq!(vm.dispatch_extcall(15, 2, &[], &assets, &points,
-            None, None, None, None, None), ExtCallOutcome::Value(1));
+        assert_eq!(
+            vm.dispatch_extcall(15, 2, &[], &assets, &points, None, None, None, None, None),
+            ExtCallOutcome::Value(1)
+        );
         assert_eq!(vm.stack, vec![99]);
         assert!(vm.save_state.armed);
         assert_eq!(vm.save_state.checkpoint.as_ref().unwrap().pc, 0x6B4EC);
@@ -19389,16 +20651,29 @@ mod tests {
 
     #[test]
     fn native_voice_info_applies_once_to_voice_text_history_and_mix_members() {
-        let root = std::env::temp_dir().join(format!("sena_voice_info_{}_{}", std::process::id(),
-            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
+        let root = std::env::temp_dir().join(format!(
+            "sena_voice_info_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         std::fs::create_dir_all(&root).unwrap();
         let mut wav = Vec::new();
-        wav.extend(b"RIFF"); wav.extend(40u32.to_le_bytes());
-        wav.extend(b"WAVEfmt "); wav.extend(16u32.to_le_bytes());
-        wav.extend(1u16.to_le_bytes()); wav.extend(1u16.to_le_bytes());
-        wav.extend(8000u32.to_le_bytes()); wav.extend(16000u32.to_le_bytes());
-        wav.extend(2u16.to_le_bytes()); wav.extend(16u16.to_le_bytes());
-        wav.extend(b"data"); wav.extend(4u32.to_le_bytes()); wav.extend([0u8; 4]);
+        wav.extend(b"RIFF");
+        wav.extend(40u32.to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(1u16.to_le_bytes());
+        wav.extend(8000u32.to_le_bytes());
+        wav.extend(16000u32.to_le_bytes());
+        wav.extend(2u16.to_le_bytes());
+        wav.extend(16u16.to_le_bytes());
+        wav.extend(b"data");
+        wav.extend(4u32.to_le_bytes());
+        wav.extend([0u8; 4]);
         for name in ["vo01_line", "vo02_line", "VO01_upper", "unknown"] {
             std::fs::write(root.join(format!("{name}.wav")), &wav).unwrap();
         }
@@ -19419,41 +20694,110 @@ mod tests {
         vm.voice_ex_volume_percent.insert(1, 9);
         vm.stack = vec![1];
         vm.dispatch_extcall(13, 7, &[], &assets, &points, None, None, None, None, None);
-        for (slot, name, volume, enabled) in [(0, "vo", 40, 1), (1, "vo01", 20, 1),
-            (2, "VO", 80, 0), (-1, "", 15, 1)] {
+        for (slot, name, volume, enabled) in [
+            (0, "vo", 40, 1),
+            (1, "vo01", 20, 1),
+            (2, "VO", 80, 0),
+            (-1, "", 15, 1),
+        ] {
             let name = vm.store_dynamic_string(name.into());
             vm.stack = vec![991, enabled, volume, name, slot];
             vm.dispatch_extcall(13, 4, &[], &assets, &points, None, None, None, None, None);
             assert_eq!(vm.stack, vec![991]);
         }
         vm.stack = vec![50];
-        vm.dispatch_extcall(13, 2, &[], &assets, &points, None, None, None, Some(&mut audio), None);
+        vm.dispatch_extcall(
+            13,
+            2,
+            &[],
+            &assets,
+            &points,
+            None,
+            None,
+            None,
+            Some(&mut audio),
+            None,
+        );
         let voice = vm.store_dynamic_string("vo01_line".into());
         vm.stack = vec![991, 0, 0, voice, 0];
-        vm.dispatch_extcall(13, 0, &[], &assets, &points, Some(&mut resources), None, None, Some(&mut audio), None);
+        vm.dispatch_extcall(
+            13,
+            0,
+            &[],
+            &assets,
+            &points,
+            Some(&mut resources),
+            None,
+            None,
+            Some(&mut audio),
+            None,
+        );
         assert_eq!(vm.stack, vec![991]);
         let handle = vm.game_audio[&(13, 0)];
         assert_eq!(audio.channel_volume(handle).unwrap().raw(), 4000);
         assert_eq!(audio.effective_volume(handle).unwrap().raw(), 2000);
         let voice = vm.store_dynamic_string("vo02_line".into());
-        vm.try_play_text_voice(voice, &assets, Nls::ShiftJis, Some(&mut resources), Some(&mut audio));
-        assert_eq!(audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap().raw(), 4000);
+        vm.try_play_text_voice(
+            voice,
+            false,
+            &assets,
+            Nls::ShiftJis,
+            Some(&mut resources),
+            Some(&mut audio),
+        );
+        assert_eq!(
+            audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap().raw(),
+            4000
+        );
         vm.replay_history_voice("unknown", Some(&mut resources), Some(&mut audio));
-        assert_eq!(audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap().raw(), 1500);
-        assert!(vm.load_voice_audio(0, PalSoundGroup::GROUP1, "group", 0, 7, true, 0,
-            Some(&mut resources), Some(&mut audio)));
+        assert_eq!(
+            audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap().raw(),
+            1500
+        );
+        assert!(vm.load_voice_audio(
+            0,
+            PalSoundGroup::GROUP1,
+            "group",
+            0,
+            7,
+            true,
+            0,
+            Some(&mut resources),
+            Some(&mut audio)
+        ));
         for (lane, volume) in [(0, 4000), (1, 0), (2, 1500)] {
-            assert_eq!(audio.channel_volume(vm.game_audio[&(13, lane)]).unwrap().raw(), volume);
+            assert_eq!(
+                audio
+                    .channel_volume(vm.game_audio[&(13, lane)])
+                    .unwrap()
+                    .raw(),
+                volume
+            );
         }
-        assert!(vm.load_voice_audio(0, PalSoundGroup::GROUP1, "group", 0x40, 7, true, 0,
-            Some(&mut resources), Some(&mut audio)));
+        assert!(vm.load_voice_audio(
+            0,
+            PalSoundGroup::GROUP1,
+            "group",
+            0x40,
+            7,
+            true,
+            0,
+            Some(&mut resources),
+            Some(&mut audio)
+        ));
         for lane in 0..3 {
-            assert_eq!(audio.channel_volume(vm.game_audio[&(13, lane)]).unwrap(), PalVolume::MAX);
+            assert_eq!(
+                audio.channel_volume(vm.game_audio[&(13, lane)]).unwrap(),
+                PalVolume::MAX
+            );
         }
         vm.stack = vec![0];
         vm.dispatch_extcall(13, 7, &[], &assets, &points, None, None, None, None, None);
         vm.replay_history_voice("unknown", Some(&mut resources), Some(&mut audio));
-        assert_eq!(audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap(), PalVolume::MAX);
+        assert_eq!(
+            audio.channel_volume(vm.game_audio[&(13, 0)]).unwrap(),
+            PalVolume::MAX
+        );
         std::fs::remove_dir_all(root).unwrap();
     }
 
@@ -19690,7 +21034,10 @@ mod tests {
         let older = decode_runtime_save_snapshot(&mut older_bytes.as_slice()).expect("read v2");
         assert_eq!(older.version, 2);
         assert!(!older.resume_wait_click);
-        assert_eq!(older.text_alpha, None, "a save without the field has no alpha");
+        assert_eq!(
+            older.text_alpha, None,
+            "a save without the field has no alpha"
+        );
 
         let _ = std::fs::remove_dir_all(root);
     }
@@ -19736,7 +21083,10 @@ mod tests {
         assert!(runtime.should_suspend_wait_for_modal());
 
         runtime.suspend_wait_for_modal();
-        assert!(matches!(runtime.status, RuntimeStatus::Running { pc: 0x2000 }));
+        assert!(matches!(
+            runtime.status,
+            RuntimeStatus::Running { pc: 0x2000 }
+        ));
         assert_eq!(runtime.modal_wait_suspensions.len(), 1);
 
         // The engine injects the menu gosub: drain the queued point, push the
@@ -19753,7 +21103,10 @@ mod tests {
             Some(WaitRequest::Click),
             "the ADV click wait must be re-parked after the modal returns"
         );
-        assert!(matches!(runtime.status, RuntimeStatus::WaitClick { pc: 0x2000 }));
+        assert!(matches!(
+            runtime.status,
+            RuntimeStatus::WaitClick { pc: 0x2000 }
+        ));
         assert!(runtime.text_state.visible);
         assert!(runtime.text_state.show_wait_mark);
         assert!(runtime.modal_wait_suspensions.is_empty());
@@ -19813,6 +21166,94 @@ mod tests {
     }
 
     #[test]
+    fn persisted_save_releases_slot_cache_and_loads_from_disk() {
+        let root = std::env::temp_dir().join(format!(
+            "sena_rs_save_cache_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let (assets, _) = empty_core_assets(false);
+        let mut manager = ResourceManager::new(&root, Nls::ShiftJis);
+        let mut runtime = ScriptRuntime::boot(0x1000, ScriptRuntimeConfig::default());
+        runtime.save_state.armed = true;
+        runtime.save_state.checkpoint = Some(runtime.capture_save_snapshot());
+
+        // A failed write still leaves an in-session save available.
+        std::fs::create_dir_all(&root).unwrap();
+        let blocked_directory = original_save_path(&root, 3).parent().unwrap().to_owned();
+        std::fs::write(&blocked_directory, []).unwrap();
+        runtime.stack.extend_from_slice(&[0, 3]);
+        assert!(matches!(
+            runtime.dispatch_save_stub(0, &assets, Nls::ShiftJis, Some(&mut manager), None),
+            ExtCallOutcome::Value(1)
+        ));
+        assert!(runtime.save_state.snapshots.contains_key(&3));
+
+        // A successful retry replaces the in-memory copy with the disk file.
+        std::fs::remove_file(blocked_directory).unwrap();
+        runtime.stack.extend_from_slice(&[0, 3]);
+        assert!(matches!(
+            runtime.dispatch_save_stub(0, &assets, Nls::ShiftJis, Some(&mut manager), None),
+            ExtCallOutcome::Value(1)
+        ));
+        assert!(runtime.save_state.snapshots.is_empty());
+        assert!(original_save_path(&root, 3).is_file());
+
+        runtime.pc = 0x2000;
+        runtime.stack.push(3);
+        assert!(matches!(
+            runtime.dispatch_save_stub(1, &assets, Nls::ShiftJis, Some(&mut manager), None),
+            ExtCallOutcome::Value(1)
+        ));
+        assert_eq!(runtime.pc, 0x1000);
+        assert!(runtime.save_state.snapshots.is_empty());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn game_save_restores_large_sprite_and_rearms_checkpoint() {
+        let mut runtime = ScriptRuntime::boot(0x1000, ScriptRuntimeConfig::default());
+        let mut sprites = SpriteSystem::new();
+        let (width, height) = (1248, 3072);
+        let rgba = Arc::new(vec![255; width as usize * height as usize * 4]);
+        let handle = sprites
+            .create_shared_rgba_sprite(
+                width,
+                height,
+                rgba.clone(),
+                PalVec3::new(336, -1992, 0),
+                12,
+                "large-sprite",
+            )
+            .unwrap();
+        runtime.game_sprites.insert(12, handle);
+        let mut saved = runtime.capture_resumable_scene(Some(&sprites));
+        assert_eq!(saved.sprites.len(), 1);
+        saved.resume_wait_click = true;
+
+        let bytes = encode_runtime_save_snapshot(&saved).unwrap();
+        let snapshot = decode_runtime_save_snapshot(&mut bytes.as_slice()).unwrap();
+        let mut restarted = ScriptRuntime::boot(0x2000, ScriptRuntimeConfig::default());
+        let mut scene = SpriteSystem::new();
+        assert!(matches!(
+            restarted.restore_game_save(snapshot, Some(&mut scene)),
+            ExtCallOutcome::Wait {
+                request: WaitRequest::Click,
+                ..
+            }
+        ));
+        let sprite = scene.get(restarted.game_sprites[&12]).unwrap();
+        let texture = scene.surface(sprite.surface).unwrap().to_scene_texture();
+        assert_eq!((texture.width, texture.height), (width, height));
+        assert_eq!(texture.pixels.as_slice(), rgba.as_slice());
+        assert!(restarted.save_state.armed);
+        assert_eq!(restarted.resumable_save_snapshot().unwrap().pc, saved.pc);
+    }
+
+    #[test]
     fn save_page_keeps_all_slot_thumbnails_and_clears_them_on_refresh() {
         let root = std::env::temp_dir().join(format!(
             "sena_rs_save_page_{}_{}",
@@ -19867,16 +21308,20 @@ mod tests {
                 ExtCallOutcome::Value(1)
             ));
         }
+        // A preceding slot query can set last_slot even for an empty slot.
+        // The current screen capture is only for the next save operation.
+        runtime.save_state.last_slot = 11;
+        runtime.save_state.thumbnail_pixels = vec![255; 16];
+        runtime.stack.extend_from_slice(&[20, 390, 11, 77]);
+        runtime.ext_thumbnail_set(Some(&mut manager), Some(&mut sprites));
         assert_eq!(runtime.save_state.thumbnail_sprites.len(), 2);
-        assert!(runtime
-            .save_state
-            .thumbnail_sprites
-            .values()
-            .all(|handle| sprites.get(*handle).is_some_and(|sprite| {
+        assert!(runtime.save_state.thumbnail_sprites.values().all(|handle| {
+            sprites.get(*handle).is_some_and(|sprite| {
                 sprite.effective_priority() == canvas_priority
                     && sprite.color.alpha() == 255
                     && sprite.draw_command(&sprites).is_some()
-            })));
+            })
+        }));
         runtime.stack.extend_from_slice(&[60, 200, 1, 77]);
         runtime.ext_save_text_draw(Some(&mut manager), Some(&mut sprites));
         assert_eq!(runtime.save_state.text_sprites.len(), 1);
@@ -19885,13 +21330,15 @@ mod tests {
         assert!(text_sprite.source_name.contains("保存1"));
         assert_eq!(text_sprite.effective_priority(), canvas_priority);
         assert!(text_sprite.draw_command(&sprites).is_some());
-        assert!(sprites
-            .surface(text_sprite.surface)
-            .unwrap()
-            .to_scene_texture()
-            .pixels
-            .chunks_exact(4)
-            .any(|pixel| pixel[3] != 0));
+        assert!(
+            sprites
+                .surface(text_sprite.surface)
+                .unwrap()
+                .to_scene_texture()
+                .pixels
+                .chunks_exact(4)
+                .any(|pixel| pixel[3] != 0)
+        );
         let handles = runtime
             .save_state
             .thumbnail_sprites
@@ -19902,9 +21349,11 @@ mod tests {
         runtime.clear_save_drawings(&mut sprites, 77);
         assert!(runtime.save_state.thumbnail_sprites.is_empty());
         assert!(runtime.save_state.text_sprites.is_empty());
-        assert!(handles
-            .into_iter()
-            .all(|handle| sprites.get(handle).is_none()));
+        assert!(
+            handles
+                .into_iter()
+                .all(|handle| sprites.get(handle).is_none())
+        );
         let _ = std::fs::remove_dir_all(root);
     }
 
@@ -20021,8 +21470,12 @@ mod tests {
     fn completed_sprite_transition_releases_old_image_in_game_wrapper() {
         let mut runtime = ScriptRuntime::boot(0x1000, ScriptRuntimeConfig::default());
         let mut sprites = SpriteSystem::new();
-        let first = sprites.create_rgba_sprite(1, 1, vec![255; 4], PalVec3::default(), 0, "new").unwrap();
-        let second = sprites.create_rgba_sprite(1, 1, vec![128; 4], PalVec3::default(), 0, "old").unwrap();
+        let first = sprites
+            .create_rgba_sprite(1, 1, vec![255; 4], PalVec3::default(), 0, "new")
+            .unwrap();
+        let second = sprites
+            .create_rgba_sprite(1, 1, vec![128; 4], PalVec3::default(), 0, "old")
+            .unwrap();
         let transition = sprites.create_transition_handle();
         runtime.game_sprites.insert(0, first);
         runtime.game_sprite_transition_sources.insert(0, second);
@@ -20149,11 +21602,13 @@ mod tests {
             .pixels;
         assert!(thumb_pixels.iter().any(|&value| value != 0));
         let text_handle = *runtime.save_state.text_sprites.values().next().unwrap();
-        assert!(sprites
-            .get(text_handle)
-            .unwrap()
-            .draw_command(&sprites)
-            .is_some());
+        assert!(
+            sprites
+                .get(text_handle)
+                .unwrap()
+                .draw_command(&sprites)
+                .is_some()
+        );
         assert!(read_runtime_save_snapshot(&root, 5).is_err());
         assert!(read_runtime_save_snapshot(&root, 10).is_err());
 
@@ -20294,10 +21749,8 @@ mod tests {
         let mut resource_manager =
             ResourceManager::bootstrap(&root, Nls::ShiftJis).expect("game root");
         let assets = CoreAssets::load(&mut resource_manager, None).expect("core assets");
-        let mut runtime = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut runtime =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         let snapshot = runtime
             .import_original_save(&root, 0, &assets)
             .expect("original save010 should import");
@@ -20342,10 +21795,8 @@ mod tests {
         let mut resource_manager =
             ResourceManager::bootstrap(&root, Nls::ShiftJis).expect("game root");
         let assets = CoreAssets::load(&mut resource_manager, None).expect("core assets");
-        let mut runtime = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut runtime =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         // Enter the ADV section through the original save parked on the first
         // line, then arm saving the way the script's savepoint extcall does.
         let snapshot = runtime
@@ -20382,10 +21833,8 @@ mod tests {
 
         // Restoring into a fresh runtime resumes at the parked line and the
         // next click advances into the following line (text id 6692).
-        let mut restored = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut restored =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         restored.restore_save_snapshot(checkpoint);
         assert!(restored.text_state.visible);
         assert_eq!(restored.text_state.last_text_value, 6649);
@@ -20419,10 +21868,8 @@ mod tests {
             eprintln!("audio device unavailable; skipping bgm replay fixture");
             return;
         }
-        let mut runtime = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut runtime =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         assert!(runtime.load_named_audio(
             4,
             0,
@@ -20443,8 +21890,7 @@ mod tests {
         assert_eq!(snapshot.bgm_tracks[0].name, "BGM01");
         assert!(snapshot.bgm_tracks[0].looping);
         let bytes = encode_runtime_save_snapshot(&snapshot).expect("encode v5");
-        let decoded =
-            decode_runtime_save_snapshot(&mut bytes.as_slice()).expect("decode v5");
+        let decoded = decode_runtime_save_snapshot(&mut bytes.as_slice()).expect("decode v5");
         assert_eq!(decoded.bgm_tracks.len(), 1);
         assert_eq!(decoded.bgm_tracks[0].name, "BGM01");
         // The saving session is over; its channels do not share the audio
@@ -20454,10 +21900,8 @@ mod tests {
         // The runtime that loads the save is playing a different track.  Audio
         // handles are slot ids, so prove the release through the slot's loop
         // region instead: it survives a stale slot but not release+reload.
-        let mut restored = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut restored =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         assert!(restored.load_named_audio(
             4,
             1,
@@ -20515,18 +21959,11 @@ mod tests {
         );
         assert!(matches!(outcome, ExtCallOutcome::Value(1)));
 
-        let mut loaded = ScriptRuntime::boot(
-            assets.script_entry_pc,
-            ScriptRuntimeConfig::default(),
-        );
+        let mut loaded =
+            ScriptRuntime::boot(assets.script_entry_pc, ScriptRuntimeConfig::default());
         loaded.stack.push(slot);
-        let outcome = loaded.dispatch_save_stub(
-            1,
-            &assets,
-            Nls::ShiftJis,
-            Some(&mut resource_manager),
-            None,
-        );
+        let outcome =
+            loaded.dispatch_save_stub(1, &assets, Nls::ShiftJis, Some(&mut resource_manager), None);
         assert!(matches!(
             outcome,
             ExtCallOutcome::Value(1) | ExtCallOutcome::Wait { .. }

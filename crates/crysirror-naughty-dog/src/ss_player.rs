@@ -5,6 +5,43 @@ use crate::dc::{Dc, sid};
 use crate::script::{MAX_ARGS, Status};
 use anyhow::Result;
 
+/// Original fresh-game/chapter loadout (PPU 0x7e84cc). Not invoked on
+/// natural subnode or level changes; an empty saved loadout is legitimate.
+pub(super) fn reset_starting_weapons(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
+    if let Some(&set) = dc.symbols.get(&sid("*player-starting-weapons*")) {
+        inner.weapons.clear();
+        inner.current_weapon = None;
+        inner.holstered = true;
+        for slot in 0..4 {
+            let weapon = dc.mem.u32(set + 16 * slot + 4)?;
+            if weapon != 0 && weapon != sid("none") {
+                inner.weapons.insert(weapon, dc.mem.u32(set + 16 * slot + 8)? as i32);
+                inner.current_weapon.get_or_insert(weapon);
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 0x575ed0 records player position, distance threshold and time budget.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct MoveTracker {
+    start: glam::Vec3,
+    radius_sq: f32,
+    expires: f64,
+}
+impl MoveTracker {
+    fn new(start: [f32; 3], distance: f32, timeout: f32, now: f64) -> Self {
+        Self { start: start.into(), radius_sq: distance * distance, expires: now + f64::from(timeout) }
+    }
+    /// sub_575f1c checks the timer first, then squared displacement (not
+    /// accumulated travel). Both calls can occur in the same native tick.
+    pub(super) fn sample(self, at: [f32; 3], now: f64) -> [Option<u32>; 2] {
+        [(now >= self.expires).then_some(0x9ebe_1a10),
+         (self.start.distance_squared(at.into()) > self.radius_sq).then_some(0x0224_6218)]
+    }
+}
+
 /// Script setting keys. `sub_15F480(owner, variable, value, priority)`
 /// overrides a setting variable for 9 frames (`sub_15E628`, expiry frame
 /// + 9). Natives whose owner sid is their own name are keyed by it; those
@@ -34,6 +71,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-disable-blindfire-targeting", 0x00f5_0529),
     ("player-no-reload", 0x00f5_041c),
     ("player-disable-melee", 0x00f5_0534),
+    ("player-force-hanging", SETTING_FORCE_HANG),
     ("player-disable-flat-jump", 0x00f5_04e7),
     ("journal-disable", 0x00f5_0538),
     ("disable-follow-camera-collision", 0x00f5_047b),
@@ -41,6 +79,7 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("player-disable-cover-exit-over", 0x00f5_047e),
     ("force-stealth-off", 0x00e1_63f4),
     ("player-disable-jump", 0x00f5_04e4),
+    ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
     ("player-force-dyno-jump-up", 0x00f5_04e0),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
     ("player-force-stealth", 0x00f5_047c),
@@ -57,6 +96,8 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("sla-force-tackle", 0x00ec_6294),
     ("camera-shake-in-zoom-camera", 0x00f5_0532),
 ];
+pub const SETTING_FORCE_HANG: u32 = 0x00f5_04e2;
+pub const SETTING_DISABLE_EDGE_JUMP: u32 = 0x00f5_042d;
 pub const SETTING_DISABLE_JUMP: u32 = 0x00f5_04e4;
 pub const SETTING_DISABLE_COVER: u32 = 0x00f5_04ea;
 pub const SETTING_NO_RELOAD: u32 = 0x00f5_041c;
@@ -116,7 +157,7 @@ impl Ctx<'_> {
             // (player-disable-controls-explicit mask): as
             // `player-disable-controls`; mask 0 disables nothing.
             "player-disable-controls-explicit" => {
-                self.world.player_controls(n > 0 && a[0] == 0);
+                self.world.player_control_mask(if n == 0 { 0 } else { a[0] });
             }
             "set-player-invincible" => self.set_setting(SETTING_INVINCIBLE, 1),
             // Also clears the tutorial's pending state (`sub_15FDCC`).
@@ -167,17 +208,7 @@ impl Ctx<'_> {
             // 0}) over the saved set (`sub_7E84CC`) the player's inventory
             // is restored from; here it replaces the inventory.
             "weapon-set-reset" => {
-                if let Some(&set) = dc.symbols.get(&sid("*player-starting-weapons*")) {
-                    self.inner.weapons.clear();
-                    self.inner.current_weapon = None;
-                    for slot in 0..4 {
-                        let weapon = dc.mem.u32(set + 16 * slot + 4)?;
-                        if weapon != 0 && weapon != sid("none") {
-                            self.inner.weapons.insert(weapon, dc.mem.u32(set + 16 * slot + 8)? as i32);
-                            self.inner.current_weapon.get_or_insert(weapon);
-                        }
-                    }
-                }
+                reset_starting_weapons(dc, self.inner)?;
                 return ok(0);
             }
             // (player-set-prone-mode settings): the prone settings record
@@ -445,24 +476,69 @@ impl Ctx<'_> {
             }
             // (pad-get-button-press-interval pad button).
             "pad-get-button-press-interval" => okf(self.world.button_press_interval(if n > 0 { a[0] } else { 0 }, if n > 1 { a[1] } else { 0 })),
-            // The start-phase family matches the player's current foot
-            // positions against the clip's foot channels (`sub_4F5468`,
-            // `sub_4F4DD0`); not decoded: phase 0.
-            "calc-start-phase" | "calc-start-phase-range" | "calc-start-phase-max-frames" => okf(0.),
-            // (calc-new-phase-from-speed phase …): the phase is kept.
-            "calc-new-phase-from-speed" => okf(f(0, 0.)),
-            // (choose-stumble-anim …anims): the first candidate (the
-            // direction choice, `player-choose-stumble-dir`, is not decoded).
-            "choose-stumble-anim" => ok(if n > 1 { a[1] } else { 0 }),
-            // (get-grapple-ap-ref attacker victim): the victim's frame.
+            "calc-start-phase" | "calc-start-phase-range" | "calc-start-phase-max-frames" | "calc-new-phase-from-speed" => {
+                let op = crate::player::phase_native(sid(name)).expect("phase native");
+                okf(op.evaluate(&a[..n], |id| self.world.player_clip(id), || self.world.player_ankles())?)
+            }
+            "choose-stumble-anim" => {
+                if n < 12 {
+                    self.inner.error("choose-stumble-anim: expected twelve arguments".into());
+                    return ok(0);
+                }
+                let who = self.object(a[0]);
+                let actor = who == sid("player") || self.world.npc(who).is_some();
+                let Some((pos, rot)) = self.world.locator(who).filter(|_| actor) else {
+                    self.inner.error("choose-stumble-anim: missing character".into());
+                    return ok(0);
+                };
+                let desired = match a[1] {
+                    0 => glam::Vec3::Z, 1 => -glam::Vec3::Z, 2 => glam::Vec3::X, 3 => -glam::Vec3::X,
+                    dir => anyhow::bail!("choose-stumble-anim: invalid direction {dir}"),
+                };
+                let rot = glam::Quat::from_array(rot);
+                let flat = |axis: glam::Vec3| (rot * axis * glam::vec3(1., 0., 1.)).normalize_or_zero();
+                let (forward, right) = (flat(glam::Vec3::Z), flat(glam::Vec3::X));
+                for (i, direction) in [forward, -forward, -right, right].into_iter().enumerate() {
+                    if desired.dot(direction) > 0.707 {
+                        if a[2 + i] != 0 && self.world.stumble_clearance(pos.into(), direction, f(8 + i, 0.))? {
+                            return ok(a[2 + i]);
+                        }
+                        break;
+                    }
+                }
+                ok(a[6 + usize::from(self.next_random() >= 0x8000_0000)])
+            }
+            // sub_677508 anchors on the victim at the higher of the two roots,
+            // facing horizontally from the attacker toward the victim.
             "get-grapple-ap-ref" => {
                 if n < 2 {
                     self.inner.error("get-grapple-ap-ref: not enough parameters".into());
                     return ok(0);
                 }
-                match self.world.locator(a[1]) {
-                    Some((p, q)) => ok(crate::ss::rail_natives::alloc_frame(dc, p, q)?),
-                    None => {
+                let character = |id| {
+                    (id == sid("player") || self.world.npc(id).is_some())
+                        .then(|| self.world.locator(id)).flatten()
+                };
+                let attacker_id = self.object(a[0]);
+                match (character(attacker_id), character(self.object(a[1]))) {
+                    (Some((attacker, _)), Some((mut victim, _))) => {
+                        let dx = victim[0] - attacker[0];
+                        let dz = victim[2] - attacker[2];
+                        let yaw = if dx * dx + dz * dz > 1e-30 { dx.atan2(dz) } else { std::f32::consts::PI };
+                        victim[1] = victim[1].max(attacker[1]);
+                        let rot = glam::Quat::from_rotation_y(yaw);
+                        let address = crate::ss::rail_natives::alloc_frame(dc, victim, rot.to_array())?;
+                        if let Some(parent) = self.world.binding_parent(attacker_id)
+                            && let Some(basis) = super::FrameBinding::parent_pose(self.world, parent)
+                        {
+                            let world = glam::Mat4::from_rotation_translation(rot, victim.into());
+                            self.inner.bound_frames.insert(address, super::FrameBinding {
+                                parent, generation: self.world.binding_generation(parent), local: basis.inverse() * world,
+                            });
+                        }
+                        ok(address)
+                    }
+                    _ => {
                         self.inner.error("get-grapple-ap-ref: could not find attacker and victim".into());
                         ok(0)
                     }
@@ -478,9 +554,15 @@ impl Ctx<'_> {
                 self.inner.error("set-walk-mode: This is no longer supported, talk to a programmer!".into());
                 ok(0)
             }
-            // Recorded without a consumer: animation update rate, move
-            // tracker, jump spawner, binoculars, health regeneration.
-            "player-lerp-anim-update-rate" | "player-enable-move-tracker" | "set-player-jump-spawner" | "show-binoculars" | "set-health-parameters" => ok(0),
+            "player-enable-move-tracker" => {
+                if n >= 2 && let Some((at, _)) = self.world.locator(sid("player")) {
+                    self.inner.move_tracker = Some(MoveTracker::new(at, f32::from_bits(a[0]), f32::from_bits(a[1]), self.world.now()));
+                }
+                ok(0)
+            }
+            // Still without a consumer: animation update rate, jump spawner,
+            // binoculars and health regeneration.
+            "player-lerp-anim-update-rate" | "set-player-jump-spawner" | "show-binoculars" | "set-health-parameters" => ok(0),
             _ => Ok(None),
         }
     }
@@ -500,4 +582,18 @@ pub enum PlayerRequest {
     Ragdoll,
     Fire,
     MeleeDamage(u32),
+}
+
+
+#[cfg(test)]
+mod move_tracker_tests {
+    use super::MoveTracker;
+    #[test]
+    fn native_distance_is_strict_and_both_edges_have_a_defined_order() {
+        let t = MoveTracker::new([4., 5., 6.], 5., 2., 10.);
+        assert_eq!(t.sample([7., 9., 6.], 11.9), [None, None]);
+        assert_eq!(t.sample([4., 5., 11.1], 11.9), [None, Some(0x02246218)]);
+        assert_eq!(t.sample([4., 5., 6.], 12.), [Some(0x9ebe1a10), None]);
+        assert_eq!(t.sample([4., 5., 11.1], 12.), [Some(0x9ebe1a10), Some(0x02246218)]);
+    }
 }

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Resource archive ports from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 mod images;
 mod keyed;

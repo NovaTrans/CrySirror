@@ -1,0 +1,31 @@
+[package]
+name = "crysirror-livemaker"
+description = "LiveMaker LSB chart VM over CrySirror services (adopt)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+# LSB/TpWord/LPB layouts are translated from pylivemaker (GPL-3.0-or-later).
+license = "GPL-3.0-or-later"
+publish = false
+
+[dependencies]
+chrono = { version = "0.4", default-features = false }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+bincode = "=1.3.3"
+encoding_rs = "0.8"
+xml-rs = "0.8"
+log = "0.4"
+crysirror-formats-arc.workspace = true
+crysirror-image.workspace = true
+crysirror-core.workspace = true
+crysirror-win32.workspace = true
+crysirror-resource.workspace = true
+crysirror-tasks.workspace = true
+crysirror-runtime.workspace = true
+
+[dev-dependencies]
+crysirror-scene = { workspace = true }
+crysirror-shaders.workspace = true
+tempfile = "3.12"

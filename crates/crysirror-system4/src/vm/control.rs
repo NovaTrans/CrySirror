@@ -1,4 +1,4 @@
-// Native VM control/introspection from xsystem4 vm.c a85467d78e (GPL2+) plus
+// Native VM control/introspection from xsystem4 vm.c a85467d78e plus
 // reviewed original Sys42VM.dll peek-counter ABI (see SOURCE.json).
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 use super::*;

@@ -1,4 +1,4 @@
-// xsystem4 a85467d vm.c/page.c array sorting policy (GPL2+).
+// xsystem4 a85467d vm.c/page.c array sorting policy.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // AIN callback continuations retain native typed values and ownership. No C
 // interpreter/function pointer/qsort callback runs inside a host service.

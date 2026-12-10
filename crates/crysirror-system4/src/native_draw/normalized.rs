@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native declarations/fragment/blend policy: complete pinned
+// Native declarations/fragment/blend policy: complete pinned
 // xsystem4 DrawGraph.c, draw.c and their fragment shaders (Nunuhara Cabbage).
 // Rust (C)2026 CrySirror contributors. No pixel loop or renderer is imported.
 use super::*;

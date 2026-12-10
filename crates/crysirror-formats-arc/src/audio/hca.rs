@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Container/output policy adapted from arc_unpacker, Copyright (C) 2016 rr-.
 //! Pinned pure-Rust CRI codec through a bounded engine-resource adapter.
 //! Full blocks and 32767/truncate PCM conversion preserve arc_unpacker's policy.
 use super::{at, Audio};

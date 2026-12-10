@@ -330,6 +330,12 @@ pub struct Material<T = String> {
     pub occlusion_strength: f32,
     /// Dielectric specular strength (KHR_materials_specular `specularFactor`).
     pub specular_factor: f32,
+    /// Multiplier of this drawable's indirect illumination only; never scales its key light.
+    #[serde(skip_serializing_if="unit_scale")]
+    pub indirect_light_scale: f32,
+    /// At a value of one in the runtime UV mask, multiply linear albedo by this value.
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub uv_mask_diffuse: Option<f32>,
     /// Opaque, mask (cutout) or one of the transparent blend modes.
     pub alpha_mode: AlphaMode,
     /// Explicit raster queue and forward depth state. Omission keeps the alpha mode's default passes.
@@ -382,6 +388,7 @@ pub struct Material<T = String> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub toon: Option<ToonShading<T>>,
 }
+fn unit_scale(v:&f32)->bool{*v==1.}
 impl<T> Default for Material<T> {
     fn default() -> Self {
         Self {
@@ -394,6 +401,8 @@ impl<T> Default for Material<T> {
             normal_encoding: NormalEncoding::Rgb,
             occlusion_strength: 1.,
             specular_factor: 1.,
+            indirect_light_scale: 1.,
+            uv_mask_diffuse: None,
             alpha_mode: AlphaMode::Opaque,
             raster_queue: None,
             alpha_cutoff: 0.5,
@@ -470,6 +479,9 @@ impl<T> Material<T> {
                     self.emissive_texture.is_some() && !self.alpha_mode.transparent(),
                     "RGB lightmaps require a lightmap texture and an opaque or masked material"
                 ),
+                crate::effect::ShaderEffect::AuthoredEyeReflection { .. } => ensure!(
+                    !self.unlit && self.alpha_mode == AlphaMode::Opaque && self.emissive_texture.is_some(),
+                    "authored eye reflection needs an opaque lit surface and local reflection atlas"),
                 crate::effect::ShaderEffect::LayeredBlinn { .. } => ensure!(
                     !self.unlit && self.alpha_mode == AlphaMode::Opaque,
                     "layered Blinn requires opaque lit surfaces"
@@ -508,6 +520,8 @@ impl<T> Material<T> {
             .all(|x| x.is_finite() && (0.0..=1.).contains(x)),
             "material scalar must be finite 0..1"
         );
+        ensure!(self.uv_mask_diffuse.is_none_or(|v|v.is_finite() && v>=0.),"invalid UV mask albedo multiplier");
+        ensure!(self.indirect_light_scale.is_finite(), "nonfinite indirect light scale");
         ensure!(
             self.normal_scale.is_finite() && self.normal_scale.abs() <= 100.,
             "material normal scale"

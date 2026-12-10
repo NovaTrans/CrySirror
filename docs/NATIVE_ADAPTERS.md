@@ -58,6 +58,7 @@ The [desktop guide](DESKTOP_API.md) lists the available launch options.
 | [Artemis / pf8](../crates/crysirror-artemis/README.md) | `pf8` volumes with `SHA-1(index)` payload pads, Artemis Script `.iet`/`.asb` tag streams, the Lua 5.1 framework and `CLua` surface, layers, text, audio and native save containers. |
 | [Bishop / BSXX](#bishop) | BSA archives, BSG/GSA images, `BSXScript 3.3` containers on the shared Lua VM, `.layout` panels and `*_anim_sc.txt` playlists over the shared frame clock, the 638-row native denominator (3 `Handled`) and the native save envelope. The retail boot stalls at `LoadExScript` ([crate](../crates/crysirror-bishop/README.md)). |
 | [Pasture (Prison / cabi)](#pasture) | The private engine's format layer (`.tad` picture containers, the exe-embedded text pool, the 261-slot `system.dat`, the `save.dat` record layout) and a native-logic port of its first title archive: the day, economy, trust and outcome rules. |
+| [LiveMaker](native-api/livemaker.md) | VF archives (executable-appended, `.dat`/`.ext`, split parts), GAL/GALX graphics, LSB charts (LiveMaker 2/3), components, message boxes and sounds. Built from published format research without a test title; many commands are not yet available ([crate](../crates/crysirror-livemaker/README.md)). |
 
 ## KiriKiri
 
@@ -356,6 +357,19 @@ examination flow, and the per-record update at `0x29480`. The original
 `SATD-pasture-save-import`. The original program is never executed; see
 [native-api/pasture.md](native-api/pasture.md) and the
 [validation note](validation/pasture.md).
+
+## LiveMaker
+
+LiveMaker 2 and 3 games (RuneWorks LiveMaker / LiveNovel) are detected from
+the archive appended to the game executable, or from `*.dat`/`*.ext` files.
+The archive is read in place. `live.lpb` names the first chart.
+
+Charts run with their variables, branches, loops, calls, image, box and
+message objects, typed text with page breaks and sounds. Transitions (`Flip`),
+movies, menus, saves, LiveNovel text events and many functions are not
+available yet; the game stops with the command name when it reaches one. No
+LiveMaker title has been tested, so support is incomplete. See the
+[command list](native-api/livemaker.md).
 
 ## Network storage
 

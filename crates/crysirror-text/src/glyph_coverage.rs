@@ -336,3 +336,40 @@ pub fn oblique_box_sum(
     }
     box_sum_rect(&pixels, w, height, radius_x, radius_y)
 }
+
+/// Synthetic italic (oblique) of an RGBA glyph cell: each row shifts right by
+/// `round((baseline_row − y) · slope)` pixels, so the baseline stays in
+/// place, ascenders lean right and descenders left. Returns the new pixels,
+/// their width and the change of the cell's x origin (≤ 0).
+pub fn oblique_rgba(rgba: &[u8], width: usize, height: usize, baseline_row: i32, slope: f32) -> (Vec<u8>, usize, i32) {
+    if width == 0 || height == 0 || rgba.len() != width * height * 4 {
+        return (rgba.to_vec(), width, 0);
+    }
+    let shift = |y: usize| ((baseline_row - y as i32) as f32 * slope).round() as i32;
+    let (lo, hi) = (0..height).map(shift).fold((0, 0), |(lo, hi), s| (lo.min(s), hi.max(s)));
+    let out_width = width + (hi - lo) as usize;
+    let mut out = vec![0u8; out_width * height * 4];
+    for y in 0..height {
+        let dx = (shift(y) - lo) as usize;
+        let src = &rgba[y * width * 4..(y + 1) * width * 4];
+        let at = (y * out_width + dx) * 4;
+        out[at..at + width * 4].copy_from_slice(src);
+    }
+    (out, out_width, lo)
+}
+
+#[cfg(test)]
+mod oblique_tests {
+    use super::oblique_rgba;
+
+    #[test]
+    fn leans_about_the_baseline() {
+        // 1×3 column, baseline at row 2: top row moves 2 px with slope 1.
+        let px = [255u8; 4];
+        let rgba: Vec<u8> = (0..3).flat_map(|_| px).collect();
+        let (out, w, dx) = oblique_rgba(&rgba, 1, 3, 2, 1.0);
+        assert_eq!((w, dx), (3, 0));
+        assert_eq!(out[(0 * 3 + 2) * 4 + 3], 255);
+        assert_eq!(out[(2 * 3) * 4 + 3], 255);
+    }
+}

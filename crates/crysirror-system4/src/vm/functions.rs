@@ -1,4 +1,4 @@
-// Native AIN function/message/label policy. GPL-2.0-or-later.
+// Native AIN function/message/label policy.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // xsystem4 a85467d vm.c, plus owner Sys42VM's original OJMP/SJUMP ABI:
 // see SOURCE.json. There is no text layout, event loop or hosted interpreter.

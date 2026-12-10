@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 //! First-class bounded NScripter text VM. Rendering, text layout/reveal, images,
 //! audio and UI state are CrySirror services; no legacy engine is hosted.
 #![forbid(unsafe_code)]

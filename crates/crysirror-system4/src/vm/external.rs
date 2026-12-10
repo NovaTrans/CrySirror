@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Typed native HLL arguments and completion. No host pointers enter VM state.
 use super::*;
 #[derive(Clone, Debug, PartialEq, Eq)]

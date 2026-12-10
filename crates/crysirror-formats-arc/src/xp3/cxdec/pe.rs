@@ -1,6 +1,4 @@
 // Portions adapted from xmoezzz/xp3-brute, revision c82cb14302138125640478556723705aa720007b.
-// Copyright (c) xp3-brute contributors; modifications CrySirror contributors.
-// MIT License: see NOTICE-MIT in this directory.
 //! Bounded PE32 section view and embedded `internal module` extraction
 //! (upstream `src/legacy_cxdec.rs` PeImage and `src/embedded_pe.rs`).
 //! Pure data parsing: nothing is mapped, relocated or executed.

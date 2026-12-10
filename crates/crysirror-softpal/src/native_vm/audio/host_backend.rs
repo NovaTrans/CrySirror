@@ -1,6 +1,6 @@
 //! Native PCM pull backend, following siglus_rs's console mixer boundary.
 //! Each engine owns its sink; an audio thread never borrows the VM or FFI host.
-use kira::backend::{Backend, Renderer};
+use crate::mixer::backend::{Backend, Renderer};
 use std::sync::{Arc, Mutex};
 
 #[derive(Clone, Default)]
@@ -52,8 +52,8 @@ impl Drop for HostBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kira::sound::static_sound::{StaticSoundData, StaticSoundSettings};
-    use kira::{AudioManager, AudioManagerSettings, Frame};
+    use crate::mixer::sound::static_sound::{StaticSoundData, StaticSoundSettings};
+    use crate::mixer::{AudioManager, AudioManagerSettings, Frame};
     #[test]
     fn sink_pulls_stereo_and_survives_manager_teardown() {
         let sink = AudioSink::default();

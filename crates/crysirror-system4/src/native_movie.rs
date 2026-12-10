@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage,2023 kichikuou;
-// Rust (C)2026 CrySirror contributors. GPL-2.0-or-later.
+// Rust (C)2026 CrySirror contributors.
 //! PlayMovie native HLL policy over shared Media workers and retained Layers.
 //! xsystem4 a85467d PlayMovie.c/movie_{ffmpeg,plmpeg}.c were read completely.
 //! The reviewed Rance7 PlayMovie.dll (see load_movie profile) supplies the real

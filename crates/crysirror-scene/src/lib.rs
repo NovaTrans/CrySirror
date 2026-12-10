@@ -25,6 +25,7 @@ pub mod projected_mesh;
 pub mod reading_wait;
 pub mod sequence;
 pub mod strategy;
+pub mod surface_print;
 pub mod terrain;
 pub mod timeline_counter;
 pub mod ui;

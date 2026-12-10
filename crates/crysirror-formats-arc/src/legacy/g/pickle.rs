@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Archive policy adapted from arc_unpacker, Copyright (C) 2016 rr-.
 // Deliberately non-executable Ren'Py pickle subset, matching arc_unpacker.
 use super::*;
 pub(super) fn rpa(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {

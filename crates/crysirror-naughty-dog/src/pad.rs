@@ -73,6 +73,18 @@ impl Pad {
             right: [key(b::PAGE_DOWN) - key(b::DELETE), key(b::HOME) - key(b::END)],
         }
     }
+    pub(crate) fn filtered(self, enabled: bool, blocked_buttons: u32) -> Self {
+        if !enabled {
+            return Self::default();
+        }
+        Self {
+            held: self.held & !blocked_buttons,
+            pressed: self.pressed & !blocked_buttons,
+            released: self.released & !blocked_buttons,
+            ..self
+        }
+    }
+
     pub fn down(&self, button: u32) -> bool {
         self.held & button != 0
     }

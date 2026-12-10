@@ -1,4 +1,4 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 //! Decode original v5 instruction operands without executing or acknowledging
 //! native operations. A recognized layout does not establish VM support.
 use crate::{ain::Program, opcodes};

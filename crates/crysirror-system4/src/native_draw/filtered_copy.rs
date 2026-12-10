@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native semantics: pinned DrawGraph.c/draw.c, Nunuhara
+// Native semantics: pinned DrawGraph.c/draw.c, Nunuhara
 // Cabbage; reviewed original DrawGraph wrappers. Rust (C)2026 contributors.
 //! Only native rectangle/channel policy. Shared image jobs own all pixel work.
 use super::*;

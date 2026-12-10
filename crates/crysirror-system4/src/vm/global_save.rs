@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d src/savedata.c global/group semantics.
+// xsystem4 a85467d src/savedata.c global/group semantics.
 //! Native value graph only. Storage/compression run on the owning save worker.
 use super::*;
 use crate::native_save::codec::{Array, Named, Record, Save, Value};

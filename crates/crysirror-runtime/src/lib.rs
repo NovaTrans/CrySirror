@@ -28,6 +28,7 @@ mod audio_replacement;
 
 pub mod text_storage;
 pub mod text_input;
+pub mod translation;
 
 pub mod published_images;
 

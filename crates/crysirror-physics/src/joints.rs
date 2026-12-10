@@ -159,6 +159,23 @@ impl PhysicsWorld {
             generation,
         })
     }
+    /// Ball joint with a *coupled* circular swing cone about local X and
+    /// independent signed twist. Per-axis boxes do not preserve a cone.
+    pub fn create_swing_twist_joint(&mut self, a:BodyHandle, b:BodyHandle,
+        frames:[crate::Pose;2], twist:[f32;2], swing:f32) -> Result<JointHandle> {
+        for &f in &frames {validate_pose(f)?;}
+        ensure!(twist.iter().all(|v|v.is_finite()) && twist[0]<=twist[1]
+            && swing.is_finite() && (0.0..=std::f32::consts::PI).contains(&swing),"invalid ragdoll cone");
+        let mut data=GenericJoint::new(JointAxesMask::LIN_AXES);
+        data.set_local_frame1(iso(frames[0])).set_local_frame2(iso(frames[1]));
+        data.coupled_axes=JointAxesMask::ANG_Y|JointAxesMask::ANG_Z;
+        data.set_limits(JointAxis::AngX,twist).set_limits(JointAxis::AngY,[0.,swing]);
+        data.set_contacts_enabled(false);
+        let a=self.native_handle(a)?;let b=self.native_handle(b)?;ensure!(a!=b,"self joint");
+        self.pending_changes=true;let h=self.impulse_joints.insert(a,b,data,true);
+        self.joint_bodies.insert(h,(a,b));let (index,generation)=h.into_raw_parts();
+        Ok(JointHandle{client:self.client,world:self.nonce,index,generation})
+    }
     pub fn update_joint(&mut self, h: JointHandle, desc: &JointDesc) -> Result<()> {
         let h = self.native_joint(h)?;
         let data = joint(desc)?;

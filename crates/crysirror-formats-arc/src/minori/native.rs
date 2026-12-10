@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! Recover the PAZ reader's initialized data from a file-backed PE32 image.
 use super::*;
 use crysirror_resource::pe::PeData;

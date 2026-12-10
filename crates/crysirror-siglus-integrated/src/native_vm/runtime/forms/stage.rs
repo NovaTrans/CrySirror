@@ -119,7 +119,8 @@ fn normal_stage_form_id(ctx: &CommandContext) -> u32 {
 pub(crate) fn stage_storage_form_id(ctx: &CommandContext, raw_form_id: i32) -> u32 {
     let normal = normal_stage_form_id(ctx);
     let local = normal ^ EXCALL_LOCAL_NS_XOR;
-    let canonical_local = crate::native_vm::runtime::forms::codes::FORM_GLOBAL_STAGE ^ EXCALL_LOCAL_NS_XOR;
+    let canonical_local =
+        crate::native_vm::runtime::forms::codes::FORM_GLOBAL_STAGE ^ EXCALL_LOCAL_NS_XOR;
     if raw_form_id == local as i32 || raw_form_id == canonical_local as i32 {
         local
     } else {
@@ -149,7 +150,9 @@ fn mark_cgtable_look_from_object_create(
 
     // Original tnm_load_pct_d3d_sub() marks every source G00 in a composed
     // descriptor, not the descriptor string itself.
-    if let Some(component_names) = crate::native_vm::image_manager::g00_composite_component_names(name) {
+    if let Some(component_names) =
+        crate::native_vm::image_manager::g00_composite_component_names(name)
+    {
         for component_name in component_names {
             mark_cgtable_look_from_object_create(tables, false, &component_name);
         }
@@ -289,9 +292,11 @@ enum StageTarget {
 }
 
 fn load_thumb_image_id(ctx: &mut CommandContext, idx: i64) -> Option<ImageHandle> {
-    let dir = ctx.project_dir.join("savedata");
+    let dir = crate::native_vm::original_save::save_dir(&ctx.project_dir);
     for path in super::syscom::thumb_candidate_paths(&dir, idx) {
-        if let Some(path) = crate::native_vm::resource::resolve_game_file(&path).ok().flatten()
+        if let Some(path) = crate::native_vm::resource::resolve_game_file(&path)
+            .ok()
+            .flatten()
             && let Ok(img_id) = ctx.images.load_file(&path, 0)
         {
             return Some(img_id);
@@ -2569,8 +2574,10 @@ fn stage_wipe_btnselitem_lists(
     st.btnselitem_lists.insert(0, Vec::new());
     st.btn_select_states.insert(2, front_state);
     st.btn_select_states.insert(1, back_state.clone());
-    st.btn_select_states
-        .insert(0, crate::native_vm::runtime::globals::BtnSelectRuntimeState::default());
+    st.btn_select_states.insert(
+        0,
+        crate::native_vm::runtime::globals::BtnSelectRuntimeState::default(),
+    );
 
     if sync_global_front {
         ctx.globals.selbtn = back_state;
@@ -3160,6 +3167,73 @@ mod mwnd_color_tests {
     }
 
     #[test]
+    fn name_waku_template_and_set_waku_populate_the_name_window_frame() {
+        let mut ctx = CommandContext::new(std::path::PathBuf::from("."));
+        ctx.tables.mwnd_templates = vec![MwndTemplate {
+            name_waku_no: 0,
+            ..Default::default()
+        }];
+        ctx.tables.waku_templates = vec![
+            crate::native_vm::runtime::tables::WakuTemplate {
+                waku_file: "msg_frame".to_string(),
+                filter_file: "msg_filter".to_string(),
+                ..Default::default()
+            },
+            crate::native_vm::runtime::tables::WakuTemplate {
+                waku_file: "name_frame".to_string(),
+                filter_file: "name_filter".to_string(),
+                filter_margin: (1, 2, 3, 4),
+                filter_color: (10, 20, 30, 40),
+                filter_config_color: false,
+                filter_config_tr: true,
+                ..Default::default()
+            },
+        ];
+
+        let mut stage = StageFormState::default();
+        ensure_mwnd(&mut ctx, &mut stage, 0, 0);
+        let m = &stage.mwnd_lists[&0][0];
+        assert_eq!(m.msg_waku_no, Some(0));
+        assert_eq!(m.waku_file, "msg_frame");
+        assert_eq!(m.name_waku_no, Some(0));
+        assert_eq!(m.name_waku_file, "msg_frame");
+        assert_eq!(m.name_filter_file, "msg_filter");
+
+        // set_waku(msg, name) switches both frames independently.
+        apply_mwnd_waku_from_gameexe(&mut ctx, &mut stage, 0, 0, Some(0));
+        apply_mwnd_name_waku_from_gameexe(&ctx, &mut stage, 0, 0, Some(1));
+        let m = &stage.mwnd_lists[&0][0];
+        assert_eq!(m.msg_waku_no, Some(0));
+        assert_eq!(m.name_waku_no, Some(1));
+        assert_eq!(m.name_waku_file, "name_frame");
+        assert_eq!(m.name_filter_file, "name_filter");
+        assert_eq!(m.name_filter_margin, Some((1, 2, 3, 4)));
+        assert_eq!(m.name_filter_color, Some((10, 20, 30, 40)));
+        assert!(!m.name_filter_config_color);
+        assert!(m.name_filter_config_tr);
+
+        // -1 explicitly removes the name frame (the manual's "no frame").
+        apply_mwnd_name_waku_from_gameexe(&ctx, &mut stage, 0, 0, Some(-1));
+        let m = &stage.mwnd_lists[&0][0];
+        assert_eq!(m.name_waku_no, None);
+        assert!(m.name_waku_file.is_empty());
+    }
+
+    #[test]
+    fn name_waku_without_a_template_clears_the_frame() {
+        let mut ctx = CommandContext::new(std::path::PathBuf::from("."));
+        ctx.tables.mwnd_templates = vec![MwndTemplate::default()];
+        let mut stage = StageFormState::default();
+        ensure_mwnd(&mut ctx, &mut stage, 0, 0);
+        assert_eq!(stage.mwnd_lists[&0][0].name_waku_no, None);
+
+        apply_mwnd_name_waku_from_gameexe(&ctx, &mut stage, 0, 0, Some(7));
+        let m = &stage.mwnd_lists[&0][0];
+        assert_eq!(m.name_waku_no, None);
+        assert!(m.name_waku_file.is_empty());
+    }
+
+    #[test]
     fn message_colors_preserve_window_and_inline_overrides() {
         let mut ctx = CommandContext::new(std::path::PathBuf::from("."));
         ctx.tables.mwnd_templates = vec![MwndTemplate {
@@ -3203,7 +3277,7 @@ fn ensure_mwnd(ctx: &mut CommandContext, st: &mut StageFormState, stage_idx: i64
         return;
     }
 
-    let fallback_waku_no = if let Some(t) = ctx.tables.mwnd_templates.get(mwnd_idx).cloned() {
+    let fallback_waku_nos = if let Some(t) = ctx.tables.mwnd_templates.get(mwnd_idx).cloned() {
         if let Some(list) = st.mwnd_lists.get_mut(&stage_idx)
             && let Some(m) = list.get_mut(mwnd_idx)
         {
@@ -3289,13 +3363,14 @@ fn ensure_mwnd(ctx: &mut CommandContext, st: &mut StageFormState, stage_idx: i64
             m.close_anime_type = t.close_anime_type;
             m.close_anime_time = t.close_anime_time;
         }
-        Some(t.waku_no)
+        Some((t.waku_no, t.name_waku_no))
     } else {
         None
     };
 
-    if let Some(waku_no) = fallback_waku_no {
+    if let Some((waku_no, name_waku_no)) = fallback_waku_nos {
         apply_mwnd_waku_from_gameexe(ctx, st, stage_idx, mwnd_idx, Some(waku_no));
+        apply_mwnd_name_waku_from_gameexe(ctx, st, stage_idx, mwnd_idx, Some(name_waku_no));
     }
 
     if let Some(list) = st.mwnd_lists.get_mut(&stage_idx)
@@ -3338,6 +3413,30 @@ fn apply_mwnd_waku_template_fields(
         .map(|b| (b.pos_base, b.pos.0, b.pos.1))
         .collect();
     m.waku_face_pos = waku.face_pos.clone();
+}
+
+fn apply_mwnd_name_waku_template_fields(
+    m: &mut crate::native_vm::runtime::globals::MwndState,
+    waku_no: i64,
+    waku: &crate::native_vm::runtime::tables::WakuTemplate,
+) {
+    m.name_waku_no = Some(waku_no);
+    m.name_waku_file = waku.waku_file.clone();
+    m.name_filter_file = waku.filter_file.clone();
+    m.name_filter_margin = Some(waku.filter_margin);
+    m.name_filter_color = Some(waku.filter_color);
+    m.name_filter_config_color = waku.filter_config_color;
+    m.name_filter_config_tr = waku.filter_config_tr;
+}
+
+fn clear_mwnd_name_waku_template_fields(m: &mut crate::native_vm::runtime::globals::MwndState) {
+    m.name_waku_no = None;
+    m.name_waku_file.clear();
+    m.name_filter_file.clear();
+    m.name_filter_margin = None;
+    m.name_filter_color = None;
+    m.name_filter_config_color = false;
+    m.name_filter_config_tr = false;
 }
 
 fn clear_mwnd_waku_template_fields(m: &mut crate::native_vm::runtime::globals::MwndState) {
@@ -3618,6 +3717,9 @@ fn apply_mwnd_waku_from_gameexe(
         .get(mwnd_idx)
         .map(|t| t.waku_no)
         .unwrap_or(-1);
+    // Keep the existing message-window semantics: a missing or negative
+    // argument falls back to the Gameexe frame. Only the name argument treats
+    // an explicit -1 as "no name frame".
     let waku_no = requested_waku_no.unwrap_or(fallback);
     let waku_no = if waku_no < 0 { fallback } else { waku_no };
     let Some(waku) = (waku_no >= 0)
@@ -3671,6 +3773,40 @@ fn apply_mwnd_waku_from_gameexe(
         && let Some(m) = list.get_mut(mwnd_idx)
     {
         m.button_list = button_list;
+    }
+}
+
+fn apply_mwnd_name_waku_from_gameexe(
+    ctx: &CommandContext,
+    st: &mut StageFormState,
+    stage_idx: i64,
+    mwnd_idx: usize,
+    requested_waku_no: Option<i64>,
+) {
+    let fallback = ctx
+        .tables
+        .mwnd_templates
+        .get(mwnd_idx)
+        .map(|t| t.name_waku_no)
+        .unwrap_or(-1);
+    let waku_no = requested_waku_no.unwrap_or(fallback);
+    let Some(waku) = (waku_no >= 0)
+        .then_some(waku_no as usize)
+        .and_then(|idx| ctx.tables.waku_templates.get(idx))
+        .cloned()
+    else {
+        if let Some(list) = st.mwnd_lists.get_mut(&stage_idx)
+            && let Some(m) = list.get_mut(mwnd_idx)
+        {
+            clear_mwnd_name_waku_template_fields(m);
+        }
+        return;
+    };
+
+    if let Some(list) = st.mwnd_lists.get_mut(&stage_idx)
+        && let Some(m) = list.get_mut(mwnd_idx)
+    {
+        apply_mwnd_name_waku_template_fields(m, waku_no, &waku);
     }
 }
 
@@ -5099,9 +5235,11 @@ pub(crate) fn resolve_capture_file_path(
             expanded.push(base.with_extension("jpeg"));
         }
     }
-    expanded
-        .into_iter()
-        .find_map(|p| crate::native_vm::resource::resolve_game_file(&p).ok().flatten())
+    expanded.into_iter().find_map(|p| {
+        crate::native_vm::resource::resolve_game_file(&p)
+            .ok()
+            .flatten()
+    })
 }
 
 const TNM_SCALE_UNIT: i64 = 1000;
@@ -5160,7 +5298,10 @@ fn script_i64(args: &[Value], index: usize, default: i64) -> i64 {
     args.get(index).and_then(as_i64).unwrap_or(default)
 }
 
-fn object_event_list_default(ids: &crate::native_vm::runtime::constants::RuntimeConstants, op: i32) -> i32 {
+fn object_event_list_default(
+    ids: &crate::native_vm::runtime::constants::RuntimeConstants,
+    op: i32,
+) -> i32 {
     if (ids.obj_tr_rep != 0 && op == ids.obj_tr_rep)
         || (ids.obj_tr_rep_eve != 0 && op == ids.obj_tr_rep_eve)
     {
@@ -5178,7 +5319,8 @@ fn resolve_object_movie_path(
     // Original C_elm_object_movie resolves OBJECT.CREATE_MOVIE* through
     // tnm_find_omv, while the global MOV element uses tnm_find_mov. Keep
     // WMV/MPG/AVI on the global MOV path and OBJECT movies OMV-only.
-    crate::native_vm::resource::find_omv_path_with_append_dir(project_dir, append_dir, file_name).ok()
+    crate::native_vm::resource::find_omv_path_with_append_dir(project_dir, append_dir, file_name)
+        .ok()
 }
 
 fn resolve_filter_path(project_dir: &Path, raw: &str) -> Option<PathBuf> {
@@ -5195,7 +5337,10 @@ fn resolve_filter_path(project_dir: &Path, raw: &str) -> Option<PathBuf> {
     candidates.push(project_dir.join("dat").join(&norm));
 
     for c in candidates {
-        if let Some(path) = crate::native_vm::resource::resolve_game_file(&c).ok().flatten() {
+        if let Some(path) = crate::native_vm::resource::resolve_game_file(&c)
+            .ok()
+            .flatten()
+        {
             return Some(path);
         }
     }
@@ -5509,7 +5654,11 @@ fn object_string_glyph_layout(
     obj: &ObjectState,
     src: &str,
     vertical: bool,
-) -> (Vec<crate::native_vm::text_render::PositionedTextGlyph>, u32, u32) {
+) -> (
+    Vec<crate::native_vm::text_render::PositionedTextGlyph>,
+    u32,
+    u32,
+) {
     let chars: Vec<char> = ctx
         .font_cache
         .layout_profile()
@@ -5668,12 +5817,13 @@ fn object_string_text_style(
     ctx: &CommandContext,
     obj: &ObjectState,
 ) -> crate::native_vm::text_render::TextStyle {
-    let shadow_mode =
-        crate::native_vm::text_render::normalize_font_shadow_mode(if obj.string_param.shadow_mode == -1 {
+    let shadow_mode = crate::native_vm::text_render::normalize_font_shadow_mode(
+        if obj.string_param.shadow_mode == -1 {
             ctx.effective_font_shadow_mode()
         } else {
             obj.string_param.shadow_mode
-        });
+        },
+    );
     let (shadow, fuchi) = crate::native_vm::text_render::font_shadow_mode_flags(shadow_mode);
     crate::native_vm::text_render::TextStyle {
         color: table_color_or_default(&ctx.tables, obj.string_param.moji_color, (255, 255, 255)),
@@ -5686,7 +5836,9 @@ fn object_string_text_style(
     }
 }
 
-fn cpp_default_string_param(ctx: &CommandContext) -> crate::native_vm::runtime::globals::ObjectStringParam {
+fn cpp_default_string_param(
+    ctx: &CommandContext,
+) -> crate::native_vm::runtime::globals::ObjectStringParam {
     let mut p = crate::native_vm::runtime::globals::ObjectStringParam {
         moji_color: ctx.tables.mwnd_render.moji_color,
         shadow_color: ctx.tables.mwnd_render.shadow_color,
@@ -5742,7 +5894,8 @@ fn sync_sprite_visual_from_object_props(
         spr.color_b = obj.get_int_prop(ids, ids.obj_color_b).clamp(0, 255) as u8;
     }
     if ids.obj_blend != 0 {
-        spr.blend = crate::native_vm::layer::SpriteBlend::from_i64(obj.get_int_prop(ids, ids.obj_blend));
+        spr.blend =
+            crate::native_vm::layer::SpriteBlend::from_i64(obj.get_int_prop(ids, ids.obj_blend));
     }
     if ids.obj_light_no != 0 {
         spr.light_no = obj.get_int_prop(ids, ids.obj_light_no) as i32;
@@ -6879,7 +7032,8 @@ fn restore_object_backend_after_load(
                             obj.movie.height = height;
                             obj.movie.timer_ms = 0;
                             obj.movie.playing = !obj.movie.pause_flag;
-                            obj.movie.last_tick = Some(crate::native_vm::platform_time::Instant::now());
+                            obj.movie.last_tick =
+                                Some(crate::native_vm::platform_time::Instant::now());
                         }
                     }
                 } else {
@@ -7921,15 +8075,17 @@ fn dispatch_object_state_op(
         }
 
         match tail[0] {
-            crate::native_vm::runtime::constants::FRAMEACTION_COUNTER => dispatch_frame_action_counter(
-                ctx,
-                fa,
-                &tail[1..],
-                script_args,
-                rhs,
-                al_id,
-                ret_form,
-            ),
+            crate::native_vm::runtime::constants::FRAMEACTION_COUNTER => {
+                dispatch_frame_action_counter(
+                    ctx,
+                    fa,
+                    &tail[1..],
+                    script_args,
+                    rhs,
+                    al_id,
+                    ret_form,
+                )
+            }
             crate::native_vm::runtime::constants::FRAMEACTION_START => {
                 queue_finish(
                     ctx,
@@ -11727,11 +11883,12 @@ fn dispatch_object_state_op(
                             sy = i64::from(height);
                         }
                     } else if let Some(name) = obj.file_name.as_deref()
-                        && let Ok((path, _pct)) = crate::native_vm::resource::find_g00_image_with_append_dir(
-                            ctx.images.project_dir(),
-                            &ctx.globals.append_dir,
-                            name,
-                        )
+                        && let Ok((path, _pct)) =
+                            crate::native_vm::resource::find_g00_image_with_append_dir(
+                                ctx.images.project_dir(),
+                                &ctx.globals.append_dir,
+                                name,
+                            )
                         && let Ok(id) = ctx.images.load_file(&path, pat)
                         && let Some((width, height)) = ctx.images.original_size(&id)
                     {
@@ -14151,19 +14308,21 @@ fn mwnd_append_glyph(
     }
     let script_bold = ctx.effective_font_bold();
     let shadow_mode = ctx.effective_font_shadow_mode();
-    let (script_shadow, script_fuchi) = crate::native_vm::text_render::font_shadow_mode_flags(shadow_mode);
+    let (script_shadow, script_fuchi) =
+        crate::native_vm::text_render::font_shadow_mode_flags(shadow_mode);
     let body = m
         .message_pages
         .iter()
         .flat_map(|page| page.glyphs.iter())
         .chain(m.glyphs.iter())
         .filter(|g| !g.ruby);
-    let body_count =
-        if ctx.font_cache.layout_profile() == crate::native_vm::text_layout::TextLayoutProfile::Native {
-            body.count()
-        } else {
-            body.map(|g| g.reveal_index).max().unwrap_or(0)
-        };
+    let body_count = if ctx.font_cache.layout_profile()
+        == crate::native_vm::text_layout::TextLayoutProfile::Native
+    {
+        body.count()
+    } else {
+        body.map(|g| g.reveal_index).max().unwrap_or(0)
+    };
     let reveal_index = if ruby {
         body_count.max(1)
     } else {
@@ -14438,10 +14597,12 @@ fn mwnd_finish_ruby(ctx: &CommandContext, m: &mut MwndState) {
     }
     // Preserve original ruby distribution and integer rounding whenever the
     // display widths are unchanged, including ordinary Japanese annotations.
-    if ctx.font_cache.layout_profile() == crate::native_vm::text_layout::TextLayoutProfile::UnicodeCells
+    if ctx.font_cache.layout_profile()
+        == crate::native_vm::text_layout::TextLayoutProfile::UnicodeCells
         && ruby_chars.iter().any(|&ch| {
             ctx.font_cache.display_cell_width(ch, m.ruby_size.max(1))
-                != crate::native_vm::text_layout::TextLayoutProfile::Native.cell(ch, m.ruby_size.max(1))
+                != crate::native_vm::text_layout::TextLayoutProfile::Native
+                    .cell(ch, m.ruby_size.max(1))
         })
     {
         let profile = ctx.font_cache.layout_profile();
@@ -14980,7 +15141,9 @@ fn dispatch_mwnd_item_op(
     match k {
         MwndOpKind::SetWaku => {
             let requested = script_args.first().and_then(Value::as_i64);
+            let requested_name = script_args.get(1).and_then(Value::as_i64);
             apply_mwnd_waku_from_gameexe(ctx, st, stage_idx, mwnd_idx, requested);
+            apply_mwnd_name_waku_from_gameexe(ctx, st, stage_idx, mwnd_idx, requested_name);
             push_ok(ctx, ret_form);
             return true;
         }
@@ -15399,7 +15562,9 @@ fn dispatch_mwnd_item_op(
                 positional_i64(script_args, 1)
             }
             .unwrap_or(-1);
-            crate::native_vm::runtime::forms::global::remember_global_koe(ctx, koe_no, chara_no, is_ex_koe);
+            crate::native_vm::runtime::forms::global::remember_global_koe(
+                ctx, koe_no, chara_no, is_ex_koe,
+            );
             if !is_ex_koe {
                 m.koe = Some((koe_no, chara_no));
             }
@@ -15435,8 +15600,10 @@ fn dispatch_mwnd_item_op(
                     deferred_return = return_value;
                 }
                 _ if ex_wait => {
-                    ctx.wait
-                        .wait_audio(crate::native_vm::runtime::wait::AudioWait::KoeAny, ex_key_skip);
+                    ctx.wait.wait_audio(
+                        crate::native_vm::runtime::wait::AudioWait::KoeAny,
+                        ex_key_skip,
+                    );
                 }
                 _ => {}
             }
@@ -15991,7 +16158,8 @@ pub fn dispatch(ctx: &mut CommandContext, args: &[Value]) -> Result<bool> {
         return Ok(false);
     };
 
-    let (mut al_id, mut ret_form) = crate::native_vm::runtime::forms::prop_access::current_vm_meta(ctx);
+    let (mut al_id, mut ret_form) =
+        crate::native_vm::runtime::forms::prop_access::current_vm_meta(ctx);
 
     let rhs: Option<&Value> = if al_id == Some(1) {
         if args.len() == 1 {

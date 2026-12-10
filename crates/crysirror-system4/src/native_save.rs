@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage, 2023 kichikuou;
-// Rust (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Rust (C) 2026 CrySirror contributors.
 //! Global/Group save policy; a single worker owns the complete native Machine.
 //! No owner-thread heap clone, live Scene mutation or hosted engine is involved.
 pub(crate) mod codec;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Native layouts and codecs ported from arc_unpacker (C) 2016 rr-.
 use super::*;
 mod cpz5_cmvs;
 mod crypt;

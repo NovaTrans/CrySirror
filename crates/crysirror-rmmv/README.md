@@ -1,7 +1,8 @@
 # RPG Maker MV and MZ
 
 Onboarding mode is **adopt**. The project's own JavaScript (core scripts and
-plugins) runs on Boa in a worker thread. The browser, NW.js and PIXI APIs it
+plugins) runs on Boa in a worker thread of the shared web host
+[`crysirror-webhost`](../crysirror-webhost/README.md). The browser, NW.js and PIXI APIs it
 calls are provided by CrySirror: `src/shim/*.js` over the native operations
 in [`host.rs`](src/host.rs). Drawing goes through shared capabilities: the
 Canvas 2D raster [`crysirror-image::canvas2d`](../crysirror-image/src/canvas2d.rs),
@@ -143,7 +144,12 @@ contexts, as effekseer.wasm does.
   textures (drawn unfiltered, reported once).
 - `PIXI.Graphics` holes and texture fills (drawn as plain fills);
   `PIXI.Mesh` with a custom shader (not drawn, reported).
-- Video (`<video>` ends at once), gamepads, touch, IME text input, the
+- Movies (`Graphics.playVideo`, MZ `Video`): the shared `<video>` element
+  plays through the host media service (VP8 WebM with Vorbis/Opus sound,
+  H.264/H.265/AV1 MP4 with AAC); the visible body video is letterboxed in
+  its box over the canvas, which `hideScreen` hides meanwhile. Checked with
+  the Play Movie command in the synthetic MV and MZ projects (`replay.py`);
+  no original game movie was run (the corpus has none). Gamepads, touch, IME text input, the
   clipboard and `nw.Window` resizing of the host window.
 - Bold/italic faces are requested as `<family> Bold`/`Italic` aliases; no
   synthetic emboldening. `strokeText` fills the dilated glyph coverage.

@@ -172,6 +172,7 @@ impl NativeImage {
             let group_data = r.words(4)?;
             groups.push(SavedButtonGroup {
                 group,
+                adv_voice_index: None,
                 normal_image: images[0],
                 hover_image: images[1],
                 onmouse_index: -1,
@@ -403,7 +404,9 @@ impl ScriptRuntime {
         if result.is_none() {
             self.dynamic_strings = old_strings;
             self.dynamic_string_cursor = old_cursor;
-            log::warn!("native Koikake save slot {slot} failed bounded record validation or resource reconstruction");
+            log::warn!(
+                "native Koikake save slot {slot} failed bounded record validation or resource reconstruction"
+            );
         }
         result
     }
@@ -641,7 +644,9 @@ impl ScriptRuntime {
             || info.center_y != 0
             || info.render_mode != 0
         {
-            log::warn!("native save sprite {slot} carries rotation/center/render-mode fields outside the portable snapshot");
+            log::warn!(
+                "native save sprite {slot} carries rotation/center/render-mode fields outside the portable snapshot"
+            );
         }
         if rgba.len() > SAVE_SPRITE_BYTES_CAP {
             return None;

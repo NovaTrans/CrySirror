@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 //! Native text syntax and execution data. No resources, pixels or device state.
 use anyhow::{bail, ensure, Context, Result};
 use serde::{Deserialize, Serialize};

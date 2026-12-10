@@ -13,7 +13,7 @@ crysirror-author.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
 # Same pinned generation as crysirror-author; both are pure-Rust implementations.
-boa_engine = "=0.20.0"
+boa_engine = "=0.21.1"
 log = "0.4"
 
 [dev-dependencies]

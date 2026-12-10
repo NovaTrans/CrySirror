@@ -88,7 +88,7 @@ pub(crate) fn target_decode_resource(
             Ok(decoded) if decoded.len() == size => Cow::Owned(decoded),
             _ => return Err(5),
         }
-    } else if bytes.starts_with(b"CompressedBG___") {
+    } else if crate::native_image::is_cbg_header(bytes) {
         match crate::native_image::decode_cbg_native_buffer(bytes) {
             Ok(decoded) => Cow::Owned(decoded),
             Err(_) => return Err(5),
@@ -312,6 +312,7 @@ impl Vm {
         let range = self.resolve_write_range(destination, bytes.len())?;
         self.memory[range].copy_from_slice(&bytes);
         self.clear_shadow_values(destination, bytes.len());
+        self.scenario_loaded_file_preprocess(&file, destination, &bytes)?;
         tracing::info!(?archive, file, size = bytes.len(), "Sys80_30_ReadFileBytes");
         Ok(Value::Int(bytes.len() as i32))
     }

@@ -129,7 +129,7 @@ pub struct Effects {
     /// a PCM WAV it accepts) and their length in seconds.
     sounds: HashMap<String, Option<(Arc<[u8]>, u16, f64)>>,
     /// Audio actions for the host, taken after each update.
-    pub audio: Vec<crate::audio::Action>,
+    pub audio: Vec<crysirror_webhost::audio::Action>,
 }
 impl Default for Effects {
     fn default() -> Self {
@@ -336,7 +336,7 @@ impl Effects {
     pub fn release_context(&mut self, id: u32) {
         if let Some(c) = self.contexts.remove(&id) {
             for v in c.voices {
-                self.audio.push(crate::audio::Action::Stop { channel: v.channel });
+                self.audio.push(crysirror_webhost::audio::Action::Stop { channel: v.channel });
             }
         }
     }
@@ -406,7 +406,7 @@ impl Effects {
             for v in &mut c.voices {
                 if v.tag == Some(h) && v.until > now {
                     v.until = 0.;
-                    self.audio.push(crate::audio::Action::Stop { channel: v.channel });
+                    self.audio.push(crysirror_webhost::audio::Action::Stop { channel: v.channel });
                 }
             }
         }
@@ -579,7 +579,7 @@ impl Effects {
     }
 }
 /// `SoundPlayer::Play` → `SoundVoice::Play` on the context's voices.
-fn play_sound(c: &mut Context, sounds: &HashMap<String, Option<(Arc<[u8]>, u16, f64)>>, s: &crysirror_effekseer::manager::SoundRequest) -> Option<crate::audio::Action> {
+fn play_sound(c: &mut Context, sounds: &HashMap<String, Option<(Arc<[u8]>, u16, f64)>>, s: &crysirror_effekseer::manager::SoundRequest) -> Option<crysirror_webhost::audio::Action> {
     let (dir, effect) = c.handle_effects.get(&s.handle)?;
     let rel = usize::try_from(s.wave).ok().and_then(|i| effect.effect.paths.sounds.get(i))?;
     let (bytes, channels, seconds) = sounds.get(&join(dir, rel)).cloned().flatten()?;
@@ -604,7 +604,7 @@ fn play_sound(c: &mut Context, sounds: &HashMap<String, Option<(Arc<[u8]>, u16, 
     voice.until = now + seconds / f64::from(rate.max(1e-3));
     let channel = voice.channel;
     c.voices.push(voice);
-    Some(crate::audio::Action::Play { channel, bytes, looping: false, loop_start: 0., loop_end: 0., rate, gain, pan, offset: 0., bus: 1 })
+    Some(crysirror_webhost::audio::Action::Play { channel, bytes, looping: false, loop_start: 0., loop_end: 0., rate, gain, pan, offset: 0., bus: 1 })
 }
 fn mat_mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
     std::array::from_fn(|r| std::array::from_fn(|c| (0..4).map(|k| a[r][k] * b[k][c]).sum()))

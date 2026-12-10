@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// S25 row/RLE/incremental layout: arc_unpacker, Copyright (C) 2016 rr-.
 use super::super::*;
 use std::collections::BTreeMap;
 struct Frame {

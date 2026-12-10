@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Shared CXDEC XP3 content filter and indirect Special filename index.
 //!
 //! Parameters are recovered at open time from the caller's explicit,

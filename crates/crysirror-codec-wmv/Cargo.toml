@@ -1,6 +1,7 @@
 [package]
 license-file.workspace = true
 license.workspace = true
+# src/wma/{lossless,pro,pro_tables}.rs: LGPL-2.1-or-later (FFmpeg).
 publish = false
 autobins = false
 autoexamples = false

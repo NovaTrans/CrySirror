@@ -16,7 +16,8 @@ path = "src/main.rs"
 # Every native VM and format provider is linked unconditionally: a plain
 # `cargo build` is the complete player, including nfs:// and smb:// game
 # sources on the host. Only host-device choices remain optional.
-default = ["audio", "gamepad", "nfs", "smb"]
+default = ["audio", "gamepad", "nfs", "smb", "embedded-host"]
+embedded-host = []
 audio = ["crysirror-audio/cpal-output"]
 gamepad = ["dep:gilrs"]
 nfs = ["crysirror-launch/nfs", "crysirror-siglus-integrated/nfs", "crysirror-bgi-integrated/nfs", "crysirror-softpal/nfs", "crysirror-rfvp-integrated/nfs", "crysirror-cmvs-integrated/nfs"]

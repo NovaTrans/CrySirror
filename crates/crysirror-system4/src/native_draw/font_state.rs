@@ -1,4 +1,4 @@
-// GPL-2.0-or-later; native wrappers/profile from pinned DrawGraph.c/text.c and
+// Native wrappers/profile from pinned DrawGraph.c/text.c and
 // reviewed owner DrawGraph/DrawText2 static source facts, recorded in SOURCE.
 use super::*;
 #[derive(Clone, Debug)]

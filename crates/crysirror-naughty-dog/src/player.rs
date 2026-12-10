@@ -37,7 +37,7 @@
 //! another edge plays `ledge-jump-begin` → `-mid` → `-end`; the native
 //! controller picks `ledge-jump-up-short`/`-long`/`-right-…` clips by name
 //! (their `apReference` places the target edge 2.43 m or 3.90 m above
-//! the root), the tree here plays its default.
+//! the root), the frontal templates select the three matching clip leaves.
 use crate::anim_state::{Machine, StateTable};
 use crate::anim_tree::{Graph, Inputs};
 use crate::dc::sid;
@@ -48,6 +48,7 @@ use std::f32::consts::{FRAC_PI_4, PI};
 
 /// States the controller drives; their trees' clips are the player rig's.
 pub const STATES: &[&str] = &[
+    "off-balance-enter","off-balance",
     "idle",
     "idle-run-f",
     "idle-run-fr",
@@ -132,6 +133,9 @@ pub const STATES: &[&str] = &[
     "ledge-overhead-swing",
     "ledge-overhead-swing-jump",
     "ledge-overhead-forward",
+    "ledge-grab^stiff-vine-lt", "ledge-grab^stiff-vine-lt^idle",
+    "ledge-grab^stiff-vine-rt", "ledge-grab^stiff-vine-rt^idle",
+    "stiff-vine-idle", "stiff-vine-idle^climb", "stiff-vine-climb", "stiff-vine-slide",
     "wall-jump-ant-90",
     "wall-jump-90-long-jump",
     "wall-rope-enter-bottom-grab",
@@ -203,6 +207,7 @@ pub enum Mode {
     WallRope,
     /// Two native clips bridge the held edge and the wall rope.
     RopeTransfer,
+    Pipe,
 }
 
 /// Requests in anim-player's ledge-grab and wall-rope-idle transition group.
@@ -230,6 +235,38 @@ const FALL_AFTER: f32 = 0.5;
 const TURN_RATE: f32 = 6.;
 const LEAN_RATE: f32 = 8.;
 
+#[derive(Clone, Copy)]
+pub(crate) enum PhaseNative { Start, Range, MaxFrames, FromSpeed }
+pub(crate) fn phase_native(name: u32) -> Option<PhaseNative> {
+    const TABLE: [(u32, PhaseNative); 4] = [
+        (sid("calc-start-phase"), PhaseNative::Start),
+        (sid("calc-start-phase-range"), PhaseNative::Range),
+        (sid("calc-start-phase-max-frames"), PhaseNative::MaxFrames),
+        (sid("calc-new-phase-from-speed"), PhaseNative::FromSpeed),
+    ];
+    TABLE.iter().find(|(id, _)| *id == name).map(|(_, op)| *op)
+}
+
+impl PhaseNative {
+    pub(crate) fn evaluate<'a>(self, args: &[u32], clip: impl Fn(u32) -> Option<&'a ClipInfo>, feet: impl FnOnce() -> Option<[Vec3; 2]>) -> Result<f32> {
+        let f = f32::from_bits;
+        match (self, args) {
+            (Self::FromSpeed, [phase, speed, id, dt, rest @ ..]) if rest.len() <= 1 =>
+                Ok(clip(*id).map_or(f(*phase), |c| c.phase_from_speed(f(*phase), f(*speed), f(*dt), rest.first().map_or(0., |m| f(*m))))),
+            (op, [id, rest @ ..]) => {
+                let (start, end, max) = match (op, rest) {
+                    (Self::Start, []) => (0., 1., -1),
+                    (Self::Range, [a, b]) => (f(*a), f(*b), -1),
+                    (Self::MaxFrames, [n]) => (0., 1., *n as i32),
+                    _ => anyhow::bail!("invalid locomotion phase arguments"),
+                };
+                Ok(clip(*id).and_then(|c| feet().map(|v| c.start_phase(v, start, end, max))).unwrap_or(0.))
+            }
+            _ => anyhow::bail!("missing locomotion phase arguments"),
+        }
+    }
+}
+
 /// What the controller knows of a decoded clip.
 #[derive(Clone, Debug, Default)]
 pub struct ClipInfo {
@@ -239,6 +276,9 @@ pub struct ClipInfo {
     pub speed: f32,
     pub additive: bool,
     pub fps: f32,
+    pub phase_per_frame: f32,
+    pub ankles: std::sync::Arc<[[Vec3; 2]]>,
+    pub phase_frames: usize,
     /// `align` per frame (clip space).
     pub align: Vec<(Vec3, Quat)>,
     /// The action-pack reference in clip space, `align(0) ·
@@ -247,6 +287,73 @@ pub struct ClipInfo {
 }
 
 impl ClipInfo {
+    /// sub_4F4DD0 first projects the pair of ankle distances onto each
+    /// interval, then ranks the two interpolated 3D positions.
+    pub(crate) fn start_phase(&self, live: [Vec3; 2], start: f32, end: f32, max_frames: i32) -> f32 {
+        let n = self.ankles.len();
+        if n < 2 || !(0.0..=1.0).contains(&start) || !(start..=1.0).contains(&end) { return 0.; }
+        let cap = if max_frames < 0 { self.phase_frames } else { (max_frames as f32 * self.fps / 30.) as usize };
+        let first = (start * n as f32) as usize;
+        let stop = n.min(cap).min((end * n as f32) as usize + 1);
+        let mut best = 10000.;
+        let mut phase = start;
+        for i in first..stop {
+            let prev = self.ankles[if i > 0 { i - 1 } else { n - 1 }];
+            let now = self.ankles[i];
+            let distances = |pair: [Vec3; 2]| glam::Vec2::new(pair[0].distance(live[0]), pair[1].distance(live[1]));
+            let a = distances(prev);
+            let delta = distances(now) - a;
+            let alpha = if delta.length_squared() > 0. { (-a.dot(delta) / delta.length_squared()).clamp(0., 1.) } else { 0. };
+            let cost = prev[0].lerp(now[0], alpha).distance_squared(live[0]) + prev[1].lerp(now[1], alpha).distance_squared(live[1]);
+            if cost < best {
+                best = cost;
+                let before = if i > 0 { i - 1 } else { n - 2 };
+                phase = (before as f32 + alpha) / (n - 1) as f32;
+            }
+        }
+        phase.clamp(start, end) % 1.
+    }
+
+    /// sub_2ECAB0 advances along the 3D align polyline, with a clip-time
+    /// ceiling and an optional minimum number of keyframes per second.
+    /// The returned phase can cross 1 so callers can observe the loop.
+    pub(crate) fn phase_from_speed(&self, start: f32, speed: f32, dt: f32, minimum: f32) -> f32 {
+        let mut remaining = speed * dt;
+        let frames = self.align.len().saturating_sub(1);
+        if frames == 0 || !(0.0..=1.0).contains(&start) || !remaining.is_finite() || remaining <= 1e-4 {
+            return start;
+        }
+        let floor = start + minimum * dt * self.phase_per_frame;
+        let ceiling = start + self.fps * dt * self.phase_per_frame;
+        let mut phase = start;
+        let mut loops = 0.;
+        loop {
+            let before = remaining;
+            let sample = phase * frames as f32;
+            let index = (sample as usize).min(frames);
+            let mut candidate = 1.;
+            for i in index..frames {
+                let begin = if i == index { sample.fract() } else { 0. };
+                let length = self.align[i].0.distance(self.align[i + 1].0);
+                let available = (1. - begin) * length;
+                if length > 0. && remaining <= available {
+                    candidate = (i as f32 + begin + remaining / length) / frames as f32;
+                    remaining = 0.;
+                    break;
+                }
+                remaining -= available;
+            }
+            phase = candidate.min(ceiling).max(floor - loops);
+            if phase >= 1. {
+                loops += 1.;
+                phase -= 1.;
+            }
+            if remaining <= 1e-4 || before - remaining < 1e-5 {
+                return loops + phase;
+            }
+        }
+    }
+
     /// `align` at `time` seconds (clamped, interpolated).
     pub fn align_at(&self, time: f32) -> (Vec3, Quat) {
         let Some(&first) = self.align.first() else { return (Vec3::ZERO, Quat::IDENTITY) };
@@ -275,9 +382,46 @@ pub struct Layer {
     pub additive: bool,
 }
 
+/// Frontal jump samples from sub_52B1FC. Coordinates are metres in the
+/// departure edge frame. Positive local X uses the mirrored lateral clip.
+const LEDGE_JUMPS: &[(&str, f32, f32)] = &[
+    ("ledge-jump-up-long", 0., 2.5),
+    ("ledge-jump-up-short", 0., 1.),
+    ("ledge-jump-up-right-short", 0.707, 0.707),
+    ("ledge-jump-up-right-long", 1.785, 1.667),
+    ("ledge-jump-right-long", 2.5, 0.),
+    ("ledge-jump-right-short", 1., 0.),
+    ("ledge-jump-down-right-grab", 1.783, -1.665),
+    ("ledge-jump-down-right-grab-short", 0.707, -0.707),
+    ("ledge-jump-down-grab", 0., -2.5),
+    ("ledge-jump-down-grab-short--tmp", 0., -1.),
+];
+const JUMP_PARTS: [&str; 3] = ["", "--mid", "--end"];
+const JUMP_LEAVES: [u32; 3] = [sid("ledge-jump-up-long"), sid("ledge-jump-up-long--mid"), sid("ledge-jump-up-long--end")];
+
+pub(crate) fn ledge_jump_clips(wanted: &mut std::collections::HashSet<u32>, mirrored: &mut std::collections::HashSet<u32>) {
+    for &(name, x, _) in LEDGE_JUMPS {
+        for part in JUMP_PARTS {
+            let id = sid(&format!("{name}{part}"));
+            wanted.insert(id);
+            if x > 0. { mirrored.insert(id); }
+        }
+    }
+}
+
+fn ledge_jump_parts(offset: Vec3, clips: &HashMap<u32, ClipInfo>) -> Option<[u32; 3]> {
+    LEDGE_JUMPS.iter().filter_map(|&(name, x, y)| {
+        let mirror = if x > 0. && offset.x > 0. { crate::anim::MIRROR_SUFFIX } else { "" };
+        let ids = JUMP_PARTS.map(|part| sid(&format!("{name}{part}{mirror}")));
+        let score = (offset.x.abs() - x).powi(2) + (offset.y - y).powi(2);
+        ids.iter().all(|id| clips.contains_key(id)).then_some((score, ids))
+    }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, ids)| ids)
+}
+
 /// One frame of input.
 #[derive(Clone, Debug, Default)]
 pub struct Frame {
+    pub off_balance:Option<Vec3>,
     /// Desired world heading (radians, as `yaw`) while the stick is held.
     pub heading: Option<f32>,
     pub jump: bool,
@@ -292,9 +436,12 @@ pub struct Frame {
     pub climb: bool,
     pub drop: bool,
     pub leap: bool,
+    pub ledge_jump_offset: Option<Vec3>,
+    pub pipe_request: Option<u32>,
     /// Ground rise per metre ahead.
     pub slope: f32,
     pub movement: u32,
+    pub ground_speed: f32,
     pub weapon: u32,
     pub seconds: f32,
     /// Take cover of this kind (0 high-left, 1 high-right, 2 low-left, 3
@@ -391,7 +538,14 @@ impl Animator {
     #[allow(clippy::too_many_arguments)]
     pub fn present(&mut self, graph: &mut Graph, table: &StateTable, clips: &HashMap<u32, ClipInfo>, map: &dyn Fn(u32) -> u32, mut inputs: Inputs, before: u32, seconds: f32) -> Result<(Vec<Layer>, f32)> {
         let duration = self.duration;
-        self.machine.advance(table, seconds, duration);
+        let mut advance = seconds;
+        if duration > 0. && self.machine.state == before && let Some(state) = table.get(before).filter(|s| s.update_phase != 0) {
+            graph.set_inputs(&inputs)?;
+            let phase = (self.machine.time / duration).clamp(0., 1.);
+            let next = graph.state_phase(state, false, clips, phase, duration.recip(), seconds)?;
+            advance = (next - phase).max(0.) * duration;
+        }
+        self.machine.advance(table, advance, duration);
         if self.machine.state != before {
             self.previous = std::mem::take(&mut self.current).into_iter().filter(|l| l.weight > 1e-3).collect();
             self.fade_time = 0.;
@@ -405,8 +559,17 @@ impl Animator {
         let map = |c: u32| if mirrored { mirror(map(c)) } else { map(c) };
         let present: Vec<_> = leaves.into_iter().filter_map(|l| clips.get(&map(l.clip)).map(|i| (l, i))).collect();
         let base: f32 = present.iter().filter(|(l, _)| !l.additive).map(|(l, _)| l.weight).sum();
-        let heaviest = present.iter().filter(|(l, _)| !l.additive).max_by(|a, b| a.0.weight.total_cmp(&b.0.weight));
+        // A static pose still contributes to the skin, but has no clock.
+        // In the injured jump tree it has the same weight as the moving
+        // jump and is listed last. Choosing it freezes the auto transition.
+        let base_leaves = present.iter().filter(|(l, _)| !l.additive);
+        let heaviest = base_leaves.clone().filter(|(_, i)| i.duration > 0.)
+            .max_by(|a, b| a.0.weight.total_cmp(&b.0.weight))
+            .or_else(|| base_leaves.max_by(|a, b| a.0.weight.total_cmp(&b.0.weight)));
         let main = heaviest.map(|(_, i)| i.duration).unwrap_or(0.);
+        if main > 0. && self.machine.state != before && let Some(state) = table.get(self.machine.state).filter(|s| s.entry_phase != 0) {
+            self.machine.time = main * graph.state_phase(state, true, clips, 0., main.recip(), seconds)?;
+        }
         self.duration = main;
         let phase = if main > 0. { self.machine.time / main } else { 0. };
         self.main = heaviest.map(|(l, i)| (map(l.clip), l.phase.unwrap_or(phase) * i.duration));
@@ -440,6 +603,8 @@ pub struct Controller {
     ambient: usize,
     /// The hand that led the last climbing step.
     hand: bool,
+    jump_parts: Option<[u32; 3]>,
+    balance_motion:[f32;2],
 }
 
 fn wrap(a: f32) -> f32 {
@@ -448,7 +613,18 @@ fn wrap(a: f32) -> f32 {
 
 impl Controller {
     pub fn new(table: &StateTable, yaw: f32) -> Self {
-        Self { anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false }
+        Self { anim: Animator::new(Machine::new(table)), yaw, rest_time: 0., yaw_rate: 0., ambient: 0, hand: false, jump_parts: None,balance_motion:[0.;2] }
+    }
+
+    /// The pipe plane is anchored to the active idle animation's action-pack
+    /// reference. The injured and ordinary poses place the wrists at different heights.
+    pub fn pipe_reference(graph: &mut Graph, table: &StateTable, clips: &HashMap<u32, ClipInfo>, frame: &Frame) -> Result<Option<Vec3>> {
+        let Some(state) = table.get(sid("stiff-vine-idle")) else { return Ok(None) };
+        let input = Inputs { instance: vec![(48, frame.movement), (52, frame.weapon)], ..Default::default() };
+        let leaves = graph.evaluate(state.tree, &input, &|id| clips.get(&id).is_some_and(|c| c.additive))?;
+        Ok(leaves.into_iter().filter(|l| !l.additive && l.weight > 0.)
+            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .and_then(|l| clips.get(&l.clip)?.ap.map(|ap| ap.0)))
     }
 
     pub fn name(&self, table: &StateTable) -> String {
@@ -473,6 +649,8 @@ impl Controller {
             Mode::Climb
         } else if LEAP.contains(&state.as_str()) || state.starts_with("climb-in-90-") || state.starts_with("climb-out-90-") || (state.starts_with("climb-up-") || state.starts_with("climb-down-")) && state.ends_with("^idle") {
             Mode::Leap
+        } else if state.starts_with("ledge-grab^stiff-vine-") || state.starts_with("stiff-vine-") {
+            Mode::Pipe
         } else if ROPE.contains(&state.as_str()) {
             Mode::Rope
         } else if state.starts_with("climb-edge^wall-rope-") || state.starts_with("climb-wall-rope^edge-") {
@@ -498,6 +676,19 @@ impl Controller {
         let state = self.name(table);
         let finished = self.anim.duration > 0. && self.anim.machine.time >= self.anim.duration;
         let mode = self.mode(table);
+        let balancing=matches!(state.as_str(),"off-balance-enter"|"off-balance");
+        if let Some(dir)=f.off_balance.filter(|_|f.death.is_none()&&(balancing || mode==Mode::Ground)) {
+            if !balancing {
+                // sub_65c6dc requests state 0xfeaa73d1, fade 0.3; its own
+                // DC auto edge enters the looping state 0xdb1142dc.
+                self.anim.machine.force(sid("off-balance-enter"),0.3);
+                self.balance_motion=[0.;2];
+            }
+            if dir.x*dir.x+dir.z*dir.z>1e-8 {self.yaw=dir.x.atan2(dir.z);}
+            return self.finish(graph,table,clips,f,before,None,0.);
+        } else if balancing {
+            self.anim.machine.force(sid(if f.grounded{"idle"}else{"fall"}),0.3);
+        }
         if matches!(mode, Mode::Hang | Mode::WallRope) && !f.jump && !f.drop {
             if let Some(transfer) = f.rope_transfer {
                 if self.anim.machine.request(table, transfer.request()) {
@@ -505,7 +696,14 @@ impl Controller {
                 }
             }
         }
+        if matches!(mode, Mode::Pipe | Mode::Hang) && let Some(request) = f.pipe_request && self.anim.machine.request(table, request) {
+            return self.finish(graph, table, clips, f, before, None, 0.);
+        }
         match mode {
+            Mode::Pipe => {
+                if f.drop { self.anim.machine.force(sid("fall"), 0.1); }
+                return self.finish(graph, table, clips, f, before, None, 0.);
+            }
             Mode::RopeTransfer => return self.finish(graph, table, clips, f, before, None, 0.),
             Mode::WallRope => {
                 let busy = matches!(state.as_str(), "wall-rope-enter-bottom-grab" | "wall-rope-enter-bottom-settle" | "wall-rope-idle^climb-up" | "jump^wall-rope-idle" | "wall-rope-climb-up" | "wall-rope-climb-down" | "wall-rope-idle^swing" | "wall-rope-swing^idle") && !finished;
@@ -606,6 +804,7 @@ impl Controller {
                     let target = format!("climb-{}-{}", if f.step > 0 { "up" } else { "down" }, if self.hand { "lh" } else { "rh" });
                     self.anim.machine.force(sid(&target), 0.1);
                 } else if f.leap {
+                    self.jump_parts = f.ledge_jump_offset.and_then(|d| ledge_jump_parts(d, clips));
                     self.anim.machine.force(sid("ledge-jump-begin"), 0.1);
                 } else if f.climb {
                     self.anim.machine.force(sid("ledge-climb-up"), 0.15);
@@ -846,12 +1045,29 @@ impl Controller {
         // sub_6A4618 blends the run and walk clips by tangential speed.
         let rope_speed = f.wall_rope_linear_speed.abs();
         let rope_walk = 1. - ((rope_speed - 1.6) / (5. - 1.6)).clamp(0., 1.);
-        let inputs = Inputs {
-            info: vec![(0xd8, rope_speed / (5. - 3.4 * rope_walk)), (0xdc, rope_walk), (28, lean.max(0.)), (32, (-lean).max(0.)), (40, (f.slope * 2.).clamp(0., 1.)), (44, (-f.slope * 2.).clamp(0., 1.))],
+        let mut inputs = Inputs {
+            info: vec![(60, f.ground_speed), (0xd8, rope_speed / (5. - 3.4 * rope_walk)), (0xdc, rope_walk), (28, lean.max(0.)), (32, (-lean).max(0.)), (40, (f.slope * 2.).clamp(0., 1.)), (44, (-f.slope * 2.).clamp(0., 1.))],
             instance: vec![(28, u32::from(f.wall_rope_left)), (48, f.movement), (52, f.weapon)],
             phase: 0.,
         };
-        let (layers, speed) = self.anim.present(graph, table, clips, &|c| c, inputs, before, f.seconds)?;
+        if f.off_balance.is_some() {
+            // 0x65c390: horizontal steering expressed in player space,
+            // signed smoothed component split into opposite blend channels.
+            let angle=f.heading.map(|h|h-self.yaw);
+            let target=angle.map_or(0.,f32::sin);
+            let dt=f.seconds;let [velocity,current]=self.balance_motion;
+            let exp=1./(1.+dt+0.48*dt*dt+0.235*dt*dt*dt);
+            let dx=current-target;let d=dt*(dx+velocity);
+            self.balance_motion=[(velocity-d)*exp,target+(dx+d)*exp];
+            let side=self.balance_motion[1].clamp(-1.,1.);
+            inputs.info.extend([(632,(-side).max(0.)),(636,side.max(0.)),(640,0.8+0.4*(0.5+0.5*angle.map_or(0.,f32::cos)))]);
+        }
+        if !["ledge-jump-begin", "ledge-jump-mid", "ledge-jump-end"].iter().any(|n| sid(n) == self.anim.machine.state) {
+            self.jump_parts = None;
+        }
+        let parts = self.jump_parts;
+        let map = |id| parts.and_then(|p| JUMP_LEAVES.iter().position(|&leaf| leaf == id).map(|i| p[i])).unwrap_or(id);
+        let (layers, speed) = self.anim.present(graph, table, clips, &map, inputs, before, f.seconds)?;
         let changed = self.anim.machine.state != before;
         let root = self.anim.root(clips, f.seconds);
         Ok(Step { layers, speed, lift, state: changed.then(|| self.name(table)), mode: self.mode(table), root })

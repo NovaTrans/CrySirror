@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Unity Assets and Yuzusoft image PSB layouts ported from arc_unpacker,
-// Copyright (C) 2016 rr-. No Unity or E-mote runtime is linked or hosted.
+// No Unity or E-mote runtime is linked or hosted.
 use super::*;
 use crysirror_image::bitmap::{BitmapRect, BlitOptions, PixelMath};
 use crysirror_image::{DecoderRegistry, ImageDecodeContext, ImageSurface};

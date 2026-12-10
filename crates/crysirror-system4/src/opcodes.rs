@@ -1,5 +1,5 @@
 // AIN instruction metadata from libsys4 b14839f; (C) Nunuhara Cabbage.
-// GPL-2.0-or-later. Numeric identities and operand widths only; no executor.
+// Numeric identities and operand widths only; no executor.
 pub fn layout(opcode: u16) -> Option<(&'static str, usize)> {
     Some(match opcode {
         0x000 => ("PUSH", 1),

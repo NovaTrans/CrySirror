@@ -1,6 +1,6 @@
 // Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 //! Native HG3 frame selection and two-stage resource preparation. The optional
-//! GPL format plugin parses/decodes the container; shared Image workers own the
+//! HG3 format plugin decodes the container; shared Image workers own the
 //! immutable pixels. This module has no pixel codec, renderer or composition.
 //! Native FES completion remains the caller's responsibility after publication.
 // Native selection requests the shared HG3 decoder's `native` pixel profile:

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Formats translated from arc_unpacker, Copyright (C) 2016 rr-.
 //! Engine file transforms. Caller keys are client-scoped; no title key tables.
 pub(crate) mod compression;
 pub(crate) mod wpx;

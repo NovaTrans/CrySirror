@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. DrawGraph policy: pinned xsystem4 DrawGraph.c/draw.c
+// DrawGraph policy: pinned xsystem4 DrawGraph.c/draw.c
 // (Nunuhara Cabbage and kichikuou); Rust (C)2026 CrySirror contributors.
 //! Native filter routing; immutable engine jobs own all pixel arithmetic.
 use super::*;

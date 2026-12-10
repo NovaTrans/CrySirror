@@ -65,8 +65,8 @@ pub fn movie_loop_region(
     sample_rate: u32,
     start_ms: u64,
     end_ms: u64,
-) -> anyhow::Result<kira::sound::Region> {
-    use kira::sound::{EndPosition, PlaybackPosition, Region};
+) -> anyhow::Result<crate::mixer::sound::Region> {
+    use crate::mixer::sound::{EndPosition, PlaybackPosition, Region};
     let (start, end) = movie_loop_samples(sample_rate, start_ms, end_ms)?;
     Ok(Region {
         start: PlaybackPosition::Samples(usize::try_from(start)?),
@@ -522,8 +522,8 @@ mod tests {
         assert_eq!(movie_loop_samples(44100, 125, 375).unwrap(), (5512, 16537));
         assert_eq!(movie_loop_samples(44100, 0, 0).unwrap(), (0, 0));
         let region = movie_loop_region(44100, 125, 0).unwrap();
-        assert_eq!(region.start, kira::sound::PlaybackPosition::Samples(5512));
-        assert_eq!(region.end, kira::sound::EndPosition::EndOfAudio);
+        assert_eq!(region.start, crate::mixer::sound::PlaybackPosition::Samples(5512));
+        assert_eq!(region.end, crate::mixer::sound::EndPosition::EndOfAudio);
         assert!(movie_loop_samples(44100, 200, 100).is_err());
         assert!(movie_loop_samples(0, 0, 0).is_err());
         resize_movie_audio(&mut audio, 100).unwrap();
@@ -535,7 +535,7 @@ mod tests {
     #[test]
     fn movie_handle_plays_loops_seeks_and_stops_independently_of_pal_groups() {
         use super::super::{apply_loop_region, AudioConfig, AudioSystem, PalSoundGroup, PalVolume};
-        use kira::{sound::PlaybackState, Tween};
+        use crate::mixer::{sound::PlaybackState, Tween};
         let mut audio = AudioSystem::new(AudioConfig { enabled: true }).unwrap();
         audio.set_primary_volume(PalVolume::MIN).unwrap();
         for group in PalSoundGroup::ALL {

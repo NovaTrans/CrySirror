@@ -1,5 +1,5 @@
 // Native VM/page semantics derived from xsystem4 a85467d (C) Nunuhara Cabbage.
-// GPL-2.0-or-later; see SOURCE.json. No image, text layout or device resources.
+// See SOURCE.json. No image, text layout or device resources.
 use anyhow::{ensure, Context, Result};
 use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq, Eq)]

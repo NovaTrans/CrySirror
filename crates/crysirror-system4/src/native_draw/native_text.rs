@@ -1,4 +1,4 @@
-// Native Drawing policy only, GPL-2.0-or-later; no private pixel/font kernel.
+// Native Drawing policy only; no private pixel/font kernel.
 use super::font_state::FontState;
 use super::*;
 use crysirror_core::{

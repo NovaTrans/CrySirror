@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts ported from arc_unpacker, Copyright (C) 2016 rr-:
 // real-live/{ovk,nwk}, rpgmaker/{rgssad,rgss3a}, cri/{afs,afs2},
 // minato-soft/pac, system-epsilon/packdat, innocent-grey/{packdat,iga},
 // wild-bug/wbp.

@@ -31,6 +31,7 @@ use crate::lua::{self, Binding, Foreign, Hosted, methods};
 use crate::profile::Profile;
 use crate::rt::{Arg, ObjId, Runtime, Script};
 use anyhow::{Context as _, Result, anyhow, bail};
+use boa_engine::JsVariant;
 use boa_engine::object::builtins::JsArray;
 use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::property::{Attribute, PropertyDescriptor, PropertyKey};
@@ -194,15 +195,16 @@ fn new_handler(h: Handler) -> u32 {
 
 /// Script value → method-layer value.
 fn to_lua(w: &mut World, v: &JsValue, depth: u32, ctx: &mut Context) -> JsResult<Value> {
-    Ok(match v {
-        JsValue::Undefined | JsValue::Null => Value::Nil,
-        JsValue::Boolean(b) => Value::Bool(*b),
-        JsValue::Integer(i) => Value::Int(i64::from(*i)),
-        JsValue::Rational(f) => {
-            if f.fract() == 0. && f.abs() < 9.0e15 { Value::Int(*f as i64) } else { Value::Num(*f) }
+    Ok(match v.variant() {
+        JsVariant::Undefined | JsVariant::Null => Value::Nil,
+        JsVariant::Boolean(b) => Value::Bool(b),
+        JsVariant::Integer32(i) => Value::Int(i64::from(i)),
+        JsVariant::Float64(f) => {
+            if f.fract() == 0. && f.abs() < 9.0e15 { Value::Int(f as i64) } else { Value::Num(f) }
         }
-        JsValue::String(s) => Value::str(&s.to_std_string_escaped()),
-        JsValue::Object(o) => {
+        JsVariant::String(s) => Value::str(&s.to_std_string_escaped()),
+        JsVariant::Object(o) => {
+            let o = &o;
             if o.is_callable() {
                 let n = new_handler(Handler::Fn { f: o.clone(), this: JsValue::undefined(), extra: Vec::new() });
                 return Ok(w.b.foreign_function(&mut w.lua, n));
@@ -314,13 +316,13 @@ fn arg_to_js(w: &mut World, a: Arg, ctx: &mut Context) -> JsResult<JsValue> {
 }
 
 fn js_to_arg(v: &JsValue, ctx: &mut Context) -> Arg {
-    match v {
-        JsValue::Undefined | JsValue::Null => Arg::Nil,
-        JsValue::Boolean(b) => Arg::Bool(*b),
-        JsValue::Integer(i) => Arg::Int(i64::from(*i)),
-        JsValue::Rational(f) => Arg::Num(*f),
-        JsValue::String(s) => Arg::Str(s.to_std_string_escaped()),
-        JsValue::Object(o) => match id_of(o, ctx) {
+    match v.variant() {
+        JsVariant::Undefined | JsVariant::Null => Arg::Nil,
+        JsVariant::Boolean(b) => Arg::Bool(b),
+        JsVariant::Integer32(i) => Arg::Int(i64::from(i)),
+        JsVariant::Float64(f) => Arg::Num(f),
+        JsVariant::String(s) => Arg::Str(s.to_std_string_escaped()),
+        JsVariant::Object(o) => match id_of(&o, ctx) {
             0 => Arg::Bool(true),
             id => Arg::Obj(id),
         },
@@ -384,7 +386,7 @@ impl Foreign for JsCx<'_> {
         // A method handler resolves `name` on its object at call time.
         if let Some(name) = this.as_string().map(|s| s.to_std_string_escaped()) {
             let obj = f;
-            let m = obj.get(JsString::from(name.as_str()), self.ctx).ok().and_then(|v| v.as_object().cloned());
+            let m = obj.get(JsString::from(name.as_str()), self.ctx).ok().and_then(|v| v.as_object());
             let Some(m) = m.filter(JsObject::is_callable) else { return Ok(Vec::new()) };
             return self.invoke(rt, b, lua, &m, &obj.into(), args, &extra);
         }
@@ -397,7 +399,7 @@ impl Foreign for JsCx<'_> {
 
     fn call_method(&mut self, rt: &mut Runtime, b: &mut Binding, lua: &mut Lua, object: ObjId, method: &str, args: Vec<Arg>) -> Result<Vec<Arg>> {
         let Some(o) = JS.with(|s| s.borrow().wrappers.get(&object).cloned()) else { return Ok(Vec::new()) };
-        let m = o.get(JsString::from(method), self.ctx).ok().and_then(|v| v.as_object().cloned()).filter(JsObject::is_callable);
+        let m = o.get(JsString::from(method), self.ctx).ok().and_then(|v| v.as_object()).filter(JsObject::is_callable);
         match m {
             Some(m) => self.invoke(rt, b, lua, &m, &o.into(), args, &[]),
             None => Ok(Vec::new()),
@@ -406,7 +408,7 @@ impl Foreign for JsCx<'_> {
 
     fn lifecycle(&mut self, rt: &mut Runtime, b: &mut Binding, lua: &mut Lua, node: ObjId, method: &str) -> Result<bool> {
         let Some(o) = JS.with(|s| s.borrow().wrappers.get(&node).cloned()) else { return Ok(false) };
-        let Some(m) = o.get(JsString::from(method), self.ctx).ok().and_then(|v| v.as_object().cloned()).filter(JsObject::is_callable) else { return Ok(false) };
+        let Some(m) = o.get(JsString::from(method), self.ctx).ok().and_then(|v| v.as_object()).filter(JsObject::is_callable) else { return Ok(false) };
         let native = JS.with(|s| s.borrow().native_fns.iter().any(|((_, n), f)| *n == method && JsObject::equals(f, &m)));
         if native {
             return Ok(false);
@@ -476,15 +478,15 @@ fn dispatch(this: &JsValue, args: &[JsValue], id: &JsValue, ctx: &mut Context) -
     let native = JS.with(|s| s.borrow().natives.get(n).cloned()).ok_or_else(|| err("unknown cocos2d native"))?;
     match native {
         Native::Construct(class) => {
-            let target = this.as_object().cloned().ok_or_else(|| err("constructor without new.target"))?;
-            let proto = target.get(js_string!("prototype"), ctx)?.as_object().cloned();
+            let target = this.as_object().ok_or_else(|| err("constructor without new.target"))?;
+            let proto = target.get(js_string!("prototype"), ctx)?.as_object();
             let o = JsObject::with_object_proto(ctx.intrinsics());
             o.set_prototype(proto);
             construct(&o, class, args, ctx)?;
             Ok(o.into())
         }
         Native::Ctor(class) => {
-            let o = this.as_object().cloned().ok_or_else(|| err("ctor on a non-object"))?;
+            let o = this.as_object().ok_or_else(|| err("ctor on a non-object"))?;
             construct(&o, class, args, ctx)?;
             Ok(JsValue::undefined())
         }
@@ -497,7 +499,7 @@ fn dispatch(this: &JsValue, args: &[JsValue], id: &JsValue, ctx: &mut Context) -
         Native::Static(class, name) => call_native(class, name, None, args, true, ctx),
         Native::ListenerSet(key, code) => listener_set(this, key, code, args, ctx),
         Native::ListenerGet(key) => {
-            let o = this.as_object().cloned().ok_or_else(|| err("listener property on a non-object"))?;
+            let o = this.as_object().ok_or_else(|| err("listener property on a non-object"))?;
             o.get(JsString::from(format!("__{key}").as_str()), ctx)
         }
         Native::Global(name) => global(name, args, ctx),
@@ -511,7 +513,7 @@ fn construct(o: &JsObject, class: &'static str, args: &[JsValue], ctx: &mut Cont
     if id_of(o, ctx) == 0 {
         let made = call_lua(class, "create", None, &[], true, ctx);
         if let Ok(v) = made
-            && let Some(id) = v.as_object().map(|x| id_of(x, ctx)).filter(|i| *i != 0)
+            && let Some(id) = v.as_object().map(|x| id_of(&x, ctx)).filter(|i| *i != 0)
         {
             // `create` registered the fresh wrapper; rebind it to `o`.
             JS.with(|s| s.borrow_mut().wrappers.remove(&id));
@@ -538,7 +540,7 @@ fn init_as_create(o: &JsObject, class: &'static str, create: &'static str, args:
         Err(_) if create != "create" => call_lua(class, "create", None, args, true, ctx)?,
         r => r?,
     };
-    let Some(fid) = fresh.as_object().map(|x| id_of(x, ctx)).filter(|i| *i != 0) else { return Ok(false.into()) };
+    let Some(fid) = fresh.as_object().map(|x| id_of(&x, ctx)).filter(|i| *i != 0) else { return Ok(false.into()) };
     let this = id_of(o, ctx);
     JS.with(|s| s.borrow_mut().wrappers.remove(&fid));
     if this == 0 {
@@ -559,7 +561,7 @@ fn create_for_init(_class: &'static str, name: &str) -> &'static str {
 }
 
 fn method(this: &JsValue, class: &'static str, name: &'static str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let o = this.as_object().cloned().ok_or_else(|| err(format!("{class}.{name} called on a non-object")))?;
+    let o = this.as_object().ok_or_else(|| err(format!("{class}.{name} called on a non-object")))?;
     let id = id_of(&o, ctx);
     if let Some(v) = js_method(&o, id, class, name, args, ctx)? {
         return Ok(v);
@@ -619,7 +621,7 @@ fn jsb_name(class: &str) -> String {
 fn js_method(o: &JsObject, id: ObjId, class: &'static str, name: &'static str, args: &[JsValue], ctx: &mut Context) -> JsResult<Option<JsValue>> {
     let arg = |i: usize| args.get(i).cloned().unwrap_or_default();
     let num = |i: usize, d: f64| args.get(i).and_then(JsValue::as_number).unwrap_or(d);
-    let func = |i: usize| args.get(i).and_then(|v| v.as_object().cloned()).filter(JsObject::is_callable);
+    let func = |i: usize| args.get(i).and_then(|v| v.as_object()).filter(JsObject::is_callable);
     Ok(Some(match name {
         "retain" | "release" if id == 0 => JsValue::undefined(),
         // `Node::update`: nothing beyond components for a plain node.
@@ -833,11 +835,11 @@ fn unschedule_fn(target: ObjId, f: Option<&JsObject>) -> JsResult<()> {
 
 /// `listener.onTouchBegan = fn`: the handler for that event code.
 fn listener_set(this: &JsValue, key: &'static str, code: i64, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let o = this.as_object().cloned().ok_or_else(|| err("listener property on a non-object"))?;
+    let o = this.as_object().ok_or_else(|| err("listener property on a non-object"))?;
     let v = args.first().cloned().unwrap_or_default();
     o.define_property_or_throw(JsString::from(format!("__{key}").as_str()), PropertyDescriptor::builder().value(v.clone()).writable(true).enumerable(false).configurable(true), ctx)?;
     let id = id_of(&o, ctx);
-    let Some(f) = v.as_object().cloned().filter(JsObject::is_callable) else { return Ok(JsValue::undefined()) };
+    let Some(f) = v.as_object().filter(JsObject::is_callable) else { return Ok(JsValue::undefined()) };
     if id == 0 {
         return Err(err("listener callback set on a released listener"));
     }
@@ -895,7 +897,7 @@ fn global(name: &str, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> 
         "__isObjectValid" => {
             let ok = match args.first().and_then(JsValue::as_object) {
                 Some(o) => {
-                    let id = id_of(o, ctx);
+                    let id = id_of(&o, ctx);
                     id != 0 && with_world(|w| w.rt.alive(id)).map_err(js_err)?
                 }
                 None => false,

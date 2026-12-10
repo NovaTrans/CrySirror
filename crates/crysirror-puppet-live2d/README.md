@@ -1,0 +1,78 @@
+# crysirror-puppet-live2d
+
+Live2D Cubism models as CrySirror puppets: the model files are
+parsed and evaluated here, no vendor core or framework is loaded. A model is
+a [`crysirror_puppet::PuppetSource`](../crysirror-puppet/src/source.rs)
+whose `PuppetFrame`s the shared renderer draws, the same interface the
+E-mote bridge (`crysirror-puppet-eluna`) implements. Live2D and E-mote are
+different products (Live2D Inc. `.moc`/`.moc3`, M2 `.psb`).
+
+Mode: **adopt** (ADR 0102). The crate holds the reusable puppet runtime;
+engines keep only their own glue (Visual Novel Maker: `crysirror-vnm`'s
+`live2d.rs` and `shim/live2d.js`).
+
+## Sources
+
+Reverse-implemented from the runtimes Visual Novel Maker ships and, for
+moc3 4.02/5.00, from the Cubism SDK for Web's core (the original programs'
+behaviour; no official specification exists):
+
+| Part | Original | Module |
+| --- | --- | --- |
+| moc3 reading | Cubism Core 4.0.0 (`live2dcubismcore.min.js`, wasm2js), `csmReviveMocInPlace`; cross-checked with the OpenL2D MOC3 description 2.1b | `moc3.rs` |
+| moc3 evaluation | Cubism Core 4.0.0 `csmUpdateModel` and its table functions (keyform blends, warp/rotation transforms and hierarchy, glue, render orders) | `cubism4.rs` |
+| moc3 4.02/5.00 additions | Cubism Core 5.1.0 (`live2dcubismcore.min.js` served with the Cubism SDK for Web, wasm2js): keyform colours and their hierarchy, blend shape bindings, constraints and their keyforms on parts, warps, rotations, art meshes and glue | `moc3.rs`, `cubism4.rs` |
+| Cubism 4 framework | Cubism Web Framework build in `live2dframework.js` (2019, Live2D Open Software License): `CubismModel`, motions/expressions/queue, physics, pose, eye blink, breath, target point, `model3.json` | `framework.rs`, `motion.rs`, `physics.rs`, `effects.rs`, `user_model.rs` |
+| `.moc` reading and evaluation | Cubism 2.1 core `live2d.min.js` 2.1.00_1 (object reader, pivots, `aG` blends, `transformPoints_sdk2`, rotation probing, mesh update/draw) | `moc2.rs`, `cubism2.rs` |
+| Cubism 2 runtime | the 2.1 core's `AMotion`, `MotionQueueManager`, `Live2DMotion` (`.mtn`), `PhysicsHair` and `Live2DFramework_21.js` (`L2DExpressionMotion`, `L2DEyeBlink`, `L2DPose`, `L2DPhysics`) | `framework2.rs`, `user_model2.rs` |
+| Drawing | the WebGL renderers of both runtimes (order, opacity, blend, masks, culling, texture orientation) | `frame.rs` |
+
+Each module's header states the original's rules it keeps, including its
+quirks (listed in [SATD](SATD.md)).
+
+## Contracts
+
+- `moc3::Moc3::parse` reads versions 1–5 (3.00–5.00, Core 5.1.0's latest)
+  with every section bounds- and cross-reference-checked, and
+  `cubism4::Model` evaluates all of them, blend shapes and keyform colours
+  included; version 6 (Cubism 5.3) fails by version. `moc2::Moc2::parse`
+  reads formats up to 11 (2.1) with its 0x8888 trailer.
+- Evaluation follows the cores' arithmetic: Cubism 4 in f32 in the core's
+  operation order, Cubism 2 in doubles with f32/i16 stores where the core
+  uses typed arrays.
+- `user_model::UserModel` (model3.json) and `user_model2::UserModel2`
+  (model.json / Visual Novel Maker's settings.json) load a model with its
+  motions (`<group>_<index>`), expressions, physics and pose;
+  `puppet::Live2dPuppet` and `user_model2::Live2dPuppet2` are the
+  `PuppetSource`s (overrides tween over their duration and hold until
+  released; only stopping all motions is supported).
+- `frame::frame` / `frame2` give a model on its canvas;
+  `frame_mapped` / `frame2_mapped` take a mapping and the triangle filters
+  of a host's transform (GL culling in window space; masks through their
+  own matrix).
+- Frames are premultiplied in stored channels (`stored_rgb`) with
+  continuous mask coverage; 4.02+ multiply colours are vertex colours
+  (`Drawable::screen_color` is evaluated but not drawn).
+
+## Validation tools
+
+- `examples/moc3_dump.rs`, `moc2_dump.rs`, `fw2_dump.rs`: evaluations as
+  JSON, for comparison with the original runtimes run locally (not part of
+  the repository).
+- `crysirror-wgpu/examples/live2d_trace.rs`: a model through the desktop
+  renderer to PNG.
+- `docs/validation/fixtures/vnm_live2d.py`: a Visual Novel Maker page
+  driving a model through ENGINE.js.
+- Sample models (Live2D Free Material License) stay in
+  `local/reference`; tests needing them are ignored.
+
+Tests: `cargo test --release -p crysirror-puppet-live2d` (plus
+`-- --ignored` with the local samples).
+
+## Platforms
+
+| Platform | Status |
+| --- | --- |
+| macOS desktop (wgpu/Metal) | Rendered and evaluated (see the validation note) |
+| Windows, Linux, mobile, browser | Not run |
+| PS Vita, Switch | Not run (the crate has no GPU or platform code; the console renderers' puppet path is untested with it) |

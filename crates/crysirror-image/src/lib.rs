@@ -92,6 +92,7 @@ pub mod affine_blend;
 pub mod associated;
 pub mod bitmap;
 pub mod box_blur_clamped;
+pub mod box_blur_clipped;
 pub mod feedback_box_blur;
 pub mod box_blur_span;
 pub mod nearest_cell_sample;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts ported from arc_unpacker, Copyright (C) 2016 rr-.
 use crate::common::*;
 use anyhow::{ensure, Context, Result};
 use crysirror_core::service::AssetReader;

@@ -742,7 +742,7 @@ pub(crate) fn generate() -> api_doc::ApiDocs {
         d("ImageEncodingInfoState", "ImageEncodingInfoQuery.poll retained pending/ready/typed failure state", None),
         d("Mt19937_1998", "Rust Resource legacy_stream::Mt19937_1998; caller-owned original 1998 sequence state, no VM", None),
         d("Mt19937Split", "Rust Resource legacy_stream::Mt19937Split; explicit split-word seed profile, caller-owned state/fast first word", None),
-        d("ByteLeadProfile", "Rust GPL text-legacy native lead-byte profile, separate from Unicode shaping", None),
+        d("ByteLeadProfile", "Native lead-byte profile for legacy text encodings", None),
         d("ByteStringProfile", "Rust text-legacy byte character/signedness policy; no code-page validation", None),
         d("ByteStringLimits", "Rust text-legacy bounded input/output/work admission", None),
         d("ByteStringContext", "Opaque Rust text-legacy borrowed profile/limits/cancellation context; no heap or renderer ownership", None),

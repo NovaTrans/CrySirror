@@ -6,6 +6,10 @@
 (function (global) {
     'use strict';
     var cs = __cs;
+    // Stand-ins for the replaced libraries (fpsmeter, iphone-inline-video).
+    global.FPSMeter = function () {};
+    global.FPSMeter.prototype = { tickStart: function () {}, tick: function () {}, show: function () {}, hide: function () {}, destroy: function () {}, pause: function () {}, resume: function () {} };
+    global.makeVideoPlayableInline = function () {};
     var PIXI = global.PIXI = { VERSION: '4.5.4-crysirror' };
     PIXI.SCALE_MODES = { LINEAR: 0, NEAREST: 1, DEFAULT: 0 };
     PIXI.WRAP_MODES = { CLAMP: 0, REPEAT: 1, MIRRORED_REPEAT: 2 };
@@ -1119,6 +1123,9 @@
             bt._csCanvas = cs('snapshot', this._recs, this._programs, bt.width, bt.height);
             return;
         }
+        // MV/MZ movies are a <video> over the canvas, which hideScreen
+        // makes transparent while one plays.
+        __videoOverlay(this._recs, this.view, function (v) { return self._key(v, 'video'); });
         cs('frame', this._recs, this._programs, this.width, this.height);
         global.__crysirror_frame_presented = true;
     };

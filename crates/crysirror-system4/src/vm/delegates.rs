@@ -1,6 +1,6 @@
 // Native DG_* VM/page policy, xsystem4 a85467d78eb5c7fb6e581d7fe5a6fdaec42b9ef7.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Weak VM identities and original callbacks only; no host core.
+// Weak VM identities and original callbacks only; no host core.
 use super::*;
 
 impl Machine {

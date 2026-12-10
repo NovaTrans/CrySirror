@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored archives; no game or upstream binary fixtures are distributed.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},
@@ -475,6 +474,7 @@ fn explicit_registration_lists_only_implemented_decoders() {
         "bgi/arc",
         "kirikiri/xp3",
         "lilim/abm-frames",
+        "livemaker/vf",
         "minori/paz",
         "sony/psarc",
         "majiro/arc",

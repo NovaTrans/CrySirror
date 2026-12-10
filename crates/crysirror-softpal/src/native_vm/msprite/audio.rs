@@ -1,7 +1,7 @@
 //! Movie soundtracks share the video's transport, outside the ordinary PAL lanes.
 use crate::native_vm::audio::{decode_movie_audio, AudioSystem};
-use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
-use kira::Tween;
+use crate::mixer::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use crate::mixer::Tween;
 use std::time::Duration;
 
 pub(super) struct MovieAudio {
@@ -94,7 +94,7 @@ mod tests {
     #[test]
     fn transport_starts_at_video_position_restarts_and_stops_on_drop() {
         use crate::native_vm::audio::AudioConfig;
-        use kira::{Frame, sound::static_sound::StaticSoundSettings};
+        use crate::mixer::{Frame, sound::static_sound::StaticSoundSettings};
         let data = StaticSoundData { sample_rate: 48000,
             frames: (0..48000).map(|i| Frame::from_mono(if i < 24000 { 0.25 } else { -0.25 })).collect::<Vec<_>>().into(),
             settings: StaticSoundSettings::default(), slice: None };

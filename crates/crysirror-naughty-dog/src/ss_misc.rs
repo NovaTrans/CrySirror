@@ -17,14 +17,22 @@ type Reply = Option<(u32, Status)>;
 pub struct GameState {
     /// The journal page (+0x1F1C; −1 none) and whether it is open.
     pub journal_page: i32,
-    /// HUD +0x64D: hidden.
-    pub hud_hidden: bool,
+    /// Raw GState +0x1f20; sample at ProcessJournal birth, not every frame.
+    pub(crate) journal_ambient: Option<f32>,
+    pub(crate) journal_open:bool,
+    /// One-frame HUD suppression (0x13cb38 writes HUD +0x64d; 0x8a57e8 consumes it).
+    pub(crate) hud_hidden_frame: Option<u64>,
+    pub(crate) reticle_frame: Option<u64>,
     /// The player's grenade director (player +0x20B0) enabled.
-    pub grenade_director: bool,
+    pub(crate) grenade_director: crate::grenade_director::Director,
     /// Character weather state (+0xEE11C0 object): the wet-mask value of
     /// `set-character-wet-mask-value` and snow accumulation (+0x4E1).
-    pub wet_mask: u32,
+    pub(crate) wet_masks: crate::weather::WetMasks,
     pub accumulates_snow: bool,
+    pub(crate) ground_prints: crate::weather::GroundPrints,
+    pub precipitation: crate::water::Precipitation,
+    pub wind: Option<crate::water::WindValues>,
+    pub water_reflection: crate::water::ReflectionChoice,
     /// Ropes held: grabber → rope.
     pub ropes: Vec<(u32, u32)>,
     /// Global material parameters by `(material, parameter)`.
@@ -39,8 +47,66 @@ pub struct GameState {
     pub contextual: Vec<u32>,
     pub(crate) movie_sound: Option<(String, i32)>,
     pub(crate) stingers: Vec<u32>,
+    // sub_15F824 installs one clock override per owning process. Process
+    // indices identify the original incarnation even if its name is reused.
+    clock_rates: Vec<(usize, f32)>,
+    slow_motion: Option<SlowMotion>,
     /// Flags recorded without a consumer, by native name `StringId`.
     pub flags: std::collections::BTreeMap<u32, u32>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct SlowMotion {
+    owner: Option<usize>,
+    started: i64,
+    duration: i64,
+    from: f32,
+    to: f32,
+    completion: Option<(usize, u32)>,
+}
+
+impl GameState {
+    pub(super) fn new() -> Self { Self { journal_page: -1, ..Default::default() } }
+
+    pub(crate) fn hud_hidden(&self, frame: u64) -> bool { self.hud_hidden_frame == Some(frame) }
+
+    fn set_clock(&mut self, owner: usize, rate: f32) {
+        if let Some((_, value)) = self.clock_rates.iter_mut().find(|(id, _)| *id == owner) {
+            *value = rate;
+        } else {
+            self.clock_rates.push((owner, rate));
+        }
+    }
+
+    fn rate(&self) -> f32 {
+        self.clock_rates.last().map_or(1., |(_, r)| *r)
+    }
+}
+
+impl super::Runtime {
+    pub(crate) fn clock_rate_at(&mut self, real_seconds: f64) -> f32 {
+        let inner = &mut self.inner;
+        let alive = |index: usize| inner.procs.get(index).is_some_and(|p| !p.dead);
+        inner.game.clock_rates.retain(|(owner, _)| alive(*owner));
+        if let Some(effect) = &inner.game.slow_motion {
+            let ticks = (real_seconds * 300.).round() as i64 - effect.started;
+            let complete = ticks >= effect.duration;
+            let rate = if complete { effect.to } else {
+                effect.from + (effect.to - effect.from) * (ticks.max(0) as f32 / effect.duration as f32)
+            };
+            let (owner, event) = (effect.owner, effect.completion);
+            if let Some(owner) = owner.filter(|i| alive(*i)) {
+                inner.game.set_clock(owner, rate);
+            }
+            if complete {
+                inner.game.slow_motion = None;
+                if let Some((target, event)) = event.filter(|(i, _)| alive(*i)) {
+                    inner.procs[target].events.push_back((event, super::EventArgs::Words(Vec::new()), None));
+                }
+            }
+        }
+        inner.game.rate()
+    }
 }
 
 impl Ctx<'_> {
@@ -90,8 +156,32 @@ impl Ctx<'_> {
                     None => ok(0),
                 }
             }
+            "camera-set-default-follow" => {
+                let profile = dc.symbols.get(&a[0]).copied();
+                if let Some(profile) = profile.filter(|p| dc.mem.type_of(*p).ok() == Some(sid("camera-follow-settings"))) {
+                    self.world.set_follow_profile(dc.mem.f32(profile + 0x18)?, dc.mem.f32(profile + 0x20)?);
+                } else {
+                    self.inner.error(format!("camera-set-default-follow: unknown follow profile {:#010x}", a[0]));
+                }
+                ok(0)
+            }
             "grenade-director-enable" | "grenade-director-disable" => {
-                self.inner.game.grenade_director = name.ends_with("enable");
+                if self.world.locator(sid("player")).is_some() {
+                    if name.ends_with("disable") {self.inner.game.grenade_director.enabled=false;}
+                    else if !self.inner.game.grenade_director.enabled {
+                        let d=&mut self.inner.game.grenade_director;
+                        d.profile=crate::grenade_director::Profile::read(dc,d.name,5.)?;
+                        let roll=(self.next_random()>>8) as f32/16777216.;
+                        self.inner.game.grenade_director.enable(roll);
+                    }
+                }
+                ok(0)
+            }
+            "grenade-director-is-enabled?" => ok(u32::from(self.world.locator(sid("player")).is_some() && self.inner.game.grenade_director.enabled)),
+            "grenade-director-change-settings" => {
+                if n>0 && a[0]!=0 && self.world.locator(sid("player")).is_some() {
+                    self.inner.game.grenade_director.select(a[0], crate::grenade_director::Profile::read(dc,a[0],5.)?);
+                }
                 ok(0)
             }
             // (set-table-shader-material-values-param table t): a table of
@@ -127,7 +217,7 @@ impl Ctx<'_> {
                     self.inner.error("set-character-wet-mask-value: Expected two arguments (int32 float)".into());
                     return ok(0);
                 }
-                self.inner.game.wet_mask = a[0];
+                if let Some(mask) = self.inner.game.wet_masks.slots.get_mut(a[0] as usize) { mask.fill(f32::from_bits(a[1])); }
                 ok(1)
             }
             "set-state-character-accumulates-snow-from-sky" => {
@@ -182,7 +272,7 @@ impl Ctx<'_> {
                 ok(0)
             }
             "hide-hud" => {
-                self.inner.game.hud_hidden = true;
+                self.inner.game.hud_hidden_frame = Some(self.inner.frame);
                 ok(0)
             }
             // (spawn-message id text [element] [flag]), `sub_D45C4`: with a
@@ -511,12 +601,110 @@ impl Ctx<'_> {
                 }
                 ok(0)
             }
-            // No dropped weapons or attachables are simulated.
-            "kill-all-attachables" | "kill-all-dropped-weapons" | "kill-dropped-weapons-in-sphere" | "reset-actors" => ok(0),
-            // Physics, IK and snow effects recorded without a consumer.
-            "apply-explosion-impulse" | "predict-on-physics-driven" | "freeze-binding-when-non-physical" | "allow-leg-ik-by-others" | "disallow-leg-ik-by-others"
-            | "set-off-balance-by-spawner" | "set-state-character-accumulates-snow-from-ground" | "spawn-snow-disturb" | "set-focusable-ignore" | "set-focusable-grappled" => {
-                self.inner.game.flags.insert(sid(name), if n > 0 { a[0] } else { 1 });
+            // Each visitor sees live processes. sub_143B68 selects Dropped;
+            // sub_138D64 also selects NetDropped and uses a strict sphere test.
+            "kill-all-dropped-weapons" | "kill-dropped-weapons-in-sphere" => {
+                let sphere = if name == "kill-dropped-weapons-in-sphere" {
+                    let radius = f(1, 0.);
+                    if n < 2 || a[0] == 0 || !(radius > 0.) { return ok(0); }
+                    let at = a[0];
+                    Some((glam::Vec3::new(dc.mem.f32(at)?, dc.mem.f32(at + 4)?, dc.mem.f32(at + 8)?), radius))
+                } else { None };
+                for p in &mut self.inner.procs {
+                    let entity = p.spawner.unwrap_or(p.name);
+                    if p.dead || self.world.object_type(entity) != Some(sid("ProcessWeapon")) { continue; }
+                    let Some(state) = p.state else { continue };
+                    let state = dc.mem.u32(state)?;
+                    if state != sid("Dropped") && !(sphere.is_some() && state == sid("NetDropped")) { continue; }
+                    if let Some((center, radius)) = sphere {
+                        let Some((pos, _)) = self.world.locator(entity) else { continue };
+                        if glam::Vec3::from_array(pos).distance_squared(center) >= radius * radius { continue; }
+                    }
+                    self.world.kill(entity);
+                    p.dead = true;
+                }
+                ok(0)
+            }
+            // sub_70FC5C places AttachTree at manager +0x634. The two
+            // native recipients of event 0x9CD64D13 (sub_E4DE8 and
+            // sub_866044) both request their own destruction.
+            "kill-all-attachables" => {
+                for kind in [sid("ProcessAttachable"), sid("EmptyMagazine")] {
+                    for entity in self.world.spawned_of_type(kind) {
+                        self.world.kill(entity);
+                        for p in &mut self.inner.procs {
+                            if p.spawner.unwrap_or(p.name) == entity { p.dead = true; }
+                        }
+                    }
+                }
+                ok(0)
+            }
+            "set-focusable-ignore" | "set-focusable-grappled" => {
+                let target = object(self, 0);
+                if !self.world.set_focusable(target, name == "set-focusable-grappled", n > 1 && a[1] != 0) {
+                    self.inner.error(format!("{name}: no focusable on process {target:#010x}"));
+                }
+                ok(0)
+            }
+            "apply-explosion-impulse" => {
+                if n<3 {self.inner.error("apply-explosion-impulse: expected object, position and strength".into());return ok(0);}
+                let p=[dc.mem.f32(a[1])?,dc.mem.f32(a[1]+4)?,dc.mem.f32(a[1]+8)?];
+                self.world.explosion_impulse(object(self,0),p,f(2,0.))?; ok(0)
+            }
+            "predict-on-physics-driven" => {
+                let who=object(self,0);
+                if !self.world.predict_on_physics_driven(who,n<2 || a[1]!=0) {
+                    self.inner.error(format!("{name}: no process game object {who:#010x}"));
+                }
+                ok(0)
+            }
+            "freeze-binding-when-non-physical" => {
+                let who=object(self,0);
+                if !self.world.freeze_nonphysical_binding(who,n>1 && a[1]!=0) {
+                    self.inner.error(format!("{name}: no process game object {who:#010x}"));
+                }
+                ok(0)
+            }
+            "reset-actors" => {
+                self.world.reset_primary_actor();
+                self.inner.game.grenade_director=Default::default();
+                // Single-player resident WaterMgr reset (0x8528f8) clears
+                // type-6 units 0/1 and override +5600, plus reflection mode.
+                self.inner.game.precipitation=Default::default();
+                self.inner.game.water_reflection=Default::default();
+                self.inner.game.wet_masks.reset_actor_slots();
+                // Do not treat spawner persistence flags as the process
+                // tree's +44 mask, or kill unrelated running state scripts.
+                ok(0)
+            }
+            "set-off-balance-by-spawner"=>{
+                if n==0 || a[0]==0 {self.inner.error("set-off-balance-by-spawner: no spawner name".into());}
+                else {self.world.select_balance_spawner(a[0]);}ok(0)
+            }
+            "spawn-snow-disturb" => {
+                if n != 2 || a[0] == 0 {
+                    self.inner.error("spawn-snow-disturb: expected locator and radius".into());
+                    return ok(0);
+                }
+                let at = a[0];
+                let pos = [dc.mem.f32(at)?, dc.mem.f32(at+4)?, dc.mem.f32(at+8)?];
+                let angle = (self.next_random() >> 8) as f32 * (std::f32::consts::TAU / 16_777_216.);
+                self.inner.game.ground_prints.snow_disturb(pos, f(1, 0.), angle);
+                ok(0)
+            }
+            "set-state-character-accumulates-snow-from-ground" => {
+                if n == 0 {
+                    self.inner.error("set-state-character-accumulates-snow-from-ground: expected state".into());
+                    return ok(0);
+                }
+                self.inner.game.wet_masks.ground_enabled = a[0] != 0;
+                ok(1)
+            }
+            "allow-leg-ik-by-others" | "disallow-leg-ik-by-others" => {
+                if n!=1 {self.inner.error(format!("{name}: wrong number of arguments"));}
+                else {let target=self.object(a[0]);if self.world.object_spawned(target) {
+                    self.world.external_leg_contact(target,name=="allow-leg-ik-by-others");
+                }else{self.inner.error(format!("{name}: couldn't find {:08x}",a[0]));}}
                 ok(0)
             }
             _ => self.misc_native3(dc, name, a, n),
@@ -537,7 +725,7 @@ impl Ctx<'_> {
             // The host's combat does not post attack events, so inside an
             // event these take the native's not-an-attack path.
             "event-attack-type?" | "event-attack-source?" | "event-object-damage" => {
-                let group = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == super::KIND_EVENT)).map(|g| (g.event, g.args.first().copied()));
+                let group = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == super::KIND_EVENT)).map(|g| (g.event, g.args.words().first().copied()));
                 let record = match group {
                     None => {
                         self.inner.error(format!("{name}: Called from outside event context, ignored"));
@@ -568,27 +756,178 @@ impl Ctx<'_> {
             }
             // Weather, wind and water-reflection state (`sub_84F8E0`,
             // `sub_379244`): recorded; no rain or wetness is drawn.
-            "set-rain-state" | "set-time-to-dry-period" | "use-rain-intensity-values" | "use-wind-intensity-values" | "use-audio-rain-level"
-            | "use-water-unit-for-reflection" | "lerp-reflection-plane-of-water-units" | "rope-disable-character-collision" | "disable-platform-control-on-object"
-            | "disable-gadgetry" | "enable-gadgetry" | "grenade-director-change-settings" | "journal-set-ambient-scale" | "update-ap-ref" | "set-e3-loading-screen"
-            | "demo-reset-defaults" | "draw-reticle" | "sync-vox-mp-meta-data" | "disable-cover-camera" | "camera-set-default-follow"
-            | "camera-aim-override-point" | "camera-cancel-aim-override" | "camera-store-locator" | "camera-restore-locator" => {
-                self.inner.game.flags.insert(sid(name), arg(0));
+            "disable-gadgetry" | "enable-gadgetry" => {
+                let target=self.object(if n>0 {a[0]}else{0});
+                if self.world.object_spawned(target) {self.world.secondary_gadgetry(target,name=="enable-gadgetry");}
+                else {self.inner.error(format!("{name}: no live actor {:08x}",target));}
                 ok(0)
             }
-            // The clock multiplier and slow motion (`sub_15F824` time-scale
-            // settings) are recorded; the host clock is not scaled.
-            "set-clock-multiplier" | "slow-mo-effect" => {
-                self.inner.game.flags.insert(sid(name), f(0, 1.).to_bits());
+            "journal-set-ambient-scale" => {
+                let v=f(0,-1.);
+                self.inner.game.journal_ambient=(v > -1. && v.is_finite()).then_some(v);
                 ok(0)
+            }
+            "disable-cover-camera" => { self.world.suppress_cover_camera(); ok(0) }
+            "draw-reticle" => {
+                self.inner.game.reticle_frame=Some(self.inner.frame);
+                ok(0)
+            }
+            "set-rain-state" => {
+                if n==0 { return ok(0); }
+                self.inner.game.precipitation.enabled[0]=a[0]!=0;
+                ok(1)
+            }
+            "use-rain-intensity-values" => {
+                if n<7 { return ok(0); }
+                let direction=glam::Vec3::from_array(vec3(dc,a[4])?);
+                self.inner.game.precipitation.override_values=Some(crate::water::RainValues {
+                    scalars:[0usize,1,2,3,5,6].map(|i|f(i,0.)), direction,
+                });
+                ok(1)
+            }
+            "use-wind-intensity-values" => {
+                if n<10 { return ok(0); }
+                let direction=glam::Vec3::from_array(vec3(dc,a[9])?);
+                self.inner.game.wind=Some(crate::water::WindValues {
+                    scalars:std::array::from_fn(|i|f(i,0.)), direction,
+                });
+                ok(1)
+            }
+            "use-water-unit-for-reflection" => {
+                if n<2 { return ok(0); }
+                if a[1]!=0 { self.inner.game.water_reflection=crate::water::ReflectionChoice::Unit(a[0]); }
+                ok(1)
+            }
+            "lerp-reflection-plane-of-water-units" => {
+                if n<2 { return ok(0); }
+                if a[0]!=0 { self.inner.game.water_reflection=crate::water::ReflectionChoice::Between(a[1],arg(2),f(3,0.)); }
+                ok(1)
+            }
+            "sync-vox-mp-meta-data" => {
+                self.world.sync_mp_voices(crate::vox::VoxTable::from_module(dc,sid("vox-mp"))?);
+                ok(0)
+            }
+            "demo-reset-defaults" => {
+                // sub_6714D8 writes profile+0x1DE0 and sub_430A70 publishes it.
+                // The adapter shares that value between script queries and checkpoints.
+                // The original also resets controller and presentation options.
+                self.inner.difficulty = 2;
+                ok(0)
+            }
+            "set-e3-loading-screen" => {
+                self.world.set_e3_loading_screen(arg(0) != 0);
+                ok(0)
+            }
+            // sub_2DB490 posts UpdateApRef with one bound-frame argument
+            // (event type 11) to the addressed live object.
+            "update-ap-ref" => {
+                if n >= 2 {
+                    let object = self.object(a[0]);
+                    if self.world.object_spawned(object) || self.world.locator(object).is_some() && object == sid("player") {
+                        let proc = self.target(a, n as u32, 0).or_else(|| self.inner.procs.iter().position(|p| !p.dead && p.spawner == Some(object)));
+                        if let Some(i) = proc {
+                            let sender = self.proc.map(|p| self.inner.procs[p].name);
+                            self.inner.procs[i].events.push_back((sid("update-ap-ref"), super::EventArgs::BoundFrame(a[1]), sender));
+                        }
+                        if a[1] != 0 {
+                            self.world.update_ap_ref(object, Self::frame(dc, a[1])?, self.inner.bound_frames.get(&a[1]).copied());
+                        }
+                    }
+                }
+                ok(0)
+            }
+            "rope-disable-character-collision" | "rope-enable-character-collision" => {
+                let object = self.target(a, n as u32, 0).map(|i| { let p = &self.inner.procs[i]; p.spawner.unwrap_or(p.name) }).unwrap_or(arg(0));
+                let seconds = (name == "rope-disable-character-collision").then(|| f(1, -1.));
+                ok(u32::from(self.world.set_rope_collision_timeout(object, seconds)))
+            }
+            "disable-platform-control-on-object" => {
+                if n > 0 && !self.world.detach_platform(a[0]) {
+                    self.inner.error(format!("{name}: missing object {:#010x}", a[0]));
+                }
+                ok(0)
+            }
+            "camera-store-locator" => {
+                self.world.store_camera_locator();
+                ok(0)
+            }
+            "camera-restore-locator" => {
+                self.world.restore_camera_locator();
+                ok(0)
+            }
+            "camera-aim-override-point" => {
+                if arg(0) == 0 {
+                    self.inner.error("camera-aim-override-point: missing locator".into());
+                    return ok(0);
+                }
+                self.world.set_camera_aim_point(Some(vec3(dc, a[0])?));
+                ok(1)
+            }
+            "camera-cancel-aim-override" => {
+                self.world.set_camera_aim_point(None);
+                ok(1)
+            }
+            "set-clock-multiplier" => {
+                if let Some(owner) = self.proc {
+                    let rate = f(0, 1.);
+                    ensure!(rate.is_finite() && rate >= 0., "invalid clock multiplier {rate}");
+                    self.inner.game.set_clock(owner, rate);
+                }
+                ok(1)
+            }
+            "slow-mo-effect" => {
+                let (to, seconds) = (f(0, 1.), f(1, 0.));
+                ensure!(to.is_finite() && to >= 0. && seconds.is_finite(), "invalid slow motion");
+                if let Some((index, event)) = self.inner.game.slow_motion.take().and_then(|s| s.completion)
+                    && let Some(p) = self.inner.procs.get_mut(index).filter(|p| !p.dead)
+                {
+                    p.events.push_back((event, super::EventArgs::Words(Vec::new()), None));
+                }
+                // BCAS20097 sub_928D8 receives f3 but never stores it. The
+                // controller's curve exponent remains the initialized 1.0.
+                self.inner.game.slow_motion = Some(SlowMotion {
+                    owner: self.proc,
+                    from: self.inner.game.rate(),
+                    to,
+                    started: (self.world.real_seconds() * 300.).round() as i64,
+                    duration: (seconds.max(0.) * 300.) as i64,
+                    completion: self.inner.process(arg(3)).filter(|_| arg(4) != 0).map(|i| (i, arg(4))),
+                });
+                ok(0)
+            }
+            "use-audio-rain-level" => {
+                if n == 0 {
+                    self.inner.error("use-audio-rain-level: expected level".into());
+                    return ok(0);
+                }
+                self.world.request_audio_rain(a[0] as i32);
+                ok(1)
+            }
+            "set-time-to-dry-period" => {
+                if n == 0 {
+                    self.inner.error("set-time-to-dry-period: expected seconds".into());
+                    return ok(0);
+                }
+                self.inner.game.wet_masks.period = f32::from_bits(a[0]);
+                ok(1)
+            }
+            "set-character-wet-mask" => {
+                if n < 6 {
+                    self.inner.error("set-character-wet-mask expects a slot, value and four UV coordinates".into());
+                    return ok(0);
+                }
+                if let Some(mask) = self.inner.game.wet_masks.slots.get_mut(a[0] as usize) {
+                    mask.paint([a[2], a[3], a[4], a[5]].map(f32::from_bits))?;
+                }
+                ok(1)
             }
             "set-character-wet-mask-state" => {
                 if n < 2 {
                     self.inner.error("set-character-wet-mask-state: Expected two arguments (int32 int32)".into());
                     return ok(0);
                 }
-                self.inner.game.wet_mask = a[1];
-                ok(0)
+                if let Some(mask) = self.inner.game.wet_masks.slots.get_mut(a[0] as usize) { mask.enable(a[1] != 0); }
+                ok(1)
             }
             // sub_13C5E0: begin the companion immediately; the signed
             // second argument is retained by the movie synchronizer.
@@ -634,19 +973,23 @@ impl Ctx<'_> {
                 self.inner.task_change = self.inner.task;
                 ok(0)
             }
-            // (wait-player-move-to point …) / (wait-player-turn-to point):
-            // the player turns there; moving is a turn and a jump-free
-            // placement (not the native walk).
-            "wait-player-move-to" | "wait-player-turn-to" => {
-                if n == 0 || a[0] == 0 {
+            // BCAS20097 sub_14555C installs the player's destination and
+            // suspends the calling state track. sub_139788 is the turn variant.
+            "wait-player-move-to" => {
+                if self.proc.is_none() {
+                    self.inner.error("wait-player-move-to - called outside state script context".into());
                     return ok(0);
                 }
-                let p = vec3(dc, a[0])?;
-                self.world.player_request(super::player_natives::PlayerRequest::TurnTo(p));
-                if name == "wait-player-move-to" {
-                    if let Some((_, q)) = self.world.locator(sid("player")) {
-                        self.world.place(sid("player"), p, q);
-                    }
+                if arg(0) == 0 { return ok(0); }
+                let point = vec3(dc, a[0])?;
+                match self.world.walk_player_to(point) {
+                    Some(order) => Ok(Some((0, self.suspend(super::Wait::PlayerWalk(order)).1))),
+                    None => ok(0),
+                }
+            }
+            "wait-player-turn-to" => {
+                if arg(0) != 0 {
+                    self.world.player_request(super::player_natives::PlayerRequest::TurnTo(vec3(dc, a[0])?));
                 }
                 ok(0)
             }
@@ -684,7 +1027,7 @@ impl Ctx<'_> {
             }
             // Journal and tutorial state.
             "journal-get-page" => ok(self.inner.game.journal_page.max(0) as u32 + u32::from(self.inner.game.journal_page >= 0)),
-            "journal-open?" => ok(0),
+            "journal-open?" => ok(self.inner.game.journal_open as u32),
             "tutorial-hints-on?" => ok(1),
             // Vectors and locators.
             "make-vector" => {

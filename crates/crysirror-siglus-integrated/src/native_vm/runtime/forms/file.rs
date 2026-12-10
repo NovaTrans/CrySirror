@@ -14,7 +14,7 @@ fn resolve_text_file_path(project_dir: &Path, append_dir: &str, raw: &str) -> Op
         candidates.push(project_dir.join(raw_path));
         candidates.push(project_dir.join("dat").join(raw_path));
         candidates.push(project_dir.join("save").join(raw_path));
-        candidates.push(project_dir.join("savedata").join(raw_path));
+        candidates.push(crate::native_vm::original_save::save_dir(project_dir).join(raw_path));
         if !append_dir.is_empty() {
             let append = Path::new(append_dir);
             if append.is_absolute() {
@@ -32,9 +32,11 @@ fn resolve_text_file_path(project_dir: &Path, append_dir: &str, raw: &str) -> Op
             expanded.push(base.with_extension("txt"));
         }
     }
-    expanded
-        .into_iter()
-        .find_map(|p| crate::native_vm::resource::resolve_game_file(&p).ok().flatten())
+    expanded.into_iter().find_map(|p| {
+        crate::native_vm::resource::resolve_game_file(&p)
+            .ok()
+            .flatten()
+    })
 }
 
 fn decode_text(bytes: &[u8]) -> String {

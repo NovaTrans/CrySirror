@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# SPDX-License-Identifier: GPL-3.0-or-later
+# SPDX-License-Identifier: MPL-2.0
 """Reproduce WARC table-cipher vectors from the pinned original C++ source.
 
 No assets or keys are copied. Only the table-sized branch is executed; entry

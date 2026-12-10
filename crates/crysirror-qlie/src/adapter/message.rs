@@ -21,6 +21,7 @@ pub(super) fn native_glyph_style(flags: i32, aa: i32, color: i32) -> Result<Posi
         underline:false,
         strikeout:false,
         bold: flags & 1 != 0,
+        italic: false,
         raster: match aa {
             0 => GlyphCoverageQuality::Binary { threshold: 128 },
             1 => GlyphCoverageQuality::Supersample { factor: 2 },

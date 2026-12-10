@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Shared authenticated HXV4 resource profile. No executable is run.
 mod bootstrap;
 mod index;

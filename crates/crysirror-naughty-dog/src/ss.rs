@@ -51,7 +51,8 @@ pub const KIND_END: u32 = 1;
 pub const KIND_EVENT: u32 = 2;
 /// The `Attack` event and the record type standing for an undecoded
 /// attack type.
-pub const EVENT_ATTACK: u32 = 0x0539_335e;
+pub const EVENT_NPC_DEATH: u32 = 0x80618d78;
+const EVENT_ATTACK: u32 = 0x0539_335e;
 pub const ATTACK_TYPE_UNKNOWN: u32 = 0xffff_ffff;
 pub const KIND_UPDATE: u32 = 3;
 /// `wait-frames` converts frames at 1/30 s (`*(toc-0x7cb4)` = 0.0333).
@@ -102,6 +103,7 @@ pub enum ParticleRequest {
 pub trait World {
     /// Seconds since the level started.
     fn now(&self) -> f64;
+    fn real_seconds(&self) -> f64 { self.now() }
     fn print(&mut self, text: &str);
     fn level_spawned(&self, level: u32) -> bool;
     fn object_spawned(&self, name: u32) -> bool;
@@ -109,10 +111,23 @@ pub trait World {
     fn kill(&mut self, name: u32) -> bool;
     /// Spawner position and rotation quaternion (x, y, z, w).
     fn locator(&self, name: u32) -> Option<([f32; 3], [f32; 4])>;
+    fn binding_parent(&self, _object: u32) -> Option<u32> { None }
+    fn binding_generation(&self, _object: u32) -> u64 { 0 }
     fn property(&self, spawner: u32, prop: u32) -> Option<Property>;
     /// Fade the screen to `color` at `alpha` (1 opaque) over `seconds`.
     fn fade(&mut self, color: [f32; 3], alpha: f32, seconds: f32);
     fn camera(&mut self, name: u32, seconds: f32);
+    fn animated_camera(&mut self, name: u32) { self.camera(name, 0.); }
+    fn set_e3_loading_screen(&mut self, _enabled: bool) {}
+    fn reset_primary_actor(&mut self) {}
+    fn secondary_gadgetry(&mut self,_actor:u32,_enabled:bool) {}
+    fn external_leg_contact(&mut self,_actor:u32,_enabled:bool) {}
+    fn store_camera_locator(&mut self) {}
+    fn suppress_cover_camera(&mut self) {}
+    fn select_balance_spawner(&mut self,_spawner:u32) {}
+    fn set_follow_profile(&mut self, _distance: f32, _horizontal_fov: f32) {}
+    fn restore_camera_locator(&mut self) {}
+    fn set_camera_aim_point(&mut self, _point: Option<[f32; 3]>) {}
     /// Release scripted camera `name` (`None`: every scripted camera).
     fn camera_disable(&mut self, _name: Option<u32>) {}
     /// Keep camera animation `name` (clip `clip`, blended in over
@@ -121,7 +136,17 @@ pub trait World {
     fn camera_animation(&mut self, _name: u32, _clip: u32, _seconds: f32) {}
     /// Blend camera animation `name` out (`None`: every one).
     fn camera_animation_disable(&mut self, _name: Option<u32>) {}
+    fn explosion_impulse(&mut self,_who:u32,_origin:[f32;3],_strength:f32)->Result<()> {Ok(())}
+    fn predict_on_physics_driven(&mut self,_object:u32,_on:bool)->bool {false}
+    fn freeze_nonphysical_binding(&mut self,_object:u32,_freeze:bool)->bool { false }
+    fn set_focusable(&mut self, _object: u32, _grapple: bool, _enabled: bool) -> bool { false }
+    fn set_rope_collision_timeout(&mut self, _object: u32, _seconds: Option<f32>) -> bool { false }
+    fn detach_platform(&mut self, _object: u32) -> bool { false }
+    /// A scripted walk owns its wait until it arrives or another order replaces it.
+    fn walk_player_to(&mut self, _point: [f32; 3]) -> Option<u64> { None }
+    fn player_walk_pending(&self, _order: u64) -> bool { false }
     fn player_controls(&mut self, enabled: bool);
+    fn player_control_mask(&mut self, mask: u32) { self.player_controls(mask == 0); }
     /// Left and right stick (x, y in −1…1) of a controller.
     fn sticks(&self, pad: u32) -> [f32; 4];
     /// Play clip `clip` on `object` (a spawner name or `player`).
@@ -131,6 +156,7 @@ pub trait World {
     }
     /// Phase (0–1) of the script animation `object` is playing; `None`
     /// once it has ended (or none plays).
+    fn update_ap_ref(&mut self, _object: u32, _frame: ([f32; 3], [f32; 4]), _binding: Option<FrameBinding>) {}
     fn animation_phase(&self, _object: u32) -> Option<f32> {
         None
     }
@@ -207,6 +233,9 @@ pub trait World {
         false
     }
     /// `speaker` says vox `id`; false when no line plays.
+    fn preroll_speech(&mut self, _speaker: u32, _id: u32) {}
+    /// Rebind voice references when the original vox-mp top-level requests sync.
+    fn sync_mp_voices(&mut self, _voices: crate::vox::VoxTable) {}
     fn say(&mut self, _speaker: u32, _id: u32) -> bool {
         false
     }
@@ -247,6 +276,7 @@ pub trait World {
     }
     fn stop_sound(&mut self, _handle: u32) {}
     fn set_mixer(&mut self, _mixer: u32) {}
+    fn request_audio_rain(&mut self, _level: i32) {}
     /// Block or unblock the nav polygon under object `name`.
     fn nav_block(&mut self, _name: u32, _block: bool) -> bool {
         false
@@ -355,6 +385,14 @@ pub trait World {
     }
     /// The player's ground speed (m/s), the body it stands on or holds,
     /// and seconds since it was last hurt.
+    fn stumble_clearance(&self, _position: glam::Vec3, _direction: glam::Vec3, _distance: f32) -> Result<bool> {
+        anyhow::bail!("stumble query needs the level collision world")
+    }
+    fn player_ground_snow_contacts(&self) -> Result<u32> { Ok(0) }
+    fn player_ankles(&self) -> Option<[glam::Vec3; 2]> { None }
+    fn player_clip(&self, _clip: u32) -> Option<&crate::player::ClipInfo> {
+        None
+    }
     fn player_speed(&self) -> Option<f32> {
         None
     }
@@ -400,6 +438,28 @@ pub trait World {
     }
 }
 
+/// The owning platform of a native bound frame (+8), and the locator
+/// expressed in its space (+48). A recycled process name is a new frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameBinding {
+    parent: u32,
+    generation: u64,
+    local: glam::Mat4,
+}
+
+impl FrameBinding {
+    fn parent_pose(world: &dyn World, parent: u32) -> Option<glam::Mat4> {
+        if !world.object_spawned(parent) { return None; }
+        let (p, q) = world.locator(parent)?;
+        Some(glam::Mat4::from_rotation_translation(glam::Quat::from_array(q), p.into()))
+    }
+
+    pub(crate) fn resolve(self, world: &dyn World) -> Option<glam::Mat4> {
+        if world.binding_generation(self.parent) != self.generation { return None; }
+        Some(Self::parent_pose(world, self.parent)? * self.local)
+    }
+}
+
 /// Options of `(animate object clip key value …)`. The keys seen in the
 /// level scripts include 2 (blend-in seconds), 4 (blend-out seconds), 7 (an
 /// action-pack reference locator, `get-ap-ref-locator` /
@@ -412,6 +472,7 @@ pub struct Animate {
     pub force_loop: bool,
     /// Position and rotation quaternion (x, y, z, w) to play at.
     pub locator: Option<([f32; 3], [f32; 4])>,
+    pub binding: Option<FrameBinding>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -424,6 +485,7 @@ enum Wait {
     Var { process: usize, var: u32, value: u32 },
     /// Until the script animation of an object ends.
     Animation(u32),
+    PlayerWalk(u64),
     /// Until NPC `name`'s scripted-skill order completes (or the NPC is
     /// gone).
     Npc(u32),
@@ -445,10 +507,31 @@ struct Track {
     jump: Option<u32>,
 }
 
+enum EventArgs {
+    Words(Vec<u32>),
+    BoundFrame(u32),
+}
+
+impl EventArgs {
+    fn words(&self) -> &[u32] {
+        match self {
+            Self::Words(words) => words,
+            Self::BoundFrame(frame) => std::slice::from_ref(frame),
+        }
+    }
+
+    fn bound_frame(&self, index: usize) -> Option<u32> {
+        match self {
+            Self::BoundFrame(frame) if index == 0 => Some(*frame),
+            _ => None,
+        }
+    }
+}
+
 struct Group {
     kind: u32,
     event: u32,
-    args: Vec<u32>,
+    args: EventArgs,
     /// The process that sent the event (`event-sender`).
     sender: Option<u32>,
     tracks: Vec<Track>,
@@ -462,7 +545,7 @@ pub struct Process {
     pub state: Option<u32>,
     pub vars: HashMap<u32, u32>,
     groups: Vec<Group>,
-    events: VecDeque<(u32, Vec<u32>, Option<u32>)>,
+    events: VecDeque<(u32, EventArgs, Option<u32>)>,
     pending_go: Option<u32>,
     pub dead: bool,
     /// When the current state began (`wait-until-frame` counts from it).
@@ -472,6 +555,9 @@ pub struct Process {
 /// Runtime state outside the DC memory (so natives can borrow both).
 pub struct Inner {
     pub procs: Vec<Process>,
+    /// Handles allocated by task entry, distinct from region/spawner processes.
+    task_processes: HashMap<(usize, usize), usize>,
+    bound_frames: HashMap<u32, FrameBinding>,
     native_ids: HashMap<u32, u32>,
     signals: HashSet<u32>,
     pub frame: u64,
@@ -489,6 +575,7 @@ pub struct Inner {
     pads: HashMap<u32, u32>,
     /// Player movement types from `set-walk-type`/`set-run-type`.
     pub movement: [u32; 2],
+    move_tracker: Option<player_natives::MoveTracker>,
     pub prints: Vec<String>,
     /// State of the scripts' random numbers (xorshift).
     rng: u32,
@@ -505,7 +592,7 @@ pub struct Inner {
     pub save_requested: bool,
     /// The weapon the player holds (the last given).
     pub current_weapon: Option<u32>,
-    /// `holster-player-weapon` put the weapon away.
+    /// Physical weapon-controller state, independent from the selected inventory slot.
     pub holstered: bool,
     /// Events sent to objects without a script process: target, event,
     /// arguments (drained by the host).
@@ -573,7 +660,7 @@ fn block(dc: &Dc, state: u32, kind: u32, event: u32) -> Result<Option<u32>> {
     Ok(None)
 }
 
-fn group(dc: &Dc, kind: u32, event: u32, args: Vec<u32>, g: u32) -> Result<Group> {
+fn group(dc: &Dc, kind: u32, event: u32, args: EventArgs, g: u32) -> Result<Group> {
     let (n, tracks) = (dc.mem.u32(g)?, dc.mem.u32(g + 4)?);
     ensure!(n <= 64, "track count");
     let tracks = (0..n)
@@ -591,6 +678,8 @@ impl Runtime {
         Self {
             dc,
             inner: Inner {
+                task_processes: HashMap::new(),
+                bound_frames: HashMap::new(),
                 procs: Vec::new(),
                 native_ids,
                 signals: HashSet::new(),
@@ -604,6 +693,7 @@ impl Runtime {
                 prints: Vec::new(),
                 pads: HashMap::new(),
                 movement: [0; 2],
+                move_tracker: None,
                 rng: 0x2545_f491,
                 stats: HashMap::new(),
                 names: NATIVES.iter().map(|(n, _)| (sid(n), (*n).to_owned())).collect(),
@@ -611,7 +701,7 @@ impl Runtime {
                 weapons: BTreeMap::new(),
                 prone: None,
                 current_weapon: None,
-                holstered: false,
+                holstered: true, // 0x6b3014: kNoWeapon; possessing a slot is not drawing it.
                 native_events: Vec::new(),
                 move_mode: None,
                 save_requested: false,
@@ -621,7 +711,7 @@ impl Runtime {
                 task_graphs: Vec::new(),
                 task_menu_dirty: false,
                 difficulty: 1,
-                game: misc_natives::GameState { journal_page: -1, ..Default::default() },
+                game: misc_natives::GameState::new(),
             },
         }
     }
@@ -641,6 +731,13 @@ impl Runtime {
         Ok(value)
     }
 
+    #[cfg(test)]
+    pub(crate) fn run_owned_lambda_for_test(&mut self,world:&mut dyn World,owner:usize,lambda:u32)->Result<Outcome> {
+        let mut thread=Thread::new(&self.dc,lambda,&[])?;
+        let mut ctx=Ctx{inner:&mut self.inner,world,proc:Some(owner),wait:Wait::None,track:None,jump:None};
+        thread.run(&mut self.dc,&mut ctx)
+    }
+
     /// Run a top-level lambda (for example a module's `top-level`) to
     /// completion outside any process. A suspension is an error.
     pub fn run_lambda(&mut self, world: &mut dyn World, lambda: u32, args: &[u32]) -> Result<u32> {
@@ -649,6 +746,14 @@ impl Runtime {
         match t.run(&mut self.dc, &mut ctx)? {
             Outcome::Returned(v) => Ok(v),
             other => anyhow::bail!("top-level lambda ended with {other:?}"),
+        }
+    }
+
+    /// Region notifications carry the overlapping object's name as the
+    /// first symbol argument (0x115424). Only already bound processes receive them.
+    pub(crate) fn post_region_event(&mut self, target: u32, event: u32, object: u32) {
+        if let Some(index) = self.process_by_name(target) {
+            self.inner.procs[index].events.push_back((event, EventArgs::Words(vec![object]), None));
         }
     }
 
@@ -663,7 +768,7 @@ impl Runtime {
         if let Some(s) = state {
             p.state = Some(s);
             if let Some(g) = block(&self.dc, s, KIND_BEGIN, 0)? {
-                p.groups.push(group(&self.dc, KIND_BEGIN, 0, Vec::new(), g)?);
+                p.groups.push(group(&self.dc, KIND_BEGIN, 0, EventArgs::Words(Vec::new()), g)?);
             }
         }
         self.inner.procs.push(p);
@@ -674,7 +779,18 @@ impl Runtime {
     pub fn tick(&mut self, world: &mut dyn World) -> Result<()> {
         self.inner.frame += 1;
         self.inner.now = world.now();
+        if let Some(tracker) = self.inner.move_tracker
+            && let Some((position, _)) = world.locator(sid("player")) {
+            let events = tracker.sample(position, self.inner.now);
+            if events.iter().any(Option::is_some) {
+                self.inner.move_tracker = None;
+                for event in events.into_iter().flatten() { self.post_global_words(event, &[], None)?; }
+            }
+        }
         let frame = self.inner.frame;
+        self.inner.game.wet_masks.advance(self.inner.now as f32, frame as u64);
+        let contacts = if self.inner.game.wet_masks.ground_enabled { world.player_ground_snow_contacts()? } else { 0 };
+        self.inner.game.wet_masks.accept_ground_contacts(contacts);
         self.inner.settings.retain(|_, s| s.until >= frame);
         let mut i = 0;
         while i < self.inner.procs.len() {
@@ -688,13 +804,20 @@ impl Runtime {
         if self.inner.procs[i].dead {
             return Ok(());
         }
-        // Events queued for this process start their handler groups.
+        // Events queued for this process start their handler groups. The
+        // native NPC-death broadcaster (0x7cdab0) dispatches once per actor.
+        // Do not replace an earlier actor's not-yet-run handler from this
+        // same input batch. An older suspended handler may still be replaced.
+        let mut received_death = false;
         while let Some((event, args, sender)) = self.inner.procs[i].events.pop_front() {
             if let Some(state) = self.inner.procs[i].state {
                 if let Some(g) = block(&self.dc, state, KIND_EVENT, event)? {
                     let mut g = group(&self.dc, KIND_EVENT, event, args, g)?;
                     g.sender = sender;
-                    self.inner.procs[i].groups.retain(|x| !(x.kind == KIND_EVENT && x.event == event));
+                    if event != EVENT_NPC_DEATH || !received_death {
+                        self.inner.procs[i].groups.retain(|x| !(x.kind == KIND_EVENT && x.event == event));
+                    }
+                    received_death |= event == EVENT_NPC_DEATH;
                     self.inner.procs[i].groups.push(g);
                 }
             }
@@ -703,7 +826,7 @@ impl Runtime {
         if let Some(state) = self.inner.procs[i].state {
             if !self.inner.procs[i].groups.iter().any(|g| g.kind == KIND_UPDATE) {
                 if let Some(g) = block(&self.dc, state, KIND_UPDATE, 0)? {
-                    let g = group(&self.dc, KIND_UPDATE, 0, Vec::new(), g)?;
+                    let g = group(&self.dc, KIND_UPDATE, 0, EventArgs::Words(Vec::new()), g)?;
                     self.inner.procs[i].groups.push(g);
                 }
             }
@@ -722,13 +845,30 @@ impl Runtime {
         let now = world.now();
         let mut gi = 0;
         while gi < self.inner.procs[i].groups.len() {
-            let mut ti = 0;
-            while ti < self.inner.procs[i].groups[gi].tracks.len() {
-                if self.inner.procs[i].pending_go.is_some() || self.inner.procs[i].dead {
+            // SimpleAnimator posts completion events independently for each
+            // actor (0x16298c -> 0x7bf338). A go request aborts its calling
+            // lambda and posts a state change (0x7d490c). Preserve sibling
+            // animation completions already due in this dispatch before
+            // retiring the group's tracks. Do not start unrelated old work.
+            let tracks = &self.inner.procs[i].groups[gi].tracks;
+            // The loader accepts at most 64 tracks per group.
+            let mut due = 0u64;
+            for (index, track) in tracks.iter().enumerate() {
+                if matches!(track.wait, Wait::Animation(object) if world.animation_wait_complete(object)) {
+                    due |= 1 << index;
+                }
+            }
+            for ti in 0..tracks.len() {
+                if self.inner.procs[i].dead {
                     return Ok(());
                 }
+                if self.inner.procs[i].pending_go.is_some() && due & (1 << ti) == 0 {
+                    continue;
+                }
                 self.run_track(world, i, gi, ti, now)?;
-                ti += 1;
+            }
+            if self.inner.procs[i].pending_go.is_some() {
+                return Ok(());
             }
             let g = &self.inner.procs[i].groups[gi];
             if g.tracks.iter().all(|t| t.next >= t.count && t.thread.is_none()) {
@@ -748,7 +888,7 @@ impl Runtime {
             Wait::Signal(s) => self.inner.signals.contains(s),
             Wait::Var { process, var, value } => self.inner.procs.get(*process).is_none_or(|p| p.vars.get(var).copied().unwrap_or(0) == *value),
             // Resolved against the world in `run_track`.
-            Wait::Animation(_) | Wait::Npc(_) | Wait::Speech(_) | Wait::Vehicle(_) | Wait::Spline { .. } => false,
+            Wait::PlayerWalk(_) | Wait::Animation(_) | Wait::Npc(_) | Wait::Speech(_) | Wait::Vehicle(_) | Wait::Spline { .. } => false,
         }
     }
 
@@ -757,6 +897,7 @@ impl Runtime {
         loop {
             let t = &self.inner.procs[i].groups[gi].tracks[ti];
             let done = match t.wait {
+                Wait::PlayerWalk(order) => !world.player_walk_pending(order),
                 Wait::Animation(object) => world.animation_wait_complete(object),
                 Wait::Speech(speaker) => !world.speaking(speaker),
                 Wait::Vehicle(name) => world.vehicles_ref().and_then(|v| v.vehicles.get(&name)).is_none_or(|v| v.order.is_none()),
@@ -845,7 +986,7 @@ impl Runtime {
         if let Some(old) = self.inner.procs[i].state {
             self.inner.procs[i].groups.clear();
             if let Some(g) = block(&self.dc, old, KIND_END, 0)? {
-                self.inner.procs[i].groups.push(group(&self.dc, KIND_END, 0, Vec::new(), g)?);
+                self.inner.procs[i].groups.push(group(&self.dc, KIND_END, 0, EventArgs::Words(Vec::new()), g)?);
                 self.run_groups(world, i)?;
             }
         }
@@ -855,9 +996,29 @@ impl Runtime {
         p.state = Some(target);
         p.state_start = now;
         if let Some(g) = block(&self.dc, target, KIND_BEGIN, 0)? {
-            self.inner.procs[i].groups.push(group(&self.dc, KIND_BEGIN, 0, Vec::new(), g)?);
+            self.inner.procs[i].groups.push(group(&self.dc, KIND_BEGIN, 0, EventArgs::Words(Vec::new()), g)?);
         }
         Ok(())
+    }
+
+    /// Native 0x7E6770 creates an SsProcess from subnode +0x30 before
+    /// invoking +0x38. Keep its handle for subnode cleanup, not as a
+    /// spawnable level object. 0x7E6770 passes the script StringId (not the
+    /// task id) to 0x7CCB38. Retail region send-event targets this same id.
+    pub(crate) fn start_task_process(&mut self, at: (usize, usize)) -> Result<Option<usize>> {
+        let sub = &self.inner.tasks.nodes[at.0].subnodes[at.1];
+        let Some(script) = sub.state_script else { return Ok(None) };
+        if let Some(&i) = self.inner.task_processes.get(&at) {
+            if self.inner.procs.get(i).is_some_and(|p| !p.dead) { return Ok(Some(i)); }
+        }
+        let index = self.spawn(script, script, None)?;
+        self.inner.task_processes.insert(at, index);
+        Ok(Some(index))
+    }
+
+    pub(crate) fn finish_task(&mut self, world: &mut dyn World, at: (usize, usize), complete: bool) -> Result<()> {
+        let mut ctx = Ctx { inner: &mut self.inner, world, proc: None, wait: Wait::None, track: None, jump: None };
+        ctx.finish_task(&mut self.dc, at, complete)
     }
 
     /// Make `at` the current task subnode. Completion is native runtime
@@ -865,13 +1026,23 @@ impl Runtime {
     /// (`task-subnode-complete?` in `task-defines.bin`). Every subnode
     /// ordered before `at` is marked complete, the others not.
     pub fn select_task(&mut self, at: (usize, usize)) -> Result<()> {
+        let parallel = self.inner.tasks.parallel_scripts(at);
+        let completed = self.inner.tasks.completed_at(at);
+        // A background script survives advancing the other arm of the fork.
+        // On leaving its scope retire just its task-owned process (the
+        // script-only branches selected by parallel_scripts have no callbacks).
+        self.inner.task_processes.retain(|owner, i| {
+            if *owner == at || parallel.contains(owner) { return true; }
+            if let Some(p) = self.inner.procs.get_mut(*i) { p.dead = true; }
+            false
+        });
         self.inner.task = Some(at);
         for i in 0..self.inner.tasks.nodes.len() {
             for j in 0..self.inner.tasks.nodes[i].subnodes.len() {
                 let record = self.dc.mem.u32(self.inner.tasks.nodes[i].subnodes[j].address + 0x1c)?;
                 if record != 0 {
-                    let done = self.inner.tasks.before((i, j), at);
-                    self.dc.mem.write_u32(record, if done { 3 } else { 0 })?;
+                    let done = completed.contains(&(i,j));
+                    self.dc.mem.write_u32(record, if (i,j) == at || parallel.contains(&(i,j)) { 2 } else if done { 3 } else { 0 })?;
                 }
             }
         }
@@ -890,8 +1061,31 @@ impl Runtime {
         self.dc.mem.write_u32(at + 4, ATTACK_TYPE_UNKNOWN)?;
         self.dc.mem.write_u32(at + 8, source)?;
         self.dc.mem.write_u32(at + 24, damage.round() as i32 as u32)?;
-        self.inner.procs[p].events.push_back((EVENT_ATTACK, vec![at], Some(source)));
+        self.inner.procs[p].events.push_back((EVENT_ATTACK, EventArgs::Words(vec![at]), Some(source)));
         Ok(true)
+    }
+
+    /// The NPC death path (PPU 0x1bd7c0) broadcasts 0x80618d78 to live
+    /// state-script processes through 0x7cdab0, with the deceased actor's
+    /// +0x4c name as a type-3 argument. This is distinct from an Attack
+    /// posted only to the NPC's own script. Filter nonlisteners at dispatch.
+    pub fn post_npc_death(&mut self, actor: u32) -> Result<usize> {
+        self.post_global_words(EVENT_NPC_DEATH, &[actor], Some(actor))
+    }
+
+    fn post_global_words(&mut self, event: u32, words: &[u32], sender: Option<u32>) -> Result<usize> {
+        let mut n = 0;
+        for p in &mut self.inner.procs {
+            if !p.dead && let Some(state) = p.state && block(&self.dc, state, KIND_EVENT, event)?.is_some() {
+                p.events.push_back((event, EventArgs::Words(words.to_vec()), sender));
+                n += 1;
+            }
+        }
+        Ok(n)
+    }
+
+    pub fn reset_starting_weapons(&mut self) -> Result<()> {
+        player_natives::reset_starting_weapons(&self.dc, &mut self.inner)
     }
 
     pub fn setting(&self, id: u32) -> Option<u32> {
@@ -919,7 +1113,7 @@ impl Inner {
     pub fn restore_stats(&mut self, stats: &[((u32, u32), i32)]) {
         self.stats = stats.iter().copied().collect();
     }
-    fn error(&mut self, message: String) {
+    pub(crate) fn error(&mut self, message: String) {
         if self.errors.len() < MAX_ERRORS {
             self.errors.push(message);
         }
@@ -985,7 +1179,10 @@ impl Ctx<'_> {
         (1, Status::Suspend)
     }
     fn send(&mut self, event: u32, target: u32, args: Vec<u32>) -> u32 {
-        let Some(p) = self.inner.process(target) else {
+        // "self" is a receiver designator, not a globally named native
+        // object. The courtyard coordinator uses it to re-arm the tracker.
+        let receiver = if target == sid("self") { self.proc } else { self.inner.process(target) };
+        let Some(p) = receiver else {
             // Objects without a script process (native processes such as
             // hints) get their events through the host.
             if self.inner.native_events.len() < 256 {
@@ -997,7 +1194,7 @@ impl Ctx<'_> {
             self.inner.procs[p].pending_go = args.first().copied();
         } else {
             let sender = self.proc.map(|q| self.inner.procs[q].name);
-            self.inner.procs[p].events.push_back((event, args, sender));
+            self.inner.procs[p].events.push_back((event, EventArgs::Words(args), sender));
         }
         1
     }
@@ -1036,6 +1233,25 @@ impl Ctx<'_> {
     /// The NPC a `npc-*` native names, or the calling process.
     fn npc_name(&self, a: &[u32], n: usize) -> u32 {
         if n > 0 { a[0] } else { self.proc.map_or(0, |p| self.inner.procs[p].name) }
+    }
+
+    // sub_7E6108 commits state 3 before invoking the subnode's +0x3c
+    // lambda. A recursive completion must see the task as already ended.
+    fn finish_task(&mut self, dc: &mut Dc, at: (usize, usize), complete: bool) -> Result<()> {
+        let sub = &self.inner.tasks.nodes[at.0].subnodes[at.1];
+        let (address, callback) = (sub.address, sub.on_end);
+        let record = dc.mem.u32(address + 0x1c)?;
+        if record == 0 || dc.mem.u32(record)? == 3 { return Ok(()); }
+        dc.mem.write_u32(record, 3)?;
+        // Native 0x7E6108 releases the SSC process handle at runtime-record
+        // +0xc before executing the end callback. Never retire a level actor.
+        if let Some(index) = self.inner.task_processes.remove(&at) {
+            if let Some(p) = self.inner.procs.get_mut(index) { p.dead = true; }
+        }
+        if let Some(lambda) = callback {
+            self.invoke(dc, lambda, &[address, u32::from(complete)])?;
+        }
+        Ok(())
     }
 
     fn group_members(dc: &Dc, name: u32) -> Result<Vec<u32>> {
@@ -1088,6 +1304,24 @@ impl Natives for Ctx<'_> {
         let ok = |v: u32| Ok((v, Status::Continue));
         let b = |v: bool| Ok((u32::from(v), Status::Continue));
         let now = self.world.now();
+        // Bound locators can be passed directly as native parameters or
+        // kept by a script across yields. Refresh exactly the referenced
+        // records, retaining their last world transform on handle loss.
+        if !self.inner.bound_frames.is_empty() {
+            for address in &a[..n.min(MAX_ARGS)] {
+                if let Some(binding) = self.inner.bound_frames.get(address) {
+                    if let Some(pose) = binding.resolve(self.world) {
+                        let (_, q, p) = pose.to_scale_rotation_translation();
+                        let words = p.to_array().into_iter().chain([1.]).chain(q.to_array());
+                        for (i, value) in words.enumerate() {
+                            dc.mem.write_u32(*address + i as u32 * 4, value.to_bits())?;
+                        }
+                    } else {
+                        self.inner.bound_frames.remove(address);
+                    }
+                }
+            }
+        }
         if trace_natives().is_some_and(|f| name.contains(f.as_str())) {
             let proc = self.proc.map(|p| (self.inner.procs[p].name, self.inner.procs[p].state.unwrap_or(0)));
             eprintln!("[native {now:.2}] {proc:08x?}: ({name} {:08x?})", &a[..n.min(MAX_ARGS)]);
@@ -1180,9 +1414,17 @@ impl Natives for Ctx<'_> {
                 let args = a[2..n.min(MAX_ARGS)].to_vec();
                 ok(self.send(a[0], a[1], args))
             }
+            "event-arg-bound-frame" => {
+                let frame = if n == 0 { None } else {
+                    self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == KIND_EVENT))
+                        .and_then(|g| g.args.bound_frame(a[0] as usize))
+                };
+                if frame.is_none() { self.inner.error("event-arg-bound-frame: no bound frame at that index".into()); }
+                ok(frame.unwrap_or(0))
+            }
             "event-arg-int32" | "event-arg-float" | "event-arg-symbol" | "event-arg-boolean" => {
                 let i = a[0] as usize;
-                let v = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == KIND_EVENT)).and_then(|g| g.args.get(i).copied());
+                let v = self.proc.and_then(|p| self.inner.procs[p].groups.iter().rev().find(|g| g.kind == KIND_EVENT)).and_then(|g| g.args.words().get(i).copied());
                 ok(v.unwrap_or(0))
             }
             "spawn-script" => {
@@ -1199,7 +1441,7 @@ impl Natives for Ctx<'_> {
                 let mut p = Process { name: a[0], script: addr, spawner: None, state, vars: HashMap::new(), groups: Vec::new(), events: VecDeque::new(), pending_go: None, dead: false, state_start: now };
                 if let Some(s) = state {
                     if let Some(g) = block(dc, s, KIND_BEGIN, 0)? {
-                        p.groups.push(group(dc, KIND_BEGIN, 0, Vec::new(), g)?);
+                        p.groups.push(group(dc, KIND_BEGIN, 0, EventArgs::Words(Vec::new()), g)?);
                     }
                 }
                 self.inner.procs.push(p);
@@ -1213,7 +1455,12 @@ impl Natives for Ctx<'_> {
             }
             // (player-in-region? region) / (object-in-region? object region):
             // `sub_F7D94`, see `crate::trigger`.
-            "player-in-region?" if n > 0 => b(self.world.in_region(sid("player"), a[0])),
+            "player-in-region?" if n > 0 => {
+                // BCAS20097 0x674a04: a literal self is resolved through the
+                // active process before querying the player's region set.
+                let region = if a[0] == sid("self") { self.object(a[0]) } else { a[0] };
+                b(self.world.in_region(sid("player"), region))
+            },
             "object-in-region?" if n > 1 => {
                 let object = if a[0] == sid("player") { a[0] } else { self.inner.process(a[0]).and_then(|p| self.inner.procs[p].spawner).unwrap_or(a[0]) };
                 b(self.world.in_region(object, a[1]))
@@ -1391,6 +1638,7 @@ impl Natives for Ctx<'_> {
                             let (pos, rot) = ([f(0), f(1), f(2)], [f(4), f(5), f(6), f(7)]);
                             if pos.iter().chain(&rot).all(|v| v.is_finite()) {
                                 options.locator = Some((pos, rot));
+                                options.binding = self.inner.bound_frames.get(&a[k + 1]).copied();
                             }
                         }
                         _ => {}
@@ -1598,11 +1846,15 @@ impl Natives for Ctx<'_> {
                 ok(0)
             }
             "camera-enable" => {
-                self.world.camera(a[0], if n > 2 { Self::arg_f(a, 2) } else { 0. });
+                // 0x14c908 resolves the owner through 0x137ed4 and uses a
+                // distinct animated-camera controller for mode 0x9cbea779.
+                let owner = self.object(a[0]);
+                if n > 1 && a[1] == sid("animated") { self.world.animated_camera(owner); }
+                else { self.world.camera(owner, if n > 2 { Self::arg_f(a, 2) } else { 0. }); }
                 ok(0)
             }
             "camera-disable" | "camera-abandon" => {
-                self.world.camera_disable((n > 0 && a[0] != 0).then_some(a[0]));
+                self.world.camera_disable((n > 0 && a[0] != 0).then(|| self.object(a[0])));
                 ok(0)
             }
             "camera-disable-all" => {
@@ -1622,16 +1874,22 @@ impl Natives for Ctx<'_> {
                 self.world.camera_animation_disable((n > 0 && a[0] != 0).then_some(a[0]));
                 ok(0)
             }
-            // The argument is a control mask (`player-controls-all` returns
-            // 0xffff, `player-controls-none` 0): no mask leaves controls on.
+            // sub_673FC8 dispatches a preset selector, not an explicit
+            // button mask. Preset 5 clears both override slots (sub_5B6650),
+            // exactly like player-disable-controls-explicit(0). The other
+            // presets install filters. Selective filtering for 1–4 still
+            // requires the native per-channel input record.
             "player-disable-controls" => {
-                self.world.player_controls(n > 0 && a[0] == 0);
+                let preset = if n == 0 { 0 } else { a[0] };
+                if preset <= 5 {
+                    self.world.player_controls(preset == 5);
+                }
                 ok(0)
             }
             "task-find" => {
                 // (task-find node subnode) → subnode record.
-                let found = self.inner.tasks.find(if n > 1 { a[1] } else { a[0] });
-                ok(found.map(|(i, j)| self.inner.tasks.nodes[i].subnodes[j].address).unwrap_or(0))
+                let subnode = self.inner.tasks.node(a[0]).and_then(|node| node.subnodes.iter().find(|s| s.id == a[1]));
+                ok(subnode.map_or(0, |s| s.address))
             }
             "task-subnode-complete" | "task-subnode-play" => {
                 let Some(at) = self.inner.tasks.nodes.iter().enumerate().find_map(|(i, nd)| nd.subnodes.iter().position(|s| s.address == a[0]).map(|j| (i, j))) else { return b(false) };
@@ -1639,10 +1897,7 @@ impl Natives for Ctx<'_> {
                     self.inner.task_change = Some(at);
                     return b(true);
                 }
-                let record = dc.mem.u32(a[0] + 0x1c)?;
-                if record != 0 {
-                    dc.mem.write_u32(record, 3)?;
-                }
+                self.finish_task(dc, at, true)?;
                 if self.inner.task == Some(at) {
                     self.inner.task_change = self.inner.tasks.next(at);
                 }
@@ -1651,7 +1906,7 @@ impl Natives for Ctx<'_> {
             "task-node-active?" => b(self.inner.task.is_some_and(|(i, _)| self.inner.tasks.nodes[i].id == a[0])),
             "task-subnode-active?" => {
                 let (Some(current), Some(at)) = (self.inner.task, self.inner.tasks.nodes.iter().enumerate().find_map(|(i, nd)| nd.subnodes.iter().position(|s| s.address == a[0]).map(|j| (i, j)))) else { return b(false) };
-                b(at == current)
+                b(at == current || self.inner.task_processes.get(&at).is_some_and(|&i| self.inner.procs.get(i).is_some_and(|p| !p.dead)))
             }
             // (jump label): continue the current track at the entry
             // labelled `label` (`sub_7D4678`).
@@ -1821,7 +2076,7 @@ impl Natives for Ctx<'_> {
             // (camera-fade-out name): the named camera object fades out of
             // the blend (`sub_3564E0`); the shared camera releases it.
             "camera-fade-out" => {
-                let camera = if n > 0 { a[0] } else { self.proc.map_or(0, |p| self.inner.procs[p].name) };
+                let camera = if n > 0 && a[0] != sid("self") { a[0] } else { self.proc.map_or(0, |p| self.inner.procs[p].name) };
                 self.world.camera_disable(Some(camera));
                 ok(0)
             }
@@ -1850,5 +2105,21 @@ impl Natives for Ctx<'_> {
                 ok(0)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod event_argument_tests {
+    use super::EventArgs;
+
+    #[test]
+    fn a_scalar_with_the_same_value_as_a_locator_is_not_a_frame_argument() {
+        let address = 0x1200_0020;
+        let typed = EventArgs::BoundFrame(address);
+        let scalar = EventArgs::Words(vec![address]);
+        assert_eq!(typed.words(), scalar.words());
+        assert_eq!(typed.bound_frame(0), Some(address));
+        assert_eq!(typed.bound_frame(1), None);
+        assert_eq!(scalar.bound_frame(0), None);
     }
 }

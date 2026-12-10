@@ -5,13 +5,13 @@ Mode: `integrated`.
 | Item | Recorded value |
 | --- | --- |
 | Repository | [https://github.com/xmoezzz/siglus_rs](https://github.com/xmoezzz/siglus_rs) |
-| Complete-runtime base | `bef39ea90c745a4888a92a09d18be1eecfdd10ca` |
+| Complete-runtime base | `739cd34d34ef00fec9d8f9fd20059d980686dfca` |
 | Source record | [SOURCE.json](SOURCE.json) |
 
 ## Synchronized source
 
-The complete maintained runtime source is synchronized through `bef39ea`,
-including Unicode text layout/font fallback, native save/menu handling, window
+The complete maintained runtime source is synchronized through `739cd34d`. This adds scene-only key recovery, font ascent and menu layout changes, and Switch pointer input. The previous baseline included
+Unicode text layout/font fallback, native save/menu handling, window
 state updates and the corrected mask-number inheritance from PR #106.
 Standalone application binaries and upstream CI/release workflows are outside
 the integrated-runtime boundary. CrySirror retains its own host and packaging.
@@ -38,4 +38,4 @@ Later selected imports, rendering/output paths and platform boundaries are in
 observed behavior belong in the linked validation notes, separately from the
 imported source revision.
 
-Latest synchronization: [2026-11-14 validation](../../docs/validation/siglus-upstream-sync-2026-11-14.md).
+Latest synchronization: [2026-12-10 validation](../../docs/validation/integrated-upstream-sync-2026-12-10.md).

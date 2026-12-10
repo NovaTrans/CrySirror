@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. libsys4 b14839f src/ini.c, ini_lexer.l, ini_parser.y;
+// libsys4 b14839f src/ini.c, ini_lexer.l, ini_parser.y;
 // xsystem4 a85467d src/system4.c. Native configuration policy only.
 //! Bounded original System40.ini syntax over caller-owned bytes. Backslashes
 //! in strings are literal (as in the native lexer), not JSON escapes.

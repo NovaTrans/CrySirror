@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d src/vm.c native shorthand operations.
+// xsystem4 a85467d src/vm.c native shorthand operations.
 //! Original compact bytecodes use the same pages, lifetimes and continuations
 //! as ordinary instructions; no script translation or presentation is embedded.
 use super::*;

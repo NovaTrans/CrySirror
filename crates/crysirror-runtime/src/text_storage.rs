@@ -1,5 +1,5 @@
 // Copyright (c) 2026 CrySirror contributors.
-// Distributed under the GNU Affero General Public License, version 3 or later.
+// SPDX-License-Identifier: MPL-2.0
 //! Bounded text document encoding, independent of any VM or filesystem.
 use crysirror_core::{Error, Result};
 #[derive(Clone, Copy, Debug)]

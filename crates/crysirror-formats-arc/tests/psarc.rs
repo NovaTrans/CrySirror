@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},
     state::ClientId,

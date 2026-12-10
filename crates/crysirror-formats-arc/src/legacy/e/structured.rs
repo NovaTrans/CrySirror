@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Structured archive formats ported from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 fn u16_at(b: &[u8], at: usize) -> Result<u16> {

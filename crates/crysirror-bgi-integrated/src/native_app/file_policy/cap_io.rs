@@ -134,8 +134,9 @@ impl Roots {
             &mut |_, _| Ok(()),
         )
     }
-    pub fn open_manager(
+    pub fn open_manager_with_encoding(
         &self,
+        encoding: &'static encoding_rs::Encoding,
     ) -> crate::native_core::Result<crate::native_archive::ResourceManager> {
         use crate::native_archive::{
             ArchiveFormat, ResourceBudget, ResourceManager, detect_archive_format_from_bytes,
@@ -167,10 +168,11 @@ impl Roots {
             },
         )?;
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        ResourceManager::from_authorized_files_with_limits(
+        ResourceManager::from_authorized_files_with_encoding(
             self.resource_path.clone(),
             files,
             ResourceBudget::android(),
+            encoding,
         )
     }
     fn root<'a>(&'a self, name: &'a str) -> (&'a Dir, &'a str, bool) {

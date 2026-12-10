@@ -1,4 +1,4 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 // Fixed CP932 decoding/canonical encoding facts from Microsoft's published
 // WindowsBestFit/bestfit932.txt (Unicode Consortium mapping repository):
 // https://www.unicode.org/Public/MAPPINGS/VENDORS/MICSFT/WindowsBestFit/bestfit932.txt

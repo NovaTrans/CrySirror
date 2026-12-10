@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! The external game remains an explicit runtime input, never a fixture asset.
 use crysirror_core::{service::AssetReader, state::ClientId};
 use crysirror_resource::{

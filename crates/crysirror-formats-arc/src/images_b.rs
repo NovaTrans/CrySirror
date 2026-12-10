@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! CPU image ports from arc_unpacker 456834ecf2e5686813802c37efd829310485c57d.
 //! JPEG/PNG/WebP entropy codecs use CrySirror's bounded standard decoders.
 mod bitmap;
 mod dds;

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Safe format/codec translation from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 mod s25;
 mod warc;

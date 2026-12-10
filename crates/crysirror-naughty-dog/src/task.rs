@@ -10,8 +10,9 @@
 //! `continue` record whose first string names the player's continue
 //! spawner and +0x38 the companion's. The subnode's +0x38 is a start
 //! lambda and +0x40 its task-manager record ([`Manager`]). Completion is derived from the
-//! edges: everything ordered before the current subnode (and every node
-//! before the current node) is complete. The PPU tracks completion as
+//! edges: only strict transitive predecessors of the current subnode
+//! (and nodes preceding its chapter) are already complete. A sibling
+//! fork can reach a later join in fewer edges than the gameplay route. The PPU tracks completion as
 //! progress state; starting from a checkpoint equals this ordering.
 use crate::dc::{Dc, sid};
 use anyhow::{Context, Result, ensure};
@@ -42,10 +43,16 @@ pub struct Subnode {
     /// `continue-rescuer-…`) at +0x08…+0x48 and the camera's at +0x50.
     pub continue_player: Option<String>,
     pub continue_allies: Vec<String>,
+    /// Named actors backed by checkpoint-specific continue spawners. The
+    /// canonical role comes from the slot, not the spawner's display name.
+    pub continue_roles: Vec<(u32, String)>,
     pub continue_camera: Option<String>,
+    /// Optional SsProcess script StringId started by GameTaskSubnodePlay (+0x30).
+    pub state_script: Option<u32>,
     pub manager: Manager,
     /// Script lambda run when the subnode starts (+0x38).
     pub on_start: Option<u32>,
+    pub on_end: Option<u32>,
     pub address: u32,
 }
 
@@ -67,6 +74,7 @@ pub struct Node {
 #[derive(Clone, Debug, Default)]
 pub struct Graph {
     pub nodes: Vec<Node>,
+    node_edges: Vec<(u32,u32)>,
     /// Node ids in `%start`-first order.
     pub order: Vec<u32>,
 }
@@ -126,17 +134,25 @@ impl Graph {
                         t => Manager::Other(t),
                     },
                 };
-                let on_start = match dc.mem.u32(s + 0x38)? {
-                    0 => None,
-                    l => (dc.mem.type_of(l)? == crate::dc::TYPE_SCRIPT_LAMBDA).then_some(l),
+                let callback = |offset| -> Result<Option<u32>> {
+                    let lambda = dc.mem.u32(s + offset)?;
+                    if lambda == 0 { return Ok(None); }
+                    ensure!(dc.mem.type_of(lambda)? == crate::dc::TYPE_SCRIPT_LAMBDA, "invalid task callback at +{offset:#x}");
+                    Ok(Some(lambda))
                 };
-                subnodes.push(Subnode { name: string(dc, s)?, id: sid_, level: string(dc, s + 0x10)?, continue_player: opt(0)?, continue_allies: (0x08..=0x48).step_by(8).map(opt).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect(), continue_camera: opt(0x50)?, manager, on_start, address: s });
+                let mut continue_roles = Vec::new();
+                // In tasks.bin the +0x20 slot holds Elena and +0x28 Chloe.
+                // Both also contain generically named "continue-ally" spawners.
+                for (offset, role) in [(0x20, "elena"), (0x28, "chloe"), (0x38, "rescuer")] {
+                    if let Some(spawner) = opt(offset)? { continue_roles.push((sid(role), spawner)); }
+                }
+                subnodes.push(Subnode { name: string(dc, s)?, id: sid_, level: string(dc, s + 0x10)?, continue_player: opt(0)?, continue_allies: (0x08..=0x48).step_by(8).map(opt).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect(), continue_roles, continue_camera: opt(0x50)?, state_script: Some(dc.mem.u32(s + 0x30)?).filter(|v| *v != 0), manager, on_start: callback(0x38)?, on_end: callback(0x3c)?, address: s });
             }
             let edges = map(dc, dc.mem.u32(n + 0x1c)?)?;
             nodes.push(Node { name: string(dc, n)?, id, world: string(dc, n + 8)?, ss_module: string(dc, n + 0x10)?, subnodes, order: order(&edges), edges, address: n });
         }
         let edges = map(dc, dc.mem.u32(g + 4)?)?;
-        Ok(Self { nodes, order: order(&edges) })
+        Ok(Self { nodes, order: order(&edges), node_edges:edges })
     }
 
     pub fn node(&self, id: u32) -> Option<&Node> {
@@ -154,15 +170,62 @@ impl Graph {
         n.order.iter().find_map(|id| n.subnodes.iter().position(|s| s.id == *id))
     }
 
-    /// Whether subnode `(node, sub)` is ordered before `current`.
-    pub fn before(&self, (node, sub): (usize, usize), current: (usize, usize)) -> bool {
-        if node != current.0 {
-            let pos = |n: usize| self.order.iter().position(|id| *id == self.nodes[n].id);
-            return matches!((pos(node), pos(current.0)), (Some(a), Some(b)) if a < b);
-        }
+    fn predecessors(edges:&[(u32,u32)], current:u32)->HashSet<u32> {
+        let mut parents:HashMap<u32,Vec<u32>>=HashMap::new();
+        for &(a,b) in edges {parents.entry(b).or_default().push(a);}
+        let mut out=HashSet::new();let mut visit=vec![current];
+        while let Some(node)=visit.pop(){for &p in parents.get(&node).into_iter().flatten(){
+            if p!=current && out.insert(p){visit.push(p);}
+        }}
+        out
+    }
+
+    /// Rebuild original task records for a checkpoint. Traversal listing
+    /// order is not a timeline: a short parallel AI arm can reach a join
+    /// before the middle of the long foreground arm has been enumerated.
+    pub(crate) fn completed_at(&self, (node,sub):(usize,usize))->HashSet<(usize,usize)> {
+        let n=&self.nodes[node];
+        let chapters=Self::predecessors(&self.node_edges,n.id);
+        let earlier=Self::predecessors(&n.edges,n.subnodes[sub].id);
+        self.nodes.iter().enumerate().flat_map(|(i,g)|{
+            let chapter=chapters.contains(&g.id);
+            let earlier=&earlier;
+            g.subnodes.iter().enumerate().filter_map(move |(j,s)|
+                (chapter || (i==node && earlier.contains(&s.id))).then_some((i,j)))
+        }).collect()
+    }
+
+    /// Whether a foreground checkpoint has already completed this task.
+    pub fn before(&self, sub: (usize, usize), current: (usize, usize)) -> bool {
+        self.completed_at(current).contains(&sub)
+    }
+
+    /// Concurrent script-only arms of a fork while this foreground subnode is
+    /// between the fork and its join. Unlike a checkpoint, these have no level
+    /// or presentation manager. The movie leading into the Shambhala courtyard
+    /// forks into the pre-combat checkpoint AND a region-addressable AI process.
+    /// Reconstructing this scope also works when resuming the checkpoint.
+    pub(crate) fn parallel_scripts(&self, (node, sub): (usize, usize)) -> Vec<(usize, usize)> {
         let n = &self.nodes[node];
-        let pos = |s: usize| n.order.iter().position(|id| *id == n.subnodes[s].id);
-        matches!((pos(sub), pos(current.1)), (Some(a), Some(b)) if a < b)
+        let here = n.subnodes[sub].id;
+        let earlier=Self::predecessors(&n.edges,here);
+        let mut result = Vec::new();
+        for (j, side) in n.subnodes.iter().enumerate() {
+            if j == sub || !side.level.is_empty() || side.manager != Manager::None ||
+                side.state_script.is_none() || side.on_start.is_some() || side.on_end.is_some() { continue; }
+            let joins: HashSet<_> = n.edges.iter().filter(|(a, _)| *a == side.id).map(|(_, b)| *b).collect();
+            if joins.is_empty() || joins.contains(&here) || !joins.is_disjoint(&earlier) { continue; }
+            let parents: HashSet<_> = n.edges.iter().filter(|(_, b)| *b == side.id).map(|(a, _)| *a).collect();
+            let mut queue: VecDeque<_> = n.edges.iter().filter(|(a, b)| parents.contains(a) && *b != side.id)
+                .map(|(_, b)| *b).collect();
+            let mut visited = HashSet::new();
+            while let Some(id) = queue.pop_front() {
+                if id == side.id || joins.contains(&id) || !visited.insert(id) { continue; }
+                if id == here { result.push((node,j)); break; }
+                queue.extend(n.edges.iter().filter(|(a, _)| *a == id).map(|(_, b)| *b));
+            }
+        }
+        result
     }
 
     /// The subnode that follows `at`: among its successors (subnodes run

@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 mod display_activity;
+mod wallpaper;
 pub struct Provider {
     roots: Arc<BTreeMap<ClientId, DesktopStorageRoots>>,
     tasks: TaskPool,
@@ -69,7 +70,7 @@ impl DesktopProvider for Provider {
         if !self.allow_ui
             && matches!(
                 &request,
-                DesktopRequest::PulseDisplayActivity
+                DesktopRequest::PulseDisplayActivity | DesktopRequest::WallpaperImage {..}
                     | DesktopRequest::FileDialog { .. }
                     | DesktopRequest::ClipboardWrite { .. }
                     | DesktopRequest::ClipboardClear | DesktopRequest::ClipboardImage { .. }
@@ -256,6 +257,11 @@ pub fn perform(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<DesktopResponse> {
     match request {
+        DesktopRequest::InputMethod{..}=>Err(Error::Unsupported("IME requires the window event thread")),
+        DesktopRequest::WallpaperImage { size, rgba, screen, placement } => {
+            wallpaper::apply(&roots.cache, size, rgba, screen, placement, check)?;
+            Ok(DesktopResponse::WallpaperChanged)
+        }
         DesktopRequest::PulseDisplayActivity => {
             check()?;
             display_activity.pulse(check)?;

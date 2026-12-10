@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts ported from arc_unpacker, Copyright (C) 2016 rr-:
 // alice-soft/{ald,afa,alk,dat}, kid/lnk, will/{arc-will,arc-pulltop},
 // nitroplus/pak, fvp/bin.
 use super::*;

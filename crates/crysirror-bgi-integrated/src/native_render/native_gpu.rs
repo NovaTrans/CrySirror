@@ -2,7 +2,7 @@
 //! synchronous command ABI; no framebuffer is composited or scaled on the CPU.
 use crate::native_core::{EthornellError, Result};
 use crate::native_image::DecodedImage;
-use crate::native_render::{FontProvider, TextureId, shared::*};
+use crate::native_render::{FontFallback, FontProvider, TextureId, shared::*};
 use ab_glyph::FontArc;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -57,6 +57,8 @@ pub struct Renderer<'w> {
     gpu: NativeGpu,
     textures: BTreeMap<TextureId, Texture>,
     text_cache: BTreeMap<TextKey, TextureHandle>,
+    #[cfg(target_os = "vita")]
+    glyph_cache: GlyphBitmapCache,
     next: TextureId,
     font: FontArc,
     commands: Vec<RenderCommand>,
@@ -165,6 +167,8 @@ impl Renderer<'static> {
             gpu,
             textures: BTreeMap::new(),
             text_cache: BTreeMap::new(),
+            #[cfg(target_os = "vita")]
+            glyph_cache: GlyphBitmapCache::default(),
             next: 1,
             font,
             commands: Vec::new(),
@@ -245,7 +249,36 @@ impl Renderer<'_> {
                 native,
                 width: image.width,
                 height: image.height,
-                opaque: image.rgba.chunks_exact(4).all(|p| p[3] == 255),
+                opaque: image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255),
+            },
+        );
+        Ok(TextureHandle {
+            id,
+            width: image.width,
+            height: image.height,
+        })
+    }
+    pub fn insert_opaque_rgba(&mut self, image: &DecodedImage) -> Result<TextureHandle> {
+        validate_rgba(image)?;
+        let native = unsafe { (self.gpu.create)(image.width, image.height, image.rgba.as_ptr()) };
+        if native == 0 {
+            return Err(EthornellError::Other(format!(
+                "native GPU texture allocation failed: {}x{} RGBA",
+                image.width, image.height,
+            )));
+        }
+        let id = self.next;
+        self.next = self
+            .next
+            .checked_add(1)
+            .ok_or_else(|| EthornellError::Other("texture IDs exhausted".into()))?;
+        self.textures.insert(
+            id,
+            Texture {
+                native,
+                width: image.width,
+                height: image.height,
+                opaque: true,
             },
         );
         Ok(TextureHandle {
@@ -266,11 +299,31 @@ impl Renderer<'_> {
                     unsafe { (self.gpu.update)(t.native, t.width, t.height, image.rgba.as_ptr()) },
                     "texture upload",
                 )?;
-                t.opaque = image.rgba.chunks_exact(4).all(|p| p[3] == 255);
+                t.opaque = image.rgba.as_chunks::<4>().0.iter().all(|p| p[3] == 255);
                 return Ok(handle.clone());
             }
         }
         let replacement = self.insert_rgba(image)?;
+        self.remove_texture(handle.id);
+        Ok(replacement)
+    }
+    pub fn update_opaque_rgba(
+        &mut self,
+        handle: &TextureHandle,
+        image: &DecodedImage,
+    ) -> Result<TextureHandle> {
+        validate_rgba(image)?;
+        if let Some(t) = self.textures.get_mut(&handle.id) {
+            if (t.width, t.height) == (image.width, image.height) {
+                check(
+                    unsafe { (self.gpu.update)(t.native, t.width, t.height, image.rgba.as_ptr()) },
+                    "texture upload",
+                )?;
+                t.opaque = true;
+                return Ok(handle.clone());
+            }
+        }
+        let replacement = self.insert_opaque_rgba(image)?;
         self.remove_texture(handle.id);
         Ok(replacement)
     }
@@ -301,7 +354,10 @@ impl Renderer<'_> {
     pub fn set_cursor(&mut self, x: f32, y: f32) {
         self.cursor = Some([x, y]);
     }
-    pub fn render(&mut self) -> Result<()> {
+    /// Present the submitted frame. With `hidpi_text`, rasterize text at the
+    /// viewport scale (up to 2×) while drawing it in game coordinates.
+    /// Switch and PS Vita always rasterize text at game resolution.
+    pub fn render(&mut self, hidpi_text: bool) -> Result<()> {
         let mut commands = self.commands.clone();
         if let Some(notice) = self.notice.clone() {
             let background = match self.notice_texture.clone() {
@@ -410,6 +466,9 @@ impl Renderer<'_> {
         // Upload before beginning the scene; a Vita texture write waits for the
         // previous scene and must never invalidate current in-flight commands.
         let mut draws = Vec::new();
+        let (scale_x, scale_y, _, _) = self.viewport();
+        let hidpi_text = hidpi_text && !cfg!(any(target_os = "horizon", target_os = "vita"));
+        let raster_scale = text_raster_scale(hidpi_text, scale_x, scale_y);
         for c in commands {
             let c = if let RenderCommand::DrawText {
                 text,
@@ -425,6 +484,9 @@ impl Renderer<'_> {
             } = c
             {
                 FontProvider::require_coverage(&self.font, &text)?;
+                let size = size * raster_scale;
+                let line_height = line_height.map(|height| height * raster_scale);
+                let glow = glow.map(|glow| glow.at_raster_scale(raster_scale));
                 let key = TextKey {
                     text: text.clone(),
                     size: size.to_bits(),
@@ -437,8 +499,19 @@ impl Renderer<'_> {
                 let texture = if let Some(t) = self.text_cache.get(&key) {
                     t.clone()
                 } else {
-                    let mut img =
-                        rasterize_text(&self.font, &text, size, line_height, color, &styles);
+                    let mut img = rasterize_text_with_cache(
+                        &self.font,
+                        &FontFallback::default(),
+                        &text,
+                        size,
+                        line_height,
+                        color,
+                        &styles,
+                        #[cfg(target_os = "vita")]
+                        Some(&mut self.glyph_cache),
+                        #[cfg(not(target_os = "vita"))]
+                        None,
+                    );
                     if let Some(glow) = glow {
                         img = apply_text_glow(&img, glow);
                     }
@@ -450,8 +523,8 @@ impl Renderer<'_> {
                     texture: texture.id,
                     x,
                     y,
-                    width: texture.width as f32,
-                    height: texture.height as f32,
+                    width: texture.width as f32 / raster_scale,
+                    height: texture.height as f32 / raster_scale,
                     src_x: 0.,
                     src_y: 0.,
                     src_width: 1.,
@@ -614,6 +687,52 @@ mod tests {
     unsafe extern "C" fn end() -> i32 {
         0
     }
+
+    #[test]
+    fn native_text_rasterization_respects_platform_support() {
+        let font = FontProvider::load_system_cjk_font().unwrap();
+        let mut renderer = Renderer::new_native(
+            1280,
+            960,
+            font,
+            NativeGpu {
+                create,
+                update,
+                destroy,
+                begin,
+                draw,
+                end,
+            },
+        )
+        .unwrap();
+        renderer.set_virtual_size(640.0, 480.0);
+        renderer.submit(&[RenderCommand::DrawText {
+            text: "Text".into(),
+            x: 10.0,
+            y: 10.0,
+            color: [1.0; 4],
+            size: 24.0,
+            line_height: Some(32.0),
+            styles: Vec::new(),
+            glow: None,
+            clip: None,
+            z: 0,
+        }]);
+
+        let enabled_scale = if cfg!(any(target_os = "horizon", target_os = "vita")) {
+            1.0_f32
+        } else {
+            2.0
+        };
+        for (hidpi_text, expected_scale) in [(false, 1.0), (true, enabled_scale), (false, 1.0)] {
+            renderer.render(hidpi_text).unwrap();
+            assert_eq!(renderer.text_cache.len(), 1);
+            let key = renderer.text_cache.keys().next().unwrap();
+            assert_eq!(key.size, (24.0 * expected_scale).to_bits());
+            assert_eq!(key.line_height, Some((32.0 * expected_scale).to_bits()));
+        }
+    }
+
     #[test]
     fn console_draw_abi_preserves_affine_clip_sampling_and_constant_blend() {
         assert_eq!(std::mem::size_of::<NativeVertex>(), 24);

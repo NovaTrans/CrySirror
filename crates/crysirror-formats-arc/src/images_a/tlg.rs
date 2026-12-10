@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Safe CPU translation of arc_unpacker TLG5/6 decoders, Copyright (C) 2016 rr-.
 use super::common::*;
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{ImageDecodeContext, ImageSurface};

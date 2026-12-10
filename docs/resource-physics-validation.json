@@ -53,8 +53,7 @@
     "ported": 3,
     "partial": 2,
     "pending": 284,
-    "upstream_registered_ids": 289,
-    "ledger": "crates/crysirror-formats-arc/upstream-formats.json"
+    "upstream_registered_ids": 289
   },
   "external_source_corpus": {
     "explicit_ignored_test_executed": true,

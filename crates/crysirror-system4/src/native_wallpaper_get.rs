@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native E3F0→SactEngine64D0/5750/05810, full C/asm
+// MPL-2.0. Native E3F0→SactEngine64D0/5750/05810, full C/asm
 //and dirty-rectangle reset read statically. Original modules are never run.
 //! Complete backdrop snapshot policy over scoped immutable Image services.
 use crate::{

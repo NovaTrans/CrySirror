@@ -1,6 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Adapted from arc_unpacker's WPX decoder/retrieval/transcription helpers,
-// Copyright (C) 2016 rr-. The bit buffer and direct byte cursor intentionally
+// The bit buffer and direct byte cursor intentionally
 // share a stream: literal bytes and distances can bypass buffered flag bits.
 use super::common::*;
 use anyhow::{ensure, Context, Result};

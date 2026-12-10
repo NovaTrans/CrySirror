@@ -28,7 +28,7 @@ pub struct Skeleton {
     pub animated: usize,
     /// glTF column-major inverse bind matrices.
     pub inverse_bind: Vec<[f32; 16]>,
-    /// Bind-pose local transforms (translation, rotation, scale).
+    /// Animation-default local transforms (translation, rotation, scale).
     pub rest: Vec<(Vec3, Quat, Vec3)>,
 }
 
@@ -59,7 +59,7 @@ pub fn read(p: &Loaded, payload: usize) -> Result<Skeleton> {
         let inv = Affine3A::from_mat3_translation(glam::Mat3::from_cols_array(&[m[0], m[4], m[8], m[1], m[5], m[9], m[2], m[6], m[10]]), Vec3::new(m[3], m[7], m[11]));
         world.push(inv.inverse());
     }
-    let rest = (0..count)
+    let mut rest: Vec<_> = (0..count)
         .map(|j| {
             let local = match parents[j] {
                 Some(pj) => world[pj].inverse() * world[j],
@@ -69,50 +69,96 @@ pub fn read(p: &Loaded, payload: usize) -> Result<Skeleton> {
             (t, r.normalize(), s)
         })
         .collect();
-    // Every joint must reach a root.
+    // Inverse bind matrices locate the skin in model space. The ICE local
+    // default poses initialize animation channels which a clip does not write.
+    let defaults = p.u32(jh + 0x2c)? as usize;
+    if defaults != 0 {
+        for (j, local) in rest.iter_mut().take(animated).enumerate() {
+            let at = jh + defaults + 48 * j;
+            let vec3 = |offset| -> Result<Vec3> {
+                Ok(Vec3::new(p.f32(offset)?, p.f32(offset + 4)?, p.f32(offset + 8)?))
+            };
+            let scale = vec3(at)?;
+            let rotation = Quat::from_xyzw(p.f32(at + 16)?, p.f32(at + 20)?, p.f32(at + 24)?, p.f32(at + 28)?);
+            let translation = vec3(at + 32)?;
+            ensure!(scale.is_finite() && translation.is_finite() && rotation.is_finite() && rotation.length_squared() > 1e-8, "invalid ND joint default transform");
+            *local = (translation, rotation.normalize(), scale);
+        }
+    }
+    let mut skeleton = Skeleton { hash, names, parents, animated, inverse_bind, rest };
+    skeleton.bind_constraint_roots(p, jh, &world)?;
     for j in 0..count {
-        let (mut at, mut steps) = (j, 0);
-        while let Some(p) = parents[at] {
-            at = p;
+        let mut at = j;
+        let mut steps = 0;
+        while let Some(parent) = skeleton.parents[at] {
+            at = parent;
             steps += 1;
             ensure!(steps <= count, "ND joint hierarchy cycle");
         }
     }
-    let mut skeleton = Skeleton { hash, names, parents, animated, inverse_bind, rest };
-    skeleton.constrain_helper_groups(&world);
     Ok(skeleton)
 }
 
-/// Limb joint a parentless `SIDE_PART_helper_grp` follows.
-const HELPER_TARGETS: &[(&str, &str)] = &[("elbow", "elbow"), ("knee", "knee"), ("shoulder", "shoulder"), ("thigh", "upper_leg")];
-
 impl Skeleton {
-    /// The unanimated `*_helper_grp` joints are roots that the runtime
-    /// keeps on the limbs (ICE constraint/set-driven-key commands over JH
-    /// data that is not decoded); left at their bind position they tear
-    /// the skin at elbows, knees, shoulders and hips. Each is parented to
-    /// its limb joint by name, keeping its bind-pose offset (inferred,
-    /// SATD-nd-retail-runtime). The helpers under a group keep their bind
-    /// pose relative to it.
-    fn constrain_helper_groups(&mut self, world: &[Affine3A]) {
-        for j in 0..self.names.len() {
-            if self.parents[j].is_some() {
-                continue;
+    /// A full-weight parent-position and rotation constraint on the same
+    /// root and source can be represented by a fixed relative transform.
+    /// ICE CmdConstraintParentPos and CmdConstraintRot reference different
+    /// buffers: world matrices have a leading identity, local SQT does not.
+    fn bind_constraint_roots(&mut self, p: &Loaded, jh: usize, world: &[Affine3A]) -> Result<()> {
+        let count = self.parents.len();
+        let programs = usize::from(p.u16(jh + 0x16)? >> 8);
+        let table = jh + p.u32(jh + 0x4c)? as usize;
+        for i in 0..programs {
+            let size = p.u32(table + i * 8)? as usize;
+            let program = jh + p.u32(table + i * 8 + 4)? as usize;
+            let bytes = p.data.get(program..program + size).context("ND joint command program")?;
+            let word = |at: usize| -> Result<usize> {
+                let b = bytes.get(at..at + 2).context("ND constraint argument")?;
+                Ok(usize::from(u16::from_be_bytes([b[0], b[1]])))
+            };
+            let mut positions = vec![None; count];
+            let mut rotations = vec![None; count];
+            let mut pos = 0;
+            while pos + 2 <= size {
+                let command = word(pos)?;
+                if command == 0 { break; }
+                let argc = command >> 8;
+                let op = command & 0xff;
+                let end = pos + 2 * (argc + 1);
+                ensure!(end <= size, "ND joint command length");
+                if matches!(op, 51 | 52) && argc == 3 && word(pos + 4)? == 12 {
+                    let records = word(pos + 6)?;
+                    for k in 0..word(pos + 2)? {
+                        if op == 51 {
+                            let row = records + k * 4;
+                            let (matrix, dest) = (word(row)?, word(row + 2)?);
+                            if dest % 48 == 33 && matrix >= 64 && matrix % 64 == 0 && matrix / 64 <= count && dest / 48 < count {
+                                positions[dest / 48] = Some(matrix / 64 - 1);
+                            }
+                        } else {
+                            let row = records + k * 8;
+                            let (parent, local, dest) = (word(row)?, word(row + 4)?, word(row + 6)?);
+                            let source = local / 48;
+                            if dest % 48 == 17 && dest / 48 < count && local % 48 == 16 && source < count &&
+                                word(row + 2)? == 0 && parent == self.parents[source].map_or(0, |j| (j + 1) * 64) {
+                                rotations[dest / 48] = Some(source);
+                            }
+                        }
+                    }
+                }
+                pos = end;
             }
-            let Some(stem) = self.names[j].strip_suffix("_helper_grp") else { continue };
-            let Some((side, part)) = stem.split_once('_') else { continue };
-            let Some((_, target)) = HELPER_TARGETS.iter().find(|(p, _)| *p == part) else { continue };
-            let Some(t) = self.names.iter().position(|n| *n == format!("{side}_{target}")) else { continue };
-            if t == j {
-                continue;
+            for (j, source) in positions.into_iter().enumerate() {
+                let Some(source) = source else { continue };
+                if self.parents[j].is_some() || rotations[j] != Some(source) || source == j { continue; }
+                let local = world[source].inverse() * world[j];
+                let (s, r, t) = Mat4::from(local).to_scale_rotation_translation();
+                self.parents[j] = Some(source);
+                self.rest[j] = (t, r.normalize(), s);
             }
-            let local = world[t].inverse() * world[j];
-            let (s, r, tr) = Mat4::from(local).to_scale_rotation_translation();
-            self.parents[j] = Some(t);
-            self.rest[j] = (tr, r.normalize(), s);
         }
+        Ok(())
     }
-
 
     /// Joints ordered so that every parent precedes its children.
     pub fn order(&self) -> Vec<usize> {

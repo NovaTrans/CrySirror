@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
+#[cfg(feature = "embedded-host")]
 pub mod embedded;
 pub(crate) use crysirror_launch::core::{Core, load_fonts, materialize_canvases, settle_vm_preparations};
 use crate::audio::Audio;
@@ -97,6 +98,7 @@ impl CoreHost for Core {
 }
 
 pub struct RunOptions {
+    pub window_track: Option<crate::input_track::InputTrack>,
     pub font: Option<PathBuf>,
     pub muted: bool,
     pub frames: Option<u64>,
@@ -234,6 +236,7 @@ pub struct App {
     last_tick: Instant,
     remainder: Duration,
     presented: u64,
+    replay_tick: u32,
     error: Option<anyhow::Error>,
     /// OS menu bar mirroring engine menu bars (default; opt out with
     /// `CRYSIRROR_ENGINE_MENU=1` for the engine-drawn bar).
@@ -449,6 +452,7 @@ impl App {
             last_tick: Instant::now(),
             remainder: Duration::ZERO,
             presented: 0,
+            replay_tick: 0,
             native_menu: None,
             cursor: Default::default(),
             error: None,
@@ -764,12 +768,19 @@ impl App {
             let mut sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:if self.focused{self.input}else{InputFrame::default()},extended_keys:if self.focused{self.extended_keys}else{0},..Default::default()};
             #[cfg(feature="gamepad")]
             if let Some(gamepad)=&self.gamepad{sources.controller_backend=true;sources.controllers=gamepad.controller_samples();}
+            if let Some(replay)=self.options.window_track.as_ref(){
+                // Replay at simulation boundaries. Presentation and GPU-readiness
+                // polls may occur more often; none may advance the track.
+                frame_input=replay.at(self.replay_tick);
+                sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:frame_input,..Default::default()};
+            }
             self.core.rt().host.publish_input_sources(sources)?;
             self.core.begin_tick(
                 &mut self.audio,
                 if self.presented == 0 { 0 } else { ms },
                 frame_input,
             )?;
+            self.replay_tick=self.replay_tick.saturating_add(1);
             self.input.buttons_pressed = 0;
         }
         materialize_canvases(&mut w.renderer, self.core.rt())?;

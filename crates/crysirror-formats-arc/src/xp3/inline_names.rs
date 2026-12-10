@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Publish the native inline preferred-name namespace while retaining info-token
 //! aliases and the IDs of shadowed plain-index records. Entry::preferred_name
 //! follows xp3-brute c82cb14302138125640478556723705aa720007b (MIT).

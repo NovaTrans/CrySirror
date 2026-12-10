@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! An INT namespace may contain byte-identical repeated native names. We only
 //! coalesce proven equivalents; conflicting native winner policy is unsupported.
 use super::*;

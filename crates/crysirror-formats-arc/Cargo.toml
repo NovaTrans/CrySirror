@@ -2,10 +2,10 @@
 name = "crysirror-formats-arc"
 version.workspace = true
 edition.workspace = true
-license = "GPL-3.0-or-later"
+license = "MPL-2.0"
 rust-version.workspace = true
 publish = false
-description = "Explicit GPL format plugins ported from the pinned arc_unpacker source"
+description = "Archive, image and audio format plugins for CrySirror"
 
 [dependencies]
 crysirror-core.workspace = true

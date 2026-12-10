@@ -5,15 +5,21 @@ use crate::native_asset::{Nls, ResourceManager};
 
 use crate::native_vm::assets::CoreAssets;
 use crate::native_vm::audio::{AudioConfig, AudioHandle, AudioSystem, PalSoundGroup};
-use crate::native_vm::config::{ini_graphics_size, parse_system_ini, EngineStartupConfig, TextLang};
-use crate::native_vm::debug::{collect_frame_dump, pal_debug_enabled, pal_debug_frame_enabled, print_dump};
+use crate::native_vm::config::{
+    EngineStartupConfig, TextLang, ini_graphics_size, parse_system_ini,
+};
+use crate::native_vm::debug::{
+    collect_frame_dump, pal_debug_enabled, pal_debug_frame_enabled, print_dump,
+};
 use crate::native_vm::effect::SceneTransition;
 use crate::native_vm::event::PalEvent;
 use crate::native_vm::input::PalInputState;
 use crate::native_vm::platform_time::{Duration, Instant};
-use crate::native_vm::runtime::{RuntimeStatus, RuntimeTick, ScriptRuntime, ScriptRuntimeConfig, WaitRequest};
+use crate::native_vm::runtime::{
+    RuntimeStatus, RuntimeTick, ScriptRuntime, ScriptRuntimeConfig, WaitRequest,
+};
 use crate::native_vm::scene::{DrawCommand, FrameScene};
-use crate::native_vm::sprite::SpriteSystem;
+use crate::native_vm::sprite::{SpriteSurfaceId, SpriteSystem};
 use crate::native_vm::task::TaskSystem;
 
 const MAX_PAL_FRAME_DELTA: Duration = Duration::from_millis(100);
@@ -72,6 +78,7 @@ pub struct Engine {
     last_runtime_status: RuntimeStatus,
     input: PalInputState,
     window_physical_size: (u32, u32),
+    host_gpu_renderer: bool,
     pal_debug: bool,
     last_scene: Option<FrameScene>,
     scene_transition: Option<SceneTransition>,
@@ -90,6 +97,7 @@ impl Engine {
     }
 
     pub fn set_host_gpu_renderer(&mut self, enabled: bool) {
+        self.host_gpu_renderer = enabled;
         if let Some(runtime) = &mut self.runtime {
             runtime.set_host_gpu_renderer(enabled);
         }
@@ -104,7 +112,9 @@ impl Engine {
                         root,
                         config.nls,
                         config.lang.archive_list(),
-                        crate::native_vm::assets::native_profile::has_registered_dispatch_exports(root),
+                        crate::native_vm::assets::native_profile::has_registered_dispatch_exports(
+                            root,
+                        ),
                     )?;
                     // Releases that keep the whole PAL payload inside data.pac
                     // ship no loose SYSTEM.INI, so the logical size, font type
@@ -220,6 +230,7 @@ impl Engine {
             last_runtime_status,
             input: PalInputState::new(),
             window_physical_size: fallback_size,
+            host_gpu_renderer: false,
             pal_debug: pal_debug_enabled(),
             last_scene: None,
             scene_transition: None,
@@ -255,28 +266,48 @@ impl Engine {
 
     /// Write the current parked ADV checkpoint for host-driven reproduction.
     pub fn save_checkpoint(&self, slot: i32) -> anyhow::Result<std::path::PathBuf> {
-        let root = self.config.game_root.as_deref().ok_or_else(|| anyhow::anyhow!("no game root"))?;
-        let runtime = self.runtime.as_ref().ok_or_else(|| anyhow::anyhow!("no script runtime"))?;
+        let root = self
+            .config
+            .game_root
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("no game root"))?;
+        let runtime = self
+            .runtime
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("no script runtime"))?;
         runtime.save_host_checkpoint(root, slot, &self.sprites, self.config.nls)
     }
 
     /// Restore before the first host step; normal VM execution resumes afterward.
     pub fn load_checkpoint(&mut self, slot: i32) -> anyhow::Result<()> {
-        let root = self.config.game_root.as_deref().ok_or_else(|| anyhow::anyhow!("no game root"))?;
-        let runtime = self.runtime.as_mut().ok_or_else(|| anyhow::anyhow!("no script runtime"))?;
-        let (wait,clock)=runtime.load_host_checkpoint(root,slot,&mut self.sprites)?;
-        self.task_system.pal_time_ms=clock;
+        let root = self
+            .config
+            .game_root
+            .as_deref()
+            .ok_or_else(|| anyhow::anyhow!("no game root"))?;
+        let runtime = self
+            .runtime
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("no script runtime"))?;
+        let (wait, clock) = runtime.load_host_checkpoint(root, slot, &mut self.sprites)?;
+        self.task_system.pal_time_ms = clock;
         runtime.set_pal_time(clock);
-        if let Some(wait)=wait {
-            let handle=match wait {
-                WaitRequest::Frame(n)=>self.task_system.create_wait_frame(n),
-                WaitRequest::Time(ms)|WaitRequest::TextReveal(ms)=>self.task_system.create_wait_time(ms),
-                WaitRequest::Click=>self.task_system.create_wait_click(),
-                WaitRequest::ClickOrTime(ms)=>self.task_system.create_wait_click_or_time(ms),
-                WaitRequest::AutoClickOrTime(ms)=>self.task_system.create_wait_click_or_time_gated(ms,true),
-                WaitRequest::SpriteFx(sprite)=>self.task_system.create_wait_sprite_fx(sprite),
+        if let Some(wait) = wait {
+            let handle = match wait {
+                WaitRequest::Frame(n) => self.task_system.create_wait_frame(n),
+                WaitRequest::Time(ms) | WaitRequest::TextReveal(ms) => {
+                    self.task_system.create_wait_time(ms)
+                }
+                WaitRequest::Click => self.task_system.create_wait_click(),
+                WaitRequest::ClickOrTime(ms) => self.task_system.create_wait_click_or_time(ms),
+                WaitRequest::AutoClickOrTime(ms) => {
+                    self.task_system.create_wait_click_or_time_gated(ms, true)
+                }
+                WaitRequest::SpriteFx(sprite) => self.task_system.create_wait_sprite_fx(sprite),
             };
-            if let Some(handle)=handle {runtime.set_wait_handle(handle,wait);}
+            if let Some(handle) = handle {
+                runtime.set_wait_handle(handle, wait);
+            }
         }
         self.last_runtime_status = runtime.status().clone();
         Ok(())
@@ -502,7 +533,12 @@ impl Engine {
                     &mut self.sprites,
                 );
                 runtime.sync_history_sprite(core_assets, nls, &mut self.sprites);
-                runtime.sync_history_icons(core_assets, nls, self.resource_manager.as_mut(), &mut self.sprites);
+                runtime.sync_history_icons(
+                    core_assets,
+                    nls,
+                    self.resource_manager.as_mut(),
+                    &mut self.sprites,
+                );
                 runtime.flush_history_icon_sounds(&mut self.audio);
                 runtime.flush_history_checkpoints(self.resource_manager.as_ref());
                 runtime.prepare_button_audio(
@@ -648,7 +684,11 @@ impl Engine {
         }
 
         #[cfg(target_os = "vita")]
-        Self::compact_retired_scene_capture(&mut self.last_scene, &self.sprites, timing.frame_index);
+        Self::compact_retired_scene_capture(
+            &mut self.last_scene,
+            &self.sprites,
+            timing.frame_index,
+        );
 
         // Check if the script runtime was waiting on a task that just completed.
         if let Some(runtime) = self.runtime.as_mut() {
@@ -796,7 +836,7 @@ impl Engine {
             .runtime
             .as_ref()
             .and_then(ScriptRuntime::effect_render_state);
-        let mut scene = self.compose_scene(timing.elapsed, logical_width, logical_height);
+        let mut scene = self.compose_scene(timing, logical_width, logical_height);
         if let Some(effect) = effect {
             if !self.scene_transition.as_ref().is_some_and(|transition| {
                 transition.start_ms == effect.start_ms && transition.effect_id == effect.effect_id
@@ -877,8 +917,14 @@ impl Engine {
                     crate::native_vm::scene::DrawCommand::Sprite(sp) => {
                         log::debug!(
                             "[trace-render] [{i}] sprite tex={} dst=({:.0},{:.0},{:.0}x{:.0}) src=({:.3},{:.3}) prio={}",
-                            sp.texture_id.0, sp.dst.x, sp.dst.y, sp.dst.w, sp.dst.h,
-                            sp.src.x, sp.src.y, sp.priority,
+                            sp.texture_id.0,
+                            sp.dst.x,
+                            sp.dst.y,
+                            sp.dst.w,
+                            sp.dst.h,
+                            sp.src.x,
+                            sp.src.y,
+                            sp.priority,
                         );
                     }
                     crate::native_vm::scene::DrawCommand::SolidQuad(q) => {
@@ -931,26 +977,41 @@ impl Engine {
     }
 
     #[cfg(target_os = "vita")]
-    fn compact_retired_scene_capture(last_scene: &mut Option<FrameScene>, sprites: &SpriteSystem, generation: u64) {
+    fn compact_retired_scene_capture(
+        last_scene: &mut Option<FrameScene>,
+        sprites: &SpriteSystem,
+        generation: u64,
+    ) {
         let needs_capture = last_scene.as_ref().is_some_and(|scene| {
             scene.textures.iter().any(|texture| {
                 texture.pixels.len() >= 8 * 1024 * 1024
-                    && sprites.surface(crate::native_vm::sprite::SpriteSurfaceId(texture.id.0)).is_none()
+                    && sprites
+                        .surface(crate::native_vm::sprite::SpriteSurfaceId(texture.id.0))
+                        .is_none()
             })
         });
-        if !needs_capture { return; }
+        if !needs_capture {
+            return;
+        }
         let previous = last_scene.take().expect("previous scene checked above");
         // Global effects already capture through this compositor. Freeze the
         // same pixels before replacing resources, retaining one logical frame
         // rather than full-size retired textures. Current GPU draws are intact.
         let pixels = crate::native_vm::scene::rasterize_scene_rgba(&previous);
         let texture = crate::native_vm::scene::SceneTexture::rgba8(
-            crate::native_vm::scene::SceneTextureId(u64::MAX - 3), generation,
-            previous.logical_width, previous.logical_height, pixels);
+            crate::native_vm::scene::SceneTextureId(u64::MAX - 3),
+            generation,
+            previous.logical_width,
+            previous.logical_height,
+            pixels,
+        );
         let draw = crate::native_vm::scene::SpriteDraw::full_frame(
-            &texture, previous.logical_width, previous.logical_height);
-        let mut captured = FrameScene::boot()
-            .with_logical_size(previous.logical_width, previous.logical_height);
+            &texture,
+            previous.logical_width,
+            previous.logical_height,
+        );
+        let mut captured =
+            FrameScene::boot().with_logical_size(previous.logical_width, previous.logical_height);
         captured.textures.push(texture);
         captured.commands.push(DrawCommand::Sprite(draw));
         *last_scene = Some(captured);
@@ -958,15 +1019,27 @@ impl Engine {
 
     fn compose_scene(
         &mut self,
-        elapsed: Duration,
+        timing: FrameTiming,
         logical_width: u32,
         logical_height: u32,
     ) -> FrameScene {
-        let mut scene = FrameScene::from_runtime_status(&self.last_runtime_status, elapsed)
+        let mut scene = FrameScene::from_runtime_status(&self.last_runtime_status, timing.elapsed)
             .with_logical_size(logical_width, logical_height);
         scene.raster_stage = self.sprites.global_raster_stage();
         let mut sprite_commands = self.sprites.commands();
-        sprite_commands.extend(self.sprites.transition_commands());
+        let shake = self
+            .runtime
+            .as_ref()
+            .map_or([0, 0], ScriptRuntime::effect_shake_offset);
+        if shake != [0, 0] {
+            translate_scene_commands(&mut sprite_commands, shake[0], shake[1]);
+        }
+        sprite_commands.extend(self.sprites.compose_transitions(
+            &mut scene,
+            timing.frame_index,
+            shake,
+            true,
+        ));
         // Transition sprites participate in the same PAL render tree as normal
         // sprites. Appending them after all live sprites lets background
         // transitions overdraw ADV text/buttons despite lower z/priority.
@@ -975,23 +1048,27 @@ impl Engine {
             crate::native_vm::scene::DrawCommand::SolidQuad(_) => i32::MAX,
         });
         self.sprites.resolve_main_draw_state(&mut sprite_commands);
+        scene.commands = sprite_commands;
+        scene.materialize_software_crossfades(self.host_gpu_renderer, |id| {
+            self.sprites
+                .surface(SpriteSurfaceId(id.0))
+                .map(|surface| surface.to_scene_texture())
+        });
         let mut used_textures = HashSet::new();
-        for command in &sprite_commands {
+        for command in &scene.commands {
             if let crate::native_vm::scene::DrawCommand::Sprite(sprite) = command {
                 used_textures.insert(sprite.texture_id);
             }
+        }
+        for fade in &scene.sprite_crossfades {
+            used_textures.extend(fade.layers.iter().map(|layer| layer.texture_id));
         }
         for texture in self.sprites.textures() {
             if used_textures.contains(&texture.id) {
                 scene.textures.push(texture.clone());
             }
         }
-        scene.commands.extend(sprite_commands);
         if let Some(runtime) = self.runtime.as_ref() {
-            let shake = runtime.effect_shake_offset();
-            if shake != [0, 0] {
-                translate_scene_commands(&mut scene.commands, shake[0], shake[1]);
-            }
             if let Some(quad) = runtime.effect_overlay(logical_width, logical_height) {
                 scene
                     .commands

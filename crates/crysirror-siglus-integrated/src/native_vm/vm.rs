@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::sync::Arc;
 
+use crate::native_assets::scene_pck::{ScenePck, ScenePckDecodeOptions};
 use crate::native_vm::elm_code;
 use crate::native_vm::runtime::forms::codes;
 use crate::native_vm::runtime::globals::{
@@ -20,7 +21,6 @@ use crate::native_vm::runtime::{
     self, CommandContext, RuntimeLoadRequest, RuntimeSaveKind, RuntimeSaveRequest, Value, constants,
 };
 use crate::native_vm::scene_stream::SceneStream;
-use crate::native_assets::scene_pck::{ScenePck, ScenePckDecodeOptions};
 
 // VM tracing is diagnostic-only. Keep the disabled path to a single cached
 // branch: the message expression is evaluated only when the trace filter
@@ -559,7 +559,8 @@ fn parse_frame_action_object_locator(
             child_pos: pos + 6,
         }
     } else if list_op == crate::native_vm::runtime::forms::codes::elm_value::STAGE_BTNSELITEM {
-        if *chain.get(pos + 3)? != crate::native_vm::runtime::forms::codes::elm_value::BTNSELITEM_OBJECT
+        if *chain.get(pos + 3)?
+            != crate::native_vm::runtime::forms::codes::elm_value::BTNSELITEM_OBJECT
             || !frame_action_array_marker(*chain.get(pos + 4)?, elm_array)
         {
             return None;
@@ -1997,8 +1998,10 @@ impl<'a> SceneVm<'a> {
         self.scene_name_resolve_cache.clear();
         self.user_cmd_resolve_cache.clear();
 
-        let scene_pck_path =
-            crate::native_vm::resource::find_scene_pck_path_for_append(&self.ctx.project_dir, &active_append)?;
+        let scene_pck_path = crate::native_vm::resource::find_scene_pck_path_for_append(
+            &self.ctx.project_dir,
+            &active_append,
+        )?;
 
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         {
@@ -2028,7 +2031,8 @@ impl<'a> SceneVm<'a> {
 
         #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
         {
-            let opt = crate::native_vm::resource::load_scene_pck_decode_options(&self.ctx.project_dir)?;
+            let opt =
+                crate::native_vm::resource::load_scene_pck_decode_options(&self.ctx.project_dir)?;
             self.scene_pck_cache = Some(ScenePck::load_lazy(&scene_pck_path, &opt)?);
         }
 
@@ -2868,7 +2872,8 @@ impl<'a> SceneVm<'a> {
         let fa = &obj.frame_action;
         if !fa.cmd_name.is_empty() {
             let mut frame_action_chain = object_chain.clone();
-            frame_action_chain.push(crate::native_vm::runtime::forms::codes::elm_value::OBJECT_FRAME_ACTION);
+            frame_action_chain
+                .push(crate::native_vm::runtime::forms::codes::elm_value::OBJECT_FRAME_ACTION);
             out.push(FrameActionWork {
                 stage_idx,
                 obj_idx,
@@ -2886,8 +2891,9 @@ impl<'a> SceneVm<'a> {
         for (ch_idx, ch) in obj.frame_action_ch.iter().enumerate() {
             if !ch.cmd_name.is_empty() {
                 let mut frame_action_chain = object_chain.clone();
-                frame_action_chain
-                    .push(crate::native_vm::runtime::forms::codes::elm_value::OBJECT_FRAME_ACTION_CH);
+                frame_action_chain.push(
+                    crate::native_vm::runtime::forms::codes::elm_value::OBJECT_FRAME_ACTION_CH,
+                );
                 frame_action_chain.push(crate::native_vm::runtime::forms::codes::ELM_ARRAY);
                 frame_action_chain.push(ch_idx as i32);
                 out.push(FrameActionWork {
@@ -2971,8 +2977,10 @@ impl<'a> SceneVm<'a> {
             crate::native_vm::runtime::forms::codes::ELM_ARRAY
         };
         let locator = parse_frame_action_object_locator(chain, elm_array)?;
-        let form_id =
-            crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, locator.raw_form_id);
+        let form_id = crate::native_vm::runtime::forms::stage::stage_storage_form_id(
+            &self.ctx,
+            locator.raw_form_id,
+        );
         let st = self.ctx.globals.stage_forms.get_mut(&form_id)?;
         let obj = match locator.root {
             FrameActionObjectRoot::Stage { obj_idx, child_pos } => {
@@ -2988,9 +2996,12 @@ impl<'a> SceneVm<'a> {
             } => {
                 let mwnds = st.mwnd_lists.get_mut(&locator.stage_idx)?;
                 let mwnd = mwnds.get_mut(mwnd_idx)?;
-                let obj = if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_BUTTON {
+                let obj = if selector
+                    == crate::native_vm::runtime::forms::codes::elm_value::MWND_BUTTON
+                {
                     mwnd.button_list.get_mut(obj_idx)?
-                } else if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_FACE {
+                } else if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_FACE
+                {
                     mwnd.face_list.get_mut(obj_idx)?
                 } else {
                     mwnd.object_list.get_mut(obj_idx)?
@@ -3084,9 +3095,10 @@ impl<'a> SceneVm<'a> {
             {
                 let child_idx = chain[pos + 2].max(0) as usize;
                 if obj.runtime.child_objects.len() <= child_idx {
-                    obj.runtime
-                        .child_objects
-                        .resize_with(child_idx + 1, crate::native_vm::runtime::globals::ObjectState::default);
+                    obj.runtime.child_objects.resize_with(
+                        child_idx + 1,
+                        crate::native_vm::runtime::globals::ObjectState::default,
+                    );
                 }
                 let child = &mut obj.runtime.child_objects[child_idx];
                 slot = child.ensure_runtime_slot(next_slot);
@@ -3108,8 +3120,10 @@ impl<'a> SceneVm<'a> {
         let Some(locator) = parse_frame_action_object_locator(chain, elm_array) else {
             return fallback_obj_idx;
         };
-        let stage_form =
-            crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, locator.raw_form_id);
+        let stage_form = crate::native_vm::runtime::forms::stage::stage_storage_form_id(
+            &self.ctx,
+            locator.raw_form_id,
+        );
         let Some(st) = self.ctx.globals.stage_forms.get_mut(&stage_form) else {
             return fallback_obj_idx;
         };
@@ -3143,9 +3157,12 @@ impl<'a> SceneVm<'a> {
                 let Some(mwnd) = mwnds.get_mut(mwnd_idx) else {
                     return obj_idx;
                 };
-                let obj = if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_BUTTON {
+                let obj = if selector
+                    == crate::native_vm::runtime::forms::codes::elm_value::MWND_BUTTON
+                {
                     mwnd.button_list.get_mut(obj_idx)
-                } else if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_FACE {
+                } else if selector == crate::native_vm::runtime::forms::codes::elm_value::MWND_FACE
+                {
                     mwnd.face_list.get_mut(obj_idx)
                 } else {
                     mwnd.object_list.get_mut(obj_idx)
@@ -3236,7 +3253,8 @@ impl<'a> SceneVm<'a> {
             if pending.frame_action_chain.len() >= base + 3
                 && pending.frame_action_chain[base]
                     == crate::native_vm::runtime::forms::codes::elm_value::OBJECT_FRAME_ACTION_CH
-                && pending.frame_action_chain[base + 1] == crate::native_vm::runtime::forms::codes::ELM_ARRAY
+                && pending.frame_action_chain[base + 1]
+                    == crate::native_vm::runtime::forms::codes::ELM_ARRAY
             {
                 Some(pending.frame_action_chain[base + 2].max(0) as usize)
             } else {
@@ -3525,7 +3543,9 @@ impl<'a> SceneVm<'a> {
         };
 
         if matches!(sys_type, 1 | 9) {
-            crate::native_vm::runtime::forms::syscom::prepare_runtime_save_thumb_capture(&mut self.ctx);
+            crate::native_vm::runtime::forms::syscom::prepare_runtime_save_thumb_capture(
+                &mut self.ctx,
+            );
         }
 
         // This follows C_elm_object::check_button_action() in the original engine:
@@ -4265,7 +4285,8 @@ impl<'a> SceneVm<'a> {
                 };
 
                 if frame_action_proc {
-                    if forms.first().copied() != Some(crate::native_vm::runtime::forms::codes::FM_FRAMEACTION)
+                    if forms.first().copied()
+                        != Some(crate::native_vm::runtime::forms::codes::FM_FRAMEACTION)
                     {
                         bail!("frame_action CD_ARG requires first argument to be FM_FRAMEACTION");
                     }
@@ -4608,7 +4629,10 @@ impl<'a> SceneVm<'a> {
                     for a in 0..n {
                         let idx = args.len() - 1 - a;
                         let id = named_ids[a];
-                        let v = std::mem::replace(&mut args[idx], crate::native_vm::runtime::Value::Int(0));
+                        let v = std::mem::replace(
+                            &mut args[idx],
+                            crate::native_vm::runtime::Value::Int(0),
+                        );
                         args[idx] = crate::native_vm::runtime::Value::NamedArg {
                             id,
                             value: Box::new(v),
@@ -4692,7 +4716,10 @@ impl<'a> SceneVm<'a> {
             }
             CD_NAME => {
                 let name = self.pop_str()?;
-                if !crate::native_vm::runtime::forms::stage::cd_name_current_mwnd(&mut self.ctx, &name) {
+                if !crate::native_vm::runtime::forms::stage::cd_name_current_mwnd(
+                    &mut self.ctx,
+                    &name,
+                ) {
                     self.ctx.ui.set_name(name);
                 }
                 self.drain_runtime_save_load_requests()?;
@@ -5248,7 +5275,8 @@ impl<'a> SceneVm<'a> {
 
     fn call_array_marker(&self, code: i32) -> bool {
         let mapped = self.ctx.ids.elm_array;
-        code == crate::native_vm::runtime::forms::codes::ELM_ARRAY || (mapped >= 0 && code == mapped)
+        code == crate::native_vm::runtime::forms::codes::ELM_ARRAY
+            || (mapped >= 0 && code == mapped)
     }
 
     fn resolve_call_frame_index(&self, idx: i32) -> Option<usize> {
@@ -5582,33 +5610,44 @@ impl<'a> SceneVm<'a> {
     ) -> Result<()> {
         use crate::native_vm::runtime::forms::codes::str_op;
         match op {
-            str_op::UPPER => self.push_str(crate::native_vm::runtime::string_semantics::ascii_upper(current)),
-            str_op::LOWER => self.push_str(crate::native_vm::runtime::string_semantics::ascii_lower(current)),
-            str_op::CNT => {
-                self.push_int(crate::native_vm::runtime::string_semantics::utf16_len(current) as i32)
-            }
-            str_op::LEN => {
-                self.push_int(crate::native_vm::runtime::string_semantics::display_width(current) as i32)
-            }
+            str_op::UPPER => self.push_str(
+                crate::native_vm::runtime::string_semantics::ascii_upper(current),
+            ),
+            str_op::LOWER => self.push_str(
+                crate::native_vm::runtime::string_semantics::ascii_lower(current),
+            ),
+            str_op::CNT => self
+                .push_int(crate::native_vm::runtime::string_semantics::utf16_len(current) as i32),
+            str_op::LEN => self.push_int(
+                crate::native_vm::runtime::string_semantics::display_width(current) as i32,
+            ),
             str_op::LEFT => {
                 let len = params.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                self.push_str(crate::native_vm::runtime::string_semantics::utf16_left(current, len));
+                self.push_str(crate::native_vm::runtime::string_semantics::utf16_left(
+                    current, len,
+                ));
             }
             str_op::LEFT_LEN => {
                 let len = params.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                self.push_str(crate::native_vm::runtime::string_semantics::left_by_display_width(
-                    current, len,
-                ));
+                self.push_str(
+                    crate::native_vm::runtime::string_semantics::left_by_display_width(
+                        current, len,
+                    ),
+                );
             }
             str_op::RIGHT => {
                 let len = params.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                self.push_str(crate::native_vm::runtime::string_semantics::utf16_right(current, len));
+                self.push_str(crate::native_vm::runtime::string_semantics::utf16_right(
+                    current, len,
+                ));
             }
             str_op::RIGHT_LEN => {
                 let len = params.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
-                self.push_str(crate::native_vm::runtime::string_semantics::right_by_display_width(
-                    current, len,
-                ));
+                self.push_str(
+                    crate::native_vm::runtime::string_semantics::right_by_display_width(
+                        current, len,
+                    ),
+                );
             }
             str_op::MID => {
                 let start = params.first().and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize;
@@ -5632,9 +5671,11 @@ impl<'a> SceneVm<'a> {
                 } else {
                     Some(params.get(1).and_then(|v| v.as_i64()).unwrap_or(0).max(0) as usize)
                 };
-                self.push_str(crate::native_vm::runtime::string_semantics::mid_by_display_width(
-                    current, start, len,
-                ));
+                self.push_str(
+                    crate::native_vm::runtime::string_semantics::mid_by_display_width(
+                        current, start, len,
+                    ),
+                );
             }
             str_op::SEARCH => {
                 let needle = params.first().and_then(|v| v.as_str()).unwrap_or("");
@@ -5662,7 +5703,9 @@ impl<'a> SceneVm<'a> {
                     usize::try_from(pos)
                         .ok()
                         .and_then(|pos| {
-                            crate::native_vm::runtime::string_semantics::utf16_code_unit(current, pos)
+                            crate::native_vm::runtime::string_semantics::utf16_code_unit(
+                                current, pos,
+                            )
                         })
                         .map(i32::from)
                         .unwrap_or(-1),
@@ -6457,7 +6500,8 @@ impl<'a> SceneVm<'a> {
         if sub.is_empty()
             && matches!(
                 prop_for_compose.form,
-                crate::native_vm::runtime::forms::codes::FM_INTREF | crate::native_vm::runtime::forms::codes::FM_STRREF
+                crate::native_vm::runtime::forms::codes::FM_INTREF
+                    | crate::native_vm::runtime::forms::codes::FM_STRREF
             )
         {
             // Assignment to a scalar ref writes through to the referenced
@@ -6919,8 +6963,9 @@ impl<'a> SceneVm<'a> {
         } else {
             crate::native_vm::runtime::forms::codes::ELM_ARRAY
         };
-        let is_array =
-            |value: i32| value == elm_array || value == crate::native_vm::runtime::forms::codes::ELM_ARRAY;
+        let is_array = |value: i32| {
+            value == elm_array || value == crate::native_vm::runtime::forms::codes::ELM_ARRAY
+        };
         let stage_form = if self.ctx.ids.form_global_stage != 0 {
             self.ctx.ids.form_global_stage as i32
         } else {
@@ -7128,7 +7173,8 @@ impl<'a> SceneVm<'a> {
         if elm.len() < 3 || !self.is_global_indexed_list_head(elm[0]) {
             return false;
         }
-        elm[1] == self.ctx.ids.elm_array || elm[1] == crate::native_vm::runtime::forms::codes::ELM_ARRAY
+        elm[1] == self.ctx.ids.elm_array
+            || elm[1] == crate::native_vm::runtime::forms::codes::ELM_ARRAY
     }
 
     fn current_object_chain_has_child_index(&self, child_idx: i32) -> bool {
@@ -7145,7 +7191,8 @@ impl<'a> SceneVm<'a> {
         if !crate::native_vm::runtime::forms::stage::is_stage_form_id(&self.ctx, stage_form) {
             return false;
         }
-        let stage_form = crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, stage_form);
+        let stage_form =
+            crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, stage_form);
         let elm_array = if self.ctx.ids.elm_array != 0 {
             self.ctx.ids.elm_array
         } else {
@@ -7271,7 +7318,9 @@ impl<'a> SceneVm<'a> {
         if elm[0] < 0 {
             return false;
         }
-        if elm[1] != self.ctx.ids.elm_array && elm[1] != crate::native_vm::runtime::forms::codes::ELM_ARRAY {
+        if elm[1] != self.ctx.ids.elm_array
+            && elm[1] != crate::native_vm::runtime::forms::codes::ELM_ARRAY
+        {
             return false;
         }
         if self.object_array_property_op(elm[0]) {
@@ -7462,9 +7511,15 @@ impl<'a> SceneVm<'a> {
             .current_object_chain
             .as_ref()
             .and_then(|chain| chain.first().copied())
-            .filter(|form| crate::native_vm::runtime::forms::stage::is_stage_form_id(&self.ctx, *form))
-            .map(|form| crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, form))
-            .unwrap_or_else(|| crate::native_vm::runtime::forms::stage::current_stage_form_id(&self.ctx));
+            .filter(|form| {
+                crate::native_vm::runtime::forms::stage::is_stage_form_id(&self.ctx, *form)
+            })
+            .map(|form| {
+                crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, form)
+            })
+            .unwrap_or_else(|| {
+                crate::native_vm::runtime::forms::stage::current_stage_form_id(&self.ctx)
+            });
         let Some(stage_state) = self.ctx.globals.stage_forms.get(&stage_form) else {
             return false;
         };
@@ -7506,7 +7561,8 @@ impl<'a> SceneVm<'a> {
         let looks_like_absolute_stage_alias_object = elm.len() >= 4
             && constants::is_stage_global_form(elm[0] as u32, self.ctx.ids.form_global_stage)
             && elm[1] == stage_object
-            && (elm[2] == elm_array || elm[2] == crate::native_vm::runtime::forms::codes::ELM_ARRAY);
+            && (elm[2] == elm_array
+                || elm[2] == crate::native_vm::runtime::forms::codes::ELM_ARRAY);
 
         if looks_like_absolute_stage_alias_object {
             return None;
@@ -7571,7 +7627,8 @@ impl<'a> SceneVm<'a> {
             if !(0..3).contains(&stage_idx) {
                 return None;
             }
-            let stage_form = crate::native_vm::runtime::forms::stage::current_stage_form_id(&self.ctx) as i32;
+            let stage_form =
+                crate::native_vm::runtime::forms::stage::current_stage_form_id(&self.ctx) as i32;
             let mut synthetic = vec![
                 stage_form,
                 elm_array,
@@ -8110,7 +8167,8 @@ impl<'a> SceneVm<'a> {
         for pair in elm.windows(2) {
             let form_id = self.canonical_runtime_form_id(pair[0] as u32) as i32;
             let op = pair[1];
-            if form_id == crate::native_vm::runtime::forms::codes::FM_GLOBAL && global_consumes(op) {
+            if form_id == crate::native_vm::runtime::forms::codes::FM_GLOBAL && global_consumes(op)
+            {
                 return true;
             }
             if form_id == crate::native_vm::runtime::forms::codes::FM_MWND && mwnd_consumes(op) {
@@ -8388,7 +8446,9 @@ impl<'a> SceneVm<'a> {
         Ok(())
     }
 
-    fn save_kind_to_original(kind: RuntimeSaveKind) -> Option<crate::native_vm::original_save::SaveKind> {
+    fn save_kind_to_original(
+        kind: RuntimeSaveKind,
+    ) -> Option<crate::native_vm::original_save::SaveKind> {
         match kind {
             RuntimeSaveKind::Normal => Some(crate::native_vm::original_save::SaveKind::Normal),
             RuntimeSaveKind::Quick => Some(crate::native_vm::original_save::SaveKind::Quick),
@@ -8744,11 +8804,12 @@ impl<'a> SceneVm<'a> {
     fn write_cpp_syscom_menu(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
         let base = w.position();
         let s = &self.ctx.globals.syscom;
-        let push_ex =
-            |w: &mut crate::native_vm::original_save::OriginalStreamWriter, exist: bool, enable: bool| {
-                w.push_bool(exist);
-                w.push_bool(enable);
-            };
+        let push_ex = |w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+                       exist: bool,
+                       enable: bool| {
+            w.push_bool(exist);
+            w.push_bool(enable);
+        };
         push_ex(w, s.read_skip.exist, s.read_skip.enable);
         push_ex(w, s.unread_skip.exist, s.unread_skip.enable);
         push_ex(w, s.auto_skip.exist, s.auto_skip.enable);
@@ -8838,7 +8899,10 @@ impl<'a> SceneVm<'a> {
         Ok(())
     }
 
-    fn write_empty_counter_param(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
+    fn write_empty_counter_param(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+    ) {
         w.push_bool(false);
         w.push_bool(false);
         w.push_bool(false);
@@ -8849,7 +8913,10 @@ impl<'a> SceneVm<'a> {
         w.push_i32(0);
     }
 
-    fn write_empty_frame_action(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
+    fn write_empty_frame_action(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+    ) {
         w.push_i32(0);
         w.push_str("");
         w.push_str("");
@@ -8857,7 +8924,10 @@ impl<'a> SceneVm<'a> {
         self.write_empty_counter_param(w);
     }
 
-    fn write_empty_btn_select(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
+    fn write_empty_btn_select(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+    ) {
         w.push_i32(0);
         w.push_padding(112);
         w.push_bool(false);
@@ -8959,7 +9029,10 @@ impl<'a> SceneVm<'a> {
         Ok((prop_id, cell))
     }
 
-    fn write_cpp_inc_prop_list(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
+    fn write_cpp_inc_prop_list(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+    ) {
         let shared = self.shared_user_prop_count();
         let props: Vec<(i32, UserPropCell)> = (0..shared)
             .map(|idx| {
@@ -9288,7 +9361,10 @@ impl<'a> SceneVm<'a> {
         ))
     }
 
-    fn write_cpp_value_prop(w: &mut crate::native_vm::original_save::OriginalStreamWriter, value: &Value) {
+    fn write_cpp_value_prop(
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+        value: &Value,
+    ) {
         use crate::native_vm::runtime::forms::codes;
         w.push_i32(0);
         match value {
@@ -10166,28 +10242,54 @@ impl<'a> SceneVm<'a> {
         m: &runtime::globals::MwndState,
         name_waku: bool,
     ) {
-        w.push_i32(Self::save_i32(m.msg_waku_no.unwrap_or(0)));
-        w.push_str(if name_waku { "" } else { &m.waku_file });
-        w.push_str(if name_waku { "" } else { &m.filter_file });
+        let template_no = if name_waku {
+            // Preserve the engine's "no name frame" sentinel across saves.
+            m.name_waku_no.unwrap_or(-1)
+        } else {
+            m.msg_waku_no.unwrap_or(0)
+        };
+        let waku_file: &str = if name_waku {
+            &m.name_waku_file
+        } else {
+            &m.waku_file
+        };
+        let filter_file: &str = if name_waku {
+            &m.name_filter_file
+        } else {
+            &m.filter_file
+        };
         let margin = if name_waku {
-            (0, 0, 0, 0)
+            m.name_filter_margin.unwrap_or((0, 0, 0, 0))
         } else {
             m.filter_margin.unwrap_or((0, 0, 0, 0))
         };
-        for value in [margin.0, margin.1, margin.2, margin.3] {
-            w.push_i32(Self::save_i32(value));
-        }
         let (a, r, g, b) = if name_waku {
-            (0, 0, 0, 0)
+            m.name_filter_color.unwrap_or((0, 0, 0, 0))
         } else {
             m.filter_color.unwrap_or((0, 0, 0, 0))
         };
+        let filter_config_color = if name_waku {
+            m.name_filter_config_color
+        } else {
+            m.filter_config_color
+        };
+        let filter_config_tr = if name_waku {
+            m.name_filter_config_tr
+        } else {
+            m.filter_config_tr
+        };
+        w.push_i32(Self::save_i32(template_no));
+        w.push_str(waku_file);
+        w.push_str(filter_file);
+        for value in [margin.0, margin.1, margin.2, margin.3] {
+            w.push_i32(Self::save_i32(value));
+        }
         w.push_raw(&[b, g, r, a]);
-        w.push_bool(!name_waku && m.filter_config_color);
-        w.push_bool(!name_waku && m.filter_config_tr);
+        w.push_bool(filter_config_color);
+        w.push_bool(filter_config_tr);
         // MSVC rounds STATE (22 bytes) up to four-byte alignment.
         w.push_padding(2);
-        w.push_i32(Self::save_i32(m.msg_waku_no.unwrap_or(0)));
+        w.push_i32(Self::save_i32(template_no));
         w.push_i32(Self::save_i32(if name_waku { 0 } else { m.key_icon_mode }));
         let icon_pos = if name_waku { None } else { m.key_icon_pos };
         w.push_i32(Self::save_i32(icon_pos.map(|p| p.0).unwrap_or(0)));
@@ -10223,7 +10325,17 @@ impl<'a> SceneVm<'a> {
         let key_y = rd.i32()? as i64;
         let faces = rd.fixed_items(Self::read_cpp_object)?;
         let objects = rd.fixed_items(Self::read_cpp_object)?;
-        if !name_waku {
+        if name_waku {
+            // The name record is stored even when NAME_WAKU_NO is -1; keep the
+            // engine's "no frame" sentinel instead of turning it into frame 0.
+            m.name_waku_no = (template_no >= 0).then_some(template_no);
+            m.name_waku_file = waku_file;
+            m.name_filter_file = filter_file;
+            m.name_filter_margin = Some(margin);
+            m.name_filter_color = Some((color[3], color[2], color[1], color[0]));
+            m.name_filter_config_color = filter_config_color;
+            m.name_filter_config_tr = filter_config_tr;
+        } else {
             m.msg_waku_no = Some(template_no);
             m.waku_file = waku_file;
             m.filter_file = filter_file;
@@ -11088,7 +11200,11 @@ impl<'a> SceneVm<'a> {
         })
     }
 
-    fn write_cpp_stage(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter, stage_idx: i64) {
+    fn write_cpp_stage(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+        stage_idx: i64,
+    ) {
         let form_id = if self.ctx.ids.form_global_stage != 0 {
             self.ctx.ids.form_global_stage
         } else {
@@ -11244,7 +11360,11 @@ impl<'a> SceneVm<'a> {
             .min(Self::ORIGINAL_PCMCH_MAX_CNT)
     }
 
-    fn write_cpp_pcmch(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter, ch: usize) {
+    fn write_cpp_pcmch(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+        ch: usize,
+    ) {
         let state = self
             .ctx
             .globals
@@ -11397,9 +11517,11 @@ impl<'a> SceneVm<'a> {
 
         self.ctx.globals.pcmch_persistent.clear();
         for (ch, state) in pcmch.into_iter().enumerate() {
-            if let Err(err) =
-                crate::native_vm::runtime::forms::pcmch::restore_persistent_channel(&mut self.ctx, ch, state)
-            {
+            if let Err(err) = crate::native_vm::runtime::forms::pcmch::restore_persistent_channel(
+                &mut self.ctx,
+                ch,
+                state,
+            ) {
                 log::error!("failed to restore PCMCH[{ch}]: {err:#}");
             }
         }
@@ -12008,7 +12130,10 @@ impl<'a> SceneVm<'a> {
         w.push_i32(option);
     }
 
-    fn write_cpp_runtime_proc_stack(&self, w: &mut crate::native_vm::original_save::OriginalStreamWriter) {
+    fn write_cpp_runtime_proc_stack(
+        &self,
+        w: &mut crate::native_vm::original_save::OriginalStreamWriter,
+    ) {
         // Do not fabricate C_tnm_proc states.  Until the real C++ proc element,
         // arg_list, return_value_flag and option are mirrored from runtime state,
         // only the script proc can be represented safely; other transient waits are
@@ -12652,7 +12777,8 @@ impl<'a> SceneVm<'a> {
             local_ex_stream: snapshot.local_ex_stream.clone(),
             sel_saves: snapshot.sel_saves.clone(),
         };
-        if let Err(err) = crate::native_vm::original_save::write_local_save_file(&path, &slot, &env) {
+        if let Err(err) = crate::native_vm::original_save::write_local_save_file(&path, &slot, &env)
+        {
             if req.kind == RuntimeSaveKind::Normal {
                 crate::native_vm::runtime::forms::syscom::free_runtime_save_thumb_capture(
                     &mut self.ctx,
@@ -12716,7 +12842,10 @@ impl<'a> SceneVm<'a> {
                     req.kind, req.index, save_no
                 );
             }
-            crate::native_vm::runtime::forms::syscom::write_runtime_slot_thumb(&mut self.ctx, save_no);
+            crate::native_vm::runtime::forms::syscom::write_runtime_slot_thumb(
+                &mut self.ctx,
+                save_no,
+            );
         }
         if req.kind == RuntimeSaveKind::Normal {
             crate::native_vm::runtime::forms::syscom::free_runtime_save_thumb_capture(
@@ -13452,7 +13581,9 @@ impl<'a> SceneVm<'a> {
         ret_form: i32,
         args: &[Value],
     ) -> Result<bool> {
-        use crate::native_vm::runtime::forms::codes::{ELM_ARRAY, FM_SYSCOM, FORM_GLOBAL_SYSCOM, elm_value};
+        use crate::native_vm::runtime::forms::codes::{
+            ELM_ARRAY, FM_SYSCOM, FORM_GLOBAL_SYSCOM, elm_value,
+        };
 
         if form_id != FORM_GLOBAL_SYSCOM as i32 && form_id != FM_SYSCOM {
             return Ok(false);
@@ -13555,11 +13686,15 @@ impl<'a> SceneVm<'a> {
         ret_form: i32,
         args: &[Value],
     ) -> Result<bool> {
-        const FORM_GLOBAL_JUMP: i32 = crate::native_vm::runtime::forms::codes::elm_value::GLOBAL_JUMP;
-        const FORM_GLOBAL_FARCALL: i32 = crate::native_vm::runtime::forms::codes::elm_value::GLOBAL_FARCALL;
-        const FORM_GLOBAL_SYSCOM: i32 = crate::native_vm::runtime::forms::codes::FORM_GLOBAL_SYSCOM as i32;
+        const FORM_GLOBAL_JUMP: i32 =
+            crate::native_vm::runtime::forms::codes::elm_value::GLOBAL_JUMP;
+        const FORM_GLOBAL_FARCALL: i32 =
+            crate::native_vm::runtime::forms::codes::elm_value::GLOBAL_FARCALL;
+        const FORM_GLOBAL_SYSCOM: i32 =
+            crate::native_vm::runtime::forms::codes::FORM_GLOBAL_SYSCOM as i32;
         const FORM_SYSCOM: i32 = crate::native_vm::runtime::forms::codes::FM_SYSCOM;
-        const ELM_SYSCOM_CALL_EX: i32 = crate::native_vm::runtime::forms::codes::elm_value::SYSCOM_CALL_EX;
+        const ELM_SYSCOM_CALL_EX: i32 =
+            crate::native_vm::runtime::forms::codes::elm_value::SYSCOM_CALL_EX;
         if (form_id == FORM_GLOBAL_SYSCOM || form_id == FORM_SYSCOM)
             && elm.get(1).copied() == Some(ELM_SYSCOM_CALL_EX)
         {
@@ -13704,8 +13839,10 @@ impl<'a> SceneVm<'a> {
         if !crate::native_vm::runtime::forms::stage::is_stage_form_id(&self.ctx, raw_stage_form) {
             return;
         }
-        let stage_form =
-            crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, raw_stage_form) as i32;
+        let stage_form = crate::native_vm::runtime::forms::stage::stage_storage_form_id(
+            &self.ctx,
+            raw_stage_form,
+        ) as i32;
         let elm_array = if self.ctx.ids.elm_array != 0 {
             self.ctx.ids.elm_array
         } else {
@@ -13742,7 +13879,8 @@ impl<'a> SceneVm<'a> {
         }
 
         let resolved = if elm.len() >= 6
-            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0]) as i32
+            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0])
+                as i32
                 == stage_form
             && is_array_token(elm[1], elm_array)
             && elm[2] >= 0
@@ -13753,7 +13891,8 @@ impl<'a> SceneVm<'a> {
         {
             Some((elm[2] as i64, elm[5] as usize))
         } else if elm.len() >= 9
-            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0]) as i32
+            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0])
+                as i32
                 == stage_form
             && is_array_token(elm[1], elm_array)
             && elm[2] >= 0
@@ -13805,8 +13944,10 @@ impl<'a> SceneVm<'a> {
         if !crate::native_vm::runtime::forms::stage::is_stage_form_id(&self.ctx, raw_stage_form) {
             return;
         }
-        let stage_form =
-            crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, raw_stage_form) as i32;
+        let stage_form = crate::native_vm::runtime::forms::stage::stage_storage_form_id(
+            &self.ctx,
+            raw_stage_form,
+        ) as i32;
         let elm_array = if self.ctx.ids.elm_array != 0 {
             self.ctx.ids.elm_array
         } else {
@@ -13826,7 +13967,8 @@ impl<'a> SceneVm<'a> {
         }
 
         let mut pos = if elm.len() >= 6
-            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0]) as i32
+            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0])
+                as i32
                 == stage_form
             && is_array_token(elm[1], elm_array)
             && elm[2] >= 0
@@ -13836,7 +13978,8 @@ impl<'a> SceneVm<'a> {
         {
             6usize
         } else if elm.len() >= 9
-            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0]) as i32
+            && crate::native_vm::runtime::forms::stage::stage_storage_form_id(&self.ctx, elm[0])
+                as i32
                 == stage_form
             && is_array_token(elm[1], elm_array)
             && elm[2] >= 0
@@ -14189,7 +14332,9 @@ mod global_call_stack_control_tests {
 #[cfg(test)]
 mod call_property_reference_tests {
     use super::*;
-    use crate::native_vm::runtime::forms::codes::{ELM_ARRAY, ELM_GLOBAL_D, FM_INTLISTREF, FM_INTREF};
+    use crate::native_vm::runtime::forms::codes::{
+        ELM_ARRAY, ELM_GLOBAL_D, FM_INTLISTREF, FM_INTREF,
+    };
     use crate::native_vm::scene_stream::SceneStream;
     use std::path::PathBuf;
 
@@ -14624,9 +14769,8 @@ mod command_dispatch_tests {
     #[test]
     fn indexed_local_settings_keep_native_field_order_and_defaults() {
         let mut vm = test_vm();
-        vm.ctx.tables.gameexe = Some(crate::native_vm::formats::gameexe::GameexeConfig::from_text(
-            "#WAKU.BTN.CNT=19",
-        ));
+        vm.ctx.tables.gameexe =
+            Some(crate::native_vm::formats::gameexe::GameexeConfig::from_text("#WAKU.BTN.CNT=19"));
         // Native byte offsets, independent of the current POD writer. Title is
         // empty here, so cursor/settings start at byte 20.
         let mut bytes = vec![0; 342];
@@ -14680,9 +14824,8 @@ mod command_dispatch_tests {
     fn indexed_local_probe_checks_absolute_boundaries_and_rejects_newer_streams() {
         use crate::native_vm::original_save::OriginalStreamWriter;
         let mut vm = test_vm();
-        vm.ctx.tables.gameexe = Some(crate::native_vm::formats::gameexe::GameexeConfig::from_text(
-            "#WAKU.BTN.CNT=19",
-        ));
+        vm.ctx.tables.gameexe =
+            Some(crate::native_vm::formats::gameexe::GameexeConfig::from_text("#WAKU.BTN.CNT=19"));
         let mut w = OriginalStreamWriter::new();
         for value in [48, 60, 1885] {
             w.push_i32(value);
@@ -15422,6 +15565,215 @@ mod command_dispatch_tests {
     }
 
     #[test]
+    fn menu_arrows_skip_disabled_buttons_and_enter_decides_the_focus() {
+        use crate::native_vm::runtime::forms::{codes, excall};
+        use crate::native_vm::runtime::input::VmKey;
+
+        for (compatibility, overlap) in [(false, false), (true, false), (true, true)] {
+            let mut vm = test_vm();
+            vm.exec_command(
+                vec![codes::ELM_GLOBAL_EXCALL, codes::ELM_EXCALL_ALLOC],
+                0,
+                vm.cfg.fm_void,
+                &mut vec![],
+            )
+            .unwrap();
+            vm.ctx.excall_state.ex_call_flag = true;
+            vm.ctx.screen_w = 640;
+            vm.ctx.screen_h = 480;
+
+            for (index, y) in [(0, 40), (1, 112), (2, if overlap { 40 } else { 184 })] {
+                let mut object = vec![
+                    codes::ELM_GLOBAL_EXCALL,
+                    codes::ELM_EXCALL_FRONT,
+                    codes::ELM_STAGE_OBJECT,
+                    ELM_ARRAY,
+                    index,
+                    codes::ELM_OBJECT_CREATE_RECT,
+                ];
+                vm.exec_command(
+                    object.clone(),
+                    2,
+                    vm.cfg.fm_void,
+                    &mut [0, 0, 120, 40, 255, 255, 255, 255, 1, 40, y]
+                        .into_iter()
+                        .map(Value::Int)
+                        .collect(),
+                )
+                .unwrap();
+                *object.last_mut().unwrap() = codes::ELM_OBJECT_SET_BUTTON;
+                vm.exec_command(
+                    object.clone(),
+                    2,
+                    vm.cfg.fm_void,
+                    &mut [i64::from(index) + 1, 0, 15, -1]
+                        .into_iter()
+                        .map(Value::Int)
+                        .collect(),
+                )
+                .unwrap();
+                if index == 1 {
+                    *object.last_mut().unwrap() = codes::ELM_OBJECT_SET_BUTTON_STATE_DISABLE;
+                    vm.exec_command(object, 0, vm.cfg.fm_void, &mut vec![])
+                        .unwrap();
+                }
+            }
+
+            vm.exec_command(
+                vec![
+                    codes::ELM_GLOBAL_EXCALL,
+                    codes::ELM_EXCALL_FRONT,
+                    codes::STAGE_ELM_OBJBTNGROUP,
+                    ELM_ARRAY,
+                    0,
+                    constants::GROUP_START,
+                ],
+                0,
+                vm.cfg.fm_void,
+                &mut vec![],
+            )
+            .unwrap();
+            let form = excall::tick_targets(&vm.ctx).stage_form_id;
+            let send = |vm: &mut SceneVm<'_>, key: VmKey, down: bool| {
+                if compatibility {
+                    if down {
+                        vm.ctx.on_compatibility_key_down(key);
+                    } else {
+                        vm.ctx.on_key_up(key);
+                    }
+                } else if down {
+                    vm.ctx.on_key_down(key);
+                } else {
+                    vm.ctx.on_key_up(key);
+                }
+            };
+            if !compatibility {
+                send(&mut vm, VmKey::ArrowDown, true);
+                assert_eq!(
+                    vm.ctx.globals.stage_forms[&form].group_lists[&1][0].hit_button_no, -1,
+                    "physical keyboard arrows must not hijack script KEY_OP"
+                );
+                assert!(vm.ctx.input.vk_down_stock(0x28));
+                continue;
+            }
+            send(&mut vm, VmKey::ArrowDown, true);
+            assert_eq!(
+                vm.ctx.globals.stage_forms[&form].group_lists[&1][0].hit_button_no,
+                if overlap { 3 } else { 1 }
+            );
+            send(&mut vm, VmKey::ArrowDown, false);
+            if !overlap {
+                send(&mut vm, VmKey::ArrowDown, true);
+                assert_eq!(
+                    vm.ctx.globals.stage_forms[&form].group_lists[&1][0].hit_button_no,
+                    3
+                );
+                send(&mut vm, VmKey::ArrowDown, false);
+            }
+            send(&mut vm, VmKey::Enter, true);
+            send(&mut vm, VmKey::Enter, false);
+            assert_eq!(
+                vm.ctx.globals.stage_forms[&form].group_lists[&1][0].decided_button_no,
+                3
+            );
+        }
+    }
+
+    #[test]
+    fn mwnd_selection_takes_priority_over_stage_buttons_on_gamepad() {
+        use crate::native_vm::runtime::forms::{codes, excall};
+        use crate::native_vm::runtime::globals::{MwndSelectionChoice, MwndSelectionState};
+        use crate::native_vm::runtime::input::VmKey;
+
+        let mut vm = test_vm();
+        vm.exec_command(
+            vec![codes::ELM_GLOBAL_EXCALL, codes::ELM_EXCALL_ALLOC],
+            0,
+            vm.cfg.fm_void,
+            &mut vec![],
+        )
+        .unwrap();
+        vm.ctx.excall_state.ex_call_flag = true;
+        vm.ctx.screen_w = 640;
+        vm.ctx.screen_h = 480;
+
+        let mut object = vec![
+            codes::ELM_GLOBAL_EXCALL,
+            codes::ELM_EXCALL_FRONT,
+            codes::ELM_STAGE_OBJECT,
+            ELM_ARRAY,
+            0,
+            codes::ELM_OBJECT_CREATE_RECT,
+        ];
+        vm.exec_command(
+            object.clone(),
+            2,
+            vm.cfg.fm_void,
+            &mut [0, 0, 120, 40, 255, 255, 255, 255, 1, 40, 40]
+                .into_iter()
+                .map(Value::Int)
+                .collect(),
+        )
+        .unwrap();
+        *object.last_mut().unwrap() = codes::ELM_OBJECT_SET_BUTTON;
+        vm.exec_command(
+            object,
+            2,
+            vm.cfg.fm_void,
+            &mut [1, 0, 15, -1].into_iter().map(Value::Int).collect(),
+        )
+        .unwrap();
+        vm.exec_command(
+            vec![
+                codes::ELM_GLOBAL_EXCALL,
+                codes::ELM_EXCALL_FRONT,
+                codes::STAGE_ELM_OBJBTNGROUP,
+                ELM_ARRAY,
+                0,
+                constants::GROUP_START,
+            ],
+            0,
+            vm.cfg.fm_void,
+            &mut vec![],
+        )
+        .unwrap();
+
+        let form = excall::tick_targets(&vm.ctx).stage_form_id;
+        let stage = vm.ctx.globals.stage_forms.get_mut(&form).unwrap();
+        stage.ensure_mwnd_list(0, 1);
+        let mwnd = &mut stage.mwnd_lists.get_mut(&0).unwrap()[0];
+        mwnd.open = true;
+        mwnd.selection = Some(MwndSelectionState {
+            choices: vec![
+                MwndSelectionChoice {
+                    text: "One".into(),
+                    ..Default::default()
+                },
+                MwndSelectionChoice {
+                    text: "Two".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        vm.ctx.globals.focused_stage_mwnd = Some((form, 0, 0));
+
+        assert!(!vm.ctx.on_compatibility_key_down(VmKey::ArrowDown));
+        assert_eq!(
+            vm.ctx.globals.stage_forms[&form].group_lists[&1][0].hit_button_no, -1,
+            "stage button must not steal focus during mwnd selection"
+        );
+        assert_eq!(
+            vm.ctx.globals.stage_forms[&form].mwnd_lists[&0][0]
+                .selection
+                .as_ref()
+                .unwrap()
+                .cursor,
+            1
+        );
+    }
+
+    #[test]
     fn polling_menu_group_restart_preserves_held_child_button() {
         use crate::native_vm::runtime::forms::{codes, excall};
         use crate::native_vm::runtime::input::VmMouseButton;
@@ -16107,6 +16459,59 @@ mod command_dispatch_tests {
         let cell = &vm.user_props[&prop_id];
         assert_eq!(cell.form, vm.cfg.fm_strlist);
         assert_eq!(cell.str_list, vec!["keep".to_string()]);
+    }
+
+    #[test]
+    fn name_waku_save_record_round_trips_independently_of_message_waku() {
+        let vm = test_vm();
+        let mut m = runtime::globals::MwndState::default();
+        m.msg_waku_no = Some(1);
+        m.waku_file = "msg_frame".to_string();
+        m.filter_file = "msg_filter".to_string();
+        m.filter_margin = Some((9, 9, 9, 9));
+        m.filter_color = Some((1, 2, 3, 4));
+        m.name_waku_no = Some(4);
+        m.name_waku_file = "name_frame".to_string();
+        m.name_filter_file = "name_filter".to_string();
+        m.name_filter_margin = Some((5, 6, 7, 8));
+        m.name_filter_color = Some((20, 30, 40, 50));
+        m.name_filter_config_color = true;
+        m.name_filter_config_tr = false;
+
+        let mut w = crate::native_vm::original_save::OriginalStreamWriter::new();
+        vm.write_cpp_mwnd_waku(&mut w, &m, false);
+        vm.write_cpp_mwnd_waku(&mut w, &m, true);
+        let data = w.into_inner();
+        let mut rd = crate::native_vm::original_save::OriginalStreamReader::new(&data);
+        let mut restored = runtime::globals::MwndState::default();
+        SceneVm::read_cpp_mwnd_waku(&mut rd, &mut restored, false).expect("read message waku");
+        SceneVm::read_cpp_mwnd_waku(&mut rd, &mut restored, true).expect("read name waku");
+
+        assert_eq!(restored.msg_waku_no, Some(1));
+        assert_eq!(restored.waku_file, "msg_frame");
+        assert_eq!(restored.filter_margin, Some((9, 9, 9, 9)));
+        assert_eq!(restored.filter_color, Some((1, 2, 3, 4)));
+        assert_eq!(restored.name_waku_no, Some(4));
+        assert_eq!(restored.name_waku_file, "name_frame");
+        assert_eq!(restored.name_filter_file, "name_filter");
+        assert_eq!(restored.name_filter_margin, Some((5, 6, 7, 8)));
+        assert_eq!(restored.name_filter_color, Some((20, 30, 40, 50)));
+        assert!(restored.name_filter_config_color);
+        assert!(!restored.name_filter_config_tr);
+    }
+
+    #[test]
+    fn absent_name_frame_keeps_the_negative_sentinel_across_saves() {
+        let vm = test_vm();
+        let m = runtime::globals::MwndState::default();
+        let mut w = crate::native_vm::original_save::OriginalStreamWriter::new();
+        vm.write_cpp_mwnd_waku(&mut w, &m, true);
+        let data = w.into_inner();
+        let mut rd = crate::native_vm::original_save::OriginalStreamReader::new(&data);
+        let mut restored = runtime::globals::MwndState::default();
+        SceneVm::read_cpp_mwnd_waku(&mut rd, &mut restored, true).expect("read name waku");
+        assert_eq!(restored.name_waku_no, None);
+        assert!(restored.name_waku_file.is_empty());
     }
 }
 #[cfg(test)]

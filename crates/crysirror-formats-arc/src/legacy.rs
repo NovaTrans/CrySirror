@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Archive layouts ported from arc_unpacker, Copyright (C) 2016 rr-.
 //! Table-driven legacy archive plugins. Each format only parses its native
 //! index; storage, ranges, budgets and decompression are shared engine paths.
 use crate::common::*;

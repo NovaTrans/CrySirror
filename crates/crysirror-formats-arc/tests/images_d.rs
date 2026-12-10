@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use crysirror_formats_arc::{images_d, register_images};
 use crysirror_image::{DecoderRegistry, ImageDecodeContext};
 use std::io::Read;

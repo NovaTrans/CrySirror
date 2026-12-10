@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Complete native GLEffectCopy A420/A5F0/A7B0/A980
+// MPL-2.0. Complete native GLEffectCopy A420/A5F0/A7B0/A980
 //and3730/39E0 C + raw assembly read. No raster loop lives in the adapter.
 //! Native clockwise/anticlockwise rotation timing and scanline coefficients.
 use super::*;

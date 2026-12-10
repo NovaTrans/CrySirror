@@ -1,4 +1,4 @@
-// Copyright (C)2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C)2026 CrySirror contributors. MPL-2.0.
 //! AliceLogo2 native policy from the complete reviewed four-season native
 //! functions and their called helpers (10001130..10009CA0). The pinned public
 //! AliceLogo2.c has warning stubs, which are not adopted. ALK/QNT, byte sampling,

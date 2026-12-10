@@ -1,6 +1,6 @@
 // Native SACT2/sprite resource policy, xsystem4 a85467d78e,
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Parsing, decoding, immutable pixels and publication are
+// Parsing, decoding, immutable pixels and publication are
 // shared services; no VM-private image/compositor algorithm exists here.
 mod window;
 use crate::{

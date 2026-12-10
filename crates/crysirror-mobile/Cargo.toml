@@ -9,7 +9,7 @@ rust-version.workspace = true
 crate-type = ["rlib", "staticlib", "cdylib"]
 
 [dependencies]
-crysirror-desktop = { path = "../crysirror-desktop", default-features = false, features = ["audio"] }
+crysirror-desktop = { path = "../crysirror-desktop", default-features = false, features = ["audio", "embedded-host"] }
 anyhow.workspace = true
 serde_json.workspace = true
 wgpu.workspace = true

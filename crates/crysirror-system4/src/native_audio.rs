@@ -1,4 +1,4 @@
-// Native SACT2/audio.c/audio_mixer.c policy from xsystem4 a85467d (GPL2+).
+// Native SACT2/audio.c/audio_mixer.c policy from xsystem4 a85467d.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // Resources, decoder/mixer/loops/faders and mix groups are CrySirror services.
 mod lifecycle;

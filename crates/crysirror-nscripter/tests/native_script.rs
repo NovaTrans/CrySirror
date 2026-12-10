@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
+// SPDX-License-Identifier: MPL-2.0
 //! Self-authored native source/PNG/WAVE resources; no game bytes or fonts.
 use crysirror_core::{
     service::{buttons, InputFrame},

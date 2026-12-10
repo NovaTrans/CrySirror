@@ -9,14 +9,14 @@ use winit::event_loop::OwnedDisplayHandle;
 use winit::window::Window;
 
 use crate::native_vm::scene::{
-    rasterize_scene_rgba, DrawCommand, FrameScene, RectF, SceneTexture, SceneTextureFormat,
-    SceneTextureId, SolidQuad, SpriteDraw,
+    DrawCommand, FrameScene, RectF, SceneTexture, SceneTextureFormat, SceneTextureId, SolidQuad,
+    SpriteDraw, rasterize_scene_rgba,
 };
 
 mod shader;
-mod wgpu_backend;
+pub(crate) mod wgpu_backend;
 
-pub use shader::{shader_source, ShaderProgram};
+pub use shader::{ShaderProgram, shader_source};
 use wgpu_backend::WgpuBackend;
 
 #[derive(Clone, Copy, Debug)]

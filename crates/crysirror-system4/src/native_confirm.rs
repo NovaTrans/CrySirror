@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Confirm2 (Rance7 DLL SHA256 111b56f4bd5a3d4d5f5b56b91da78cef5a7e5af2
 //! 32e84a87c192a272359798ed). Original semantics, read from the DLL:
 //! - Init 0x100019c0 caches two IMainSystem interfaces only.

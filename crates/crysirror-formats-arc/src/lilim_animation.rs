@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! ABM1/3 ordinal frame packs and native sequence tables, independent of a VM.
 //! Layout: Tsukumo-2012 reader 440290; type1 starts with opaque BGR, type3
 //! compresses every frame using the existing ABM stored-alpha byte runs.

@@ -1,6 +1,4 @@
 // Portions adapted from xmoezzz/xp3-brute, revision c82cb14302138125640478556723705aa720007b.
-// Copyright (c) xp3-brute contributors; modifications CrySirror contributors.
-// MIT License: see NOTICE-MIT in this directory.
 //! Static CXDEC parameter recovery from the user's own PE modules (upstream
 //! `src/legacy_cxdec.rs`). Every recognizer reads code/data structurally;
 //! nothing is executed. Recovered values are only *candidates*: the archive

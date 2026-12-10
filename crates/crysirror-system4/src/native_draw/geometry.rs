@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Rust(C)2026 CrySirror contributors. DrawGraph native
+// MPL-2.0. Rust(C)2026 CrySirror contributors. DrawGraph native
 // 6D80/6EE0/3E80/3FA0, Graph C460/C570 and complete helpers read statically.
 //! Native geometry/handle policy. Pixel visitation is shared ByteRaster work.
 use super::*;

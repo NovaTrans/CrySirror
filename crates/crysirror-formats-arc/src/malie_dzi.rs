@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! Malie tiled image manifests. Mip levels halve the logical extent; native
 //! texture names may contain Windows separators and remain capability-relative.
 //! Shared by image decoding and the explicit DZI archive view.

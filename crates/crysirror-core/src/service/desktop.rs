@@ -40,8 +40,15 @@ pub struct DesktopDialogFilter {
     pub label: String,
     pub extension: String,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WallpaperPlacement { Center, Tile, Stretch }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopRequest {
+    /// Query, or request a change and read back the window input context.
+    InputMethod { open: Option<bool> },
+    /// Set the background of the presenting desktop. Only pixel data crosses
+    /// the client boundary. The host owns the backing file and OS interaction.
+    WallpaperImage { size: [u32; 2], rgba: alloc::sync::Arc<[u8]>, screen: [u32; 2], placement: WallpaperPlacement },
     /// Report one interval of display activity through the presenting host.
     /// This does not change the user's screensaver or power preferences and
     /// does not acquire an indefinitely held wake lock.
@@ -94,7 +101,12 @@ impl DesktopRequest {
                 }
             }
             Self::ClipboardWrite { text: s } => text(s, 1024 * 1024)?,
-            Self::ClipboardImage { size: [w, h], rgba } => {
+            Self::WallpaperImage { size: [w,h], rgba, .. } | Self::ClipboardImage { size: [w, h], rgba } => {
+                if let Self::WallpaperImage {screen:[sw,sh],..} = self {
+                    if *sw==0 || *sh==0 || *sw>16384 || *sh>16384 || u64::from(*sw)*u64::from(*sh)> 32*1024*1024 {
+                        return Err(Error::Invalid("desktop wallpaper dimensions"));
+                    }
+                }
                 if *w == 0 || *h == 0 || *w > 8192 || *h > 8192
                     || rgba.len() > 64 * 1024 * 1024
                     || u64::from(*w) * u64::from(*h) * 4 != rgba.len() as u64 {
@@ -131,6 +143,8 @@ impl DesktopRequest {
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DesktopResponse {
+    InputMethod(bool),
+    WallpaperChanged,
     DisplayActivityPulsed,
     Opened,
     ClipboardWritten,

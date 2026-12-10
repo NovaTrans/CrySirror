@@ -192,6 +192,7 @@ pub struct LightBuffers {
     pub lights: wgpu::Buffer,
     pub grid: wgpu::Buffer,
     pub indices: wgpu::Buffer,
+    normal_payload: Option<(u64,usize)>,
     pub stats: ClusterStats,
 }
 
@@ -210,17 +211,32 @@ impl LightBuffers {
             lights: storage(d, "lights", std::mem::size_of::<GpuLight>() as u64 * 64),
             grid: storage(d, "light grid", 8 * CLUSTERS as u64),
             indices: storage(d, "light indices", 4 * 4096),
+            normal_payload: None,
             stats: ClusterStats::default(),
         }
     }
     pub fn upload(&mut self, d: &wgpu::Device, q: &wgpu::Queue, data: &ClusterData) {
+        self.upload_with_normals(d,q,data,&[],0);
+    }
+    /// Normal projection reuses the tail of the index SSBO. Downlevel PBR
+    /// already consumes the four guaranteed fragment-storage bindings.
+    /// The last word is zero if inactive, otherwise its payload's word offset.
+    pub fn upload_with_normals(&mut self, d: &wgpu::Device, q: &wgpu::Queue, data: &ClusterData, normals:&[u32], revision:u64) {
         let lb: &[u8] = bytemuck::cast_slice(&data.lights);
         if lb.len() as u64 > self.lights.size() {
             self.lights = storage(d, "lights", (lb.len() as u64).next_power_of_two());
         }
         let ib: &[u8] = bytemuck::cast_slice(&data.indices);
-        if ib.len() as u64 > self.indices.size() {
-            self.indices = storage(d, "light indices", (ib.len() as u64).next_power_of_two());
+        let base=if normals.is_empty() {0} else {data.indices.len().max(1)};
+        let needed=(data.indices.len().max(base+normals.len())+1) as u64*4;
+        if needed > self.indices.size() {
+            self.indices = storage(d, "light indices / surface prints", needed.next_power_of_two());
+            self.normal_payload=None;
+        }
+        if self.normal_payload!=Some((revision,base)) {
+            if !normals.is_empty() {q.write_buffer(&self.indices,base as u64*4,bytemuck::cast_slice(normals));}
+            q.write_buffer(&self.indices,self.indices.size()-4,bytemuck::bytes_of(&(base as u32)));
+            self.normal_payload=Some((revision,base));
         }
         if !lb.is_empty() {
             q.write_buffer(&self.lights, 0, lb);

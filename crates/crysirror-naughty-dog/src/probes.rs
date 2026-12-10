@@ -186,7 +186,7 @@ fn project(sh: &[[f32; 3]; 9], weights: &[f32; 9]) -> [f32; 3] {
 pub fn baked_material(base_color: Option<usize>, layer: Option<&Layer>) -> crysirror_asset::pbr::PbrMaterial {
     let (slope_layer, mask_layer) = match layer {
         Some(Layer { mask: None, tint, .. }) => (Some(*tint), None),
-        Some(Layer { mask: Some((_, softness)), tint, .. }) => (None, Some(crysirror_scene::effect::MaskLayer { tint: *tint, softness: *softness })),
+        Some(Layer { mask: Some((_, softness)), tint, .. }) => (None, Some(crysirror_scene::effect::MaskLayer { tint: *tint, softness: *softness, mix_tint:[1.;3], mask_uv_scale:1. })),
         None => (None, None),
     };
     crysirror_asset::pbr::PbrMaterial {

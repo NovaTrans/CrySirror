@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! Plain PSARC 1.3, 64 KiB zlib profile. All multi-byte fields are big-endian.
 //! The first record is the file-name manifest. Its names identify subsequent
 //! records in table order; their MD5s are over the original UTF-8 path bytes.

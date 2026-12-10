@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Audio layouts translated from arc_unpacker, Copyright (C) 2016 rr-.
 //! Native audio becomes a standard WAVE resource on shared scoped storage.
 mod codecs;
 mod hca;

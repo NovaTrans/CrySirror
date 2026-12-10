@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// NScripter archive layouts and LZSS parameters: arc_unpacker, Copyright (C) 2016 rr-.
 use crate::common::*;
 use anyhow::{ensure, Result};
 use crysirror_core::{service::AssetReader, state::ClientId};

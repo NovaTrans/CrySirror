@@ -37,6 +37,10 @@ pub struct State {
     /// The lambda (state +0x3c) whose non-zero result plays the state
     /// mirrored (`ledge-shimmy-left` returns 1, `-right` 0); 0 for none.
     pub mirror: u32,
+    pub(crate) address: u32,
+    pub(crate) entry_phase: u32,
+    pub(crate) update_phase: u32,
+    pub(crate) phase_clips: Vec<u32>,
 }
 
 impl State {
@@ -99,7 +103,29 @@ pub fn parse_module(dc: &Dc, name: u32) -> Result<StateTable> {
             }
         }
         let mirror = m.u32(s + 0x3c).ok().filter(|p| *p != 0 && m.type_of(*p).ok() == Some(sid("script-lambda"))).unwrap_or(0);
-        states.push(State { name, id: m.u32(s + 4)?, animation: m.u32(s + 0x14)?, tree: m.u32(s + 0x10)?, transitions, mirror });
+        // Retail state callbacks at +34/+38. Select the paths which use
+        // the locomotion phase natives; other callback families need their own inputs.
+        let mut phase_clips = Vec::new();
+        let mut phase_callback = |offset| -> Result<u32> {
+            let f = m.u32(s + offset)?;
+            if f == 0 || m.type_of(f)? != sid("script-lambda") { return Ok(0); }
+            let (statics, code) = crate::script::lambda_code(dc, f)?;
+            let mut uses_phase = false;
+            let mut constants = Vec::new();
+            for w in code {
+                let index = (w >> 8) & 255;
+                match w >> 24 {
+                    0x13..=0x15 => uses_phase |= crate::player::phase_native(m.u32(statics + 4 * index)?).is_some(),
+                    0x3f => constants.push(m.u32(statics + 4 * index)?),
+                    _ => {}
+                }
+            }
+            if uses_phase { phase_clips.extend(constants); Ok(f) } else { Ok(0) }
+        };
+        let (entry_phase, update_phase) = if module.name == sid("anim-player") {
+            (phase_callback(0x34)?, phase_callback(0x38)?)
+        } else { (0, 0) };
+        states.push(State { address: s, entry_phase, update_phase, phase_clips, name, id: m.u32(s + 4)?, animation: m.u32(s + 0x14)?, tree: m.u32(s + 0x10)?, transitions, mirror });
     }
     Ok(StateTable { states, initial })
 }

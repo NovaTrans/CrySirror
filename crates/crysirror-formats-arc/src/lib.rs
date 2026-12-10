@@ -1,6 +1,5 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! Explicit GPL archive plugins translated from arc_unpacker. This is not a CLI
-//! wrapper. Archive storage, budgets, transforms, keys and mounts are shared APIs.
+//! CrySirror's archive format registry.
+//! Archive storage, budgets, transforms, keys and mounts are shared APIs.
 #![forbid(unsafe_code)]
 mod audio;
 pub mod lilim_animation;
@@ -19,6 +18,7 @@ pub mod images_b;
 pub mod images_c;
 pub mod images_d;
 mod legacy;
+pub mod livemaker;
 pub mod minori;
 mod nscripter;
 mod psarc;
@@ -40,6 +40,7 @@ pub fn register(registry: &mut crysirror_resource::FormatRegistry) -> anyhow::Re
     registry.register(std::sync::Arc::new(Nscripter::sar()))?;
     registry.register(std::sync::Arc::new(Nscripter::nsa()))?;
     registry.register(std::sync::Arc::new(Xp3))?;
+    registry.register(std::sync::Arc::new(livemaker::Vf))?;
     for format in legacy::formats() {
         registry.register(std::sync::Arc::new(LegacyFormat(format)))?;
     }

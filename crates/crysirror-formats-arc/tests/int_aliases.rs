@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored INT namespace fixtures; no owner archive bytes or keys.
 use crysirror_core::{service::MemoryAssetReader, state::ClientId, vfs::VfsProvider};
 use crysirror_resource::{ArchiveMount, DecodeContext};

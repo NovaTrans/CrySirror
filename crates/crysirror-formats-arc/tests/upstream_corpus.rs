@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! External upstream self-authored fixture comparison. Binary fixtures remain in
 //! the ignored reference checkout; expected ASCII outputs come from its C++ tests.
 use crysirror_core::{

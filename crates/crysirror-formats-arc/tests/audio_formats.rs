@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Synthetic native-audio fixtures produce reusable standard WAVE resources.
 use crysirror_core::{service::MemoryAssetReader, state::ClientId};
 use crysirror_resource::{read_all, DecodeContext, FileRegistry, MemoryKeyProvider};

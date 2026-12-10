@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Translated from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 use std::collections::BTreeMap;
 pub(super) fn tac(s: &dyn AssetReader, cx: &DecodeContext) -> Result<Vec<Row>> {

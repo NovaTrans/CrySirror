@@ -112,6 +112,8 @@ pub struct Animation {
 #[derive(Default)]
 pub struct Document {
     pub meshes: Vec<(String, Vec<Primitive>)>,
+    /// Authored distance range [near,far), relative to the owning instance.
+    pub mesh_distance_lods:std::collections::BTreeMap<usize,[f32;2]>,
     pub materials: Vec<Material>,
     /// Encoded PNG or JPEG bytes and their MIME type.
     pub images: Vec<(Vec<u8>, &'static str)>,
@@ -319,6 +321,10 @@ impl Document {
                     "mesh `{name}`: morph target names"
                 );
                 mesh["extras"] = json!({ "targetNames": first.target_names });
+            }
+            if let Some(range)=self.mesh_distance_lods.get(&meshes.len()){
+                ensure!(range[0].is_finite()&&range[1].is_finite()&&range[0]>=0.&&range[0]<range[1],"invalid distance LOD");
+                mesh["extras"]["crysirror_distance_lod"]=json!(range);
             }
             meshes.push(mesh);
         }

@@ -24,6 +24,7 @@ crysirror-core.workspace = true
 crysirror-audio.workspace = true
 crysirror-resource.workspace = true
 crysirror-image.workspace = true
+crysirror-physics.workspace = true
 crysirror-vfx.workspace = true
 
 [dev-dependencies]

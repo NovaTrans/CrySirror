@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-2.0-or-later
 //! NScripter declarations and native policy. Drawing/decoding/reveal are engine APIs.
 use super::*;
 use crysirror_core::image_processing::{ImageInput, ImageJob, ImageProcessState};

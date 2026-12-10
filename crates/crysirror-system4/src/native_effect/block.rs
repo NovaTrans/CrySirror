@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Complete native AB50 raw assembly and3510 allocation,
+// MPL-2.0. Complete native AB50 raw assembly and3510 allocation,
 //CRT srand/rand fill, strict threshold comparison and cleanup inspected.
 //! Native table/clock policy over the shared tile-reveal image operation.
 use super::*;

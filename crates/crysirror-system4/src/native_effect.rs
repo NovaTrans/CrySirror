@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned effect.c/SACT2.c and complete native B290,
+// Pinned effect.c/SACT2.c and complete native B290,
 // GLEffectCopy dispatch44B0/basic1..5/52xx..57xx/19F0/1B80/2390/2450,
 // input7820/7830 and SactEngine6080/61B0 inspected statically. No DLL runs.
 //! Native transition timing/return policy over immutable shared image jobs.

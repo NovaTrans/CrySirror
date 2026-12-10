@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Additional bounded layout/compression ports from the same pinned source.
 use super::{bitmap, util::*};
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_image::{rgba_len, ImageDecodeContext, ImageSurface};

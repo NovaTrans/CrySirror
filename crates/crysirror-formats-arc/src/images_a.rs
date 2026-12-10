@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! CPU image codecs translated from the pinned arc_unpacker source (rr-, GPLv3+).
 mod alice;
 pub(crate) mod common;
 mod eri;

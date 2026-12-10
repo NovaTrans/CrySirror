@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage <nunuhara@haniwa.technology>
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors.
 //! Numeric byte-string profiles, kept out of Unicode/font layout and VM state.
 use super::{ByteStringContext, Result};
 use anyhow::{ensure, Context};

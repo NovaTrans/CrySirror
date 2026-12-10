@@ -3,11 +3,11 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
-use kira::sound::{EndPosition, PlaybackPosition, PlaybackState, Region};
-use kira::{AudioManager, AudioManagerSettings, Frame, Tween};
+use crate::mixer::sound::static_sound::{StaticSoundData, StaticSoundHandle, StaticSoundSettings};
+use crate::mixer::sound::{EndPosition, PlaybackPosition, PlaybackState, Region};
+use crate::mixer::{AudioManager, AudioManagerSettings, Frame, Tween};
 #[cfg(not(feature = "host-audio"))]
-use kira::DefaultBackend;
+use crate::mixer::DefaultBackend;
 #[cfg(feature = "host-audio")]
 pub mod host_backend;
 #[cfg(feature = "host-audio")]
@@ -1672,14 +1672,14 @@ mod tests {
         apply_loop_region, audio_lookup_key, decode_game_audio, decode_static_sound,
         mix_static_sounds, parse_bgm_csv, parse_mix_playlist,
     };
-    use kira::sound::{EndPosition, PlaybackPosition};
+    use crate::mixer::sound::{EndPosition, PlaybackPosition};
 
     #[test]
     fn voice_fade_uses_independent_backend_envelope() {
-        use kira::sound::SoundData;
-        let data = kira::sound::static_sound::StaticSoundData {
+        use crate::mixer::sound::SoundData;
+        let data = crate::mixer::sound::static_sound::StaticSoundData {
             sample_rate: 1000,
-            frames: vec![kira::Frame::new(1.0, 1.0); 3000].into(),
+            frames: vec![crate::mixer::Frame::new(1.0, 1.0); 3000].into(),
             settings: Default::default(),
             slice: None,
         };
@@ -1687,7 +1687,7 @@ mod tests {
         assert_eq!(std::time::Duration::from_millis(u64::from(prepared.fade_ms)),
             std::time::Duration::from_secs(1));
         let (mut sound, _handle) = prepared.into_sound().unwrap();
-        let builder = kira::info::MockInfoBuilder::new();
+        let builder = crate::mixer::info::MockInfoBuilder::new();
         let info = builder.build();
         sound.on_start_processing();
         let initial = sound.process_one(0.001, &info).left.abs();
@@ -1710,7 +1710,7 @@ mod tests {
     fn directsound_pan_attenuates_only_the_opposite_speaker() {
         for pan in [-10_000, -2_000, -600, 0, 600, 2_000, 10_000] {
             let (position, gain_db) = super::pal_pan_settings(pan);
-            let output = (kira::Frame::new(1.0, 1.0) * 10.0_f32.powf(gain_db / 20.0))
+            let output = (crate::mixer::Frame::new(1.0, 1.0) * 10.0_f32.powf(gain_db / 20.0))
                 .panned(position.into());
             let expected_quiet = 10.0_f32.powf(-(pan.abs() as f32) / 2000.0);
             let (near, far) = if pan >= 0 { (output.right, output.left) }

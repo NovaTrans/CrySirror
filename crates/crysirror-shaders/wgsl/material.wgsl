@@ -25,6 +25,7 @@ struct Material {
     liquid_tiling:vec4<f32>,
     // Liquid layer: rgb linear colour, a 1 when bound.
     liquid_color:vec4<f32>,
+    indirect:vec4<f32>, // x: per-drawable indirect illumination
 };
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var t_base: texture_2d<f32>;
