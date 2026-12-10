@@ -96,7 +96,8 @@ pub struct InputState {
 }
 
 impl InputState {
-    /// Per-frame pump (`_AgsKeyRun`): the host frame lands in the block.
+    /// Per-frame pump (`_AgsKeyRun`): the host frame's key word lands in the
+    /// block through [`ags_button_bits`].
     ///
     /// `_AgsKeyTrgEx` (`+0x34`) has no `InputFrame` channel, so the third
     /// reading stays 0; the wait predicate's third mask (`2`) therefore never
@@ -343,7 +344,7 @@ pub struct Machine {
     /// with no shared decoder (SATD #1), so the task completes at once, the
     /// script continues and each name is warned about once.
     ///
-    /// Diagnostic state, not script state: deliberately outside the `AOIVMS10`
+    /// Diagnostic state, not script state: deliberately outside the `AOIVMS11`
     /// snapshot so the save format does not grow for a per-process log record.
     degraded: BTreeSet<String>,
     /// Instructions executed across every frame, for evidence prints.
@@ -953,7 +954,7 @@ impl Machine {
                 }
                 return Ok(VmYield::WaitForInput);
             }
-            // `0x425032`: the confirmed 「要返回标题画面吗？」 question runs
+            // `0x425032`: the confirmed return-to-title question runs
             // `_AgsTaskFreeChildAll(0)`; the session re-enters the title.
             SystemTick::ReturnTitle => {
                 if let Some(system) = self.office.as_mut().and_then(OfficeTask::take_system) {
@@ -961,7 +962,7 @@ impl Machine {
                 }
                 return self.return_to_title(host, mount, client);
             }
-            // `0x425006`: the confirmed 「要结束游戏吗？」 question runs
+            // `0x425006`: the confirmed end-game question runs
             // `_AgsexSystemEnd`; the session ends.
             SystemTick::EndGame => {
                 if let Some(system) = self.office.as_mut().and_then(OfficeTask::take_system) {
@@ -1119,7 +1120,7 @@ impl Machine {
     /// game task tree of the SystemWnd frame. The decoded source does not
     /// re-create the `Title` task (`0x409d51` has one caller, the boot
     /// chain), so the re-entry is the adapter's model of the question text
-    /// 「要返回标题画面吗？」: drop the Office, the script frames and every
+    /// the return-to-title confirmation: drop the Office, the script frames and every
     /// window, keep the ground block (no native clear is decoded) and start
     /// the same four-segment `Title` chain the boot parks.
     pub fn return_to_title(
@@ -1207,7 +1208,13 @@ impl Machine {
                     .log_window
                     .as_mut()
                     .expect("the log window was just checked");
-                window.tick(&self.input, host, client, &mut self.next_visual)?
+                window.tick(
+                    &self.input,
+                    input.buttons_pressed,
+                    host,
+                    client,
+                    &mut self.next_visual,
+                )?
             };
             match tick {
                 crate::native::LogTick::Stay => return Ok(VmYield::WaitForInput),
@@ -2200,10 +2207,13 @@ impl Machine {
     /// needs. Resource identities are never serialized; the title territory's
     /// capability path is kept as its relative spelling and rebuilt on restore.
     ///
-    /// Schema `AOIVMS10` adds the title's published scene ids, so a restored
-    /// title still removes its own layers when a later hand-over frees it.
+    /// Schema `AOIVMS11` adds the title panel's port-declared key selection
+    /// (`native::TitleTask::selection`), so a restored title still dispatches
+    /// the row the delivery frame had stepped onto; `AOIVMS10` added the
+    /// title's published scene ids, so a restored title still removes its own
+    /// layers when a later hand-over frees it.
     /// The magic field is eight bytes, so the two-digit schema spells
-    /// `AOIVMS10` without the NUL the one-digit schemas carry.
+    /// `AOIVMS11` without the NUL the one-digit schemas carry.
     /// `AOIVMS9` added the title's `GameSave(0)` window state (the
     /// `+0x08` load window; the same `0x421b10` field set the Office window
     /// already carried), so a snapshot taken on the title restores the open
@@ -2219,7 +2229,7 @@ impl Machine {
     /// predates the per-tick `_CTaskWait` predicate; all are refused for the
     /// same reason: a snapshot is never reinterpreted.
     pub fn snapshot(&self) -> Vec<u8> {
-        let mut out = b"AOIVMS10".to_vec();
+        let mut out = b"AOIVMS11".to_vec();
         out.extend_from_slice(&(self.frames.len() as u32).to_le_bytes());
         for frame in &self.frames {
             out.extend_from_slice(&(frame.pc as u32).to_le_bytes());
@@ -2309,6 +2319,13 @@ impl Machine {
                     out.extend_from_slice(&entry.extent.y.to_le_bytes());
                     out.extend_from_slice(&entry.extent.width.to_le_bytes());
                     out.extend_from_slice(&entry.extent.height.to_le_bytes());
+                }
+                match title.selection_index() {
+                    None => out.push(0),
+                    Some(index) => {
+                        out.push(1);
+                        out.extend_from_slice(&(index as u32).to_le_bytes());
+                    }
                 }
                 out.push(title.dispatched().map_or(0, MenuAction::code));
                 push_save(&mut out, title.save());
@@ -2433,9 +2450,10 @@ impl Machine {
     pub fn restore(&mut self, bytes: &[u8]) -> Result<()> {
         let mut cursor = Reader::new(bytes);
         ensure!(
-            cursor.take(8)? == b"AOIVMS10",
-            "not an aoi machine snapshot (schema AOIVMS10); an AOIVMS9 snapshot carried the \
-             title's GameSave window but not its published scene ids, an AOIVMS8 snapshot \
+            cursor.take(8)? == b"AOIVMS11",
+            "not an aoi machine snapshot (schema AOIVMS11); an AOIVMS10 snapshot carried the \
+             title's scene ids but not the panel's key selection, an AOIVMS9 snapshot carried \
+             the title's GameSave window but not those ids, an AOIVMS8 snapshot \
              carried the MessageWnd's producing script frame but not the title's GameSave \
              window, an AOIVMS7 snapshot carried the LogWnd history but not that frame, an \
              AOIVMS6 snapshot carried the hundred-slot GameSave page model but not that \
@@ -2594,6 +2612,20 @@ impl Machine {
                         extent,
                     });
                 }
+                let panel = crate::ui::UiPanel::from_parts(entries, assembled);
+                let selection = match cursor.byte()? {
+                    0 => None,
+                    _ => {
+                        let index = cursor.u32()? as usize;
+                        ensure!(
+                            index < panel.actions().len(),
+                            "snapshot holds title selection {index}; the stored panel binds {} \
+                             rows",
+                            panel.actions().len()
+                        );
+                        Some(index)
+                    }
+                };
                 let dispatched = match cursor.byte()? {
                     0 => None,
                     code => Some(
@@ -2624,7 +2656,8 @@ impl Machine {
                         height,
                         offset,
                     },
-                    crate::ui::UiPanel::from_parts(entries, assembled),
+                    panel,
+                    selection,
                     dispatched,
                     save,
                     visuals,
@@ -3171,12 +3204,50 @@ impl<'a> Reader<'a> {
 
 /// Map the host frame's button word into the AGS key word.
 ///
-/// The host reports the touch pointer's press as `MOUSE_LEFT` (`1 << 16`), but
-/// AGS reads the pointer's press as `MK_LBUTTON` (`1`), the bit the title wait
-/// predicate (`0x1403`) and the button runner test. The host bit is not an
-/// AGS key, so it is moved down instead of being passed through; every other
-/// bit keeps its meaning.
+/// `_AgsKeyRun` (`0x100077ca`) fills `Trg`/`Cnt` from its own table
+/// (`docs/native-api/aoi.md` §Input bit table): bit0 = `VK_LBUTTON`, bit1 =
+/// `VK_RBUTTON`, bits 4..7 = `VK_UP/DOWN/LEFT/RIGHT`, bit9 = Shift, bit10 =
+/// Enter, bit11 = Space, bit12 = Esc, bit13 = Ctrl, bit14 = Alt, bits 16..27
+/// = F1..F12. The host word (`crysirror_core::service::buttons`) has its own
+/// layout, so every key is moved onto the AGS bit it stands for instead of
+/// being passed through; keys with no AGS row (letters, Tab, the page keys)
+/// set nothing. The pointer press is `MOUSE_LEFT`→`MK_LBUTTON` (bit0), the
+/// bit the title wait predicate (`0x1403`) and the button runner test.
+///
+/// The template's CTRL is the phone's cancel key and drives both the Esc bit
+/// — the `GameSave`/`SystemWnd` return is `Trg & 0x1002`, which has no Ctrl
+/// row — and the Ctrl bit, whose only engine reader is the held skip
+/// `Cnt & 0x2000`.
 pub(crate) fn ags_button_bits(bits: u64) -> u64 {
-    let mouse_left = (bits & crysirror_core::service::buttons::MOUSE_LEFT) >> 16;
-    (bits & !crysirror_core::service::buttons::MOUSE_LEFT) | mouse_left
+    use crysirror_core::service::buttons as host;
+    /// (host bit, AGS bit) rows of the measured key table.
+    const ROWS: &[(u64, u64)] = &[
+        (host::MOUSE_LEFT, 1 << 0),
+        (host::MOUSE_RIGHT, 1 << 1),
+        (host::UP, 1 << 4),
+        (host::DOWN, 1 << 5),
+        (host::LEFT, 1 << 6),
+        (host::RIGHT, 1 << 7),
+        (host::SHIFT, 1 << 9),
+        (host::ENTER, 1 << 10),
+        (host::SPACE, 1 << 11),
+        (host::ESCAPE, 1 << 12),
+        (host::ALT, 1 << 14),
+    ];
+    let mut ags = 0;
+    for &(host_bit, ags_bit) in ROWS {
+        if bits & host_bit != 0 {
+            ags |= ags_bit;
+        }
+    }
+    if bits & host::CTRL != 0 {
+        ags |= (1 << 12) | (1 << 13);
+    }
+    // F1..F12 sit at host bits 35..=46 and AGS bits 16..=27.
+    for step in 0..12 {
+        if bits & (host::F1 << step) != 0 {
+            ags |= 1 << (16 + step);
+        }
+    }
+    ags
 }

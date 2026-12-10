@@ -453,3 +453,142 @@ fn aoi_touch_press_maps_to_the_mouse_left_trigger() {
     assert_eq!(input.cnt() & 1, 1, "the hold is the AGS left button");
     assert_eq!(input.mouse(), (1200, 540));
 }
+
+/// The host arrows at bits 2..5 follow the AGS direction bits 4..7.
+///
+/// The AGS reader's table defines only bits 4..7 as directions (host bits
+/// 2/3 have no row), so LEFT/RIGHT are moved onto their table bits instead
+/// of being passed through; UP/DOWN already sit on their row bits.
+#[test]
+fn aoi_left_right_reach_the_ags_direction_bits() {
+    use crysirror_aoi::vm::InputState;
+    use crysirror_core::service::buttons;
+    let mut input = InputState::default();
+    let frame = |buttons: u64| InputFrame {
+        buttons_down: buttons,
+        buttons_pressed: buttons,
+        pointer_x: 0,
+        pointer_y: 0,
+    };
+
+    input.pump(frame(buttons::LEFT));
+    assert_eq!(input.trg(), 1 << 6, "LEFT is the table's left arrow");
+    assert_eq!(input.cnt(), 1 << 6, "the hold carries the same bit");
+    input.pump(frame(0));
+    assert_eq!(
+        (input.trg(), input.cnt()),
+        (0, 0),
+        "the release clears the word"
+    );
+
+    input.pump(frame(buttons::RIGHT));
+    assert_eq!(input.trg(), 1 << 7, "RIGHT is the table's right arrow");
+    input.pump(frame(0));
+    assert_eq!(
+        (input.trg(), input.cnt()),
+        (0, 0),
+        "the release clears the bit"
+    );
+
+    input.pump(frame(buttons::UP | buttons::DOWN));
+    assert_eq!(
+        input.trg(),
+        (1 << 4) | (1 << 5),
+        "UP/DOWN already sit on the table's row"
+    );
+}
+
+/// The ESC key drives the AGS Esc bit (`0x1403`/`0x1002`), not host bit19.
+#[test]
+fn aoi_escape_reaches_the_ags_cancel_bit() {
+    use crysirror_aoi::vm::InputState;
+    use crysirror_core::service::buttons;
+    let mut input = InputState::default();
+    input.pump(InputFrame {
+        buttons_down: buttons::ESCAPE,
+        buttons_pressed: buttons::ESCAPE,
+        pointer_x: 0,
+        pointer_y: 0,
+    });
+    assert_eq!(input.trg(), 1 << 12, "Esc is the table's cancel bit");
+    assert_eq!(input.cnt(), 1 << 12);
+    input.pump(InputFrame::default());
+    assert_eq!(
+        (input.trg(), input.cnt()),
+        (0, 0),
+        "the release clears the bit"
+    );
+}
+
+/// The template's CTRL carries the cancel alias (Esc) and the skip bit (Ctrl).
+///
+/// The save/system windows return only on `Trg & 0x1002` (no Ctrl row), and
+/// the engine's only Ctrl reader is the held skip `Cnt & 0x2000`; one phone
+/// key has to reach both.
+#[test]
+fn aoi_ctrl_carries_the_cancel_and_skip_bits() {
+    use crysirror_aoi::vm::InputState;
+    use crysirror_core::service::buttons;
+    let mut input = InputState::default();
+    input.pump(InputFrame {
+        buttons_down: buttons::CTRL,
+        buttons_pressed: buttons::CTRL,
+        pointer_x: 0,
+        pointer_y: 0,
+    });
+    let both = (1 << 12) | (1 << 13);
+    assert_eq!(input.trg(), both, "CTRL is the Esc edge and the Ctrl hold");
+    assert_eq!(input.cnt(), both);
+    input.pump(InputFrame::default());
+    assert_eq!((input.trg(), input.cnt()), (0, 0));
+}
+
+/// Every template key follows its measured row; keys with no AGS row
+/// (letters, Tab, the page keys) leave the word empty.
+#[test]
+fn aoi_template_keys_follow_the_measured_ags_table() {
+    use crysirror_aoi::vm::InputState;
+    use crysirror_core::service::buttons;
+    let mut input = InputState::default();
+    let frame = |buttons: u64| InputFrame {
+        buttons_down: buttons,
+        buttons_pressed: buttons,
+        pointer_x: 0,
+        pointer_y: 0,
+    };
+    let cases: &[(u64, u64)] = &[
+        (buttons::ENTER, 1 << 10),
+        (buttons::SPACE, 1 << 11),
+        (buttons::SHIFT, 1 << 9),
+        (buttons::ALT, 1 << 14),
+        (buttons::MOUSE_LEFT, 1 << 0),
+        (buttons::MOUSE_RIGHT, 1 << 1),
+        (buttons::F1, 1 << 16),
+        (buttons::F12, 1 << 27),
+    ];
+    for &(host_bit, ags_bit) in cases {
+        input.pump(frame(host_bit));
+        assert_eq!(
+            input.trg(),
+            ags_bit,
+            "host {host_bit:#x} maps onto AGS {ags_bit:#x}"
+        );
+        assert_eq!(input.cnt(), ags_bit);
+        input.pump(frame(0));
+        assert_eq!(input.trg(), 0, "host {host_bit:#x} clears");
+    }
+    for host_bit in [
+        buttons::TAB,
+        buttons::KEY_E,
+        buttons::KEY_W,
+        buttons::PAGE_UP,
+        buttons::PAGE_DOWN,
+    ] {
+        input.pump(frame(host_bit));
+        assert_eq!(
+            (input.trg(), input.cnt()),
+            (0, 0),
+            "host {host_bit:#x} has no AGS row"
+        );
+    }
+}

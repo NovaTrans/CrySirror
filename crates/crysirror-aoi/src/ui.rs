@@ -803,6 +803,21 @@ impl UiPanel {
         Self { entries, assembled }
     }
 
+    /// The bound entries' actions in slot order.
+    ///
+    /// This is the port's keyboard row order for the title menu
+    /// ([`crate::native::TitleTask::navigate`]): the same entries [`Self::hit`]
+    /// can dispatch, with the `DataDefault` slots and the unbound rows
+    /// (`display == false`) left out, so a direction step never lands on a row
+    /// the retail build does not publish.
+    pub fn actions(&self) -> Vec<MenuAction> {
+        self.entries
+            .iter()
+            .filter(|entry| entry.display)
+            .filter_map(|entry| entry.action)
+            .collect()
+    }
+
     /// `_MTaskAgsexButtonRun`: the action of the entry under the pointer.
     ///
     /// The native rectangle comparison was not located (design gate §7), so

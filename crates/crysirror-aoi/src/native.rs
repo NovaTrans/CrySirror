@@ -102,6 +102,36 @@ pub const TITLE_BUTTONS: [(&str, MenuAction); 5] = [
     ("tit_a05.iph", MenuAction::OmkMain),
 ];
 
+/// AGS bit rows the port reads on the title on top of the engine's own poll.
+///
+/// The title poll `0x40a1a9` reads the pointer and `_AgsKeyTrg & 0x1403` and
+/// nothing else, and no script or window in this title reads the direction
+/// rows: the 352 script bodies carry no key name and no opcode that returns
+/// `_AgsKeyTrg` (the one script-level key read is opcode `0x07`, whose handler
+/// bakes in the masks `0x1403`/`0x2000`), and the retail `LogWnd` is the only
+/// window that turns arrows. So the delivery frame's D-pad had **no consumer
+/// on the title at all**. The port binds those AGS rows itself instead of
+/// leaving the phone's only directional keys dead:
+///
+/// * [`PORT_TITLE_BACK`]/[`PORT_TITLE_FORWARD`] step
+///   [`TitleTask::navigate`], the panel's bound rows in slot order;
+/// * [`PORT_TITLE_CONFIRM`] dispatches the selected row through the same
+///   `_MTaskAgsexButtonRun` action the pointer would have dispatched;
+/// * [`PORT_TITLE_CANCEL`] dispatches the panel's own `SystemEnd` entry
+///   (`+0x10`, `_AgsexSystemEnd`), the title's one exit entry.
+///
+/// Each of these is a port extension, not engine behaviour; the engine reaches
+/// every one of those entries only through a pointer hit (see
+/// `docs/native-api/aoi.md` §Input bit table and the script key census).
+pub const PORT_TITLE_BACK: u64 = 0x10 | 0x40;
+/// `VK_DOWN`/`VK_RIGHT` rows (`_AgsKeyRun` bits 5/7).
+pub const PORT_TITLE_FORWARD: u64 = 0x20 | 0x80;
+/// The left-press/Enter rows (`VK_LBUTTON`+`VK_RETURN`), the pair `0x408484`
+/// accepts as the normal confirm.
+pub const PORT_TITLE_CONFIRM: u64 = 0x401;
+/// The cancel row (`VK_ESCAPE`, bit 12; the template's `CTRL` carries it too).
+pub const PORT_TITLE_CANCEL: u64 = 0x1000;
+
 /// One drawn title frame.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TitleFrame {
@@ -233,6 +263,11 @@ pub struct TitleTask {
     territory: Territory,
     /// `PointAdjust` frames executed, 48 when the scroll ends.
     scroll_frames: u32,
+    /// Port-declared: the bound panel entry a direction edge selected, as an
+    /// index into [`UiPanel::actions`]. `None` until the first direction edge,
+    /// so a tap outside every entry still dispatches nothing (the engine's
+    /// pointer-only poll is unchanged).
+    selection: Option<usize>,
     dispatched: Option<MenuAction>,
     /// `0x421b10(0)`: the load window the poll's `+0x08` entry opened, the
     /// same task the Office `ofc_c03` key opens. While one is open it owns
@@ -280,6 +315,7 @@ impl TitleTask {
                 offset: 0,
             },
             scroll_frames: 0,
+            selection: None,
             dispatched: None,
             save: None,
             transition,
@@ -305,6 +341,38 @@ impl TitleTask {
 
     pub fn dispatched(&self) -> Option<MenuAction> {
         self.dispatched
+    }
+
+    /// Port-declared: the bound row a direction edge selected.
+    pub fn selection(&self) -> Option<MenuAction> {
+        self.selection
+            .and_then(|index| self.panel.actions().get(index).copied())
+    }
+
+    /// Port-declared: the raw `UiPanel::actions` index behind
+    /// [`Self::selection`], for the snapshot's validated form.
+    pub(crate) fn selection_index(&self) -> Option<usize> {
+        self.selection
+    }
+
+    /// Port-declared: move the panel selection one row (`0x40a1a9` has no
+    /// direction row of its own; see [`PORT_TITLE_BACK`]).
+    ///
+    /// The first edge selects the first (forward) or last (backward) bound row
+    /// and every later edge wraps, so each press is exactly one visible move
+    /// and no press is a silent no-op. A title whose panel binds nothing keeps
+    /// `None`.
+    pub fn navigate(&mut self, forward: bool) {
+        let rows = self.panel.actions().len();
+        if rows == 0 {
+            return;
+        }
+        self.selection = Some(match (self.selection, forward) {
+            (None, true) => 0,
+            (None, false) => rows - 1,
+            (Some(index), true) => (index + 1) % rows,
+            (Some(index), false) => (index + rows - 1) % rows,
+        });
     }
 
     /// The load window while one is open (`0x421b10(0)`).
@@ -357,6 +425,7 @@ impl TitleTask {
         scroll_frames: u32,
         territory: Territory,
         panel: UiPanel,
+        selection: Option<usize>,
         dispatched: Option<MenuAction>,
         save: Option<SaveTask>,
         visuals: Vec<u32>,
@@ -366,6 +435,7 @@ impl TitleTask {
             panel,
             territory,
             scroll_frames,
+            selection,
             dispatched,
             save,
             transition: Transition::from_progress(scroll_frames),
@@ -475,12 +545,40 @@ impl TitleTask {
                 // pointer. The confirm trigger is the wait predicate's trigger
                 // mask; which key bit that is stays open (design gate §7).
                 let (x, y) = input.mouse();
-                let Some(action) = self.panel.hit(x, y) else {
-                    return Ok(TitleTick::Waiting);
-                };
-                if input.trg() & WAIT_TRG_MASK == 0 || self.dispatched.is_some() {
+                if let Some(action) = self.panel.hit(x, y) {
+                    if input.trg() & WAIT_TRG_MASK == 0 || self.dispatched.is_some() {
+                        return Ok(TitleTick::Waiting);
+                    }
+                    self.dispatched = Some(action);
+                    return Ok(TitleTick::Dispatched(action));
+                }
+                // The engine poll has no row beyond the pointer hit above, so
+                // the delivery frame's keys are the port's (see
+                // [`PORT_TITLE_BACK`]): a direction edge moves the selection
+                // and the confirm/cancel rows dispatch it. Nothing is
+                // dispatched while no row is selected, so a tap that misses
+                // every entry still leaves the title alone.
+                if self.dispatched.is_some() {
                     return Ok(TitleTick::Waiting);
                 }
+                if input.trg() & PORT_TITLE_BACK != 0 {
+                    self.navigate(false);
+                    return Ok(TitleTick::Waiting);
+                }
+                if input.trg() & PORT_TITLE_FORWARD != 0 {
+                    self.navigate(true);
+                    return Ok(TitleTick::Waiting);
+                }
+                let action = if input.trg() & PORT_TITLE_CANCEL != 0 {
+                    Some(MenuAction::SystemEnd)
+                } else if input.trg() & PORT_TITLE_CONFIRM != 0 {
+                    self.selection()
+                } else {
+                    None
+                };
+                let Some(action) = action else {
+                    return Ok(TitleTick::Waiting);
+                };
                 self.dispatched = Some(action);
                 Ok(TitleTick::Dispatched(action))
             }
@@ -1335,8 +1433,8 @@ impl SaveTask {
         }
         host.append_log(
             client,
-            "aoi save: the window returns on _AgsKeyTrg & 0x1002 (right button/Esc); touch \
-             devices deliver neither key, so no touch return exists until the host maps one",
+            "aoi save: the window returns on _AgsKeyTrg & 0x1002 (right button/Esc); the host \
+             maps ESC and the touch back gesture (MOUSE_RIGHT) onto those AGS bits",
         )?;
         Ok(Self {
             mode,
@@ -1567,9 +1665,9 @@ impl SaveTask {
 /// The poll `0x424794`..`0x424dd9` carries:
 ///
 /// * the three exit sprites `sys_c00`/`sys_c01`/`sys_c02` (`work+0x80`/
-///   `+0x84`/`+0x88`): a plain close, the `0x44958c` 「要返回标题画面吗？」
+///   `+0x84`/`+0x88`): a plain close, the `0x44958c` return-to-title confirmation
 ///   question (Office-opened windows only; a title-opened one closes at
-///   `0x424fbd`) and the `0x4495a4` 「要结束游戏吗？」 question whose answer
+///   `0x424fbd`) and the `0x4495a4` end-game confirmation question whose answer
 ///   runs `_AgsexSystemEnd`;
 /// * the sound items: `_AgsSoundBgmGet/Set(0..2)` source tabs
 ///   (`0x424794`..`0x424912`), `_AgsSoundBgmVolumeGet/Set(-1, v)`
@@ -1975,7 +2073,7 @@ pub const MESSAGE_SKIP_RIGHT_MASK: u64 = 0x0002;
 pub const CHOICE_LIMIT: usize = 10;
 
 /// AGS rasterizes text through GDI (`CreateFontA`/`ExtTextOutA`) with the
-/// 「黑体/宋体」 table at `AGS.dll:0x10027bf8/0x10027c08`; the game ships no
+/// the CJK face table at `AGS.dll:0x10027bf8/0x10027c08`; the game ships no
 /// font asset. The adapter hands the native face name to the shared text
 /// service, which resolves it against the host catalogue — no GDI port. An
 /// unbound alias draws with the host default after a logged substitution
@@ -2385,9 +2483,10 @@ pub enum LogTick {
 /// `log_a05`/`log_a06` keys scroll one line, the `log_a03` keys scroll
 /// [`LOG_PAGE_STEP`] lines, `log_a04` is the scrollbar handle, `log_a01`
 /// closes and a right/Esc trigger forces that close (`0x401bc7`). The
-/// `InputFrame` has no wheel channel, so the adapter maps the arrow keys to
-/// the one-line keys and the host page keys to `log_a03`; every step is
-/// clamped by `_AgsexScroolBarPoint` (`0x10002f50`: `0..=total-visible`).
+/// `InputFrame` has no wheel channel, so the adapter maps the arrow bits to
+/// the one-line keys (UP/DOWN reach them through `vm::ags_button_bits`) and
+/// the host page keys to `log_a03`; every step is clamped by
+/// `_AgsexScroolBarPoint` (`0x10002f50`: `0..=total-visible`).
 pub struct LogWnd {
     lines: Vec<String>,
     top: usize,
@@ -2471,9 +2570,16 @@ impl LogWnd {
     }
 
     /// One poll frame (`0x401b19`).
+    ///
+    /// The native poll reads only the AGS key word: the arrows at `0x10`/
+    /// `0x20` are its one-line keys. The page keys are the adapter's mapping
+    /// onto the `log_a03` buttons (`InputFrame` has no wheel channel and the
+    /// AGS table has no page bits), so `host_pressed` carries the raw host
+    /// press word beside the translated block.
     pub fn tick(
         &mut self,
         input: &InputState,
+        host_pressed: u64,
         host: &mut dyn HostServices,
         client: ClientId,
         next_visual: &mut u32,
@@ -2488,10 +2594,10 @@ impl LogWnd {
         if input.trg() & 0x20 != 0 {
             delta += 1;
         }
-        if input.trg() & crysirror_core::service::buttons::PAGE_UP != 0 {
+        if host_pressed & crysirror_core::service::buttons::PAGE_UP != 0 {
             delta -= LOG_PAGE_STEP as isize;
         }
-        if input.trg() & crysirror_core::service::buttons::PAGE_DOWN != 0 {
+        if host_pressed & crysirror_core::service::buttons::PAGE_DOWN != 0 {
             delta += LOG_PAGE_STEP as isize;
         }
         if delta != 0 {
