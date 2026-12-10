@@ -17,6 +17,7 @@ use std::collections::BTreeMap;
 pub const CFUNCS: &[&str] = &[
     "CSaveDataManager__lua_FindNewData",
     "CSaveDataManager__lua_GetEnabled",
+    "CSaveDataManager__lua_GetSaveDataChapter",
     "CSaveDataManager__lua_GetSaveDataDate",
     "CSaveDataManager__lua_GetSaveDataText",
     "CSaveDataManager__lua_GetSavePath",
