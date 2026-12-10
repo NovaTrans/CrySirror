@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: MPL-2.0
+//! RPG Maker 2000 and 2003.
+pub mod assets;
+pub mod battle;
+pub mod game;
+pub mod gfx;
+pub mod input;
+pub mod interp;
+pub mod lcf;
+pub mod map;
+pub mod screen;
+pub mod tiles;
+pub mod ui;
+pub mod app;
+pub mod audio;
+pub mod battle_scene;
+pub mod menus;
+pub mod message;
+pub mod render;
+pub mod adapter;
+pub use adapter::register;

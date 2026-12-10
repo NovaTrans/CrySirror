@@ -864,7 +864,7 @@ impl Runtime {
                     words
                         .try_reserve_exact(elements.len())
                         .map_err(|_| memory())?;
-                    for word in elements {
+                    for word in elements.iter() {
                         words.push(word.as_i32()? as u32);
                     }
                     words
@@ -931,7 +931,7 @@ impl Runtime {
                 element_type: TypeHandle::builtin(9),
                 lengths: vec![length],
                 lower_bounds: vec![0],
-                elements,
+                elements: elements.into(),
             })?)
         };
         Ok(Value::Struct(Box::new(StructValue {
@@ -1028,7 +1028,7 @@ impl Runtime {
             return Ok(None);
         }
         let mut forwarded = external.clone();
-        forwarded.owner = actual.clone();
+        std::sync::Arc::make_mut(&mut forwarded).owner = actual.clone();
         Ok(Some(CallTarget::External(forwarded)))
     }
 

@@ -77,6 +77,10 @@ impl Quality {
         self.current = index;
         Ok(())
     }
+    /// `QualitySettings.shadows` of the active level (0 disables shadows).
+    pub(crate) fn shadows(&self) -> i64 {
+        self.active.int("shadows").unwrap_or(2)
+    }
     pub(crate) fn real_time_probes(&self) -> bool {
         self.active.bool("realtimeReflectionProbes").unwrap_or(true)
     }
@@ -97,6 +101,19 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         }
         Ok(None)
     });
+    for (name, step) in [("IncreaseLevel", 1i64), ("DecreaseLevel", -1)] {
+        on(vm, e, OWNER, &[name], 1, true, move |e, _, _| {
+            let mut settings = e.settings()?;
+            let q = &mut settings.quality;
+            if !q.levels.is_empty() {
+                let next = (q.current as i64 + step).clamp(0, q.levels.len() as i64 - 1) as usize;
+                if next != q.current {
+                    q.select(next)?;
+                }
+            }
+            Ok(None)
+        });
+    }
     on(vm, e, OWNER, &["get_names"], 0, true, |e, vm, _| {
         let names = e
             .settings()?

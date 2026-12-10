@@ -56,7 +56,7 @@ impl Dc1Vm {
             host.release_audio(self.client, ticket)?;
         }
         let gain = self.settings.sound.1 - 1000;
-        self.system_audio = Some(host.begin_audio(
+        let ticket = match host.begin_audio(
             self.client,
             AudioRequest::PlayAsset {
                 channel: 1,
@@ -72,7 +72,15 @@ impl Dc1Vm {
                     ..Default::default()
                 },
             },
-        )?);
+        ) {
+            Ok(ticket) => ticket,
+            Err(error) => {
+                log::warn!("circus: system sound '{name}' unavailable, continuing without it: {error:#}");
+                self.system_audio = None;
+                return Ok(());
+            }
+        };
+        self.system_audio = Some(ticket);
         Ok(())
     }
     pub(super) fn poll_system_audio(&mut self, host: &mut dyn HostServices) -> Result<()> {
@@ -82,10 +90,14 @@ impl Dc1Vm {
         let prepared = host.audio_preparation(self.client, ticket)?;
         match prepared.phase {
             AudioPreparePhase::Pending => {}
-            AudioPreparePhase::Failed => bail!(
-                "DC1 system sound: {}",
-                prepared.error.unwrap_or_else(|| "unknown error".into())
-            ),
+            AudioPreparePhase::Failed => {
+                let error = prepared
+                    .error
+                    .unwrap_or_else(|| "unknown error".into());
+                host.release_audio(self.client, ticket)?;
+                self.system_audio = None;
+                log::warn!("circus: system sound unavailable, continuing without it: {error}");
+            }
             AudioPreparePhase::Ready => {
                 host.submit_audio(self.client, AudioRequest::Pause { channel: 1, paused: false, fade_ms: 0. })?;
                 host.release_audio(self.client, ticket)?;

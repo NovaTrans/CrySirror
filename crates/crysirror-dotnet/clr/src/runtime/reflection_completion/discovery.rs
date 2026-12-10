@@ -103,7 +103,7 @@ impl Runtime {
                     ObjectData::Array { elements, .. } => usize::try_from(index)
                         .ok()
                         .and_then(|i| elements.get(i))
-                        .cloned()
+                        
                         .ok_or_else(|| {
                             managed(
                                 "System.IndexOutOfRangeException",
@@ -116,7 +116,7 @@ impl Runtime {
                     return Ok(Some(value));
                 }
                 if let ObjectData::Array { elements, .. } = self.heap.get_mut(array)? {
-                    elements[index as usize] = Value::I32(i32::from(args[2].as_i32()? != 0));
+                    elements.set(index as usize, Value::I32(i32::from(args[2].as_i32()? != 0)))?;
                 }
                 Ok(None)
             }
@@ -388,7 +388,13 @@ impl Runtime {
             // Recorded descriptors cover public constructors; otherwise the
             // installed core library's own rows describe them.
             let recorded = if flags & 32 != 0 {
-                None
+                // Prefer the selected player's private rows. The standalone
+                // catalog also records both enum-comparer constructors.
+                self.corlib_reflection_members(&owner).or_else(|| {
+                    if self.base_type_name(&owner).ok()?.as_str() == "System.Collections.Generic.EnumEqualityComparer`1" {
+                        self.intrinsic_collection_members(&owner)
+                    } else { None }
+                })
             } else {
                 self.initialization_reflection_members(&owner)
                     .or_else(|| self.bcl_reflection_members(&owner))

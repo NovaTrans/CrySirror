@@ -176,8 +176,8 @@ fn clone_array(vm: &mut Runtime, value: &Value) -> VmResult<Value> {
         return Err(invalid("symmetric array expected").into());
     };
     let ty = element_type.clone();
-    let elements = elements.clone();
-    let result = Value::Object(vm.make_array(ty, elements)?);
+    let elements = elements.to_vec();
+    let result = Value::Object(vm.make_array(ty, elements.to_vec())?);
     vm.transient_roots.push(result.clone());
     Ok(result)
 }
@@ -224,7 +224,7 @@ fn valid(vm: &mut Runtime, receiver: &Value, n: i32, token: u32) -> VmResult<(bo
     let ObjectData::Array { elements, .. } = vm.heap.get(object)? else {
         return Err(invalid("legal key sizes array expected").into());
     };
-    let elements = elements.clone();
+    let elements = elements.to_vec();
     for row in elements {
         let min = number(vm, &row, K_MIN)?;
         let max = number(vm, &row, K_MAX)?;

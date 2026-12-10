@@ -504,7 +504,7 @@ fn char_slice(vm: &mut Runtime, args: &[Value]) -> Result<String> {
         return Err(invalid("XML character buffer"));
     };
     let end = start.checked_add(count).ok_or_else(|| range("count"))?;
-    let slice = elements.get(start..end).ok_or_else(|| range("count"))?;
+    let slice = elements.get_range(start..end).ok_or_else(|| range("count"))?;
     vm.heap.check_string_allocation(count)?;
     let mut units = Vec::new();
     units.try_reserve_exact(count).map_err(|_| Error::ResourceLimit("XML character buffer".into()))?;

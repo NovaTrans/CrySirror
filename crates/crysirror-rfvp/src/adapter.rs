@@ -431,6 +431,8 @@ impl RfvpVm {
         }
         let [w, h] = self.state.frame_size;
         let frame = PuppetFrame {
+            stored_rgb: false,
+            coverage_masks: false,
             size: [w as f32, h as f32],
             parts: std::mem::take(&mut self.state.parts),
             textures,

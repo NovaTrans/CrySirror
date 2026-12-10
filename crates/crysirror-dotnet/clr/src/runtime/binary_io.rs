@@ -56,7 +56,7 @@ fn stream_method(vm: &mut Runtime, stream: &Value, name: &str, arity: usize) -> 
             let m = a.method(t)?;
             if m.name == name && m.signature.has_this && m.signature.params.len() == arity && m.body.is_some() {
                 let mut h = MethodHandle::new(ty.assembly, t);
-                h.type_args = ty.generic_args.clone();
+                h.type_args = (ty.generic_args.clone()).into();
                 return Ok(Some(h));
             }
         }
@@ -95,7 +95,10 @@ fn read_bytes(vm: &mut Runtime, stream: &Value, count: usize) -> Result<Vec<u8>>
         done += n as usize;
     }
     let ObjectData::Array { elements, .. } = vm.heap.get(buf)? else { unreachable!() };
-    let out = elements[..done].iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect();
+    let out = match elements.bytes() {
+        Some(bytes) => bytes[..done].to_vec(),
+        None => elements.range_to_vec(0, done)?.iter().map(|v| v.as_i32().unwrap_or(0) as u8).collect(),
+    };
     drop(root);
     Ok(out)
 }
@@ -268,7 +271,7 @@ pub(crate) fn call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value]) -> Opti
                         return Err(managed("System.ArgumentException", "offset and count exceed the buffer").into());
                     }
                     for (i, x) in b.iter().enumerate() {
-                        elements[off + i] = Value::I32(i32::from(*x));
+                        elements.set(off + i, Value::I32(i32::from(*x)))?;
                     }
                     Value::I32(b.len() as i32)
                 }

@@ -13,7 +13,7 @@ fn string_builder_dev33_reverse_copyback_reads_live_chunk_alias_and_preflights_b
                                 f.token == 0xfb00_0306).unwrap().1.as_object().unwrap();
     let ObjectData::Array { elements, .. } =
         vm.heap.get(buffers).unwrap() else { unreachable!() };
-    let owner = elements[0].clone();
+    let owner = elements.at(0);
     let mut span_type = vm.builtin_type("System.Span`1");
     span_type.generic_args = vec![TypeHandle::builtin(3)];
     let span = vm.span_from_array(&span_type, owner, 1, Some(1)).unwrap();

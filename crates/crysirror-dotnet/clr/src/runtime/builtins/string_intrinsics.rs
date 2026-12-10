@@ -149,7 +149,7 @@ pub(super) fn call(
                     chars
                         .try_reserve_exact(length)
                         .map_err(|error| Error::ResourceLimit(error.to_string()))?;
-                    for value in &elements[start..end] {
+                    for value in elements.range_to_vec(start, end - start)? {
                         chars.push(value.as_i32()? as u16);
                     }
                     chars
@@ -196,7 +196,7 @@ pub(super) fn call(
                 let ObjectData::Array { elements, .. } = vm.heap.get(array)? else { return Err(invalid("Concat requires an array").into()); };
                 for i in 0..elements.len() {
                     let ObjectData::Array { elements, .. } = vm.heap.get(array)? else { return Err(invalid("Concat lost its array").into()); };
-                    let value = elements[i].clone();
+                    let value = elements.get(i).ok_or_else(|| invalid("Concat lost its array"))?;
                     append(vm, &value)?;
                 }
             } else if p

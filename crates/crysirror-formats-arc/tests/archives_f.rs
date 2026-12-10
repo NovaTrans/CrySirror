@@ -808,6 +808,16 @@ fn cpz5_client_plugin_fixture() {
         247, 194, 188, 192, 126, 203, 209, 132, 65, 218, 26, 25, 53, 12, 135, 182, 224, 22, 140,
         63, 93, 63, 185, 227, 97, 140, 79, 96, 99,
     ];
+    let mut formats = FormatRegistry::default();
+    for id in ["purple-software/cpz5", "purple-software/cpz5-cmvs"] {
+        let format = crysirror_formats_arc::legacy_archive(id).unwrap();
+        formats.register(format).unwrap();
+    }
+    let (detected, archive) = formats.open(memory(data.clone()), None, &cx).unwrap();
+    assert_eq!(detected, "purple-software/cpz5");
+    let member = archive.open(archive.entries()[0].id, &cx).unwrap();
+    let bytes = read_all(member.as_ref(), cx.limits.max_entry_size).unwrap();
+    assert_eq!(bytes, b"abc");
     assert_eq!(
         extract(&cx, "purple-software/cpz5", data)[0],
         ("a.txt".into(), b"abc".to_vec())

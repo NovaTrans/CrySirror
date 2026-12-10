@@ -2,7 +2,10 @@
 //! Bind an Animator to its own controller, clips and target hierarchy.
 //! Controller parameters and Humanoid retargeting are separate capabilities.
 mod blend;
+mod avatar;
 mod clips;
+mod constraints;
+mod human_trait;
 mod director;
 mod info;
 mod layers;
@@ -10,6 +13,8 @@ mod legacy;
 mod overrides;
 mod parameters;
 mod pose;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use pose::verify_raycast_target;
 mod runtime_state;
 
 use super::{on, props};
@@ -165,7 +170,60 @@ fn read_motion(
     })
 }
 
+/// AnimatorControllerPlayable instances: playable handle -> (subject id,
+/// controller). Subject ids sit far below world ids so the Animator
+/// bindings can key controller state by them.
+#[derive(Default)]
+struct ControllerPlayables {
+    by_handle: HashMap<isize, i32>,
+    controllers: HashMap<i32, Option<overrides::Asset>>,
+    next: i32,
+}
+
+fn controller_playables() -> R<std::sync::MutexGuard<'static, ControllerPlayables>> {
+    static P: std::sync::OnceLock<std::sync::Mutex<ControllerPlayables>> = std::sync::OnceLock::new();
+    P.get_or_init(Default::default).lock().map_err(|_| host("controller playables lock"))
+}
+
+const PLAYABLE_SUBJECT_BASE: i32 = i32::MIN / 2;
+
+pub(super) const ANIMATOR: &str = "UnityEngine.Animator";
+pub(super) const ACP: &str = "UnityEngine.Animations.AnimatorControllerPlayable";
+
+/// The controller-state key of an Animator wrapper or an
+/// AnimatorControllerPlayable handle.
+pub(super) fn subject(e: &Engine, vm: &Runtime, v: &Value) -> R<i32> {
+    match v {
+        Value::Object(_) => e.world()?.id(v),
+        _ => {
+            let h = super::playables::handle_value(vm, v)?;
+            controller_playables()?.by_handle.get(&h).copied().ok_or_else(|| host("invalid AnimatorControllerPlayable"))
+        }
+    }
+}
+
+fn is_playable_subject(id: i32) -> bool {
+    (PLAYABLE_SUBJECT_BASE..PLAYABLE_SUBJECT_BASE + (1 << 24)).contains(&id)
+}
+
+/// Register an Animator instance binding and, under `twin`, the
+/// AnimatorControllerPlayable static form taking the handle first.
+pub(super) fn on_twin(
+    vm: &mut Runtime,
+    e: &Shared,
+    animator: &[&str],
+    arity: usize,
+    twin: &[&str],
+    f: impl Fn(&Engine, &mut Runtime, &[Value]) -> R<Option<Value>> + Send + Sync + Clone + 'static,
+) {
+    on(vm, e, ANIMATOR, animator, arity, false, f.clone());
+    on(vm, e, ACP, twin, arity + 1, true, f);
+}
+
 fn controller_asset(e: &Engine, id: i32) -> R<Option<overrides::Asset>> {
+    if is_playable_subject(id) {
+        return Ok(controller_playables()?.controllers.get(&id).cloned().flatten());
+    }
     let (file, ptr) = {
         let w = e.world()?;
         let Kind::Component(c) = &w.obj(id)?.kind else {
@@ -304,7 +362,8 @@ fn update(e: &Engine, vm: &mut Runtime, id: i32, delta: f32) -> R<()> {
 pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
     tick(e, vm, false)?;
     legacy::frame(e, vm, false)?;
-    director::play::frame(e, vm)
+    director::play::frame(e, vm)?;
+    constraints::evaluate(e, vm)
 }
 
 pub(crate) fn fixed_frame(e: &Engine, vm: &mut Runtime) -> R<()> {
@@ -328,13 +387,10 @@ fn tick(e: &Engine, vm: &mut Runtime, fixed: bool) -> R<()> {
             .retain(|id, _| w.objects.contains_key(id));
         let mut active = Vec::new();
         let mut alive = std::collections::HashSet::new();
-        for id in &w.order {
+        for id in w.component_ids(95) {
             let Some(obj) = w.objects.get(id) else {
                 continue;
             };
-            if obj.class != 95 {
-                continue;
-            }
             let Kind::Component(c) = &obj.kind else {
                 continue;
             };
@@ -408,11 +464,13 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     layers::install(vm, e);
     blend::install(vm, e);
     parameters::install(vm, e);
+    avatar::install(vm, e);
     clips::install(vm, e);
+    constraints::install(vm, e);
+    human_trait::install(vm, e);
     legacy::install(vm, e);
     overrides::install(vm, e);
     runtime_state::install(vm, e);
-    const ANIMATOR: &str = "UnityEngine.Animator";
     props::table(
         vm,
         e,
@@ -441,6 +499,37 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ))))
         },
     );
+    // ---- AnimatorControllerPlayable creation and controller ----
+    on(vm, e, ACP, &["CreateHandleInternal_Injected"], 3, true, |e, vm, a| {
+        let graph = super::playables::handle_value(vm, &a[0])?;
+        let controller = if a[1].is_null() { None } else { Some(overrides::Asset::id(e, e.world()?.id(&a[1])?)?) };
+        let h = super::playables::create_playable(graph)?;
+        {
+            let mut p = controller_playables()?;
+            if p.next >= 1 << 24 {
+                return Err(host("AnimatorControllerPlayable limit"));
+            }
+            let id = PLAYABLE_SUBJECT_BASE + p.next;
+            p.next += 1;
+            p.by_handle.insert(h, id);
+            p.controllers.insert(id, controller);
+        }
+        super::playables::put_handle_value(vm, &a[2], h)?;
+        Ok(Some(Value::I32(1)))
+    });
+    on(vm, e, ACP, &["GetAnimatorControllerInternal"], 1, true, |e, vm, a| {
+        let id = subject(e, vm, &a[0])?;
+        let asset = controller_playables()?.controllers.get(&id).copied().flatten();
+        match asset {
+            Some(asset) => asset.wrapper(e, vm).map(Some),
+            None => Ok(Some(Value::Null)),
+        }
+    });
+    // Parameters are never curve-driven here (as for the Animator).
+    on(vm, e, ACP, &["IsParameterControlledByCurveString", "IsParameterControlledByCurveID"], 2, true, |_, _, _| Ok(Some(Value::I32(0))));
+    on(vm, e, ACP, &["StringToHash"], 1, true, |_, vm, a| {
+        Ok(Some(Value::I32(crc32(&text(vm, &a[0])?) as i32)))
+    });
     on(vm, e, ANIMATOR, &["StringToHash"], 1, true, |_, vm, a| {
         Ok(Some(Value::I32(crc32(&text(vm, &a[0])?) as i32)))
     });
@@ -450,23 +539,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         ("CrossFade", false, true),
         ("CrossFadeInFixedTime", true, true),
     ] {
-        on(
-            vm,
-            e,
-            ANIMATOR,
-            &[method],
-            if transition { 5 } else { 3 },
-            false,
-            move |e, vm, a| {
-                let id = e.world()?.id(&a[0])?;
+        let twin: &'static str = match method {
+            "Play" => "PlayInternal",
+            "PlayInFixedTime" => "PlayInFixedTimeInternal",
+            "CrossFade" => "CrossFadeInternal",
+            _ => "CrossFadeInFixedTimeInternal",
+        };
+        let play = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
+                let id = subject(e, vm, &a[0])?;
                 let hash = match &a[1] {
                     Value::I32(h) => *h as u32,
                     v => crc32(&text(vm, v)?),
                 };
                 let layer = a[if transition { 3 } else { 2 }].as_i32()?;
                 let time = f32_arg(&a[if transition { 4 } else { 3 }])?;
+                // The playable form has no normalizedTransitionTime.
                 let fade = if transition {
-                    Some((f32_arg(&a[2])?, f32_arg(&a[5])?))
+                    Some((f32_arg(&a[2])?, a.get(5).map(f32_arg).transpose()?.unwrap_or(0.0)))
                 } else {
                     None
                 };
@@ -499,16 +588,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                     }
                 }
                 Ok(None)
-            },
-        );
+        };
+        on(vm, e, ANIMATOR, &[method], if transition { 5 } else { 3 }, false, play);
+        on(vm, e, ACP, &[twin], if transition { 5 } else { 4 }, true, play);
     }
     on(vm, e, ANIMATOR, &["Update"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         update(e, vm, id, f32_arg(&a[1])?)?;
         Ok(None)
     });
-    on(vm, e, ANIMATOR, &["get_layerCount"], 0, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
+    on_twin(vm, e, &["get_layerCount"], 0, &["GetLayerCountInternal"], |e, vm, a| {
+        let id = subject(e, vm, &a[0])?;
         let n = if prepare(e, id)? {
             e.animators()?.instances[&id].motion.controller.layers.len()
         } else {
@@ -516,8 +606,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(Some(Value::I32(n as i32)))
     });
-    on(vm, e, ANIMATOR, &["HasState"], 2, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
+    on_twin(vm, e, &["HasState"], 2, &["HasStateInternal"], |e, vm, a| {
+        let id = subject(e, vm, &a[0])?;
         let layer = a[1].as_i32()?;
         let hash = a[2].as_i32()? as u32;
         let found = prepare(e, id)?

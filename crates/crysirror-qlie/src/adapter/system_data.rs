@@ -287,12 +287,18 @@ impl QlieVm {
                 })?);
             }
         }
+        let started = std::time::Instant::now();
         let bytes = self.system_data_bytes(m)?;
         let hash = digest(&bytes);
         if self.system_data.written == Some(hash) {
             return Ok(());
         }
         self.system_data.written = Some(hash);
+        // The periodic encode runs whether or not the bank changed; its pacing
+        // line is evidence of what that encode costs, so it is only worth
+        // recording when the body actually differs from the written file (an
+        // unchanged beat would log forever).
+        super::save_state::log_pacing_frame("system_data", started);
         let storage = h.storage(self.client)?;
         self.system_data.write = Some(self.pool.spawn(move |cancel| {
             cancel.check()?;

@@ -655,7 +655,7 @@ fn prepare<'a>(slot: &'a mut Option<Sim>, e: &Engine, dt: f32) -> R<&'a mut Sim>
 }
 
 pub(crate) fn fixed(e: &Engine) -> R<()> {
-    if !e.world()?.physics_2d.iter().any(|_| true) {
+    if e.world()?.physics_2d.is_empty() {
         return Ok(());
     }
     if !flag2d(e, "m_AutoSimulation", true)? {
@@ -666,7 +666,7 @@ pub(crate) fn fixed(e: &Engine) -> R<()> {
 
 fn simulate(e: &Engine, dt: f32) -> R<()> {
     let mut slot = sim()?;
-    let has_bodies = e.world()?.physics_2d.iter().any(|id| e.world().is_ok_and(|w| w.obj(*id).is_ok_and(|o| o.class == CLASS_RIGIDBODY_2D)));
+    let has_bodies = { let w = e.world()?; w.physics_2d.iter().any(|id| w.obj(*id).is_ok_and(|o| o.class == CLASS_RIGIDBODY_2D)) };
     if !has_bodies && slot.is_none() {
         return Ok(());
     }
@@ -751,6 +751,11 @@ fn pend(e: &Engine, id: i32, f: impl FnOnce(&mut Pending)) -> R<()> {
 }
 
 // ----------------------------------------------------------------- install
+
+#[path = "physics2d/queries.rs"]
+mod queries;
+#[path = "physics2d/joints.rs"]
+mod joints;
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
@@ -994,6 +999,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let r = match r { Some(r) => r, None => { let w = e.world()?; let tr = w.transform_of(w.owner(id)?)?; angle_of(w.world_rotation(tr)?).to_degrees() } };
         Ok(Some(Value::F32(r)))
     });
+    queries::install(vm, e);
+    joints::install(vm, e);
 }
 
 fn vec2_array(e: &Engine, vm: &mut Runtime, v: &Value) -> R<managed::Value> {
@@ -1008,3 +1015,44 @@ fn vec2_array(e: &Engine, vm: &mut Runtime, v: &Value) -> R<managed::Value> {
     }
     Ok(managed::Value::Array(out))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ray_hits_box_circle_and_edge_at_expected_distances() {
+        let square = Prim::Poly(ccw(vec![Vec2::new(1.0, -1.0), Vec2::new(3.0, -1.0), Vec2::new(3.0, 1.0), Vec2::new(1.0, 1.0)]));
+        let (t, n) = ray_prim(Vec2::ZERO, Vec2::X, &square, 0.0).unwrap();
+        assert!((t - 1.0).abs() < 1e-5 && n.abs_diff_eq(Vec2::NEG_X, 1e-5));
+        // A circle cast of radius 0.5 stops half a unit earlier.
+        let (t, _) = ray_prim(Vec2::ZERO, Vec2::X, &square, 0.5).unwrap();
+        assert!((t - 0.5).abs() < 1e-4);
+        let circle = Prim::Capsule(Vec2::new(0.0, 5.0), Vec2::new(0.0, 5.0), 1.0);
+        let (t, n) = ray_prim(Vec2::ZERO, Vec2::Y, &circle, 0.0).unwrap();
+        assert!((t - 4.0).abs() < 1e-5 && n.abs_diff_eq(Vec2::NEG_Y, 1e-5));
+        let edge = Prim::Capsule(Vec2::new(-1.0, 2.0), Vec2::new(1.0, 2.0), 0.0);
+        assert!((ray_prim(Vec2::ZERO, Vec2::Y, &edge, 0.0).unwrap().0 - 2.0).abs() < 1e-5);
+        assert!(ray_prim(Vec2::ZERO, Vec2::NEG_Y, &edge, 0.0).is_none());
+    }
+
+    #[test]
+    fn concave_polygon_triangulates_to_its_area() {
+        let l = [Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(2.0, 1.0), Vec2::new(1.0, 1.0), Vec2::new(1.0, 2.0), Vec2::new(0.0, 2.0)];
+        let tris = triangulate(&l);
+        assert_eq!(tris.len(), 4);
+        let area: f32 = tris.iter().map(|t| (t[1] - t[0]).perp_dot(t[2] - t[0]) * 0.5).sum();
+        assert!((area - 3.0).abs() < 1e-5);
+        assert!(distance(Vec2::new(1.5, 1.5), &Prim::Poly(ccw(l.to_vec()))) > 0.0);
+    }
+}
+
+/// The 2D collider the ray's projection onto the XY plane hits first
+/// (Camera OnMouse picking on 2D colliders), honouring `mask` and
+/// `Physics2D.queriesHitTriggers`.
+pub(crate) fn first_hit(e: &Engine, origin: Vec2, direction: Vec2, distance: f32, mask: i32) -> R<Option<i32>> {
+    let filter = Filter { triggers: flag2d(e, "m_QueriesHitTriggers", true)?, mask: Some(mask as u32), depth: None };
+    let cols = colliders(e)?;
+    Ok(cast(&cols, &filter, origin, direction, distance, 0.0).first().map(|h| h.collider))
+}
+

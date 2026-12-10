@@ -135,6 +135,77 @@ six persistent prefabs after Addressables initialization. KKS's original
 settings slider also changed its GraphicSystem value through its managed
 subscription in the API fixture.
 
+### Original shader program draws (2026-12-04)
+
+Implementation and validation are separate here: the program-draw path
+(see the adapter README) compiles, and the following is the observed
+behavior of one configuration only. Release build, Apple M4 Max (Metal),
+headless 1920×1080, `CRYSIRROR_UNITY_PROGRAMS=1`, AI title, 1,500 frames:
+
+* 556 program draws, 0 renderer program errors, no adapter translation or
+  linkage failures reported (Standard, Lux Water/WaterSurface,
+  Nature/SpeedTree and the scene's other static mesh shaders).
+* VM-thread `cpu:vm.step` p50 10.3 ms against 9.0 ms for the PBR
+  approximation in the same build (p95 11.9 ms).
+* Bugs found by inspection of the captures and fixed: textures sampled
+  top row first (atlas padding streaks), upper-case tag keys (water drawn
+  in the opaque queue), SpeedTree variants without an empty LOD-fade
+  option, a full SpeedTree LOD morph from `unity_LODFade`, and per-frame
+  re-encoding of uploads refused by the host's decoded-lease cap.
+
+The captures were compared with the engine's PBR approximation, not with
+the original player; no claim of pixel equivalence with Unity is made.
+Visible remaining differences include missing shadows on program draws,
+and lighting that differs from the PBR path (expected where the original
+shaders replace the approximation). The skybox remains flat teal in
+both paths. EC, KKS and StudioNEOV2 title scenes produced no static
+program draws in 1,500/2,500-frame runs.
+
+### Program-draw shadows, deformation and Character Creation (2026-12-04)
+
+Implementation and validation are separate; same machine and settings as
+above unless stated.
+
+* AI title, 1,500 frames, `CRYSIRROR_UNITY_PROGRAMS=1`: 556 program draws,
+  0 errors, the directional light casts shadows (strength 0.99, quality
+  shadows on), so `SHADOWS_SCREEN` variants are drawn. A temporary readback
+  of the screen-space sun shadow mask (removed afterwards) showed occluded
+  regions under the railing and the beams at the expected screen positions
+  (stored bottom row first). The scene shows few cast shadows in either path,
+  so the capture alone does not establish shadow correctness; no comparison
+  with the original player was made.
+* VM-thread `cpu:vm.step` p50: 10.8 ms with program draws (shadow-only PBR
+  casters included) against 8.9 ms for the PBR path in the same build.
+  Before the copy-on-write world entities it was 12.1 ms; the profile showed
+  `World::apply_batch`/`tick` deep-cloning every entity per frame.
+* Skinned/blend-shape deformation: `crysirror-wgpu`
+  `program::tests::blend_shapes_then_skinning_deform_the_drawn_positions`
+  (real GPU, ignored by default) reads back exact deformed positions for a
+  blend shape followed by two-joint skinning. It found and fixed a binding
+  layout that exceeded the device's four storage buffers per stage. No game
+  scene with skinned program draws has been run: the title scenes have no
+  skinned renderers in view, and Character Creation (below) did not finish.
+* AI Character Creation via a scripted input track (title → Character
+  Creation → Female): fixed in this round, in order of appearance,
+  `new Texture2D(0, 0)` rejected, MessagePack `System.Version`,
+  multidimensional arrays (`Vector3[,]`), `HashSet<T>`/`Queue<T>`/`Stack<T>`,
+  DateTime (previously read as its default value) and TimeSpan formatters,
+  constrained `IComparable.CompareTo(object)` on a primitive,
+  `string.Compare(strA, indexA, strB, indexB, length[, …])` and
+  `IComparable<DateTime>.CompareTo`. The scene then lists the installation's
+  10,469 female character cards (1.6 GB) in several windows. The run reached
+  the second pass after roughly 12 minutes and was stopped. Resident memory
+  had reached about 63 GB before an allocation-volume GC trigger was added
+  (512 MiB of managed payload between automatic collections); with it,
+  memory stayed near 13–16 GB. Managed `byte[]` elements are stored as full
+  interpreter values, which remains the main memory and time cost here.
+
+Tests: unity lib 78 passed; scene program tests 3, dxbc, wgpu lib and
+integration (non-GPU) pass; wgpu `gpu_smoke` ignored GPU tests 36/37 (the
+Siglus project-load test fails identically on HEAD); CLR integration tests
+pass. Eight scene UI/layer tests and the Siglus PCM/audio integration tests
+fail identically on HEAD and are unrelated to this work.
+
 ## Scope
 
 The internal-call inventory intersects statically referenced calls in game
@@ -174,6 +245,29 @@ additional devices and platform services that these games might never call.
 mcs -r:"$CECIL_DLL" -out:"$qa/MonoIcallSurvey.exe" crates/crysirror-unity/tools/MonoIcallSurvey.cs
 mono "$qa/MonoIcallSurvey.exe" "$MANAGED_DIR" "$qa/unbound.txt" Assembly-CSharp > "$qa/calls.tsv"
 ```
+
+#### 2026-12-04 census
+
+The 00:21 JST desktop build (SHA-256 8affae4f0192b8aaa4377b162648c5e01844e35a55895e2c97f329e2ab749bd8)
+ran EC, AI, KKS and StudioNEOV2 for 1500 headless frames each, and all four exited 0.
+The same survey then left 3 unbound keys in the union, down from 154 in the
+previous build: `Component.GetComponentFastPath`, `GameObject.GetComponentFastPath`
+and `GameObject.TryGetComponentFastPath`, which the generic `GetComponent<T>`
+bindings supersede. The unresolved references are multidimensional-array
+runtime methods (`T[,]::Get/Set/Address`), which the CLR provides intrinsically.
+
+| Installed player | Reached internal-call keys | Unbound | Unresolved metadata references |
+| --- | ---: | ---: | ---: |
+| EC 2017.4 | 1,066 | 2 | 27 |
+| AI 2018.2 | 1,523 | 2 | 22 |
+| KKS 2019.4 | 1,221 | 3 | 32 |
+| StudioNEOV2 2018.2 | 1,523 | 2 | 22 |
+
+A bound key reports only that a native implementation exists. These
+1500-frame title runs do not reach Video, Terrain, Physics2D, CullingGroup or
+compute content, so those families have only unit evidence: 2D ray/polygon
+and ear-clipping tests and an FFT tone-bin test. Steady `cpu:vm.step` p50 on
+the same build was AI 18.0 ms, KKS 19.3 ms and EC 2.1 ms over 1500 frames.
 
 ### Managed framework inventory
 
@@ -305,3 +399,57 @@ a vector, flat copy and clear, indexed GetValue and SetValue, and EC's
 native shallow clone with independent element storage and retained bounds.
 The original List<T> constructors also passed with separate closed generic
 backing arrays in all three profiles.
+
+## Mono player CPU frame time, 2026-12-05
+
+The baseline was main at `881f77ffd1`. CPU sampling of the KKS title found
+most main-thread time in managed player-loop callbacks. The camera, animation,
+audio and Canvas passes also repeatedly walked the entire object registry.
+The player now shares a registration-ordered index of native component IDs
+across those passes, tracks scripts awaiting Start, and leaves unchanged root
+canvas transforms alone. The CLR reuses argument buffers for immediate calls
+and transfers the argument suffix of the evaluation stack in call order.
+
+Both desktop binaries used the same Apple M4 Max and release flags. Each run
+started a fresh QA data directory, used the installed Windows player and
+captured its title at frame 1,800. Builds, tests and sampling were stopped
+during the timed comparisons. To repeat with either executable:
+
+```sh
+CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16 \
+  cargo build --release --locked -p crysirror-desktop --bin crysirror
+qa=$(mktemp -d)
+./target/release/crysirror play "$game" --headless --no-audio --frames 1800 \
+  --data-dir "$qa/state" --capture "$qa/title.png" > "$qa/run.json"
+jq '.runtime.profile.stages[] | select(.name == "cpu:vm.step")' "$qa/run.json"
+```
+
+Set `game` to `KoikatsuSunshine.exe` or `AI-Syoujyo.exe`. The profiler retained
+1,363 VM samples per KKS run and 1,232 per AI run. End-to-end wall time also
+includes startup, final capture and process teardown. GPU/window frame pacing,
+IL2CPP, audio playback and interactive gameplay were outside this benchmark.
+
+Two passes reversed the order of the binaries. P50 and P95 below are the
+means of the two per-run percentiles. The maximum is the slowest retained
+VM step across the two runs, in milliseconds.
+
+| Title and capture size | Baseline P50 / P95 / max | Updated P50 / P95 / max | Total seconds, baseline | Total seconds, updated |
+| --- | --- | --- | --- | --- |
+| KKS, 1280×720 | 9.11 / 9.83 / 12.02 | 8.52 / 9.18 / 10.84 | 26.79, 26.67 | 28.43, 25.57 |
+| AI, 1920×1080 | 10.30 / 11.23 / 14.32 | 10.12 / 10.98 / 14.13 | 33.34, 33.29 | 32.96, 32.96 |
+
+The title PNGs were byte-identical across all four runs of each game. KKS
+showed a repeatable reduction in VM time but variable total elapsed time.
+AI still logged its two existing Odin serializer cast warnings on startup.
+
+The release Unity player library suite passed 106 tests with 72 ignored by
+default. The new installed-data registry and pending-Start regression also
+passed when explicitly enabled. CLR scalar IL, managed foundation and managed
+sequence integration suites passed 28 tests. Forcing the CLR unit harness
+with `--lib` requires the external dev36 fixture corpus; this checkout was
+missing seven fixture files, and that harness did not compile.
+
+The subsequent [title memory and optional JIT comparison](unity-mono-memory-jit-2026-12-06.md)
+uses the updated player above as its baseline.
+
+The [December 6 Unity and CLR API checks](unity-dotnet-api-2026-12-06.md) record exact member identities, reference-runtime comparisons and installed-player geometry, navigation and material results.

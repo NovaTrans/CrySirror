@@ -228,7 +228,7 @@ fn string_at(heap: &[u8], offset: u32) -> Result<String> {
         .map_err(|_| bad("non UTF-8 string heap value"))?
         .into())
 }
-fn guid_at(heap: &[u8], index: u32) -> Result<[u8; 16]> {
+pub(super) fn guid_at(heap: &[u8], index: u32) -> Result<[u8; 16]> {
     if index == 0 {
         return Ok([0; 16]);
     }
@@ -236,7 +236,7 @@ fn guid_at(heap: &[u8], index: u32) -> Result<[u8; 16]> {
         .checked_mul(16)
         .ok_or_else(|| bad("GUID offset overflow"))?;
     Ok(heap
-        .get(offset..offset + 16)
+        .get(offset..).and_then(|rest| rest.get(..16))
         .ok_or_else(|| bad("GUID heap index out of range"))?
         .try_into()
         .unwrap())

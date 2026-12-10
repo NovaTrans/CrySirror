@@ -4,13 +4,32 @@
 use super::*;
 
 pub(super) fn call(
-    _vm: &mut Runtime,
+    vm: &mut Runtime,
     e: &ExternalMethod,
     args: &[Value],
     key: &MethodKey,
 ) -> VmResult<Option<Value>> {
     if e.signature.has_this {
         return Err(unsupported(e));
+    }
+    if key.type_name == "System.Math" && super::integral_math::signature(&e.name, &e.signature) {
+        return super::integral_math::call(vm, e, args);
+    }
+    if let Some(v) =
+        super::ieee_math::call(&e.name, &e.signature, args, key.type_name == "System.MathF")?
+    {
+        return Ok(Some(v));
+    }
+    if e.name == "Clamp"
+        && key.type_name == "System.Math"
+        && let [x, min, max] = args
+        && matches!(x, Value::F32(_) | Value::F64(_))
+    {
+        let (value, lo, hi) = (number(x)?, number(min)?, number(max)?);
+        if lo > hi {
+            return Err(managed("System.ArgumentException", "minimum exceeds maximum").into());
+        }
+        return Ok(Some(if value < lo { min } else if value > hi { max } else { x }.clone()));
     }
     if e.name == "Abs" && args.len() == 1 {
         let value = match args[0] {
@@ -123,7 +142,6 @@ pub(super) fn call(
         ("Truncate", 1) => x.trunc(),
         ("Pow", 2) => x.powf(number(&args[1])?),
         ("Atan2", 2) => x.atan2(number(&args[1])?),
-        ("Log", 2) => x.log(number(&args[1])?),
         ("Round", 1) => x.round_ties_even(),
         ("Round", 2 | 3) => {
             let mut digits = 0;
@@ -137,25 +155,30 @@ pub(super) fn call(
             }
             let single = key.type_name == "System.MathF";
             if !(0..=if single { 6 } else { 15 }).contains(&digits) {
-                return Err(managed("System.ArgumentOutOfRangeException", "digits").into());
+                return Err(
+                    vm.completion_parameter_error("System.ArgumentOutOfRangeException", "digits")
+                );
             }
-            let apply = |v:f64| -> VmResult<f64> {
-                match mode {
-                    0 => Ok(v.round_ties_even()), 1 => Ok(v.round()),
-                    _ => Err(managed("System.ArgumentException", "unsupported MidpointRounding mode").into()),
-                }
+            if !(0..=4).contains(&mode) || (mode >= 2 && !supports_directed_rounding(vm)?) {
+                return Err(vm.completion_parameter_error("System.ArgumentException", "mode"));
+            }
+            let apply = |v: f64| match mode {
+                0 => v.round_ties_even(),
+                1 => v.round(),
+                2 => v.trunc(),
+                3 => v.floor(),
+                _ => v.ceil(),
             };
             // Multiplication above 1e16 (1e8 for Single) can change already
             // integral values or overflow. The CLR preserves these inputs.
-            if x.abs() >= if single {1.0e8} else {1.0e16} || !x.is_finite() {
-                apply(0.0)?;
+            if x.abs() >= if single { 1.0e8 } else { 1.0e16 } || !x.is_finite() {
                 x
             } else if single {
                 let scale = 10f32.powi(digits);
-                f64::from(apply(f64::from(x as f32 * scale))? as f32 / scale)
+                f64::from(apply(f64::from(x as f32 * scale)) as f32 / scale)
             } else {
                 let scale = 10f64.powi(digits);
-                apply(x * scale)? / scale
+                apply(x * scale) / scale
             }
         }
         _ => return Err(unsupported(e)),
@@ -165,4 +188,17 @@ pub(super) fn call(
     } else {
         Value::F64(result)
     }))
+}
+
+fn supports_directed_rounding(vm: &Runtime) -> Result<bool> {
+    let Some(id) = vm.corlib_il else {
+        return Ok(true);
+    };
+    let ty = vm.find_type(id, "System.MidpointRounding")?;
+    let asm = vm.assembly(id)?;
+    Ok(asm
+        .type_def(ty.token)?
+        .fields
+        .iter()
+        .any(|&f| asm.field(f).is_ok_and(|f| f.name == "ToZero")))
 }

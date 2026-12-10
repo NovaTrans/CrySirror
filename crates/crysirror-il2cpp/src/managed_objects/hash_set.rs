@@ -279,7 +279,7 @@ impl ManagedObjects {
                         else {
                             return Err(clr::Error::Host("invalid set field backing".into()));
                         };
-                        elements[comparer_slot] = Value::Object(comparer.object());
+                        elements.set(comparer_slot, Value::Object(comparer.object()))?;
                         instance.bytes[24..28].copy_from_slice(&(-1i32).to_le_bytes());
                         instance.set = Some(set);
                         Ok(None)

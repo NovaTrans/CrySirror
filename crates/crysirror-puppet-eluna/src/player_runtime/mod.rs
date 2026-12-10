@@ -133,8 +133,18 @@ impl EmoteRenderPacket {
 }
 
 #[derive(Debug, Clone)]
+struct PresentedPose {
+    scene: Arc<EmoteStaticScene>,
+    coord: [f32; 2],
+    scale: f32,
+    player_rgb: [u8; 3],
+}
+
+#[derive(Debug, Clone)]
 pub struct EmoteRuntime {
     runtime: player::Player,
+    presented: Option<PresentedPose>,
+    player_rgb: [u8; 3],
     decoded_textures: Arc<HashMap<u32, EmoteDecodedTexture>>,
     render_id: u64,
     version: u64,
@@ -169,6 +179,8 @@ impl EmoteRuntime {
 
         Ok(Self {
             runtime,
+            presented: None,
+            player_rgb: [128; 3],
             decoded_textures: Arc::new(decoded),
             render_id: next_render_id(),
             version: 1,
@@ -186,14 +198,25 @@ impl EmoteRuntime {
     }
 
     pub fn progress_ms(&mut self, ms: i32) -> Result<()> {
-        if ms <= 0 {
+        if ms < 0 {
             return Ok(());
         }
         // Original `EmoteUpdate`: player->Progress(ms * 60 / 1000). Do not use
         // Eluna's RAF-capped helper here; Siglus does not clamp this delta.
+        self.progress_and_publish(ms as f32 * 60.0 / 1000.0)
+    }
+
+    fn progress_and_publish(&mut self, ticks: f32) -> Result<()> {
         self.runtime
-            .progress_ticks(ms as f32 * 60.0 / 1000.0)
+            .progress_ticks(ticks)
             .context("Eluna Emote Progress failed")?;
+        let player = &self.runtime.inner;
+        self.presented = Some(PresentedPose {
+            scene: player.shared_scene(),
+            coord: player.coord(),
+            scale: player.scale(),
+            player_rgb: self.player_rgb,
+        });
         self.bump_version();
         Ok(())
     }
@@ -222,7 +245,7 @@ impl EmoteRuntime {
     pub fn stop_all_timelines(&mut self) -> Result<()> {
         self.runtime.inner.stop_timeline("");
         self.runtime
-            .rebuild_scene(0.0)
+            .progress_ticks(0.0)
             .context("Eluna StopTimeline() failed")?;
         self.bump_version();
         Ok(())
@@ -231,9 +254,18 @@ impl EmoteRuntime {
     pub fn stop_timeline(&mut self, name: &str) -> Result<()> {
         self.runtime.inner.stop_timeline(name);
         self.runtime
-            .rebuild_scene(0.0)
+            .progress_ticks(0.0)
             .with_context(|| format!("Eluna StopTimeline({name:?}) failed"))?;
         self.bump_version();
+        Ok(())
+    }
+
+    pub(super) fn crossfade_timelines(&mut self, previous: Option<&str>, next: &str, ticks: f32, easing: f32) -> Result<()> {
+        anyhow::ensure!(ticks.is_finite() && ticks >= 0. && easing.is_finite(), "invalid E-mote fade");
+        if let Some(previous) = previous {
+            self.runtime.inner.fade_out_timeline(previous, ticks, easing);
+        }
+        self.runtime.inner.fade_in_timeline(next, ticks, easing);
         Ok(())
     }
 
@@ -280,7 +312,7 @@ impl EmoteRuntime {
             rep_x: rep_x as f32,
             rep_y: rep_y as f32,
             alpha_readback,
-            scene: Arc::new(self.runtime.scene().clone()),
+            scene: self.runtime.inner.shared_scene(),
             textures: self.decoded_textures.clone(),
             hit_surface: self.hit_surface.clone(),
         })
@@ -296,6 +328,32 @@ fn decode_texture_source(
     bytes: &[u8],
     spec: Option<&str>,
 ) -> Result<EmoteDecodedTexture> {
+    if source.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("A8")) {
+        // The native A8 shader takes RGB from the vertex and only samples
+        // texture alpha. Encode the identity RGB multiplier for the shared
+        // RGBA material; the D3D9 format's unused zero channels never enter it.
+        anyhow::ensure!(source.compress.as_deref().is_none_or(str::is_empty), "unsupported compressed A8 texture");
+        anyhow::ensure!(source.bit_count.unwrap_or(8) == 8, "invalid A8 bit depth");
+        let len = crysirror_image::rgba_len(source.width, source.height)?;
+        anyhow::ensure!(bytes.len() == len / 4, "A8 resource size differs from its dimensions");
+        let mut rgba = vec![255; len];
+        for (pixel, &alpha) in rgba.chunks_exact_mut(4).zip(bytes) {
+            pixel[3] = alpha;
+        }
+        return Ok(EmoteDecodedTexture {
+            width: source.width, height: source.height, rgba: Arc::new(rgba),
+        });
+    }
+    if source.format.as_deref().is_some_and(|format| format.eq_ignore_ascii_case("DXT5"))
+        && source.compress.as_deref().is_none_or(str::is_empty)
+    {
+        let image = crysirror_image::block_compressed::decode(
+            crysirror_image::block_compressed::Block::Bc3, source.width, source.height, bytes,
+        )?;
+        return Ok(EmoteDecodedTexture {
+            width: image.width, height: image.height, rgba: Arc::new(image.rgba),
+        });
+    }
     let width = source.width.max(1);
     let height = source.height.max(1);
     let bit_count = source.bit_count.unwrap_or(32);
@@ -383,6 +441,38 @@ fn decode_texture_source(
         height,
         rgba: Arc::new(rgba),
     })
+}
+
+#[cfg(test)]
+mod block_texture_tests {
+    use super::*;
+    #[test]
+    fn a8_samples_preserve_alpha_and_reject_mismatched_payloads() {
+        let source = EmoteTextureSource {
+            name: "alpha plane".into(), resource_index: 0, width: 2, height: 2,
+            format: Some("A8".into()), compress: None, bit_count: Some(8),
+            icons: Default::default(),
+        };
+        let tex = decode_texture_source(&source, &[0, 17, 128, 255], Some("win")).unwrap();
+        assert_eq!(tex.rgba.as_slice(), &[255,255,255,0, 255,255,255,17, 255,255,255,128, 255,255,255,255]);
+        for len in [3, 5] {
+            assert!(decode_texture_source(&source, &vec![0; len], Some("win")).is_err());
+        }
+    }
+    #[test]
+    fn dxt5_texture_uses_bc3_alpha_and_rejects_a_short_block() {
+        let source = EmoteTextureSource {
+            name: "test".into(), resource_index: 0, width: 4, height: 4,
+            format: Some("DXT5".into()), compress: None, bit_count: None,
+            icons: Default::default(),
+        };
+        let mut block = [0u8; 16];
+        block[0] = 127;
+        block[8..10].copy_from_slice(&0xf800_u16.to_le_bytes());
+        let tex = decode_texture_source(&source, &block, Some("win")).unwrap();
+        assert_eq!(&tex.rgba[..4], &[255, 0, 0, 127]);
+        assert!(decode_texture_source(&source, &block[..15], Some("win")).is_err());
+    }
 }
 
 #[derive(Clone, Copy)]

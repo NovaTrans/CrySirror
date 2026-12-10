@@ -93,8 +93,17 @@ impl QlieVm {
                 }
                 let (owner, task) = self.sound_scan.as_mut().unwrap();
                 ensure!(owner == id, "QLIE sound scan continuation owner");
-                let Some(seconds) = task.try_take()? else {
-                    return Ok(false);
+                let seconds = match task.try_take() {
+                    Ok(Some(seconds)) => seconds,
+                    Ok(None) => return Ok(false),
+                    Err(error) => {
+                        // The audible-onset scan only skips leading silence;
+                        // without it the sound starts at its current position.
+                        self.sound_scan = None;
+                        let asset = self.objects[id].asset.clone().unwrap_or_default();
+                        self.degrade_asset("sound", &asset, format!("{error:#}"));
+                        return Ok(true);
+                    }
                 };
                 self.sound_scan = None;
                 let frame = (seconds * f64::from(state.source_rate)) as u64;

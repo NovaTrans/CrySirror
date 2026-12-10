@@ -28,6 +28,11 @@ impl LayerSpec {
             if let Some(mask) = &filter.mask {
                 visitor(&mask.asset);
             }
+            if let Some(program) = &filter.program {
+                for image in &program.images {
+                    visitor(image);
+                }
+            }
         }
     }
     fn visit_paint_image_dependencies(&self,visitor:&mut dyn FnMut(&str)) {

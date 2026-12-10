@@ -4,6 +4,9 @@
 //! integrated-runtime roots, host providers and the runtime/renderer core.
 #[cfg(not(target_arch = "wasm32"))]
 mod compressed_archive;
+#[cfg(not(target_arch = "wasm32"))]
+mod rgss_rtp;
+mod rgss_fonts;
 pub mod core;
 pub mod desktop_provider;
 pub mod detect;

@@ -11,6 +11,7 @@ description = "Ren'Py adopt adapter: rpyc/rpy loading, AST/ATL/screen-language e
 anyhow = "1"
 crysirror-python.workspace = true
 flate2 = "1.1"
+log = "0.4"
 num-traits = "0.2"
 crysirror-core.workspace = true
 crysirror-text.workspace = true

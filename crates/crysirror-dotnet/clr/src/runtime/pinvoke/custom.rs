@@ -154,7 +154,7 @@ impl Runtime {
             let ObjectData::Array { elements, .. } = self.heap.get(*array)? else {
                 return Err(invalid("custom marshaler cache").into());
             };
-            elements.clone()
+            elements.to_vec()
         } else {
             vec![]
         };
@@ -195,7 +195,7 @@ impl Runtime {
             element_type: TypeHandle::builtin(28),
             lengths: vec![values.len()],
             lower_bounds: vec![0],
-            elements: values,
+            elements: values.into(),
         })?;
         self.statics.insert(key, Value::Object(array));
         Ok(instance)
@@ -231,7 +231,7 @@ impl Runtime {
                 return_type: result,
             },
         };
-        let target = self.virtual_target(CallTarget::External(method), receiver)?;
+        let target = self.virtual_target(CallTarget::External(std::sync::Arc::new(method)), receiver)?;
         self.invoke_target(target, vec![receiver.clone(), arg])
     }
 

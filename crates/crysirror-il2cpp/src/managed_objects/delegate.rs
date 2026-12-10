@@ -252,7 +252,7 @@ impl ManagedObjects {
                 else {
                     return Err(clr::Error::Host("invalid delegate storage".into()));
                 };
-                elements[field] = bound.map_or(Value::Null, Value::Object);
+                elements.set(field, bound.map_or(Value::Null, Value::Object))?;
                 for (offset, value) in [(ptr, base + u64::from(entry)), (info, handle)] {
                     let start = (offset - HEADER) as usize;
                     inst.bytes[start..start + 8].copy_from_slice(&value.to_le_bytes());

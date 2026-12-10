@@ -134,7 +134,7 @@ pub fn triangles(scene: &Scene3d) -> Result<Vec<Vertex3d>> {
             Geometry::Cube => (&CUBE, &INDICES),
             Geometry::Triangles { vertices, indices } => (vertices, indices),
             // glTF models are drawn only by the PBR path (ADR 0010).
-            Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } => continue,
+            Geometry::Model { .. } | Geometry::Scene { .. } | Geometry::Terrain(_) | Geometry::Lines { .. } | Geometry::Program(_) => continue,
         };
         let r = mesh.rotation_degrees.map(f32::to_radians);
         let model = Mat4::from_scale_rotation_translation(

@@ -915,6 +915,23 @@ fn silky_akb_predictive_overlay() {
     check("silky/akb", "x.akb", &b, PIX);
 }
 #[test]
+fn silky_akb_24bit_canvas_padding_is_opaque() {
+    for tag in [0x40, 0xc0] {
+        let mut b = b"AKB ".to_vec();
+        b.extend([2, 0, 1, 0]);
+        b.extend([0xff, 0, 0, tag]);
+        b.extend([1, 2, 3, 0]);
+        for n in [1u32, 0, 2, 1] {
+            b.extend(n.to_le_bytes());
+        }
+        b.extend(literals(&[10, 20, 30]));
+        check("silky/akb", "crop.akb", &b, &[3, 2, 1, 255, 30, 20, 10, 255]);
+        le(&mut b, 24, 1);
+        b.truncate(32);
+        check("silky/akb", "empty.akb", &b, &[3, 2, 1, 255, 3, 2, 1, 255]);
+    }
+}
+#[test]
 fn triangle_yb_delta_alpha() {
     let mut b = b"YB\x80\x04".to_vec();
     b.extend(9u32.to_le_bytes());

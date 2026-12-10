@@ -191,7 +191,7 @@ pub(super) fn send(e: &Engine, vm: &mut Runtime, go: i32, s: &State, event: &Eve
                 });
             if let Some(m) = m {
                 let mut h = MethodHandle::new(ty.assembly, m.token);
-                h.type_args = ty.generic_args.clone();
+                h.type_args = (ty.generic_args.clone()).into();
                 let sig = m.signature.params.first().cloned();
                 let mut args = vec![Value::Object(owner.object())];
                 if let Some(p) = sig {

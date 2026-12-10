@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Runtime controller parameter storage belongs to the Animator instance.
 //! The declaration/order/defaults and conditions belong to the shared controller.
-use super::{Engine, R, Shared, blend::Values, on, prepare};
+use super::{Engine, R, Shared, blend::Values, prepare};
 use crate::{
     animator::{Controller, crc32, items},
     managed::{Fields, Value as Field},
@@ -204,9 +204,8 @@ fn declarations(e: &Engine, vm: &mut Runtime, id: i32) -> R<Value> {
     Ok(Value::Object(vm.new_array(ty, out)?))
 }
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
-    const ANIM: &str = "UnityEngine.Animator";
-    on(vm, e, ANIM, &["get_parameterCount"], 0, false, |e, _, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["get_parameterCount"], 0, &["GetParameterCountInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         let n = if prepare(e, id)? {
             e.animators()?.instances[&id]
                 .motion
@@ -218,8 +217,8 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(Some(Value::I32(n as i32)))
     });
-    on(vm, e, ANIM, &["get_parameters"], 0, false, |e, vm, a| {
-        let id = e.world()?.id(&a[0])?;
+    super::on_twin(vm, e, &["get_parameters"], 0, &["GetParametersArrayInternal", "INTERNAL_CALL_GetParametersArrayInternal"], |e, vm, a| {
+        let id = super::subject(e, vm, &a[0])?;
         Ok(Some(declarations(e, vm, id)?))
     });
     for (method, kind, write, toggle) in [
@@ -232,15 +231,14 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     ] {
         for suffix in ["ID", "String"] {
             let name = format!("{method}{suffix}");
-            on(
+            super::on_twin(
                 vm,
                 e,
-                ANIM,
                 &[&name],
                 if write && kind != 9 { 2 } else { 1 },
-                false,
+                &[&name],
                 move |e, vm, a| {
-                    let id = e.world()?.id(&a[0])?;
+                    let id = super::subject(e, vm, &a[0])?;
                     let hash = match &a[1] {
                         Value::I32(i) => *i as u32,
                         v => crc32(&text(vm, v)?),

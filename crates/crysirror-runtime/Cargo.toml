@@ -29,6 +29,7 @@ crysirror-video = { path = "../crysirror-video" }
 serde.workspace = true
 serde_json.workspace = true
 anyhow.workspace = true
+log = "0.4"
 toml_edit = { version = "=0.25.17", default-features = false, features = ["parse"] }
 blake3.workspace = true
 chrono = "=0.4.45"

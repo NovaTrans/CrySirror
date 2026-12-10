@@ -4,10 +4,10 @@
 //! puppet source. Only delegates to existing player calls; no behaviour of
 //! the Siglus embedding changes.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
-use anyhow::{Context, Result};
-use eluna::{EmoteStaticScene, EmoteVariableInfo, TimelinePlayMode, VariableWrite};
+use anyhow::{Context, Result, ensure};
+use eluna::{EmotePlayerControl, EmoteStaticScene, EmoteVariableInfo, TimelinePlayMode, VariableWrite};
 
 use super::{EmoteDecodedTexture, EmoteRuntime};
 
@@ -17,6 +17,121 @@ pub struct EmoteTimelineSummary {
     pub name: String,
     pub total_ticks: Option<f32>,
     pub looping: bool,
+}
+
+fn windows_sdk_ticks(elapsed_ms: u64) -> f32 {
+    // The Windows player multiplies its integer timer delta by a float literal.
+    // Rounding 18 ms one ULP higher would open the eyelid one substep early.
+    elapsed_ms as f32 * 0.06_f32
+}
+
+impl crate::ElunaPuppet {
+    /// Read an authored character profile marker in model pixels.
+    pub fn pixel_marker(&self, label: &str) -> Option<f32> {
+        self.runtime.runtime.pixel_marker(label)
+    }
+    /// Advance the Windows E-mote SDK player by an integer elapsed host interval.
+    pub fn advance_windows_sdk_ms(&mut self, elapsed_ms: u64) -> Result<()> {
+        self.runtime.progress_and_publish(windows_sdk_ticks(elapsed_ms))
+    }
+
+    /// Set the opaque Windows driver colour. Like placement, a colour command
+    /// becomes visible with the next published Update. 128 is neutral RGB.
+    pub fn set_windows_player_rgb(&mut self, rgb: [u8; 3]) {
+        self.runtime.player_rgb = rgb;
+    }
+
+    /// Queue an indexed SDK overlay as a parallel track. The player's next
+    /// update publishes its controlled outputs and geometry.
+    pub fn play_indexed_overlay(&mut self, index: usize) -> Result<String> {
+        self.replace_indexed_overlay(None, index)
+    }
+
+    /// Resolve the new parallel track before removing its predecessor.
+    pub fn replace_indexed_overlay(&mut self, previous: Option<&str>, index: usize) -> Result<String> {
+        let name = self.runtime.indexed_timeline(index, true)
+            .with_context(|| format!("unknown E-mote overlay index {index}"))?;
+        if let Some(old) = previous { self.stop_sdk_timeline(old)?; }
+        self.runtime.runtime.inner.play_timeline(&name, TimelinePlayMode::PARALLEL);
+        Ok(name)
+    }
+
+    /// Stop an SDK timeline without resampling the presented pose.
+    pub fn stop_sdk_timeline(&mut self, name: &str) -> Result<()> {
+        let player = &mut self.runtime.runtime.inner;
+        ensure!(name.is_empty() || player.timelines().contains_key(name), "unknown E-mote timeline {name:?}");
+        player.stop_timeline(name);
+        Ok(())
+    }
+
+    /// Query the native player after Progress, including loops and unfinished fades.
+    pub fn is_sdk_timeline_playing(&self, name: &str) -> bool {
+        self.runtime.runtime.inner.is_timeline_playing(name)
+    }
+
+    /// Native SetVariable(name, value, 0, 0). Control targets change now;
+    /// their output and the drawable scene are published by the next Update.
+    /// The PuppetSource editor/baker setter separately supports immediate resampling.
+    pub fn set_sdk_variable(&mut self, name: &str, value: f32) -> Result<()> {
+        let player = &mut self.runtime.runtime.inner;
+        ensure!(value.is_finite() && player.variable_value(name).is_some(), "invalid E-mote variable {name:?}");
+        player.set_variable(name, value);
+        Ok(())
+    }
+
+    /// Set the three SDK secondary-motion output gains without resetting the simulation.
+    pub fn set_physics_gains(&mut self, hair: f32, bust: f32, parts: f32) -> Result<()> {
+        ensure!([hair, bust, parts].into_iter().all(f32::is_finite), "invalid E-mote physics gain");
+        let player = &mut self.runtime.runtime.inner;
+        player.set_hair_scale(hair);
+        player.set_bust_scale(bust);
+        player.set_parts_scale(parts);
+        Ok(())
+    }
+
+    /// Set SDK placement before stepping. Secondary-motion anchors use these same
+    /// coordinates; the origin for presentation is the centre of the host canvas.
+    pub fn set_placement(&mut self, coord: [f32; 2], scale: f32) -> Result<bool> {
+        ensure!(coord.iter().all(|v| v.is_finite()) && scale.is_finite() && scale > 0.,
+            "invalid E-mote placement");
+        let player = &mut self.runtime.runtime.inner;
+        let changed = player.scale() != scale || player.coord() != coord;
+        if player.scale() != scale { player.set_scale(scale); }
+        if player.coord() != coord { player.set_coord(coord[0], coord[1]); }
+        Ok(changed)
+    }
+
+    /// Draw the last SDK Update into the logical canvas. Until the first
+    /// update the canvas is empty. Commands cannot change an already presented pose.
+    pub fn frame_on_canvas(&self, size: [f32; 2]) -> Result<crysirror_puppet::PuppetFrame> {
+        let Some(pose) = &self.runtime.presented else {
+            let frame = crysirror_puppet::PuppetFrame { size, ..Default::default() };
+            frame.validate()?;
+            return Ok(frame);
+        };
+        let scale = pose.scale;
+        let [x, y] = pose.coord;
+        self.frame_from_scene(&pose.scene, pose.player_rgb)?.into_canvas(size,
+            [scale, 0., 0., scale, size[0] * 0.5 + x, size[1] * 0.5 + y])
+    }
+
+    /// Immutable scene behind the last published SDK frame, for native draw diagnostics.
+    pub fn presented_scene(&self) -> Option<&EmoteStaticScene> {
+        self.runtime.presented.as_ref().map(|pose| pose.scene.as_ref())
+    }
+
+    /// Active timelines and their current SDK blend weights, including fades.
+    pub fn playing_timeline_weights(&self) -> BTreeMap<String, f32> {
+        let player = &self.runtime.runtime.inner;
+        player.active_timelines().keys()
+            .map(|name| (name.clone(), player.timeline_blend_ratio(name)))
+            .collect()
+    }
+
+    /// Variable values used for scene evaluation after the runtime mixes active tracks.
+    pub fn evaluated_variables(&self) -> BTreeMap<String, f32> {
+        self.runtime.runtime.inner.evaluated_variable_values()
+    }
 }
 
 impl EmoteRuntime {
@@ -81,6 +196,10 @@ impl EmoteRuntime {
             .collect()
     }
 
+    pub(crate) fn indexed_timeline(&self, index: usize, difference: bool) -> Option<String> {
+        self.runtime.indexed_timeline(index, difference).map(str::to_owned)
+    }
+
     pub fn play_timeline_mode(&mut self, name: &str, mode: TimelinePlayMode) -> Result<()> {
         self.runtime
             .play_timeline(name, mode)
@@ -99,5 +218,23 @@ impl EmoteRuntime {
 
     pub fn decoded_textures(&self) -> &HashMap<u32, EmoteDecodedTexture> {
         &self.decoded_textures
+    }
+}
+
+#[cfg(test)]
+mod windows_sdk_clock_tests {
+    use super::windows_sdk_ticks;
+
+    #[test]
+    fn native_millisecond_rounding_keeps_the_final_eye_hold_substep() {
+        // A 16-tick blink holds the closed pose for 3.2 ticks. Its first three
+        // substeps here end just before the opening boundary on the Windows SDK.
+        let remaining = 3.2_f32
+            - windows_sdk_ticks(17)
+            - windows_sdk_ticks(18)
+            - windows_sdk_ticks(19).min(1.1);
+        assert_eq!(remaining, f32::EPSILON);
+        assert_eq!(windows_sdk_ticks(18).to_bits(), 0x3f8a_3d70);
+        assert_eq!(windows_sdk_ticks(250), 15.0);
     }
 }

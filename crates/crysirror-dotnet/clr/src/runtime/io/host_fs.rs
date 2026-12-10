@@ -31,6 +31,11 @@ pub trait HostFileSystem: Send + Sync {
     /// Replace a file's contents; the parent directory must exist.
     fn write(&self, path: &str, data: &[u8]) -> io::Result<()>;
     fn remove_file(&self, path: &str) -> io::Result<()>;
+    /// Commit a move without replacing a concurrently created destination.
+    fn rename_no_replace(&self, _from: &str, _to: &str) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "exclusive rename"))
+    }
+    /// Commit a replacing move without first deleting the destination.
     fn rename(&self, from: &str, to: &str) -> io::Result<()>;
     fn create_dir_all(&self, path: &str) -> io::Result<()>;
     fn remove_dir(&self, path: &str, recursive: bool) -> io::Result<()>;

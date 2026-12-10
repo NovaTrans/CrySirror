@@ -54,7 +54,7 @@ impl Runtime {
                 element_type: element,
                 lengths,
                 lower_bounds: lower,
-                elements,
+                elements: elements.into(),
             },
         )?;
         Ok(None)
@@ -307,8 +307,8 @@ impl Runtime {
                     let method = MethodHandle {
                         assembly: info.element.assembly,
                         token,
-                        type_args: info.element.generic_args.clone(),
-                        method_args: vec![],
+                        type_args: (info.element.generic_args.clone()).into(),
+                        method_args: (vec![]).into(),
                     };
                     for index in 0..info.len {
                         self.arr_tick()?;

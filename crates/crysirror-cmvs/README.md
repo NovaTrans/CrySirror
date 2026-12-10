@@ -3,6 +3,10 @@
 Onboarding mode is `adopt` under [ADR 0102](../../docs/adr/0102-engine-adoption-and-runtime-integration.md).
 The crate is distributed under [MPL-2.0](../../LICENSE).
 
+This capability-extraction crate is preserved in the workspace and inactive in the
+default player; `crysirror-launch` now registers `crysirror-cmvs-integrated` as `cmvs`
+(see [crysirror-cmvs-integrated/README.md](../crysirror-cmvs-integrated/README.md)).
+
 `Script::read` loads bounded PS2A and PSS0 scripts through a scoped `AssetReader`, including
 compressed and uncompressed payloads. The script exposes code, labels, initial
 mutable data and raw text. The VM profile owns the native text and value rules.
@@ -35,6 +39,15 @@ archives open through the shared format registry, using the four words each
 title, load screen and story opening under this profile. Unconnected selectors
 stop with a visible error, as tracked in
 [SATD-cmvs-20211007-profile](SATD.md#satd-cmvs-20211007-profile).
+
+`Pc20221105X64` identifies the Windows x64 build dated 2022-11-05
+(Hapymaher RE, PE stamp `0x6365776c`). It uses the CPZ5 SW4 layout and the
+scheme in the installation's `cmvs.profile.json`; the profile keeps the
+secret words in the scoped key provider and never in logs or package data.
+The title, load menu and story opening run under this profile. See the
+[Hapymaher validation record](../../docs/validation/cmvs-hapymaher.md).
+The CPZ5 reader is shared as `purple-software/cpz5-cmvs`, so a profile file
+selects it without executable table extraction.
 
 ## CMVS 2007 on Windows i386
 

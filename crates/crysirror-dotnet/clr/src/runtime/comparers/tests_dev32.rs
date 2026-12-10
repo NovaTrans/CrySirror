@@ -170,8 +170,8 @@ fn structural_array_work_is_checked_after_inputs_exist_and_preserves_inputs() {
     let get = factory(&mut vm, 0, true);
     let comparer = vm.comparers_call(&get, &[]).unwrap().unwrap().unwrap();
     let elements = vec![Value::I32(7); 512];
-    let left = Value::Object(vm.make_array(TypeHandle::builtin(8), elements.clone()).unwrap());
-    let right = Value::Object(vm.make_array(TypeHandle::builtin(8), elements.clone()).unwrap());
+    let left = Value::Object(vm.make_array(TypeHandle::builtin(8), elements.to_vec()).unwrap());
+    let right = Value::Object(vm.make_array(TypeHandle::builtin(8), elements.to_vec()).unwrap());
     let owner = vm.builtin_type("System.Collections.IComparer");
     let operation = method(owner, "Compare", true, vec![TypeSig::Object, TypeSig::Object], TypeSig::I4);
     let limit = vm.steps + 20;

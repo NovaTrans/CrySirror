@@ -116,7 +116,7 @@ impl ManagedObjects {
                 else {
                     return Err(clr::Error::Host("invalid Regex field backing".into()));
                 };
-                elements[slot] = text;
+                elements.set(slot, text)?;
                 instance.bytes[opts..opts + 4].copy_from_slice(&flags.to_le_bytes());
                 instance.bytes[ticks..ticks + 8].copy_from_slice(&duration.to_le_bytes());
                 instance.bytes[caps..caps + 4].copy_from_slice(&count.to_le_bytes());

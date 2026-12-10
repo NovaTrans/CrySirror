@@ -149,7 +149,7 @@ fn array(vm: &mut Runtime, element: TypeHandle, values: Vec<Value>) -> VmResult<
             element_type: element,
             lengths: vec![values.len()],
             lower_bounds: vec![0],
-            elements: values,
+            elements: values.into(),
         },
     )?)))
 }

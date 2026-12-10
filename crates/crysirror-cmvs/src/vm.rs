@@ -30,7 +30,7 @@ pub(crate) mod css0;
 #[cfg(any(test, feature = "runtime"))]
 mod csp_banks;
 #[cfg(feature = "runtime")]
-pub(crate) use resources::cpz6_from_pe;
+pub(crate) use resources::{ArchiveScheme, cpz6_from_pe};
 #[cfg(feature = "runtime")]
 pub use snapshot::SavedScripts;
 #[cfg(feature="runtime")]
@@ -60,6 +60,8 @@ pub enum VmProfile {
     Pc20070119X86,
     Pc20160201X64,
     Pc20211007X64,
+    /// Windows x64 CMVS build dated 2022-11-05; same instruction table as 2021.
+    Pc20221105X64,
 }
 
 impl VmProfile {
@@ -76,15 +78,19 @@ impl VmProfile {
                     kind: InstructionKind::Simple,
                 })
             }
-            Self::Cvns20040515X86 | Self::Pc20070119X86 | Self::Pc20160201X64 | Self::Pc20211007X64 => decode_at(code, pc),
+            Self::Cvns20040515X86 | Self::Pc20070119X86 | Self::Pc20160201X64 | Self::Pc20211007X64 | Self::Pc20221105X64 => decode_at(code, pc),
         }
     }
 
     fn script_format(self) -> crate::script::ScriptFormat {
         match self {
             Self::Cvns20040515X86 => crate::script::ScriptFormat::Pss0,
-            Self::Pc20070119X86 | Self::Pc20160201X64 | Self::Pc20211007X64 => crate::script::ScriptFormat::Ps2a,
+            Self::Pc20070119X86 | Self::Pc20160201X64 | Self::Pc20211007X64 | Self::Pc20221105X64 => crate::script::ScriptFormat::Ps2a,
         }
+    }
+
+    pub(crate) fn is_2021(self) -> bool {
+        matches!(self, Self::Pc20211007X64 | Self::Pc20221105X64)
     }
 
     fn archive_table_rva(self) -> u32 {
@@ -92,7 +98,7 @@ impl VmProfile {
             Self::Cvns20040515X86 => 0x0005_dd80,
             Self::Pc20070119X86 => 0x0009_0760,
             Self::Pc20160201X64 => 0x000d_9c40,
-            Self::Pc20211007X64 => 0x000e_1be0,
+            Self::Pc20211007X64 | Self::Pc20221105X64 => 0x000e_1be0,
         }
     }
 }

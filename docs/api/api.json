@@ -241,6 +241,51 @@
       ]
     },
     {
+      "adapter": "cmvs",
+      "config": [
+        {
+          "doc": "Optional client-relative asset subdirectory inside `Mount::Asset`.",
+          "name": "root",
+          "rust_type": "String"
+        },
+        {
+          "doc": "Optional explicit CMVS/CVNS build profile identifier (e.g. `cmvs-20160201`). When omitted, `crysirror_cmvs_native::profile::Registry::builtin()` identifies the build.",
+          "name": "profile",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Optional text encoding override (`\"auto\"`, `\"shift-jis\"`, `\"gbk\"`, `\"utf-8\"`).",
+          "name": "encoding",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Optional asset-relative font path inside `Mount::Asset`.",
+          "name": "default_font",
+          "rust_type": "Option<String>"
+        },
+        {
+          "doc": "Host-bound absolute font path injected by `integrated_roots::bind` / `bind_network`.",
+          "name": "font_file",
+          "rust_type": "Option<PathBuf>"
+        },
+        {
+          "doc": "Font face index within a TrueType/OpenType collection (`.ttc`).",
+          "name": "font_face_index",
+          "rust_type": "u32"
+        },
+        {
+          "doc": "Optional declared logical canvas size `[width, height]`.",
+          "name": "screen",
+          "rust_type": "Option<[u32; 2]>"
+        },
+        {
+          "doc": "Set only by a host that mounted a remote (`nfs://` or `smb://`) asset capability.",
+          "name": "remote",
+          "rust_type": "bool"
+        }
+      ]
+    },
+    {
       "adapter": "catsystem2",
       "config": [
         {
@@ -18687,6 +18732,30 @@
         },
         {
           "default": null,
+          "doc": "Open a live General MIDI synthesizer on a channel (a MIDI output device). Worker preparation loads the client's GM SoundFont; messages submitted before it is ready wait in the channel's queue.",
+          "name": "PlayMidiStream",
+          "rust_type": "channel: u32, parameters: AudioParameters"
+        },
+        {
+          "default": null,
+          "doc": "Raw MIDI messages for a live MIDI channel (channel voice messages with running status, GM/GS/XG reset and master-volume system exclusive), applied in order before the next rendered block.",
+          "name": "MidiMessages",
+          "rust_type": "channel: u32, messages: Vec<Vec<u8>>"
+        },
+        {
+          "default": null,
+          "doc": "Play a writable ring of PCM frames (a streaming sound buffer): the voice starts at `start_frame` and, when `parameters.looping`, wraps at the ring's end, else stops there. `PcmRingWrite` updates the ring while it plays. The voice position counts frames from `start_frame`.",
+          "name": "PlayPcmRing",
+          "rust_type": "channel: u32, rate: u32, frames: Vec<[f32; 2]>, start_frame: u32, parameters: AudioParameters"
+        },
+        {
+          "default": null,
+          "doc": "Overwrite ring frames from `offset` (wrapping at the ring's end) of a channel playing a `PlayPcmRing` voice; the change is heard when the mixer next reads that region.",
+          "name": "PcmRingWrite",
+          "rust_type": "channel: u32, offset: u32, frames: Vec<[f32; 2]>"
+        },
+        {
+          "default": null,
           "doc": "Publish a worker-prepared PCM resource without opening a codec.",
           "name": "PlayPcm",
           "rust_type": "channel: u32, source: PcmAudio, parameters: AudioParameters"
@@ -22797,6 +22866,12 @@
           "doc": "Dynamic diffuse GI volume (ADR 0028).",
           "name": "irradiance_volume",
           "rust_type": "Option<crate::components::IrradianceVolumeSpec>"
+        },
+        {
+          "default": null,
+          "doc": "Camera and shadow-map participation of the geometry.",
+          "name": "shadow_casting",
+          "rust_type": "crate::components::ShadowCasting"
         }
       ],
       "name": "EntitySpec",
@@ -24580,6 +24655,7 @@
                   1.0,
                   1.0
                 ],
+                "color_max": null,
                 "color_parameter": null,
                 "direction": [
                   0.0,
@@ -24590,6 +24666,7 @@
                   1.0,
                   2.0
                 ],
+                "radial": false,
                 "ribbon_id": 0,
                 "rotation": [
                   0.0,
@@ -24602,6 +24679,7 @@
                   0.1,
                   0.1
                 ],
+                "size_max": null,
                 "size_parameter": null,
                 "speed": [
                   1.0,
@@ -24633,6 +24711,7 @@
                 "auto_start": true,
                 "burst_looping": true,
                 "bursts": [],
+                "delay": 0.0,
                 "duration": 5.0,
                 "looping": true,
                 "rate": 20.0
@@ -24759,6 +24838,7 @@
             "auto_start": true,
             "burst_looping": true,
             "bursts": [],
+            "delay": 0.0,
             "duration": 5.0,
             "looping": true,
             "rate": 20.0
@@ -24775,6 +24855,7 @@
               1.0,
               1.0
             ],
+            "color_max": null,
             "color_parameter": null,
             "direction": [
               0.0,
@@ -24785,6 +24866,7 @@
               1.0,
               2.0
             ],
+            "radial": false,
             "ribbon_id": 0,
             "rotation": [
               0.0,
@@ -24797,6 +24879,7 @@
               0.1,
               0.1
             ],
+            "size_max": null,
             "size_parameter": null,
             "speed": [
               1.0,
@@ -24861,6 +24944,18 @@
           "doc": "",
           "name": "events",
           "rust_type": "Vec<VfxEventHandler>"
+        },
+        {
+          "default": null,
+          "doc": "Particles set by the client (in `space`), drawn as given in place of this emitter's own spawning and update (CPU target only). Replacing the list keeps the emitter's pool and identity.",
+          "name": "explicit",
+          "rust_type": "Option<Vec<crate::simulation::VfxParticle>>"
+        },
+        {
+          "default": null,
+          "doc": "Cumulative particles requested by the client (scripted emission); each increase spawns the difference at the next tick, independent of the schedule and of `enabled`. A decrease only rebases the counter.",
+          "name": "emitted",
+          "rust_type": "u64"
         }
       ],
       "name": "VfxEmitterSpec",
@@ -25543,6 +25638,12 @@
           "rust_type": "bool"
         },
         {
+          "default": 0.0,
+          "doc": "Seconds before the schedule starts; bursts and cycles count from it.",
+          "name": "delay",
+          "rust_type": "f32"
+        },
+        {
           "default": true,
           "doc": "Repeat burst schedules per cycle, independently of continuous emission.",
           "name": "burst_looping",
@@ -25659,6 +25760,24 @@
         },
         {
           "default": null,
+          "doc": "Birth color is uniformly mixed between `color` and this color.",
+          "name": "color_max",
+          "rust_type": "Option<[f32; 4]>"
+        },
+        {
+          "default": null,
+          "doc": "Birth size is uniformly mixed between `size` and this size.",
+          "name": "size_max",
+          "rust_type": "Option<[f32; 2]>"
+        },
+        {
+          "default": false,
+          "doc": "Emit away from the shape origin through the spawn position (sphere and disc shells); `direction` and spread apply at the origin only.",
+          "name": "radial",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
           "doc": "Optional typed user color binding sampled at birth.",
           "name": "color_parameter",
           "rust_type": "Option<String>"
@@ -25751,9 +25870,27 @@
         },
         {
           "default": null,
+          "doc": "Angular velocity in radians per second over normalized particle age.",
+          "name": "rotate_over_life",
+          "rust_type": "speed: Arc<VfxMotionRange>"
+        },
+        {
+          "default": null,
+          "doc": "Multiply the original RGBA by an age gradient, optionally selected between two gradients or sampled at a fixed random time per particle.",
+          "name": "tint_over_life",
+          "rust_type": "first: Arc<VfxColorCurve>, second: Option<Arc<VfxColorCurve>>, random_time: bool"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "color_over_life",
           "rust_type": "curve: VfxColorCurve"
+        },
+        {
+          "default": null,
+          "doc": "Scale billboards relative to each individual particle's original size. Without a second axis the same sampled scale applies to width and height.",
+          "name": "scale_birth_size_over_life",
+          "rust_type": "x: Arc<VfxMotionRange>, y: Option<Arc<VfxMotionRange>>"
         },
         {
           "default": null,
@@ -25772,10 +25909,146 @@
           "doc": "",
           "name": "collision_sphere",
           "rust_type": "center: VfxVectorValue, radius: VfxScalarValue, restitution: f32, kill: bool"
+        },
+        {
+          "default": null,
+          "doc": "Displacement added each tick on top of the integrated velocity, which it does not change (an animated velocity field).",
+          "name": "velocity",
+          "rust_type": "value: VfxVectorValue"
+        },
+        {
+          "default": null,
+          "doc": "A lifetime velocity field displaces particles independently of their accumulated velocity.",
+          "name": "velocity_over_life",
+          "rust_type": "field: Arc<VfxMotionField>"
+        },
+        {
+          "default": null,
+          "doc": "A lifetime acceleration field changes the accumulated velocity.",
+          "name": "acceleration_over_life",
+          "rust_type": "field: Arc<VfxMotionField>"
+        },
+        {
+          "default": null,
+          "doc": "Speed above `max` is reduced; `dampen` is the excess fraction removed per tick (1 clamps exactly).",
+          "name": "limit_speed",
+          "rust_type": "max: VfxScalarValue, dampen: f32"
         }
       ],
       "name": "VfxModule",
       "used_by": "`VfxEmitterSpec.update` ordered typed module stack"
+    },
+    {
+      "doc": "A scalar key. Slopes are derivatives with respect to time. A missing slope makes that segment a step. Weights are fractions of the segment duration.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "time",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "value",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "incoming",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "outgoing",
+          "rust_type": "Option<f32>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "in_weight",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "out_weight",
+          "rust_type": "f32"
+        }
+      ],
+      "name": "VfxMotionKey",
+      "used_by": "Spline value, slope and weights for a lifetime axis"
+    },
+    {
+      "doc": "A constant or a spline clamped to its first and last authored key.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "Serialized as a bare number or vector, without a variant tag.",
+          "name": "Constant",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "Serialized as an array of spline keys, without a variant tag.",
+          "name": "Keys",
+          "rust_type": "Vec<VfxMotionKey>"
+        }
+      ],
+      "name": "VfxMotionTrack",
+      "used_by": "Constant or keyed axis"
+    },
+    {
+      "doc": "Optional second track. The same particle random sample selects a value between the two tracks as it ages.",
+      "fields": [
+        {
+          "default": -1.0,
+          "doc": "",
+          "name": "first",
+          "rust_type": "VfxMotionTrack"
+        },
+        {
+          "default": 1.0,
+          "doc": "",
+          "name": "second",
+          "rust_type": "Option<VfxMotionTrack>"
+        }
+      ],
+      "name": "VfxMotionRange",
+      "used_by": "Per-particle sample between two optional endpoints"
+    },
+    {
+      "doc": "Three independent source-axis tracks and their basis in simulation space.",
+      "fields": [
+        {
+          "default": null,
+          "doc": "",
+          "name": "space",
+          "rust_type": "VfxSimulationSpace"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "axes",
+          "rust_type": "[VfxMotionRange; 3]"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "basis",
+          "rust_type": "[[f32; 3]; 3]"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "randomize_each_tick",
+          "rust_type": "bool"
+        }
+      ],
+      "name": "VfxMotionField",
+      "used_by": "Velocity or acceleration axes in their simulation space"
     },
     {
       "doc": "Bounded curve segment interpolation; Smooth is cubic smoothstep.",
@@ -27764,6 +28037,12 @@
           "doc": "Source-sampling distortion, or `null`.",
           "name": "distortion",
           "rust_type": "Option<Distortion>"
+        },
+        {
+          "default": null,
+          "doc": "A translated fragment program (`crysirror_shaders::glsl_filter`) replacing every other stage of this filter.",
+          "name": "program",
+          "rust_type": "Option<LayerProgram>"
         }
       ],
       "name": "LayerFilter",
@@ -27858,7 +28137,19 @@
         },
         {
           "default": null,
-          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. The flags may explicitly normalize an opaque source or an XRGB output target.",
+          "doc": "Remove the destination under the source alpha: D·(1 - Sa), including alpha. Source RGB is ignored (erasing shapes inside an isolated target).",
+          "name": "destination_out",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Replace the colour and keep the larger alpha: colour (ONE, ZERO) ADD, alpha (ONE, ONE) MAX on straight texels (Effekseer's Opacity blend on WebGL). Pair with `LayerFilter::alpha_test` for its discarded texels.",
+          "name": "opaque",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Destination-reading stored-byte blend. Uses shared integer colour kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode defines coverage and output alpha: legacy modes retain destination alpha; Scalar256 writes its effective source coverage. AlphaOver255 uses normalized tint and accumulates source-over alpha. The flags may explicitly normalize an opaque source or an XRGB output target.",
           "name": "stored_byte",
           "rust_type": "mode: crysirror_image::rgb_lut::ConstantByteBlend, force_source_opaque: bool, force_output_opaque: bool"
         }
@@ -28588,6 +28879,18 @@
         },
         {
           "default": null,
+          "doc": "Filter textures and composite parts in stored RGB channels, as on legacy UNORM targets.",
+          "name": "stored_rgb",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Apply the continuous alpha coverage of clipping meshes. Otherwise use the 0.5 stencil cutoff.",
+          "name": "coverage_masks",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
           "doc": "Texture images, relative to the rig file.",
           "name": "textures",
           "rust_type": "Vec<String>"
@@ -28879,6 +29182,36 @@
           "doc": "",
           "name": "screen",
           "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Darken covered RGB channels toward their minimum, preserving destination alpha.",
+          "name": "darken",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Interpolate the current canvas RGB toward a color dodge, retaining canvas alpha.",
+          "name": "color_dodge",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the current canvas RGB channel.",
+          "name": "overlay",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Multiply or screen depending on the modulated source RGB channel.",
+          "name": "hard_light",
+          "rust_type": ""
+        },
+        {
+          "default": null,
+          "doc": "Sample the preceding canvas at the center of each square grid cell. The column count sets the cell size in target pixels. Preserve destination alpha.",
+          "name": "pixelate",
+          "rust_type": "columns: std::num::NonZeroU32"
         }
       ],
       "name": "PartBlend",
@@ -29401,6 +29734,12 @@
           "doc": "",
           "name": "set_vfx",
           "rust_type": "id: u32, vfx: Option<VfxSystemSpec>"
+        },
+        {
+          "default": null,
+          "doc": "Replace the per-entity part of a program draw (constant data, textures, samplers, state); the entity's geometry becomes it.",
+          "name": "set_program",
+          "rust_type": "id: u32, program: crate::program::ProgramSpec"
         },
         {
           "default": null,
@@ -30914,7 +31253,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "7fd94ad2ac7009e1",
+  "fingerprint": "4648f72fbdbe3752",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

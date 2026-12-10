@@ -23,7 +23,7 @@ const NUM_BUCKETS: usize = 27;
 
 pub(super) fn parents(name: &str, ty: &TypeHandle) -> Vec<(&'static str, Vec<TypeHandle>)> {
     if matches!(name, CONFIGURABLE | SHARED) && ty.generic_args.len() == 1 {
-        vec![(POOL, ty.generic_args.clone())]
+        vec![(POOL, (ty.generic_args.clone()).into())]
     } else {
         vec![]
     }

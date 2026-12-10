@@ -99,6 +99,65 @@ impl Runtime {
         self.make_array(element_type, elements)
     }
 
+    /// A `byte[]` holding `bytes`, stored packed without per-element values.
+    pub fn new_byte_array(&mut self, bytes: Vec<u8>) -> Result<ObjectRef> {
+        let element_type = TypeHandle::builtin(5);
+        let layout = self.heap.packed_layout(&element_type).ok_or_else(|| invalid("byte arrays are packed"))?;
+        let len = bytes.len();
+        self.heap.allocate(ObjectData::Array {
+            element_type,
+            lengths: vec![len],
+            lower_bounds: vec![0],
+            elements: crate::value::Elements::from_bytes(layout, bytes)?,
+        })
+    }
+
+    /// `count` bytes of guest native memory at `address` (NativeArray and
+    /// Marshal allocations), validated against the live allocations.
+    pub fn read_native(&mut self, address: usize, count: usize) -> Result<Vec<u8>> {
+        self.native_memory_read(address, count)
+    }
+
+    /// Write `bytes` into guest native memory at `address`, validated
+    /// against the live allocations.
+    pub fn write_native(&mut self, address: usize, bytes: &[u8]) -> Result<()> {
+        self.native_memory_write(address, bytes)
+    }
+
+    /// Validate an adapter operation's entire guest range before its first write.
+    pub fn check_guest_range(&self, address: usize, length: usize) -> Result<()> {
+        self.native_memory_validate(address, length)
+    }
+
+    /// Move between validated guest ranges. Walk backward for rightward
+    /// overlap, with at most one block of staging for ordinary allocations.
+    pub fn move_guest_memory(&mut self, dest: usize, src: usize, length: usize) -> Result<()> {
+        self.native_memory_validate(src, length)?;
+        self.native_memory_validate(dest, length)?;
+        if dest == src || length == 0 { return Ok(()); }
+        let backwards = dest > src && dest - src < length;
+        let mut copied = 0;
+        while copied < length {
+            let n = (length-copied).min(64*1024);
+            let at = if backwards {length-copied-n} else {copied};
+            let bytes = self.native_memory_read(src+at,n)?;
+            self.native_memory_write(dest+at,&bytes)?;
+            copied += n;
+        }
+        Ok(())
+    }
+
+    /// The bytes of a `byte[]` (or any packed one-byte-element array).
+    pub fn byte_array(&self, array: ObjectRef) -> Result<Vec<u8>> {
+        match self.heap.get(array)? {
+            ObjectData::Array { elements, .. } => match elements.bytes() {
+                Some(b) => Ok(b.to_vec()),
+                None => elements.iter().map(|v| v.as_i32().map(|b| b as u8)).collect(),
+            },
+            _ => Err(invalid("expected a byte array")),
+        }
+    }
+
     /// A zero-based multidimensional array (row-major elements).
     pub fn new_md_array(&mut self, element_type: TypeHandle, lengths: &[usize], elements: Vec<Value>) -> Result<ObjectRef> {
         let count = lengths.iter().try_fold(1usize, |n, &l| n.checked_mul(l)).ok_or_else(|| Error::ResourceLimit("array size overflow".into()))?;
@@ -113,7 +172,7 @@ impl Runtime {
             element_type,
             lengths: lengths.to_vec(),
             lower_bounds: vec![0; lengths.len()],
-            elements,
+            elements: elements.into(),
         })
     }
 
@@ -147,8 +206,8 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get_mut(data)? else {
             return Err(Error::InvalidProgram("List backing store".into()));
         };
-        for (slot, value) in elements.iter_mut().zip(values) {
-            *slot = value;
+        for (k, value) in values.into_iter().enumerate().take(elements.len()) {
+            elements.set(k, value)?;
         }
         let _ = ty;
         Ok(())
@@ -200,7 +259,7 @@ impl Runtime {
         let ObjectData::Array { elements, .. } = self.heap.get(data)? else {
             return Err(Error::InvalidProgram("List backing store".into()));
         };
-        Ok(elements[..count].to_vec())
+        elements.range_to_vec(0, count)
     }
 
     /// Resolve the override of `method` for `receiver`'s runtime type.
@@ -261,6 +320,11 @@ impl Runtime {
         self.array_types.get(ty).map(|(element, _)| element.clone())
     }
 
+    /// The rank of an array type: 1 for vectors (`T[]`) and `T[*]`.
+    pub fn array_rank(&self, ty: &TypeHandle) -> Option<usize> {
+        self.array_types.get(ty).map(|(_, rank)| *rank)
+    }
+
     /// The single-dimension array type of `element`.
     pub fn sz_array_type(&mut self, element: &TypeHandle) -> Result<TypeHandle> {
         self.compound_type(element.clone(), CompoundTypeKind::Vector)
@@ -270,7 +334,23 @@ impl Runtime {
         self.enum_storage_type(ty)
     }
 
-    /// Invoke `method`, delivering a guest exception as [`Error::Managed`].
+    /// Raise an exception defined by a guest assembly from a host callback.
+    /// Construct the actual type so guest catches, fields and virtual accessors
+    /// retain their assembly identity across the host boundary.
+    pub fn guest_exception(&mut self, ty: &TypeHandle, message: &str) -> Result<Error> {
+        let exception = self.builtin_type("System.Exception");
+        if !self.type_assignable(ty, &exception)? {
+            return Err(invalid("host exception type must derive from System.Exception"));
+        }
+        let ctor = self.find_method_by_signature(ty, ".ctor", &[TypeHandle::builtin(14)])?;
+        let instance = self.new_object(ty)?;
+        let root = self.root(instance)?;
+        let text = self.string(message)?;
+        self.invoke_preserving_exception(ctor, &[Value::Object(instance), Value::Object(text)])?;
+        let (name, message, trace) = self.exception_summary(instance)?;
+        Ok(Error::rooted_managed(root, name, message, trace))
+    }
+
     /// Type, message and managed stack of an exception object.
     pub fn exception_summary(&self, object: ObjectRef) -> Result<(String, String, Vec<String>)> {
         let (ty, message, _, stack) = self.exception_details(object)?;

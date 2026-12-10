@@ -57,3 +57,9 @@ surrogate pairs and safe errors. All 620 Lua files of
 cocos2d-x 3.17.2 and all 69 of 2.2.6 compile; LuaJIT dumps of the 620
 (GC64 and `-W`) load. The WillPlus title menu (13 Script.arc chunks) still
 runs on the interpreter (`crysirror-willplus`).
+
+`tests/assignment.rs` pins the single-target `and`/`or` assignment semantics a
+destination local shares with its operands (`t = init[t] or t` keeps `t` when
+the lookup misses). Its expectations come from the Lua 5.1 manual, not from a
+reference run: no stock 5.1 binary is installed on this build machine, so the
+fixtures directory holds none for it.

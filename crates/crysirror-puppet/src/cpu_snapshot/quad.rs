@@ -10,6 +10,7 @@ pub(super) fn render(
     scale: [f32; 2],
     size: [u32; 2],
     table: &[f32; 256],
+    stored_rgb: bool,
     target: &mut [[f32; 4]],
     work: &mut u64,
     check: &dyn Fn() -> Result<()>,
@@ -122,7 +123,7 @@ pub(super) fn render(
                 sample[2] * color[2] * alpha,
                 alpha,
             ];
-            blend(dst, src, part.blend);
+            blend(dst, src, part.blend, stored_rgb);
         }
     }
     Ok(true)

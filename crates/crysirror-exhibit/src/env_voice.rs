@@ -84,19 +84,30 @@ struct Lane {
 #[derive(Default)]
 pub(super) struct EnvVoices {
     lanes: [Lane; 4],
-    /// Preparations still owned until the host reports them.
-    preparing: Vec<u64>,
+    /// Preparations still owned until the host reports them: the ticket, its
+    /// lane and the voice asset.
+    preparing: Vec<(u64, usize, VfsPath)>,
 }
 
 impl EnvVoices {
-    /// Release finished preparations; a failed one fails visibly.
+    /// Release finished preparations; a failed one is treated as finished.
     pub fn poll(&mut self, h: &mut dyn HostServices, c: ClientId) -> Result<()> {
         let mut kept = Vec::new();
-        for ticket in std::mem::take(&mut self.preparing) {
+        for (ticket, lane, path) in std::mem::take(&mut self.preparing) {
             let state = h.audio_preparation(c, ticket)?;
             match state.phase {
-                AudioPreparePhase::Pending => kept.push(ticket),
-                AudioPreparePhase::Failed => bail!("ExHibit environment voice preparation failed: {:?}", state.error),
+                AudioPreparePhase::Pending => kept.push((ticket, lane, path)),
+                AudioPreparePhase::Failed => {
+                    h.release_audio(c, ticket)?;
+                    //A voice that cannot be decoded is treated as finished:
+                    //its lane goes silent and the script continues.
+                    log::warn!(
+                        "ExHibit: voice '{}' unavailable, continuing without it: {}",
+                        path.relative(),
+                        state.error.as_deref().unwrap_or("audio preparation failed")
+                    );
+                    self.lanes[lane].playing = None;
+                }
                 _ => h.release_audio(c, ticket)?,
             }
         }
@@ -133,9 +144,10 @@ impl EnvVoices {
                 if let Some(old) = state.playing {
                     h.submit_audio(c, AudioRequest::Stop { channel: BASE_CHANNEL + lane as u32 * 2 + old, fade_ms: fade })?;
                 }
+                let path = VfsPath::new(Mount::Asset, &format!("res/s/v/{id:05}.ogg"))?;
                 let ticket = h.begin_audio(c, AudioRequest::PlayAsset {
                     channel,
-                    source: AudioAsset { path: VfsPath::new(Mount::Asset, &format!("res/s/v/{id:05}.ogg"))?, frame_limit: None },
+                    source: AudioAsset { path: path.clone(), frame_limit: None },
                     intro: None,
                     parameters: AudioParameters {
                         bus: PcmBus::Voice,
@@ -146,7 +158,7 @@ impl EnvVoices {
                     },
                 })?;
                 state.playing = Some(buffer);
-                self.preparing.push(ticket);
+                self.preparing.push((ticket, lane, path));
             }
             Command::Stop { lane, fade } => {
                 let state = &mut self.lanes[lane];

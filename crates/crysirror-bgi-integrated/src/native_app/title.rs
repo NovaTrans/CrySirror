@@ -459,7 +459,11 @@ impl RuntimeTraceApi {
                         )
                     }
                     None => {
-                        let (x, y, width, height) = fallback_user_control_bounds(&args);
+                        let (x, y, width, height) = fallback_user_control_bounds(
+                            &args,
+                            self.screen_width.max(1) as f32,
+                            self.screen_height.max(1) as f32,
+                        );
                         self.trace_graph(format!(
                             "fallback user bounds slot={slot} owner=#{target} x={x:.0} y={y:.0} w={width:.0} h={height:.0}"
                         ));
@@ -687,14 +691,18 @@ fn avg_control_bounds(slot: i32) -> Option<(f32, f32, f32, f32)> {
     }
 }
 
-fn fallback_user_control_bounds(args: &[Value]) -> (f32, f32, f32, f32) {
+fn fallback_user_control_bounds(
+    args: &[Value],
+    screen_width: f32,
+    screen_height: f32,
+) -> (f32, f32, f32, f32) {
     let raw_width = value_to_i32(&args[0]).abs().max(1);
     let raw_y = value_to_i32(&args[1]);
     let raw_x = value_to_i32(&args[2]);
 
-    let x = raw_x.clamp(0, 1279) as f32;
-    let y = raw_y.clamp(0, 719) as f32;
-    let max_width = (1280.0 - x).max(1.0);
+    let x = raw_x.clamp(0, screen_width.max(1.0) as i32 - 1) as f32;
+    let y = raw_y.clamp(0, screen_height.max(1.0) as i32 - 1) as f32;
+    let max_width = (screen_width - x).max(1.0);
     let width = (raw_width as f32).clamp(1.0, max_width);
     (x, y, width, 48.0)
 }

@@ -273,10 +273,18 @@ pub enum Blend {
     /// Keep the destination only under the source alpha: D·Sa, including
     /// alpha. Source RGB is ignored; use inside an isolated Canvas for masks.
     DestinationIn,
+    /// Remove the destination under the source alpha: D·(1 - Sa), including
+    /// alpha. Source RGB is ignored (erasing shapes inside an isolated target).
+    DestinationOut,
+    /// Replace the colour and keep the larger alpha: colour (ONE, ZERO) ADD,
+    /// alpha (ONE, ONE) MAX on straight texels (Effekseer's Opacity blend on
+    /// WebGL). Pair with `LayerFilter::alpha_test` for its discarded texels.
+    Opaque,
     /// Destination-reading stored-byte blend. Uses shared integer colour
     /// kernels in gamma-encoded RGB and /128 RGB tint quantization. The mode
     /// defines coverage and output alpha: legacy modes retain destination
-    /// alpha; Scalar256 writes its effective source coverage. The flags may
+    /// alpha; Scalar256 writes its effective source coverage. AlphaOver255
+    /// uses normalized tint and accumulates source-over alpha. The flags may
     /// explicitly normalize an opaque source or an XRGB output target.
     StoredByte {
         mode: crysirror_image::rgb_lut::ConstantByteBlend,
@@ -369,13 +377,33 @@ pub struct LayerFilter {
     /// Source-sampling distortion, or `null`.
     #[serde(default)]
     pub distortion: Option<Distortion>,
+    /// A translated fragment program (`crysirror_shaders::glsl_filter`)
+    /// replacing every other stage of this filter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub program: Option<LayerProgram>,
+}
+/// A layer fragment program: a WebGL filter fragment shader (translated by
+/// `crysirror_shaders::glsl_filter`), its std140 parameter block as 32-bit
+/// words, and up to three further image inputs (the second and later
+/// samplers).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LayerProgram {
+    pub glsl: String,
+    #[serde(default)]
+    pub params: Vec<u32>,
+    #[serde(default)]
+    pub images: Vec<String>,
+    /// Nearest-neighbour sampling of every input.
+    #[serde(default)]
+    pub nearest: bool,
 }
 impl Default for LayerFilter {
     fn default() -> Self {
         Self { multiply: [1.; 3], luma_weights: None, rgb_alpha_power: 0.,
             ignore_tint_alpha: false, encoded_sampling: false, mono: 0.,
             invert: 0., bright: 0., dark: 0., color_rate: 0., color: [0.; 3],
-            add: [0.; 3], tone_curve: None, mask: None, stencil:None, alpha_test: false, distortion: None }
+            add: [0.; 3], tone_curve: None, mask: None, stencil:None, alpha_test: false, distortion: None, program: None }
     }
 }
 #[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
@@ -546,6 +574,16 @@ impl LayerFilter {
                 ensure!(c.canvas.is_none_or(|s| s.iter().all(|v| (1..=16384).contains(v))),
                     "continuous mask canvas bounds");
             }
+        }
+        if let Some(p) = &self.program {
+            ensure!(!p.glsl.is_empty() && p.glsl.len() <= 65_536, "layer program source size");
+            ensure!(p.params.len() <= 4096 && p.params.len() % 4 == 0, "layer program parameter block");
+            ensure!(p.images.len() <= 3, "layer program image inputs");
+            for image in &p.images {
+                VfsPath::new(Mount::Asset, image).map_err(|e| anyhow::anyhow!("{e}"))?;
+            }
+            let rest = LayerFilter { program: None, ..self.clone() };
+            ensure!(rest == LayerFilter::default(), "a layer program replaces the other filter stages");
         }
         if let Some(s)=&self.stencil {
             VfsPath::new(Mount::Asset,&s.asset).map_err(|e|anyhow::anyhow!("{e}"))?;
@@ -1256,6 +1294,8 @@ fn validate_snapshot(size: [u32; 2], layers: &[LayerSpec]) -> Result<()> {
                     | Blend::AtopScreen
                     | Blend::AtopCopy
                     | Blend::DestinationIn
+                    | Blend::DestinationOut
+                    | Blend::Opaque
                     | Blend::StoredByte { .. }
             ),
             "snapshot layer blend is unsupported"
@@ -2295,7 +2335,7 @@ impl LayerSystem {
                 layer.opacity = if suppressed.contains(&id){0}else{255};
             }
             ensure!(
-                matches!(layer.blend, Blend::Normal | Blend::Add | Blend::Subtract | Blend::Multiply | Blend::Screen | Blend::Atop | Blend::AtopMultiply | Blend::AtopScreen | Blend::AtopCopy | Blend::DestinationIn | Blend::StoredByte { .. }),
+                matches!(layer.blend, Blend::Normal | Blend::Add | Blend::Subtract | Blend::Multiply | Blend::Screen | Blend::Atop | Blend::AtopMultiply | Blend::AtopScreen | Blend::AtopCopy | Blend::DestinationIn | Blend::DestinationOut | Blend::Opaque | Blend::StoredByte { .. }),
                 "snapshot layer blend is unsupported"
             );
             if let Some(frame) = self.puppet_frames.get(&(client.0, id)) {
@@ -2507,7 +2547,7 @@ impl LayerSystem {
                 }
                 LayerCommand::SetOutput { id, target } => {
                     let layer = staged.get(client, *id).context("render output layer missing")?;
-                    ensure!(matches!(layer.paint, Paint::Solid {..} | Paint::Image {..} | Paint::GlyphRun {..} | Paint::Text {..} | Paint::Group {..}), "render output requires a bitmap or text drawable");
+                    ensure!(matches!(layer.paint, Paint::Solid {..} | Paint::Image {..} | Paint::GlyphRun {..} | Paint::Text {..} | Paint::Group {..} | Paint::ProjectedMesh {..}), "render output requires a bitmap, text or projected mesh drawable");
                     if let Some(target) = target {
                         ensure!(staged.targets.allocations.contains_key(&(client.0, *target)), "owned render output target missing");
                         staged.targets.outputs.insert((client.0, *id), *target);

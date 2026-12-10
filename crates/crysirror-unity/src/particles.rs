@@ -6,6 +6,8 @@
 //! emission axis use local +Y, so [`ParticleImport::rotation`] carries
 //! the Y→Z turn. Modules without an engine equivalent are reported in
 //! [`ParticleImport::notes`] instead of being dropped silently.
+mod motion;
+mod tint;
 use crate::{
     PPtr,
     managed::{Fields, Value},
@@ -13,7 +15,7 @@ use crate::{
     world6::{UnityMaterial, world_matrix},
 };
 use anyhow::{Result, bail};
-use crysirror_vfx::{BlendMode, Burst, ColorCurve, ColorKey, EmitterSpec, FacingMode, InitSpec, Interpolation, Module, RenderSpec, SimulationSpace, SpawnShape, SpawnSpec, SystemSpec, Vec2Curve, Vec2Key};
+use crysirror_vfx::{BlendMode, Burst, ColorCurve, ColorKey, EmitterSpec, FacingMode, InitSpec, Interpolation, Module, RenderSpec, SimulationSpace, SpawnShape, SpawnSpec, SystemSpec};
 use glam::{Mat4, Quat, Vec3};
 
 pub const PARTICLE_SYSTEM: i32 = 198;
@@ -22,7 +24,7 @@ pub const PARTICLE_SYSTEM_RENDERER: i32 = 199;
 /// Unity `Physics.gravity` magnitude (project default).
 const GRAVITY: f32 = 9.81;
 /// Samples of baked lifetime curves (engine curves take 2..32 keys).
-const CURVE_SAMPLES: usize = 9;
+
 
 /// A particle system of an active scene node.
 pub struct SceneParticles<'a> {
@@ -76,18 +78,34 @@ pub struct ParticleImport {
     pub texture: Option<PPtr>,
     /// Behaviour approximated or not converted.
     pub notes: Vec<String>,
+    /// Start values or the emission rate follow a curve over the system
+    /// duration, so the conversion depends on its time.
+    pub time_dependent: bool,
 }
 
 fn f(v: &Fields, k: &str) -> f32 {
     v.float(k).unwrap_or(0.) as f32
 }
 
-fn vec3(v: Option<&Fields>, default: f32) -> Vec3 {
-    v.map_or(Vec3::splat(default), |v| Vec3::new(v.float("x").unwrap_or(default as f64) as f32, v.float("y").unwrap_or(default as f64) as f32, v.float("z").unwrap_or(default as f64) as f32))
+/// A Vector3 serialized as named fields (type trees) or packed floats.
+fn vec3(v: Option<&Value>, default: f32) -> Vec3 {
+    match v {
+        Some(Value::Struct(v)) => Vec3::new(v.float("x").unwrap_or(default as f64) as f32, v.float("y").unwrap_or(default as f64) as f32, v.float("z").unwrap_or(default as f64) as f32),
+        Some(Value::Floats(c)) if c.len() >= 3 => Vec3::new(c[0], c[1], c[2]),
+        _ => Vec3::splat(default),
+    }
 }
 
-fn color(v: Option<&Fields>) -> [f32; 4] {
-    v.map_or([1.; 4], |c| ["r", "g", "b", "a"].map(|k| c.float(k).unwrap_or(1.) as f32))
+fn color(v: Option<&Value>) -> [f32; 4] {
+    match v {
+        Some(Value::Struct(c)) => ["r", "g", "b", "a"].map(|k| c.float(k).unwrap_or(1.) as f32),
+        Some(Value::Floats(c)) if c.len() >= 4 => [c[0], c[1], c[2], c[3]],
+        _ => [1.; 4],
+    }
+}
+
+fn enabled(m: &Fields) -> bool {
+    m.bool("enabled").unwrap_or(m.int("enabled").unwrap_or(0) != 0)
 }
 
 /// Evaluate a type-tree `AnimationCurve` (keyframes `time`, `value`,
@@ -153,6 +171,7 @@ impl MinMax<'_> {
         let r = self.range(t);
         (r[0] + r[1]) * 0.5
     }
+
 }
 
 fn minmax<'a>(m: &'a Fields, k: &str) -> Option<MinMax<'a>> {
@@ -163,7 +182,7 @@ fn minmax<'a>(m: &'a Fields, k: &str) -> Option<MinMax<'a>> {
 fn gradient(g: &Fields, t: f32) -> [f32; 4] {
     let rgb = crate::world6::gradient(g, t).unwrap_or([1.; 3]);
     let n = g.int("m_NumAlphaKeys").unwrap_or(0).clamp(0, 8) as usize;
-    let keys: Vec<(f32, f32)> = (0..n).map(|i| (g.int(&format!("atime{i}")).unwrap_or(0) as f32 / 65535., g.fields(&format!("key{i}")).map_or(1., |c| f(c, "a")))).collect();
+    let keys: Vec<(f32, f32)> = (0..n).map(|i| (g.int(&format!("atime{i}")).unwrap_or(0) as f32 / 65535., color(g.get(&format!("key{i}")))[3])).collect();
     let a = match keys.as_slice() {
         [] => 1.,
         [k, ..] if t <= k.0 => k.1,
@@ -190,9 +209,9 @@ fn minmax_gradient(g: &Fields, t: f32) -> [f32; 4] {
     let mix = |a: [f32; 4], b: [f32; 4]| [0, 1, 2, 3].map(|i| (a[i] + b[i]) * 0.5);
     match g.int("minMaxState").unwrap_or(0) {
         1 | 4 => max(),
-        2 => mix(color(g.fields("minColor")), color(g.fields("maxColor"))),
+        2 => mix(color(g.get("minColor")), color(g.get("maxColor"))),
         3 => mix(min(), max()),
-        _ => color(g.fields("maxColor")),
+        _ => color(g.get("maxColor")),
     }
 }
 
@@ -202,7 +221,8 @@ fn srgb_to_linear(c: f32) -> f32 {
 }
 
 /// How a particle shader blends and tints. `None`: not convertible.
-fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool)> {
+/// (blend, tint, soft-depth fade, approximation note).
+fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool, Option<String>)> {
     let s = m.shader.as_str();
     // Legacy particle shaders: `2 · vertex colour · _TintColor · _MainTex`.
     let tint = |k: &str| {
@@ -210,9 +230,9 @@ fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool)> {
         [srgb_to_linear(c[0]) * 2., srgb_to_linear(c[1]) * 2., srgb_to_linear(c[2]) * 2., (c[3] * 2.).min(1.)]
     };
     if !(s.starts_with("Legacy Shaders/Particles/") || s.starts_with("Particles/") || s.contains("[Sky]") && s.contains("Particles")) {
-        return None;
+        return custom_blend(m);
     }
-    let approximated = s.ends_with("(Soft)");
+    let soft = s.ends_with("(Soft)");
     let blend = if s.contains("Additive") {
         BlendMode::Additive
     } else if s.contains("Premultiply") {
@@ -225,29 +245,68 @@ fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool)> {
         return None;
     };
     let tint = if m.color("_TintColor").is_some() { tint("_TintColor") } else { [1.; 4] };
-    Some((blend, tint, approximated))
+    let note = soft.then(|| format!("{s}: soft additive (One OneMinusSrcColor) drawn additive"));
+    Some((blend, tint, soft, note))
+}
+
+/// A non-legacy particle shader by its blend state: `_SrcBlend`/`_DstBlend`
+/// (UnityEngine.Rendering.BlendMode) when the material declares them,
+/// otherwise the shader name. Screen-sampling shaders are not converted.
+fn custom_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool, Option<String>)> {
+    let s = m.shader.to_ascii_lowercase();
+    if s.contains("distort") || s.contains("refract") || s.contains("grab") {
+        return None;
+    }
+    let blend = match (m.floats.get("_SrcBlend").copied(), m.floats.get("_DstBlend").copied()) {
+        (Some(src), Some(dst)) => match (src as i32, dst as i32) {
+            (1 | 5, 1) => BlendMode::Additive,
+            (1, 10) => BlendMode::Premultiplied,
+            (5, 10) => BlendMode::Alpha,
+            (2, 0) | (0, 3) | (2, 3) => BlendMode::Multiply,
+            _ => BlendMode::Alpha,
+        },
+        _ if s.contains("add") => BlendMode::Additive,
+        _ if s.contains("mul") => BlendMode::Multiply,
+        _ => BlendMode::Alpha,
+    };
+    let tint = m
+        .color("_TintColor")
+        .map(|c| [srgb_to_linear(c[0]) * 2., srgb_to_linear(c[1]) * 2., srgb_to_linear(c[2]) * 2., (c[3] * 2.).min(1.)])
+        .or_else(|| m.color("_Color").map(|c| [srgb_to_linear(c[0]), srgb_to_linear(c[1]), srgb_to_linear(c[2]), c[3]]))
+        .unwrap_or([1.; 4]);
+    Some((blend, tint, false, Some(format!("{}: drawn by its blend state and main texture (shader program not executed)", m.shader))))
 }
 
 /// Convert one particle system. `material` is the renderer's first
 /// material; `seed` replaces Unity's random seed.
 pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<&UnityMaterial>, seed: u32) -> Result<ParticleImport> {
-    let ps = p.system;
+    let mut import = convert(p.system, p.renderer, world_matrix(scene, p.node), material, seed, 0.)?;
+    // The player attaches sub-emitter children (native static_world); this
+    // offline import does not.
+    if p.system.fields("SubModule").is_some_and(enabled) {
+        import.notes.push("sub emitters not converted".into());
+    }
+    Ok(import)
+}
+
+/// Convert serialized ParticleSystem (`ps`) and renderer fields at the
+/// emitter's Unity world matrix. Values that Unity animates over the
+/// system duration (curve start values, rate over time) are taken at the
+/// normalized system time `t`.
+pub fn convert(ps: &Fields, renderer: Option<&Fields>, world: Mat4, material: Option<&UnityMaterial>, seed: u32, t: f32) -> Result<ParticleImport> {
     let mut notes = Vec::new();
-    let module = |k: &str| ps.fields(k).filter(|m| m.bool("enabled").unwrap_or(m.int("enabled").unwrap_or(0) != 0));
+    let module = |k: &str| ps.fields(k).filter(|m| enabled(m));
     let Some(init) = ps.fields("InitialModule") else { bail!("ParticleSystem without InitialModule") };
     let Some(material) = material else { bail!("particle renderer without a material") };
-    let Some((blend, tint, soft)) = shader_blend(material) else { bail!("particle shader {} is not converted", material.shader) };
-    if soft {
-        notes.push(format!("{}: soft additive (One OneMinusSrcColor) drawn additive", material.shader));
-    }
+    let Some((blend, tint, soft, note)) = shader_blend(material) else { bail!("particle shader {} is not converted", material.shader) };
+    notes.extend(note);
 
     // Transform: node world × shape offset, then the Y→Z emission turn.
-    let world = world_matrix(scene, p.node);
     let (scale, rot, pos) = world.to_scale_rotation_translation();
     let shape = module("ShapeModule");
     let (shape_pos, shape_rot, shape_scale) = shape.map_or((Vec3::ZERO, Quat::IDENTITY, Vec3::ONE), |s| {
-        let r = vec3(s.fields("m_Rotation"), 0.);
-        (vec3(s.fields("m_Position"), 0.), Quat::from_euler(glam::EulerRot::ZXY, r.z.to_radians(), r.x.to_radians(), r.y.to_radians()), vec3(s.fields("m_Scale"), 1.))
+        let r = vec3(s.get("m_Rotation"), 0.);
+        (vec3(s.get("m_Position"), 0.), Quat::from_euler(glam::EulerRot::ZXY, r.z.to_radians(), r.x.to_radians(), r.y.to_radians()), vec3(s.get("m_Scale"), 1.))
     });
     let scaling = ps.int("scalingMode").unwrap_or(1);
     // Hierarchy (0) and Local (1) scale sizes and shapes; Shape (2) shapes only.
@@ -257,6 +316,7 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
 
     // Shape (in the engine frame: engine y = Unity z).
     let mut spread = 0.;
+    let mut radial = false;
     let shape_spec = match shape.map(|s| (s.int("type").unwrap_or(4), s)) {
         None => SpawnShape::Point,
         Some((t, s)) => {
@@ -265,8 +325,10 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
             let k = scale * shape_scale;
             match t {
                 0..=3 => {
-                    spread = if t <= 1 { 180. } else { 90. };
-                    notes.push("sphere shapes emit within a cone instead of radially".into());
+                    radial = true;
+                    if t >= 2 {
+                        notes.push("hemisphere shapes emit over the full sphere".into());
+                    }
                     SpawnShape::Sphere { radius: radius * k.max_element(), surface: thickness == 0. || t == 1 || t == 3 }
                 }
                 4 | 7 | 8 | 9 => {
@@ -281,8 +343,12 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
                     SpawnShape::Box { half_extent: [h.x.abs(), h.z.abs(), h.y.abs()] }
                 }
                 10 | 11 => {
-                    spread = 90.;
-                    notes.push("circle shapes emit within a cone instead of radially".into());
+                    // A zero-height cone is the circle's disc (engine XZ =
+                    // Unity XY); radial emission keeps it in the plane.
+                    radial = true;
+                    if t == 11 {
+                        notes.push("circle edge emits from the whole disc".into());
+                    }
                     SpawnShape::Cone { radius: radius * k.x.max(k.y), height: 0. }
                 }
                 12 => SpawnShape::Line { end: [2. * radius * k.x, 0., 0.] },
@@ -296,17 +362,18 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
     };
 
     // Start values.
-    let range = |k: &str| minmax(init, k).map_or([1., 1.], |m| m.range(0.));
+    let range = |k: &str| minmax(init, k).map_or([1., 1.], |m| m.range(t));
     let lifetime = range("startLifetime");
     let speed = range("startSpeed");
     let start_size = range("startSize").map(|v| (v * size_scale).max(0.));
     let rotation = range("startRotation");
-    let start_color = init.fields("startColor").map_or([1.; 4], |g| minmax_gradient(g, 0.));
-    for k in ["startLifetime", "startSpeed", "startSize"] {
-        if minmax(init, k).is_some_and(|c| matches!(c.state(), 1 | 2)) {
-            notes.push(format!("{k} over emitter time uses its start value"));
-        }
-    }
+    // Two colours (state 2) are a birth range; gradients use their mean.
+    let start_gradient = init.fields("startColor");
+    let color_range = start_gradient.filter(|g| g.int("minMaxState").unwrap_or(0) == 2).map(|g| (color(g.get("minColor")), color(g.get("maxColor"))));
+    let start_color = match color_range {
+        Some(_) => [1.; 4],
+        None => start_gradient.map_or([1.; 4], |g| minmax_gradient(g, t)),
+    };
     if init.int("size3D").unwrap_or(0) != 0 || init.int("rotation3D").unwrap_or(0) != 0 {
         notes.push("3D start size/rotation use the X axis".into());
     }
@@ -322,54 +389,40 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
     if gravity != 0. {
         update.push(Module::Acceleration { value: [0., -GRAVITY * gravity, 0.].into() });
     }
-    if let Some(force) = module("ForceModule") {
-        let v = Vec3::new(minmax(force, "x").map_or(0., |m| m.mean(0.)), minmax(force, "y").map_or(0., |m| m.mean(0.)), minmax(force, "z").map_or(0., |m| m.mean(0.)));
-        let local = force.int("inWorldSpace").unwrap_or(0) == 0;
-        let w = if local { rot * v } else { v };
-        // The engine's Unity-space mirror (x) of world vectors.
-        update.push(Module::Acceleration { value: [-w.x, w.y, w.z].into() });
-        notes.push("force over lifetime uses its start value".into());
+    for (name, force) in [("ForceModule", true), ("VelocityModule", false)] {
+        if let Some(fields) = module(name) && let Some(module) = motion::convert(fields, shape_rot, force)? {
+            update.push(module);
+        }
     }
     if let Some(clamp) = module("ClampVelocityModule") {
-        let dampen = f(clamp, "dampen");
-        if dampen > 0. {
-            update.push(Module::Drag { coefficient: (dampen * 10.).into() });
+        if clamp.int("separateAxis").unwrap_or(0) != 0 {
+            notes.push("per-axis velocity limits drawn as a speed limit".into());
         }
-        notes.push("limit velocity drawn as drag".into());
+        let max = minmax(clamp, "magnitude").map_or(1., |m| m.mean(0.)).max(0.);
+        update.push(Module::LimitSpeed { max: max.into(), dampen: f(clamp, "dampen").clamp(0., 1.) });
     }
     if let Some(noise) = module("NoiseModule") {
         let strength = minmax(noise, "strength").map_or(1., |m| m.mean(0.));
         update.push(Module::CurlNoise { strength: strength.into(), frequency: f(noise, "frequency").into() });
     }
     if let Some(r) = module("RotationModule") {
-        let v = minmax(r, "curve").map_or(0., |m| m.mean(0.));
-        if v != 0. {
-            update.push(Module::Rotate { radians_per_second: v.into() });
+        let speed = motion::axis(r, "curve")?;
+        update.push(Module::RotateOverLife { speed: speed.into() });
+        if r.bool("separateAxes").unwrap_or(false) {
+            notes.push("billboards rotate around Z; independent X/Y tilt is unavailable".into());
         }
     }
-    let samples = |g: &dyn Fn(f32) -> [f32; 4]| -> ColorCurve {
-        ColorCurve { keys: (0..CURVE_SAMPLES).map(|i| i as f32 / (CURVE_SAMPLES - 1) as f32).map(|t| ColorKey { time: t, value: clamp_a(tinted(g(t))) }).collect(), interpolation: Interpolation::Linear }
-    };
     if let Some(c) = module("ColorModule").and_then(|m| m.fields("gradient")) {
-        update.push(Module::ColorOverLife { curve: samples(&|t| minmax_gradient(c, t)) });
+        update.push(tint::over_life(c)?);
     }
-    let size_mean = (start_size[0] + start_size[1]) * 0.5;
-    if let Some(s) = module("SizeModule").and_then(|m| minmax(m, "curve")) {
-        if s.state() != 0 || f(s.0, "scalar") != 1. {
-            let keys = (0..CURVE_SAMPLES)
-                .map(|i| i as f32 / (CURVE_SAMPLES - 1) as f32)
-                .map(|t| {
-                    let v = (s.mean(t) * size_mean).max(0.);
-                    Vec2Key { time: t, value: [v, v] }
-                })
-                .collect();
-            update.push(Module::SizeOverLife { curve: Vec2Curve { keys, interpolation: Interpolation::Linear } });
-            if start_size[0] != start_size[1] {
-                notes.push("size over lifetime uses the mean start size".into());
-            }
-        }
+    if let Some(size) = module("SizeModule") && size.fields("curve").is_some() {
+        let x = motion::axis(size, "curve")?;
+        let y = if size.bool("separateAxes").unwrap_or(false) {
+            Some(motion::axis(size, "y")?.into())
+        } else { None };
+        update.push(Module::ScaleBirthSizeOverLife { x: x.into(), y });
     }
-    for (k, what) in [("VelocityModule", "velocity over lifetime"), ("InheritVelocityModule", "inherit velocity"), ("CollisionModule", "collision"), ("SubModule", "sub emitters"), ("TrailModule", "trails"), ("LightsModule", "particle lights"), ("SizeBySpeedModule", "size by speed"), ("ColorBySpeedModule", "colour by speed"), ("RotationBySpeedModule", "rotation by speed"), ("ExternalForcesModule", "external forces"), ("LifetimeByEmitterSpeedModule", "lifetime by emitter speed")] {
+    for (k, what) in [("InheritVelocityModule", "inherit velocity"), ("CollisionModule", "collision"), ("TrailModule", "trails"), ("LightsModule", "particle lights"), ("SizeBySpeedModule", "size by speed"), ("ColorBySpeedModule", "colour by speed"), ("RotationBySpeedModule", "rotation by speed"), ("ExternalForcesModule", "external forces"), ("LifetimeByEmitterSpeedModule", "lifetime by emitter speed")] {
         if module(k).is_some() {
             notes.push(format!("{what} not converted"));
         }
@@ -377,7 +430,7 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
 
     // Emission.
     let emission = module("EmissionModule");
-    let rate = emission.and_then(|e| minmax(e, "rateOverTime")).map_or(0., |m| m.mean(0.)).max(0.);
+    let rate = emission.and_then(|e| minmax(e, "rateOverTime")).map_or(0., |m| m.mean(t)).max(0.);
     let bursts: Vec<Burst> = emission
         .and_then(|e| e.array("m_Bursts"))
         .unwrap_or(&[])
@@ -390,14 +443,16 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
     if emission.and_then(|e| minmax(e, "rateOverDistance")).is_some_and(|m| m.mean(0.) > 0.) {
         notes.push("rate over distance not converted".into());
     }
-    if minmax(ps, "startDelay").is_some_and(|m| m.mean(0.) > 0.) {
-        notes.push("start delay not converted".into());
-    }
+    let curve_over_time = |m: Option<MinMax<'_>>| m.is_some_and(|m| matches!(m.state(), 1 | 2));
+    let time_dependent = ["startLifetime", "startSpeed", "startSize", "startRotation"].iter().any(|k| curve_over_time(minmax(init, k)))
+        || init.fields("startColor").is_some_and(|g| matches!(g.int("minMaxState").unwrap_or(0), 1 | 3))
+        || curve_over_time(emission.and_then(|e| minmax(e, "rateOverTime")));
+    let delay = minmax(ps, "startDelay").map_or(0., |m| m.mean(0.)).clamp(0., 86_400.);
     let duration = f(ps, "lengthInSec").max(0.05);
     let looping = ps.bool("looping").unwrap_or(true);
 
     // Renderer.
-    let r = p.renderer;
+    let r = renderer;
     let facing = match r.and_then(|r| r.int("m_RenderMode")).unwrap_or(0) {
         1 => FacingMode::Velocity,
         2 => FacingMode::Axis { axis: [0., 1., 0.] },
@@ -427,15 +482,18 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
         space: if ps.int("moveWithTransform").unwrap_or(0) == 1 { SimulationSpace::World } else { SimulationSpace::Local },
         capacity: capacity.min(needed.saturating_mul(2)).max(1),
         seed: seed.max(1),
-        spawn: SpawnSpec { rate: rate.into(), bursts, duration, looping, burst_looping: looping, auto_start: ps.bool("playOnAwake").unwrap_or(true) },
+        spawn: SpawnSpec { rate: rate.into(), bursts, duration, looping, delay, burst_looping: looping, auto_start: ps.bool("playOnAwake").unwrap_or(true) },
         initialize: InitSpec {
             shape: shape_spec,
             lifetime: [lifetime[0].max(0.01), max_life],
             speed: [speed[0], speed[1].max(speed[0])],
             direction: [0., 1., 0.].into(),
             spread_degrees: spread,
-            color: clamp_a(tinted([1.; 4])),
-            size: [size_mean, size_mean],
+            radial,
+            color: clamp_a(tinted(color_range.map_or([1.; 4], |c| c.0))),
+            color_max: color_range.map(|c| clamp_a(tinted(c.1))),
+            size: [start_size[0], start_size[0]],
+            size_max: (start_size[1] > start_size[0]).then_some([start_size[1], start_size[1]]),
             rotation: [rotation[0], rotation[1].max(rotation[0])],
             ..Default::default()
         },
@@ -443,11 +501,8 @@ pub fn particle_system(scene: &Scene6, p: &SceneParticles<'_>, material: Option<
         render,
         ..Default::default()
     };
-    if start_size[0] != start_size[1] {
-        notes.push("start size range drawn at its mean".into());
-    }
     let system = SystemSpec { emitters: vec![emitter_spec], warmup_seconds: if ps.bool("prewarm").unwrap_or(false) { duration.min(10.) } else { 0. }, time_scale: simulation_speed, ..Default::default() };
-    Ok(ParticleImport { system, position: emitter.w_axis.truncate().to_array(), rotation: frame.to_array(), texture: material.texture("_MainTex").map(|t| t.texture), notes })
+    Ok(ParticleImport { system, position: emitter.w_axis.truncate().to_array(), rotation: frame.to_array(), texture: material.texture("_MainTex").map(|t| t.texture), notes, time_dependent })
 }
 
 #[cfg(test)]
@@ -473,5 +528,46 @@ mod tests {
         let m = Fields(vec![("minMaxState".into(), Value::Int(3)), ("scalar".into(), Value::Float(4.)), ("minScalar".into(), Value::Float(2.))]);
         assert_eq!(MinMax(&m).range(0.), [2., 4.]);
         assert_eq!(MinMax(&m).mean(0.), 3.);
+    }
+
+    fn mm(state: i64, scalar: f64, min: f64) -> Value {
+        Value::Struct(Fields(vec![("minMaxState".into(), Value::Int(state)), ("scalar".into(), Value::Float(scalar)), ("minScalar".into(), Value::Float(min))]))
+    }
+
+    fn module(enabled: bool, mut f: Vec<(&str, Value)>) -> Value {
+        f.push(("enabled", Value::Bool(enabled)));
+        Value::Struct(Fields(f.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()))
+    }
+
+    #[test]
+    fn packed_mono_fields_map_to_engine_ranges_and_modules() {
+        let colors = Value::Struct(Fields(vec![
+            ("minMaxState".into(), Value::Int(2)),
+            ("minColor".into(), Value::Floats(vec![1., 0., 0., 1.])),
+            ("maxColor".into(), Value::Floats(vec![0., 0., 1., 1.])),
+        ]));
+        let ps = Fields(vec![
+            ("lengthInSec".into(), Value::Float(5.)),
+            ("looping".into(), Value::Bool(true)),
+            ("startDelay".into(), mm(0, 2., 0.)),
+            ("InitialModule".into(), module(true, vec![("startLifetime", mm(0, 3., 0.)), ("startSpeed", mm(0, 1., 0.)), ("startSize", mm(3, 0.4, 0.2)), ("startColor", colors), ("maxNumParticles", Value::Int(100))])),
+            ("ShapeModule".into(), module(true, vec![("type", Value::Int(0)), ("radius", Value::Struct(Fields(vec![("value".into(), Value::Float(2.))]))), ("m_Scale", Value::Floats(vec![1., 1., 1.]))])),
+            ("EmissionModule".into(), module(true, vec![("rateOverTime", mm(0, 10., 0.))])),
+            ("VelocityModule".into(), module(true, vec![("x", mm(0, 0., 0.)), ("y", mm(0, 1., 0.)), ("z", mm(0, 0., 0.)), ("inWorldSpace", Value::Int(1))])),
+            ("ClampVelocityModule".into(), module(true, vec![("magnitude", mm(0, 4., 0.)), ("dampen", Value::Float(0.5))])),
+        ]);
+        let material = UnityMaterial { shader: "Custom/FX Add".into(), ..Default::default() };
+        let import = convert(&ps, None, Mat4::IDENTITY, Some(&material), 7, 0.).unwrap();
+        let e = &import.system.emitters[0];
+        assert_eq!(e.spawn.delay, 2.);
+        assert!(e.initialize.radial);
+        assert_eq!(e.initialize.color, [1., 0., 0., 1.]);
+        assert_eq!(e.initialize.color_max, Some([0., 0., 1., 1.]));
+        assert_eq!(e.initialize.size, [0.2, 0.2]);
+        assert!(e.initialize.size_max.is_some_and(|s| (s[0] - 0.4).abs() < 1e-6));
+        assert!(e.update.iter().any(|m| matches!(m, Module::VelocityOverLife { field } if field.sample(0.5, 7, 1, 0.) == Vec3::Y)));
+        assert!(e.update.iter().any(|m| matches!(m, Module::LimitSpeed { dampen, .. } if *dampen == 0.5)));
+        assert!(matches!(e.render, RenderSpec::Sprite { blend: BlendMode::Additive, .. }));
+        assert!(!import.time_dependent);
     }
 }

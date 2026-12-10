@@ -617,7 +617,7 @@ fn present(host: &mut dyn HostServices, client: ClientId, canvas: [u32; 2], id: 
         part.indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
     }
     let size = [canvas[0] as f32, canvas[1] as f32];
-    let frame = PuppetFrame { size, parts: vec![part], textures: vec![particles.texture.clone()] };
+    let frame = PuppetFrame { stored_rgb: false, coverage_masks: false, size, parts: vec![part], textures: vec![particles.texture.clone()] };
     let layer_id = layer(id)?;
     let mut commands = Vec::new();
     if !particles.shown {

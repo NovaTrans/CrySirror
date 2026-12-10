@@ -115,6 +115,9 @@ pub struct Document {
     pub materials: Vec<Material>,
     /// Encoded PNG or JPEG bytes and their MIME type.
     pub images: Vec<(Vec<u8>, &'static str)>,
+    /// Images (by index into `images`) written as a relative URI instead of
+    /// embedded bytes; their `images` bytes are ignored.
+    pub image_uris: std::collections::BTreeMap<usize, String>,
     pub nodes: Vec<Node>,
     pub roots: Vec<usize>,
     pub skins: Vec<Skin>,
@@ -322,8 +325,12 @@ impl Document {
         let mut images = Vec::new();
         let mut textures = Vec::new();
         for (i, (bytes, mime)) in self.images.iter().enumerate() {
-            let view = w.view(bytes, None);
-            images.push(json!({"bufferView":view,"mimeType":mime}));
+            if let Some(uri) = self.image_uris.get(&i) {
+                images.push(json!({"uri":uri,"mimeType":mime}));
+            } else {
+                let view = w.view(bytes, None);
+                images.push(json!({"bufferView":view,"mimeType":mime}));
+            }
             textures.push(json!({"source":i}));
         }
         let materials: Vec<Value> = self

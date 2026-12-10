@@ -321,3 +321,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         });
     }
 }
+
+/// The collider a ray hits first within `distance` on `mask` layers, with
+/// triggers per `Physics.queriesHitTriggers` (OnMouse event picking).
+pub(crate) fn first_hit(e: &Engine, vm: &mut Runtime, origin: Vec3, direction: Vec3, distance: f32, mask: i32) -> R<Option<i32>> {
+    let triggers = auto::physics_flag(e, vm, "m_QueriesHitTriggers", true)?;
+    let backfaces = auto::physics_flag(e, vm, "m_QueriesHitBackfaces", false)?;
+    let mut best: Option<(i32, f32)> = None;
+    for id in geometry::eligible(e, mask, triggers)? {
+        if let Some(hit) = geometry::placed(e, vm, id)?.and_then(|s| s.ray_from_outside(origin, direction, distance, backfaces))
+            && best.is_none_or(|(_, d)| hit.distance < d)
+        {
+            best = Some((id, hit.distance));
+        }
+    }
+    Ok(best.map(|(id, _)| id))
+}
+

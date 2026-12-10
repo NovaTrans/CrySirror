@@ -31,7 +31,7 @@ pub(super) fn has_finally(op: i32) -> bool {
 impl Runtime {
     fn linq_modern_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
     fn linq_modern_sequence_type(&mut self, input: &TypeHandle) -> TypeHandle {

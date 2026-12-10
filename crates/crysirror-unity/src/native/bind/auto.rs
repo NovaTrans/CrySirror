@@ -189,7 +189,7 @@ fn load_settings(e: &Engine, ty: &str) -> R<(Fields, Option<usize>)> {
     Ok((Fields::default(), None))
 }
 
-pub(super) fn store(e: &Engine, ty: &str, id: Option<i32>, path: &str, v: managed::Value) -> R<()> {
+pub(crate) fn store(e: &Engine, ty: &str, id: Option<i32>, path: &str, v: managed::Value) -> R<()> {
     match id {
         Some(id) => props::update_fields(e, id, |f| props::set_field(f, path, v)),
         None if ty == super::quality::OWNER => {

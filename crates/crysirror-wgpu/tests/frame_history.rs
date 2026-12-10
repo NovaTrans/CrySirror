@@ -10,6 +10,8 @@ use crysirror_wgpu::{Gpu, Renderer};
 use std::sync::Arc;
 fn frame(texture: String, color: [f32; 4]) -> Arc<PuppetFrame> {
     Arc::new(PuppetFrame {
+        stored_rgb: false,
+        coverage_masks: false,
         size: [4., 2.],
         textures: vec![texture],
         parts: vec![FramePart {

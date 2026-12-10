@@ -223,6 +223,13 @@ impl<R: Read + Seek> TheoraVideoStream<R> {
         Ok(None)
     }
 
+    /// Zero-based presentation tick of the picture most recently returned by
+    /// read_video_frame. An empty Theora data packet holds the previous image
+    /// for one tick even though it does not produce new pixel data.
+    pub fn picture_tick(&self) -> Option<u64> {
+        u64::try_from(self.packet_no - self.header_packet_count - 1).ok()
+    }
+
     /// Seek to an OMV packet using the original page/key-frame index.
     ///
     /// `file_offset` points to the indexed `seek_page_no`, which can precede

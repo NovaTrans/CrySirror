@@ -51,7 +51,7 @@ impl Runtime {
                     return Ok(TypeHandle {
                         assembly: method.assembly,
                         token: definition.owner,
-                        generic_args: method.type_args.clone(),
+                        generic_args: (method.type_args.clone()).into(),
                     });
                 }
                 let position = index

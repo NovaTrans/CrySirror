@@ -17,7 +17,7 @@ pub(super) fn recognizes(name: &str) -> bool {
 pub(super) fn parents(ty: &TypeHandle) -> Vec<(&'static str, Vec<TypeHandle>)> {
     vec![(
         "System.Collections.Generic.IEnumerable`1",
-        ty.generic_args.clone(),
+        (ty.generic_args.clone()).into(),
     )]
 }
 fn stack_new(vm: &mut Runtime, height: usize) -> VmResult<Value> {
@@ -35,7 +35,7 @@ fn stack_new(vm: &mut Runtime, height: usize) -> VmResult<Value> {
 fn clear(vm: &mut Runtime, stack: &Value) -> Result<()> {
     let data = get(vm, stack, DATA)?.as_object()?;
     if let ObjectData::Array { elements, .. } = vm.heap.get_mut(data)? {
-        elements.fill(Value::Null);
+        elements.fill(0, elements.len(), &Value::Null)?;
     }
     put(vm, stack, POSITION, Value::I32(0))
 }
@@ -54,7 +54,7 @@ fn push(vm: &mut Runtime, stack: &Value, value: Value) -> VmResult<()> {
         put(vm, stack, DATA, Value::Object(data))?;
     }
     if let ObjectData::Array { elements, .. } = vm.heap.get_mut(data)? {
-        elements[count] = value;
+        elements.set(count, value)?;
     }
     put(vm, stack, POSITION, Value::I32(count as i32 + 1))?;
     Ok(())
@@ -67,7 +67,11 @@ fn pop(vm: &mut Runtime, stack: &Value) -> Result<Value> {
     let data = get(vm, stack, DATA)?.as_object()?;
     let value = match vm.heap.get_mut(data)? {
         ObjectData::Array { elements, .. } => {
-            std::mem::replace(&mut elements[count as usize - 1], Value::Null)
+            {
+                let old = elements.at(count as usize - 1);
+                elements.set(count as usize - 1, Value::Null)?;
+                old
+            }
         }
         _ => return Err(invalid("AVL stack backing")),
     };

@@ -369,7 +369,7 @@ pub(crate) fn tick(host: &mut dyn HostServices, client: ClientId, tasks: &mut cr
             part.colors.push([f32::from(r) / 255., f32::from(g) / 255., f32::from(b) / 255., f32::from(a) / 255.]);
             part.indices.push(index as u32);
         }
-        let frame = crysirror_puppet::PuppetFrame { size: span, parts: vec![part], textures: vec![run.asset.clone().unwrap()] };
+        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: span, parts: vec![part], textures: vec![run.asset.clone().unwrap()] };
         host.present_puppet_frame(client, payload, &serde_json::to_vec(&frame)?)?;
     }
     for (plane_id, trail) in &mut state.trails {

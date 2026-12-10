@@ -69,7 +69,7 @@ impl Runtime {
     }
     fn linq_completion_type(&mut self, name: &str, args: &[TypeHandle]) -> TypeHandle {
         let mut ty = self.builtin_type(name);
-        ty.generic_args = args.to_vec();
+        ty.generic_args = (args.to_vec()).into();
         ty
     }
     fn linq_completion_sequence(&mut self, element: &TypeHandle) -> TypeHandle {

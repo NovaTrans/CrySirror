@@ -201,6 +201,30 @@ pub(super) fn call(
         }
         return vm.call_pinvoke(e, &map, args);
     }
+    if e.owner.is_builtin() && key.type_name == "System.Runtime.InteropServices.Marshal" && matches!(key.name.as_str(), "SizeOf" | "OffsetOf") {
+        vm.validate_intrinsic_modifiers(e)?;
+        return marshal_layout::call(vm, e, &key, args);
+    }
+    if e.owner.is_builtin() && guid::utf8::handles(&key) {
+        vm.validate_intrinsic_modifiers(e)?;
+        return guid::utf8::invoke(vm, e, args);
+    }
+    if e.owner.is_builtin() && utf8_integers::handles(&key) {
+        vm.validate_intrinsic_modifiers(e)?;
+        return utf8_integers::call(vm, e, &key, args);
+    }
+    if e.owner.is_builtin() && key.type_name == standard_format::NAME {
+        vm.validate_intrinsic_modifiers(e)?;
+        return standard_format::call(vm,e,&key,args);
+    }
+    if e.owner.is_builtin() && key.type_name == "System.Buffers.Text.Base64" {
+        vm.validate_intrinsic_modifiers(e)?;
+        return base64::buffers::evaluate(vm, e, &key, args).map(Some);
+    }
+    if e.owner.is_builtin() && key.type_name == "System.Numerics.BitOperations" {
+        vm.validate_intrinsic_modifiers(e)?;
+        return bit_operations::evaluate(e, args).map(Some);
+    }
     if vm.game_host {
         let result = game_intrinsics::call(vm, e, args, &key);
         let result = match result {
@@ -280,7 +304,7 @@ fn standalone(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &Method
         }
         if e.signature.has_this && e.name != ".ctor" {
             if let CallTarget::Managed(method) =
-                vm.virtual_target(CallTarget::External(e.clone()), &args[0])?
+                vm.virtual_target(CallTarget::External(std::sync::Arc::new(e.clone())), &args[0])?
             {
                 if vm
                     .assembly(method.assembly)?
@@ -655,7 +679,7 @@ fn standalone(vm: &mut Runtime, e: &ExternalMethod, args: &[Value], key: &Method
     // caller reached the native fallback without virtual dispatch.
     if e.signature.has_this && e.name != ".ctor" {
         if let CallTarget::Managed(method) =
-            vm.virtual_target(CallTarget::External(e.clone()), &args[0])?
+            vm.virtual_target(CallTarget::External(std::sync::Arc::new(e.clone())), &args[0])?
         {
             return vm.invoke_managed(method, args.to_vec());
         }

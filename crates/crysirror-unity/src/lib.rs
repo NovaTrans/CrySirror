@@ -19,6 +19,7 @@ pub mod bundle;
 pub mod events;
 pub mod classes;
 pub mod gltf;
+pub mod humanoid;
 pub mod managed;
 #[cfg(feature = "managed-runtime")]
 pub mod managed_runtime;
@@ -60,6 +61,7 @@ pub mod memorypack;
 pub mod msgpack;
 pub mod managed_gen;
 pub mod particles;
+pub mod shader;
 pub mod reader;
 pub mod scene6;
 pub mod texture;

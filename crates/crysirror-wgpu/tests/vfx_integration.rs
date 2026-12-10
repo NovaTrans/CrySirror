@@ -126,7 +126,7 @@ fn engine_gpu_effect_replays_all_ticks_and_pauses_without_resimulating_draws() {
         )
         .unwrap();
     rt.finish_vfx_offline().unwrap();
-    let mut pbr = PbrRenderer::new(gpu.clone(), wgpu::TextureFormat::Rgba8UnormSrgb).unwrap();
+    let mut pbr = PbrRenderer::new(gpu.clone(), wgpu::TextureFormat::Rgba8UnormSrgb, Default::default()).unwrap();
     pbr.set_scene(rt.render_pbr().unwrap());
     let target = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("VFX direct encode target"),

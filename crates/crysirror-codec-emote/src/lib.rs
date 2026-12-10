@@ -16,7 +16,7 @@ pub mod shader;
 pub mod vertex;
 
 pub use emote::{
-    load_emote_static_scene, EmoteCameraRuntimeState, EmoteDrawFrameInfo, EmoteDrawPass,
+    load_emote_static_scene, EmoteCameraRuntimeState, EmoteDrawVariables, EmoteDrawFrameInfo, EmoteDrawPass,
     EmoteFeedbackRuntimeState, EmoteGroundCorrectionHook, EmoteMeshChainNode, EmoteMeshPatch,
     EmoteModelRuntimeState, EmoteModelSchema, EmoteMotionInfo, EmoteSceneBounds, EmoteSchemaError,
     EmoteStereovisionControl, EmoteStereovisionProfile, EmoteStaticScene,

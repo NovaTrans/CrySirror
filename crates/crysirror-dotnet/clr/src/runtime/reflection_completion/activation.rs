@@ -26,7 +26,7 @@ impl Runtime {
                 .or_else(||self.intrinsic_collection_members(owner)).unwrap_or_else(||Ok(Vec::new()));
         }
         Ok(self.assembly(owner.assembly)?.type_def(owner.token)?.methods.iter().map(|token|MethodHandle{
-            assembly:owner.assembly,token:*token,type_args:owner.generic_args.clone(),method_args:vec![],
+            assembly:owner.assembly,token:*token,type_args:(owner.generic_args.clone()).into(),method_args:(vec![]).into(),
         }).collect())
     }
     fn activation_parameter_optional(&self,method:&MethodHandle,index:usize)->Result<bool> {
