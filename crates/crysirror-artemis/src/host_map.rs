@@ -59,15 +59,11 @@ pub enum Route {
     /// Game framework `tags.<name>` handler, run unchanged on the shared Lua
     /// VM. The adapter supplies the dispatch point only.
     LuaSide,
-    /// Client Save mount write: the native `save` handler's variable store
-    /// goes to `ClientStorage` under `Mount::Save` (`SAVEPATH`), never to the
-    /// game install. The slot container and the two default files are in
-    /// `crate::save`.
+    /// Client Save mount: the native `save` handler's variable store goes to
+    /// `ClientStorage` under `Mount::Save` (`SAVEPATH`), never to the game
+    /// install, and the native `load` handler reads the same mount back. The
+    /// slot container and the two default files are in `crate::save`.
     ClientSave,
-    /// Native `BOWG`/`BOWX` save containers that stay at their default
-    /// `export_original_save` / `import_original_save` refusal (`load`,
-    /// `autosave`).
-    Save,
     /// Deliberate refusal with the reason carried inline.
     Unsupported(&'static str),
     /// Contract not established: the call fails visibly and the entry is
@@ -96,7 +92,7 @@ impl Route {
             | Route::Present
             | Route::LuaSide
             | Route::ClientSave => State::Handled,
-            Route::Save | Route::Unsupported(_) => State::Unsupported,
+            Route::Unsupported(_) => State::Unsupported,
             Route::Open(_) => State::Open,
         }
     }
@@ -113,8 +109,7 @@ impl Route {
             Route::Input => "InputFrame",
             Route::Present => "host presents one frame at the VmAdapter::step boundary",
             Route::LuaSide => "game framework tags.<name> on shared crysirror-lua",
-            Route::ClientSave => "ClientStorage write under Mount::Save (native BOW? container)",
-            Route::Save => "export_original_save / import_original_save (default Unsupported)",
+            Route::ClientSave => "ClientStorage read/write under Mount::Save (native BOW? container)",
             Route::Unsupported(_) | Route::Open(_) => "",
         }
     }
@@ -248,7 +243,12 @@ pub const NATIVE_TAGS: &[Entry] = &[
     Entry { name: "avoid", route: Route::Open("native input-wait grammar not established") },
     Entry { name: "autosave", route: Route::Control },
     Entry { name: "save", route: Route::ClientSave },
-    Entry { name: "load", route: Route::Save },
+    // The native `load` (handler RVA 0x15aa80) is the manager's read path:
+    // the named `BOWS` slot plus `saveg.dat`/`system.dat` back into the
+    // variable store, then `onLoad` (0x1ce3d9). The envelope is read; the
+    // script-position frames and the container tails are named Open in
+    // `SATD-artemis-native-save`.
+    Entry { name: "load", route: Route::ClientSave },
     Entry { name: "unison", route: Route::Open("native input-wait grammar not established") },
     // Handler 0x15afe0 (0x50 bytes, `ret 8`) reads no attribute and makes
     // three calls: (1) `[engine+0x74]` is the save manager and
@@ -262,8 +262,9 @@ pub const NATIVE_TAGS: &[Entry] = &[
     // the slot 0x13f880 erases every record whose key does not begin with `g.`
     // (0x7d8304) or `s.` (0x7d8308) — the temporary `t.` class — so the call
     // is the temporary-variable clear. Only that third call has an adapter
-    // substrate: the save family is a deliberate refusal
-    // (`SATD-artemis-native-save`) and `Boot` is read once at boot, so the two
+    // substrate: the save family keeps no in-memory slot map here (the
+    // manager's table is rebuilt from the Save mount on demand,
+    // `SATD-artemis-native-save`) and `Boot` is read once at boot, so the two
     // are named in the handler arm instead of fabricated. The retail sites are
     // the framework's `reset()` wrapper (`system/adv/func.lua:95`, called by
     // `system/adv/system.lua:156` on the quick return to title) and the Android
@@ -710,11 +711,16 @@ pub const CALLLUA_HANDLER: u32 = 0x158080;
 ///   *same* table with `function` replaced (`system/adv/system.lua:221-226`),
 ///   so the click's route (`btn_click` → `title_click`) carries all four.
 ///
+/// The title's `uitrans` carries `adv` through the same path: `ui.asb` item
+/// 2818 (`title1_next2`) is `uitrans adv="MWOFF"`, and the scenario executor
+/// folds the command's own parameter table into the `calllua` tag, so the
+/// attribute reaches this vocabulary as a caller key.
+///
 /// The queue selector `eq` rides along for every tag (`Tag::only`). No other
 /// name has a literal in the body and no other retail writer is established, so
 /// an unlisted key still fails by name.
 pub const CALLLUA_ATTRIBUTES: &[&str] =
-    &["function", "sys", "wait", "skip", "key", "name", "group", "btn"];
+    &["function", "sys", "wait", "skip", "key", "name", "group", "btn", "adv"];
 
 /// The prefix the scenario executor gives the function it re-dispatches.
 ///
@@ -1306,6 +1312,76 @@ pub fn key_button(code: i64) -> Option<u64> {
         .map(|binding| binding.button)
 }
 
+/// One surrogate: a shared button the mobile host forwards whose VK code the
+/// shipped key table does not bind, standing in for a key the table does bind
+/// but the host cannot send.
+///
+/// The mobile host template (`pc2android` `crysirror-host` `MainActivity`
+/// `keyMask`) forwards `TAB` (bit 6) and `SHIFT` (bit 11) among others, but no
+/// phone surface sends `F7`/`F8` and the template maps no F-row key. The key
+/// table the game registers (`csv_windows.tbl` `advkey.def`, the table the
+/// ported boot actually includes because `game.os` answers `windows`) binds
+/// `118 → adv SAVE` and `119 → adv LOAD`; the same rows exist in
+/// `csv_android.tbl`. Both surrogate bits are measured clean against that
+/// table and the ported Lua corpus:
+///
+/// * `TAB` is VK code 9 and `SHIFT` is VK code 16; neither code has an
+///   `advkey.def` row (the table covers `1,2,8,13,17,18,27,32-40,112-121`),
+///   so pressing either bit cannot trigger any other registered action;
+/// * no ported script calls `e:isDown`/`isDownEdge`/`isUpEdge` at all — the
+///   whole corpus reaches the key state through the `setonpush` records
+///   `setonpush_init` registers from `advkey.def` (`system/adv/keyconfig.lua`),
+///   so an unbound code is observable to nothing else;
+/// * the game's own button rows name the stand-ins' targets: `F7 → SAVE →
+///   adv_save`, `F8 → LOAD → adv_load` (`csv_windows.tbl` `advkey.tbl`), i.e.
+///   the two menus the delivery path has to reach. `PAGE_UP` (`33`) and
+///   `PAGE_DOWN` (`34`) are explicitly not used: the same table binds them to
+///   `BACKLOG`/`CLICK`, and the template forwards both.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SurrogateKey {
+    /// The VK code the game's key table binds and the scripts register.
+    pub code: i64,
+    /// The key's name for the reason strings and documentation.
+    pub name: &'static str,
+    /// Shared button bit the host template forwards in its place.
+    pub button: u64,
+    /// The `advkey.def` command the code runs (evidence for the choice).
+    pub adv: &'static str,
+}
+
+/// Surrogate bindings, one host-forwarded bit per game-only key.
+///
+/// `TAB` (VK 9, unbound in the key table) presses `F7` (VK 118, `adv=SAVE`)
+/// and `SHIFT` (VK 16, unbound) presses `F8` (VK 119, `adv=LOAD`). A real
+/// `F7`/`F8` bit still works through [`KEY_BINDINGS`]; these only add a way in.
+pub const SURROGATE_KEYS: &[SurrogateKey] = &[
+    SurrogateKey {
+        code: 118,
+        name: "VK_F7",
+        button: crysirror_core::service::buttons::TAB,
+        adv: "SAVE",
+    },
+    SurrogateKey {
+        code: 119,
+        name: "VK_F8",
+        button: crysirror_core::service::buttons::SHIFT,
+        adv: "LOAD",
+    },
+];
+
+/// Every shared button bit that presses one Artemis key code: the canonical
+/// bit when [`KEY_BINDINGS`] holds the code, plus any surrogate. `None` when
+/// neither exists (engine-synthesised codes).
+pub fn key_press_mask(code: i64) -> Option<u64> {
+    let mut mask = key_button(code);
+    for surrogate in SURROGATE_KEYS {
+        if surrogate.code == code {
+            mask = Some(mask.unwrap_or(0) | surrogate.button);
+        }
+    }
+    mask
+}
+
 /// The contiguous `CLua` bound-method name table: 44 names at 0x3e0308.
 pub const CLUA_METHODS: &[Entry] = &[
     Entry { name: "include", route: Route::Control },
@@ -1440,7 +1516,7 @@ pub const USED_METHODS: &[&str] = &[
 /// the handler the engine constructor (RVA 0x148a70) registers for the name;
 /// method rows cite the `CLua` name table (`exe` 0x3e0308–0x3e05d1, 44 names)
 /// or, for the five names the table omits, the corpus call. `exe` offsets are
-/// file offsets into `启动程序.exe`, the convention of
+/// file offsets into `launcher.exe`, the convention of
 /// `docs/native-api/artemis.md`; handler addresses are image-relative RVAs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UsedName {
@@ -1524,7 +1600,7 @@ pub enum Liveness {
 /// The usage census lexes `name {` as a command head, so a `name{…}` call in a
 /// `.lua` file reads like a tag use and lands in the "absent from the table"
 /// bucket. The thirteen names here are framework functions, and the engine
-/// bytes say so: a plain byte search of `启动程序.exe` finds none of them,
+/// bytes say so: a plain byte search of `launcher.exe` finds none of them,
 /// while the constructor's own literals resolve exactly at the offsets
 /// [`NATIVE_TAGS`] quotes (`splay` 0x3d75c0, `sstop` 0x3d75dc, `lyrename`
 /// 0x3d7270). A name that is in no engine byte cannot be pushed at

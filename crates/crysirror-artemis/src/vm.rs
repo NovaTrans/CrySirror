@@ -1834,6 +1834,44 @@ impl Machine {
         (&self.label, self.item_index)
     }
 
+    /// The running script stack, bottom-up as `(source, item cursor)` pairs.
+    ///
+    /// This is the frame list the native `e:getScriptStack` (body `0x1c1b20`)
+    /// walks through `[engine+0xb78]`, without the reserved-command tables the
+    /// adapter does not model (`docs/native-api/artemis.md`). The probes read
+    /// it to tell the base frame from the frame a `call` or a Lua jump opened.
+    pub fn script_stack(&self) -> Vec<(String, usize)> {
+        self.frames
+            .iter()
+            .map(|frame| (frame.source.clone(), frame.at))
+            .collect()
+    }
+
+    /// One Lua global by dotted table path, e.g. `scr.uifunc`.
+    ///
+    /// The framework keeps its UI state in the `scr`/`flg`/`gscr` tables
+    /// (`system/adv/var.lua:30-36`), and the surface a button opened is named
+    /// by `scr.uifunc` (`system/adv/adv.lua:60-102`); the gated retail probes
+    /// read exactly those cells. A missing global or a non-table segment
+    /// answers `Nil`.
+    pub fn global_path(&self, path: &str) -> Value {
+        let mut parts = path.split('.');
+        let Some(first) = parts.next() else {
+            return Value::Nil;
+        };
+        let mut value = self.lua.global(first);
+        for part in parts {
+            let Value::Table(table) = value else {
+                return Value::Nil;
+            };
+            match self.lua.get_field(table, part) {
+                Ok(next) => value = next,
+                Err(_) => return Value::Nil,
+            }
+        }
+        value
+    }
+
     /// The yield a stream that is not advancing hands the host.
     ///
     /// The native tick (`0x14f510`) only leaves the engine on status 14
@@ -2145,10 +2183,10 @@ impl Machine {
     /// seam (`0x14f68c`), `onClickWaitIn`/`onClickWaitOut` on the script-status
     /// transitions into and out of 1 (`0x1558a0` cases, fired by this
     /// machine's wait paths), `onSave` before the `save` tag writes
-    /// (`0x1cd42a`, `{file=…}`) and `onDebugSkipOut` after a `debugSkip`
-    /// fast-forward (`0x150f00`). `onLoad` stays unwired because the native
-    /// `load` handler is a deliberate refusal here, and `onInputEvent` has no
-    /// trigger site in `.text` (SATD-artemis-event-callbacks).
+    /// (`0x1cd42a`, `{file=…}`), `onLoad` after the `load` tag reads
+    /// (`0x1ce3d9`, `{file=…}`) and `onDebugSkipOut` after a `debugSkip`
+    /// fast-forward (`0x150f00`). `onInputEvent` has no trigger site in
+    /// `.text` (SATD-artemis-event-callbacks).
     fn fire_event_with(&mut self, slot: EventSlot, file: Option<&str>) -> Result<()> {
         let Some(name) = self.bindings.event_handler(slot).map(str::to_owned) else {
             return Ok(());
@@ -2371,7 +2409,7 @@ impl Machine {
                     return Ok(None);
                 }
                 if let Some(entry) = host_map::native_tag(&tag.name) {
-                    return self.run_native(host, tag, entry.route);
+                    return self.run_native(host, tag, entry.route, origin);
                 }
                 // The framework's own handler declined a name with no native
                 // row: the command is consumed with no capability effect.
@@ -2379,7 +2417,7 @@ impl Machine {
             }
         }
         if let Some(entry) = host_map::native_tag(&tag.name) {
-            return self.run_native(host, tag, entry.route);
+            return self.run_native(host, tag, entry.route, origin);
         }
         self.run_lua_tag(tag)
     }
@@ -2389,6 +2427,7 @@ impl Machine {
         host: &mut dyn HostServices,
         tag: Tag,
         route: Route,
+        origin: Origin,
     ) -> Result<Option<VmYield>> {
         match route.state() {
             State::Handled => {}
@@ -2436,8 +2475,36 @@ impl Machine {
                         })?;
                         let frame = Self::frame(&file, &bytes)
                             .with_context(|| format!("{}: `jump` target", tag.origin()))?;
-                        self.frames.pop();
-                        self.frames.push(frame);
+                        // `jump` (0x1577a0) resolves the container and the label
+                        // into the running frame (0x144a30) and never pushes a
+                        // frame (`0x17eb20` is reached only from the `call`
+                        // helper `0x144ba0` and from `0x1cf561`). A jump the
+                        // stream itself runs therefore re-targets the running
+                        // frame in place, exactly like a same-container jump.
+                        //
+                        // A jump the Lua dispatcher issued (the queue route,
+                        // `0x1c0691`) to *another* container is the guest move
+                        // `0x1cf561` covers: the dispatching frame's cursor has
+                        // to survive it, because `[return]` pops back to it. The
+                        // framework leans on that: `fn.push` jumps to
+                        // `system/script.asb`'s `popfunc%02d`
+                        // (`system/adv/system.lua:442-458`) and expects
+                        // `fn.pop`'s `[return]` (`...:460-476`) to land back on
+                        // the screen it was opened from, and `tags.reset2` pops
+                        // `#getScriptStack() - 1` frames with `[return]` to get
+                        // "back to `first.iet` `*top`"
+                        // (`system/ui/title.lua:313-357`). The reserved frame the
+                        // target runs in is the one `getScriptStack` reports with
+                        // its dispatching command.
+                        let reserved = origin == Origin::Queue
+                            && self.frames.last().is_some_and(|top| top.source != file);
+                        if reserved {
+                            self.frames.push(frame);
+                        } else if let Some(top) = self.frames.last_mut() {
+                            *top = frame;
+                        } else {
+                            self.frames.push(frame);
+                        }
                         self.seek(&label, &tag)?;
                     }
                     None => self.seek(&label, &tag)?,
@@ -2499,14 +2566,19 @@ impl Machine {
             }
             "return" => {
                 tag.only(&[])?;
+                // The framework's own record of the group it closed: `fn.pop`
+                // queues `[return eq=1]` when the function stack it just
+                // emptied carries `stop` (`system/adv/system.lua:469-473`).
+                // The native handler (0x157df0) pops one frame either way, so
+                // the attribute is accepted and not interpreted.
                 self.frames.pop();
                 if self.frames.is_empty() {
-                    // The `return` handler (0x157df0) only pops the script
-                    // stack; what the engine does with an emptied stack is not
-                    // established, so this keeps the terminal yield rather
-                    // than inventing a park. The retail streams refill the
-                    // stack from Lua (`reset2`, `system/ui/title.lua:313-357`),
-                    // not by returning off the bottom.
+                    // The pop helper (0x155c40) answers `[engine+0xb78] == 0`
+                    // to an emptied stack and the handler takes its status-14
+                    // exit arm (0x157e3f). Only frames the dispatcher opened
+                    // (`call`, and the reserved frame a Lua jump opens) can be
+                    // popped off the bottom, so reaching this is the engine's
+                    // own exit and stays terminal.
                     self.halted = true;
                     return Ok(Some(VmYield::Halted));
                 }
@@ -2600,9 +2672,10 @@ impl Machine {
             // through 0x1cd3c0(0, 0, name) where `name` is `autosave.dat`
             // (narrow literal at 0x3d8c9c) when `[engine+0xbb4] == 2` and the
             // empty string (0x32ecea) otherwise (0x15c443..0x15c461). That is
-            // the `autosave allow="2"` mode; the save family is a deliberate
-            // refusal here (`SATD-artemis-native-save`), so the click wait
-            // leaves it unimplemented rather than writing a save.
+            // the `autosave allow="2"` resume load; the shipped boot sets
+            // `allow="1"` (`system_starting`, `system/init.lua`), so the
+            // branch is not reached by this title's flow and stays named here
+            // instead of being implemented off-screen (`SATD-artemis-native-save`).
             "@" => {
                 tag.only(&[])?;
                 self.set_script_status(1)?;
@@ -2645,9 +2718,10 @@ impl Machine {
             // reaches the same object at 0x17845e) clearing every name that
             // does not begin with `g.` (0x7d8304) or `s.` (0x7d8308), i.e. the
             // temporary `t.` class. Only the last has an adapter substrate:
-            // the save family is a deliberate refusal
-            // (`SATD-artemis-native-save`) and `Boot` is read once at boot, so
-            // the first two calls are named here instead of fabricated.
+            // the manager's slot table is rebuilt from the Save mount on
+            // demand (`SATD-artemis-native-save`) and `Boot` is read once at
+            // boot, so the first two calls are named here instead of
+            // fabricated.
             "reset" => {
                 tag.only(&[])?;
                 let cleared = self.bindings.clear_transient_variables();
@@ -2869,6 +2943,13 @@ impl Machine {
             }
             "save" => {
                 self.write_save(host, &tag)?;
+                Ok(None)
+            }
+            // The native `load` (handler RVA 0x15aa80) is the save manager's
+            // read path; the container layer is implemented, the payload
+            // layers below it are named in `load_save`.
+            "load" => {
+                self.load_save(host, &tag)?;
                 Ok(None)
             }
             // The native `flip` (RVA 0x172810) tests the engine's stop flag and
@@ -3697,7 +3778,9 @@ impl Machine {
             .map(|(_, code)| *code)
             .collect();
         for code in codes {
-            if host_map::key_button(code).is_some_and(|bit| pressed & bit != 0) {
+            // The canonical bit and any host surrogate press the code
+            // (`host_map::SURROGATE_KEYS`: TAB→F7 SAVE, SHIFT→F8 LOAD).
+            if host_map::key_press_mask(code).is_some_and(|bit| pressed & bit != 0) {
                 self.fire_key_push(code)?;
             }
         }
@@ -5926,16 +6009,32 @@ impl Machine {
     /// client Save capability under `SAVEPATH`, never to the game install.
     ///
     /// The record section is the established part of the payload; the native
-    /// script-position section and the stream tail are not established and are
+    /// script-position section is read back by [`Self::load_save`] and left
+    /// empty by this writer, and the stream tail is not established. Both are
     /// registered in `SATD.md`, so this writer does not fabricate them.
     fn write_save(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
         tag.only(host_map::SAVE_ATTRIBUTES)?;
         // The native save routine fires `onSave` from inside the variable
         // manager's save entry (0x1cd42a) with `{file=…}` before the
-        // containers are written; the registration is one-shot.
+        // containers are written; the registration is one-shot. The retail
+        // registration is `onSave = "store"` (`system/init.lua:219`), and
+        // `store` runs `saveconv(true)`, whose `e:tag{"var"}` writes are what
+        // the manager then reads. The native `e:tag` dispatches immediately
+        // (0x1c0691), so those writes land in the store before the write; the
+        // adapter's `e:tag` is a queue append, so the queue the handler just
+        // filled is drained here, ahead of the store snapshot.
+        let pending = self.bindings.queued().len();
         let file = tag.attr("file").map(|value| value.into_owned()).unwrap_or_default();
         self.fire_event_with(EventSlot::Save, Some(&file))?;
         self.drain_host_requests()?;
+        if self.bindings.queued().len() > pending {
+            ensure!(
+                self.run_pump_tags(host, pending, 100_000)?.is_none(),
+                "{}: tag `save`: the onSave handler parked on a wait; the native save entry \
+                 (0x1cd3c0) cannot stall inside its own store call",
+                tag.origin()
+            );
+        }
         let mut data = Vec::new();
         let mut global = Vec::new();
         let mut system = Vec::new();
@@ -6011,6 +6110,122 @@ impl Machine {
             records.len(),
             bytes.len(),
             container
+        );
+        Ok(())
+    }
+
+    /// The native `load` tag (handler RVA 0x15aa80): the save manager's read
+    /// path.
+    ///
+    /// The wrapper is `sv.loadstart` (`system/adv/fsave.lua`): the load screen
+    /// (`ui.asb` label `load`, items 100-108) calls it and it queues
+    /// `tag{"load", file=(file..".dat")}`. The manager fires `onLoad` with
+    /// `{file=…}` right after the containers are read (`0x1ce3d9`; the retail
+    /// registration is `onLoad = "restore"`, `system/init.lua:219`, which runs
+    /// `loadconv(true)` and issues the jump to `ui.asb` label `load_next`).
+    ///
+    /// What this layer does: reads the named `BOWS` slot (when `file` is
+    /// present) plus the manager's two defaults `saveg.dat` (`BOWG`) and
+    /// `system.dat` (`BOWX`) through the client Save capability, parses the
+    /// established envelope (`crate::save`), installs every record's raw bytes
+    /// into the variable store, then fires `onLoad`. What it does not do, by
+    /// name: apply the `saveg.dat` script-position frames (the eight words per
+    /// frame are not established — the reader keeps them verbatim and this
+    /// arm logs them), interpret the container tails (reported, not restored),
+    /// and rewind the script stream (the retail `restore` continues through
+    /// Lua `scriptLoad(scr.ip)`, so the adapter does not invent a cursor
+    /// move). A duplicate name across containers takes the last read (named
+    /// slot, then `saveg.dat`, then `system.dat` — the writer's own file
+    /// order); the native read order is not established and no retail file
+    /// carries a duplicate.
+    fn load_save(&mut self, host: &mut dyn HostServices, tag: &Tag) -> Result<()> {
+        tag.only(host_map::SAVE_ATTRIBUTES)?;
+        let storage = host.storage(self.client).map_err(|error| {
+            anyhow::anyhow!(
+                "{}: tag `load`: the client Save capability is unavailable: {error}",
+                tag.origin()
+            )
+        })?;
+        let mut loaded = Vec::new();
+        if let Some(file) = tag.attr("file") {
+            let file = save::file_name(&file)?.to_string();
+            loaded.push((file, save::Container::Slot, true));
+        }
+        loaded.push((save::GLOBAL_FILE.to_string(), save::Container::Global, false));
+        loaded.push((save::SYSTEM_FILE.to_string(), save::Container::System, false));
+        let mut installed = 0usize;
+        for (file, container, required) in loaded {
+            let relative = format!("{}/{}", self.boot.save_path, file);
+            let path = VfsPath::new(Mount::Save, &relative).map_err(|error| {
+                anyhow::anyhow!(
+                    "{}: tag `load`: `{relative}` is not a client Save path: {error}",
+                    tag.origin()
+                )
+            })?;
+            let bytes = match storage.read(&path) {
+                Ok(bytes) => bytes,
+                Err(crysirror_core::Error::NotFound) if !required => {
+                    // The manager's two defaults need not exist on a fresh
+                    // profile; a named slot the caller asked for must.
+                    log::debug!(
+                        target: "crysirror_artemis",
+                        "load: `{relative}` is not present; skipped"
+                    );
+                    continue;
+                }
+                Err(error) => {
+                    bail!(
+                        "{}: tag `load`: reading `{relative}` from the client Save mount failed: \
+                         {error}",
+                        tag.origin()
+                    );
+                }
+            };
+            let parsed = save::parse(&bytes)
+                .with_context(|| format!("{}: tag `load`: `{relative}`", tag.origin()))?;
+            ensure!(
+                parsed.container == container,
+                "{}: tag `load`: `{relative}` carries container {:?}, not {:?}",
+                tag.origin(),
+                parsed.container,
+                container
+            );
+            if !parsed.frames.is_empty() {
+                log::debug!(
+                    target: "crysirror_artemis",
+                    "load: `{relative}` carries {} script-position frame(s) ({}); the native \
+                     cursor application is not established (SATD-artemis-native-save), the \
+                     frames are read verbatim",
+                    parsed.frames.len(),
+                    parsed
+                        .frames
+                        .iter()
+                        .map(|frame| frame.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+            }
+            if !parsed.trailing.is_empty() {
+                log::debug!(
+                    target: "crysirror_artemis",
+                    "load: `{relative}` carries {} trailing byte(s); the native tail is not \
+                     established and is not applied",
+                    parsed.trailing.len()
+                );
+            }
+            for (name, value) in parsed.records {
+                self.bindings.set_variable(&name, &value);
+                installed += 1;
+            }
+        }
+        let file = tag.attr("file").map(|value| value.into_owned()).unwrap_or_default();
+        // `onLoad` fires after the read (`0x1ce3d9`; `system/init.lua:219`
+        // registers `restore`, whose comment reads ロード直後に呼ばれる).
+        self.fire_event_with(EventSlot::Load, Some(&file))?;
+        self.drain_host_requests()?;
+        log::debug!(
+            target: "crysirror_artemis",
+            "loaded `{file}`: {installed} records"
         );
         Ok(())
     }
@@ -6091,12 +6306,34 @@ impl Machine {
                             );
                         }
                         AudioPreparePhase::Ready => {
-                            let resource = receipt.resource.with_context(|| {
-                                format!(
+                            let Some(resource) = receipt.resource else {
+                                // A later request on the same channel replaced
+                                // this preparation; the shared engine reports
+                                // the replaced voice as a Ready receipt with no
+                                // handle. The native lets the newest request win
+                                // and the replaced voice never starts.
+                                let superseded = self
+                                    .pending_audio
+                                    .iter()
+                                    .enumerate()
+                                    .any(|(other, queued)| {
+                                        other > index && queued.channel == pending.channel
+                                    });
+                                if superseded {
+                                    log::debug!(
+                                        target: "crysirror_artemis",
+                                        "audio preparation on channel {} was replaced by a \
+                                         later request; the stale receipt is dropped",
+                                        pending.channel
+                                    );
+                                    self.pending_audio.remove(index);
+                                    continue;
+                                }
+                                bail!(
                                     "audio resource ready without a handle on channel {}",
                                     pending.channel
-                                )
-                            })?;
+                                );
+                            };
                             host.release_audio_resource_preparation(client, pending.ticket)?;
                             let kept = resource;
                             let ticket = host.begin_audio(

@@ -1,10 +1,10 @@
 # Artemis 标题交互：原生驱动模型（设计笔记）
 
-2026-12-08。基线 `fork-main-integration` HEAD `5707a656`。只读证据：`启动程序.exe`
+2026-12-08。基线 `fork-main-integration` HEAD `5707a656`。只读证据：`launcher.exe`
 反汇编（RVA 均指 PE 映像内偏移，`adis.py` 读，从不执行）与仓外解出的
 `system/first.iet`、`system/ui.asb`、`system/adv/mainloop.lua`、`system/ui/title.lua`、
 `system/ui/button.lua`、`system/adv/keyconfig.lua`、`system/csv_android.tbl`。素材副本留在
-`~/.pc2android/analysis/residue/`，游戏目录全程只读。
+a local residue directory，游戏目录全程只读。
 
 本篇只回答一个问题：`system/first.iet` 的 `*title` 块在 `[stop]`（第 55 行）之后，
 原生引擎靠什么驱动标题画面、输入与「开始」。它冻结了适配器下一批的改动面。
@@ -267,7 +267,7 @@ D1 与 D2 的**可观测差异只有一处**：`e:tag` 在 Lua 调用**内部**�
 
 ### 10.3 实测停点
 
-`ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> cargo test -p crysirror-artemis
+`ARTEMIS_CENSUS_GAME=<game dir> cargo test -p crysirror-artemis
 --release`（`8dd10e64`，2026-12-08）的 `test_real_boot_passes_if_gate` 原文：
 
 ```
@@ -353,7 +353,7 @@ batch 7 记录），已经被越过。
 命令与取值：
 
 ```
-ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> \
+ARTEMIS_CENSUS_GAME=<game dir> \
   cargo test -p crysirror-artemis --release -- --nocapture
 ```
 
@@ -470,7 +470,7 @@ with the pass:    seen = "250|250;300|300;"
 
 ### 12.5 实测停点
 
-`ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> cargo test -p crysirror-artemis
+`ARTEMIS_CENSUS_GAME=<game dir> cargo test -p crysirror-artemis
 --release --`（2026-12-08，`137 passed; 0 failed`，`tests/vm.rs` 82 项含 14 个 gated
 探针）的 `boot_passed_if` 原文：
 
@@ -561,7 +561,7 @@ boot_passed_if=title_windows:36:error:queued tag (label `title_windows`, item 74
 
 ### 13.5 实测停点
 
-`ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> cargo test -p crysirror-artemis
+`ARTEMIS_CENSUS_GAME=<game dir> cargo test -p crysirror-artemis
 --release --`（2026-12-08，`141 passed; 0 failed`，`tests/vm.rs` 86 项含 14 个 gated
 探针）的 `boot_passed_if` 原文：
 
@@ -642,7 +642,7 @@ attribute id="901" is outside the accepted vocabulary ["file", "loop", "gain", "
 ### 14.4 实测停点（gated，同一命令）
 
 ```
-ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> \
+ARTEMIS_CENSUS_GAME=<game dir> \
   cargo test -p crysirror-artemis --release
 ```
 
@@ -762,7 +762,7 @@ Lua 表（`system/extend/script.lua:80` `function tags.ex`），所以 `tags.ex`
 ### 15.6 实测停点（gated，同一命令）
 
 ```
-ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> \
+ARTEMIS_CENSUS_GAME=<game dir> \
   cargo test -p crysirror-artemis --release --test vm \
   test_real_boot_title_button_answers_a_pointer -- --nocapture
 ```
@@ -797,7 +797,7 @@ title_click_image_misses={"image/bg/white"}
 命令（末尾一次 gated，`ARTEMIS_CENSUS_GAME` 指向安装目录）：
 
 ```
-ARTEMIS_CENSUS_GAME="…/夜這いする七人の孕女 The Motion" \
+ARTEMIS_CENSUS_GAME="<game dir>" \
   cargo test -p crysirror-artemis --test vm test_real_boot_title_button_answers_a_pointer -- --nocapture
 ```
 
@@ -882,7 +882,7 @@ gated 探针里的 `input` 是 `VmYield::WaitForInput` 的类别名（`tests/vm.
 命令：
 
 ```
-ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> \
+ARTEMIS_CENSUS_GAME=<game dir> \
   cargo test -p crysirror-artemis --release --test vm \
   test_real_boot_title_button_answers_a_pointer -- --nocapture
 ```
@@ -896,20 +896,20 @@ title_click_image_misses={"image/bg/white"}
 title_click_past_stop=1:click2:161:input
 title_click_past_stop=2:click2:181:input
 title_click_past_stop=3:click2:201:input
-title_click_past_stop=4:main:205:error:queued tag (label `main`, item 1297): `[calllua function="tags.fg"]` failed: [string "system/adv/image.lua"]:49: CLua include `:fg/<tachie-unit>.ipt`: the pack holds no such Lua source
+title_click_past_stop=4:main:205:error:queued tag (label `main`, item 1297): `[calllua function="tags.fg"]` failed: [string "system/adv/image.lua"]:49: CLua include `:fg/t07/m/t07ac.ipt`: the pack holds no such Lua source
 ```
 
 读法：`click2` 是每行一次的点击循环，一次按下走
 `clickEnd` → `jump main` → 十对 `scriptMainloop`/`scriptMainAdd` → 下一个
 `click2` 与 `@`，所以前四次都还是 `input`（项号 141→161→181→201）。第五次进入
 正篇：`tags.fg`（`system/adv/image.lua:35-60` `readImage`）按
-`e:isFileExists(px..'.ipt')` 命中后 `e:include(px..'.ipt')`，`px = ":fg/<tachie-unit>"`。
+`e:isFileExists(px..'.ipt')` 命中后 `e:include(px..'.ipt')`，`px = ":fg/t07/m/t07ac"`。
 
 ### 16.5 新停点：`e:include` 不解析魔法路径
 
 停点是**新的一家**，不是本批引入的失败：
 
-- 包内有该条目：`image/fg/<tachie-unit>.ipt`（四个 `pf8` 卷的目录共 13,003 条，
+- 包内有该条目：`image/fg/t07/m/t07ac.ipt`（四个 `pf8` 卷的目录共 13,003 条，
   424 个 `.ipt`），且 `.ipt` 是 Lua 5.1 源码（`docs/native-api/artemis.md`
   「Corrections」节：424/424 解析）。
 - 失败在 `include` 的名字解析：参数是魔法路径 `:fg/...`，`lyc` 侧的
@@ -924,7 +924,7 @@ title_click_past_stop=4:main:205:error:queued tag (label `main`, item 1297): `[c
 
 - **已证**：点击把流从 `title1_next2` 的 `[stop]` 搬进 `game_start`，一路走过
   `save`、`glyph`、`anime` 与十次 `click2` 循环，进到正篇的第一张前景
-  （`tags.fg` → `:fg/<tachie-unit>.ipt`）。即「点开始进正篇」在真实数据上成立到
+  （`tags.fg` → `:fg/t07/m/t07ac.ipt`）。即「点开始进正篇」在真实数据上成立到
   正篇内容的加载调用。
 - **未证**：人工用鼠标/触屏玩通（探针注入 `InputFrame`，不经窗口事件循环、坐标
   变换与渲染），也没有截图。
@@ -1000,7 +1000,7 @@ arm 注释与 `SATD-artemis-reset-scope` 里具名，不造空转。
 命令：
 
 ```
-ARTEMIS_CENSUS_GAME=<夜這いする七人の孕女 The Motion> \
+ARTEMIS_CENSUS_GAME=<game dir> \
   cargo test -p crysirror-artemis --release --test vm \
   test_real_boot_title_button_answers_a_pointer -- --nocapture
 ```
@@ -1013,8 +1013,8 @@ title_click_stop=click2:141:input
 title_click_past_stop=1:click2:161:input
 title_click_past_stop=4:click2:223:input
 title_click_past_stop=12:click2:391:input
-title_click_uploads=[..., "the station background sheet", "the tachie sheets",
-  "the tachie variant sheets", "the tachie variant sheets", ...]
+title_click_uploads=[..., "image/bg/bg18a.png", "image/fg/t07/m/t07ac.png",
+  "image/fg/t07/m/ca.png", "image/fg/t07/m/cb.png", ...]
 title_click_text_runs=63
 title_click_sprites=86
 ```
@@ -1026,8 +1026,8 @@ title_click_sprites=86
 不是契约缺口，而是游戏自己的逐行推进循环。
 
 `main:205` 之后的内容链现在真的画东西：`tags.fg` → `e:include`(`.ipt`) →
-`lyc2` 上传 the tachie sheets 与 `ca.png`/`cb.png`，背景
-the station background sheet，消息行发布 63 条 `TextRun`（含the autosave notice这类 framework
+`lyc2` 上传 `image/fg/t07/m/t07ac.png` 与 `ca.png`/`cb.png`，背景
+`image/bg/bg18a.png`，消息行发布 63 条 `TextRun`（含「已自动保存。」这类 framework
 行）。**可绘内容达成**：精灵上传 86 次、文本 63 条，停点是点击循环本身。
 
 ### 17.6 测试与剩余
@@ -1062,8 +1062,8 @@ the station background sheet，消息行发布 63 条 `TextRun`（含the autosav
   `artemis_include_resolves_the_magic_table` 每轮 3 passed，10 轮 30/30。
 - **gated 探针复跑**（同 §17.5 命令）原文节选：`title_click_stop=click2:141:input`、
   `title_click_past_stop=12:click2:391:input`、`title_click_text_runs=63`、
-  `title_click_sprites=86`，上传含 the station background sheet 与
-  the tachie sheets、`ca.png`、`cb.png`。停点未变，内容链仍可绘。
+  `title_click_sprites=86`，上传含 `image/bg/bg18a.png` 与
+  `image/fg/t07/m/t07ac.png`、`ca.png`、`cb.png`。停点未变，内容链仍可绘。
 
 ## 18. 落地记录（click-wait 批，2026-12-09）
 
@@ -1098,3 +1098,87 @@ the station background sheet，消息行发布 63 条 `TextRun`（含the autosav
 **剩余**：`overrideKey` 的其它 status 值（`0x21` 之外的位组合）与
 `flg.exclick` 的完整生命周期未逐一钉；`SATD-artemis-input-keys` 仍为该面的
 登记项。
+
+## 19. 落地记录（config 批，2026-12-10）
+
+**行为：标题的 config 按钮打开 conf 面。** `bt_config` 行
+`706,628 160x67`（`system/csv_android.tbl:589`，层 `500.bt.4.0`），
+(786,661) 在其内且不在其它已注册按钮内。这条链是本批在零售数据上测得的：
+
+| 步 | 观测 |
+| --- | --- |
+| 悬停 (786,661) | `hovered_layer = 500.bt.4.0` |
+| 按下 | `titlepage = "bt_config"`；`scr.uifunc = "conf"`；`flg.ui` 为表；位置离开 `title1_next2` 进入 `script.asb` 的 `popfunc02` |
+| 下一 tick | `conf_init` 跑完：`conf.dummy = 100`、`gscr.conf.page = 1`，`csv.ui_config1` 第 1 页行建成（`500.sy.1.0`、`500.sy.2`、`500.sy.9.0`），`click/rollover/rollout` 事件注册；`sysvo("open_config")` 的 SE 挂起 |
+| 同一 tick 末 | 位置 `popfunc01:94`，`VmYield::Halted`（空帧栈的 `[return]`，见下） |
+
+数据是否在本 copy：是。`system/ui/config.lua` 在包内（27 KB），
+`csv.ui_config1` 第 1 页 25 行齐全（`conf/bg01`、`conf/back`、`conf/sys`、
+`conf/effect`、`conf/btn01`…），`pa/ui/title/config.png` 也在包内；第 1 页
+九个 `500.sy.*` 层与各自的 `lyevent` 记录是本批的锚点。
+
+脚本链：`title_click` 的 `bt_config` 分支 `se_ok() adv_config()`
+（`system/ui/title.lua:136`）→ `adv_config` 是 `sysvo("open_config")
+open_ui('conf')`（`system/adv/adv.lua:159`）→ `open_ui` 写
+`scr.uifunc`、`setonpush_ui()`、`fn.push("ui", exec)`
+（`system/adv/adv.lua:60-102`）→ `fn.push` 跳到
+`system/script.asb` 的 `popfunc02`（`system/adv/system.lua:442-458`）→
+`fn.pop` 依次跑 `msg_hide` 与 `conf_init`（`:460-476`）→
+`conf_init` 置 `conf.dummy`、`config_page` 建 `csv.ui_config1`
+（`system/ui/config.lua:15-32,150-163`）。
+
+**跨文件 `jump` 之后 `[return]` 的恢复帧（§20 关闭）。** `fn.pop` 在栈空时
+`tag{"return", eq=1}` 再 `stop2()`（`system/adv/system.lua:469-473`）；原生
+`return` 处理器 `0x157df0` 先调弹栈助手 `0x155c40`，栈计数
+`[engine+0xb78] == 0` 时回 al=1，处理器随即写状态 14（`0x157e3f`）并走
+`exit` 的停机路径。当时本端口把 `fn.push` 的跨文件 `jump` 实现成"弹掉再压入"，
+于是排队的 `return` 弹空栈，结果为 `VmYield::Halted`。`.text` 里对帧栈
+`push_back`（`0x17eb20`）的调用点只有 `call` helper `0x144ba0`（`0x157d1f`）
+与 `0x1cf561`——`jump` 不 push，所以这一帧来自 `0x1cf561` 的派发压栈（见 §20），
+不是 jump。未改写标题脚本；该帧的关闭记录见 §20，
+`SATD-artemis-script-stop-resume` 只余状态单元的 Open。
+
+**实现**：`Machine::global_path`（点路径读 `scr`/`flg`/`gscr` 单元，供
+gated 探针命名打开的面）。测试（均 gated）：
+`artemis_title_config_button_opens_the_conf_screen`、
+`artemis_title_config_press_outside_opens_no_conf`。
+
+## 20. 落地记录（frame 批，2026-12-10）
+
+**行为：config 面开合一个来回后回到标题，会话不终止。** 本批把 §19 命名 Open
+的帧语义按零售脚本的用法补上：派发器（Lua 侧 `e:tag`/`e:enqueueTag` 入队，
+`0x1c0691` 立即派发）在目标容器与当前帧不同的时候压一个保留帧，跳转在该帧里
+执行，发起的流保持为基帧。
+
+证据（均为零售原文与本 crate 记录）：
+
+| 事实 | 来源 |
+| --- | --- |
+| `fn.push(name,p)` 以 `e:tag{"jump", file="system/script.asb", label=("popfunc%02d")}` 打开面 | `system/adv/system.lua:442-458` |
+| `fn.pop` 组空时排队 `tag{"return", eq=1}` 再 `stop2()` | `system/adv/system.lua:460-476` |
+| `popfunc10`…`popfunc01` 各一条 `[calllua fn.pop]`，`popfunc01` 之后是 `[return]` | `system/script.asb`（条目段实测） |
+| `title_init` 以 `e:tag{"jump", file="system/ui.asb", label="title1_next"}` 进标题流 | `system/ui/title.lua:53-56` |
+| 框架要求基帧是 `first.iet`：`tags.reset2` 的注释说明清空的栈要能 `[return]` 回到 `first.iet` 的 `*top`，并 `for i=2,#ss do e:tag{"return"} end` | `system/ui/title.lua:313-357` |
+| `releaseStack` 读 `ss[#ss-1].reservedCommands[#].parameter.handler`，命中就 `e:tag{"return"}` 释放上层帧 | `system/adv/func.lua:412-422` |
+| 帧栈 `push_back`（`0x17eb20`）调用点只有 `call` helper `0x144ba0`（`0x157d1f`）与 `0x1cf561`；`jump` 走 `0x144a30` 不 push；空栈 = 状态 14（`0x157e3f`） | `docs/native-api/artemis.md`、§19 |
+
+读法：`jump` 不压帧，`fn.push` 的跳转却必须让发起的流活下来，所以那一帧只能来自
+`0x1cf561` 的派发压栈；`reset2` 的「弹 `#ss-1` 帧回到 first.iet」与
+`releaseStack` 的 `reservedCommands.parameter.handler` 正是该帧的消费者。
+
+**实现**：`src/vm.rs` `run_native` 的 `jump` 臂。流内 `[jump]`（`Origin::Stream`）
+与同容器跳转把目标容器就地写回运行帧（`0x144a30`）；队列派发（`Origin::Queue`）
+且目标容器不同于运行帧时压入保留帧。`Machine::script_stack` 按 `getScriptStack`
+的形状（自底向上 `(source, cursor)`）对外报告帧栈，供探针区分基帧与保留帧。
+`return` 的空栈臂保持原生的状态 14（`VmYield::Halted`）。
+
+**测试**（fixture，无数据依赖）：`artemis_lua_jump_keeps_the_issuing_frame_as_the_base`
+—— 队列 `jump` 后 `getScriptStack` 深度 2、上层 `system/sub.iet`、下层
+`system/first.iet`，`[return]` 回到发起流并把它推到 `[stop]`；同一容器语义的
+反例（流内 `[jump]`）深度 1，`[return]` 走 `VmYield::Halted`。
+
+**测试**（gated，`ARTEMIS_CENSUS_GAME`）：`artemis_conf_round_trip_returns_to_the_title`
+—— 按下 (786,661) 后继续推进：`gscr.conf.page = 1`、`500.sy.1.0/2/9.0` 建成，
+任何一帧都不出现 `VmYield::Halted`，机器停在停靠态，且帧栈与按下前逐项相同
+（`system/first.iet` 基帧 + `system/ui.asb` 标题帧，游标未变）。
+

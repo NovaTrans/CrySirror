@@ -621,6 +621,21 @@ through `HostServices::warp_pointer`, `hide`/`autohide` as adapter state) and
 `rclick` (`allow`/`file` cells) to `Dispatched`; the input pump and rclick
 menu consumers of those cells stay unmodelled, which is recorded on the rows.
 
+**Update 2026-12-10 (param.key delivery).** `param.key` reaches a
+`setonpush` handler: the pump hands the stored tag sheet back to the
+dispatcher, whose `calllua` body passes the map as the call table
+(`0x158080`), so `setonpush_calllua`'s `tonumber(param.key)`
+(`system/adv/keyconfig.lua:85`) sees the registered code. The handler's own
+`e:isDown`/`isDownEdge` reads see the surrogate press on the code the record
+names: `TAB` (VK 9, unbound) presses VK_F7 (118), `isDown(118)` and
+`isDownEdge(118)` answer true, and `isDown(9)` stays false; `SHIFT` presses
+VK_F8 (119) the same way. Retail evidence: the ADV opens `scr.uifunc = "save"`
+on TAB and `"load"` on SHIFT (`advkey.def` rows 118/119,
+`system/adv/adv.lua:159-161`). Tests:
+`artemis_param_key_reaches_the_handler_with_the_surrogate_state`,
+`artemis_param_key_unregistered_press_delivers_no_key`,
+`artemis_param_key_presses_the_save_action_on_the_retail_adv`.
+
 **Closure evidence.** A key-by-key table with an input frame driving each
 mapped code (ENTER is exercised by
 `artemis_key_queries_read_the_shared_input_frame`), the wait grammars
@@ -770,9 +785,18 @@ handler (0x171b00) removes by selector, and the record stores `file`/`label`
 plus the selector (`key`/`id`/`button`) and the `penetration`/`keyrepeat`
 flags (`src/vm.rs` `CallbackRecord`). The framework's `handler`/`function`/
 `adv`/`ui`/`btn` keys are carried because the native bodies never look them
-up (they belong to the Lua `setonpush_calllua` dispatcher). The event pump
-that would fire a record from the native seams is not modelled, so the
-registry is the established part.
+up (they belong to the Lua `setonpush_calllua` dispatcher). The pump is
+modelled for the two families this copy drives: a layer hit sends the
+`lyevent` record (`Machine::fire_layer_event`) and a pressed key code sends
+its `setonpush` record with the whole registered sheet as the handler's table
+argument (`Machine::fire_key_push`). Measured 2026-12-10: a surrogate press of
+TAB (VK_F7 surrogate, `host_map::SURROGATE_KEYS`) fires the 118 record with
+`param.key` = the registered selector `"118"`, and the handler's own
+`e:isDown(118)`/`e:isDownEdge(118)` read true while `e:isDown(9)` (VK_TAB)
+reads false; the retail ADV then opens `scr.uifunc = "save"`
+(`artemis_param_key_reaches_the_handler_with_the_surrogate_state`,
+`artemis_param_key_presses_the_save_action_on_the_retail_adv`). The other
+event seams stay unmodelled.
 
 The layer form is `lyevent` (handler RVA 0x16a460, registered at 0x14ad41 for
 the name at RVA 0x3d8690), `Dispatched` since batch 8. Its body pushes four
@@ -886,12 +910,36 @@ therefore resumes on the cursor move a jump performs
 (`docs/validation/artemis-title-interaction.md` §9 ❓1, §10.5): a `jump` that
 arrives while the stream is halted clears the halt and writes status 0.
 
+**Update 2026-12-10 (the title's config return): closed.** The `[return]` a
+`fn.pop` queues when its Lua stack empties (`system/adv/system.lua:469-473`)
+had no frame to restore after `open_ui`'s cross-file `jump`: `jump` seeks
+through `0x144a30` (container/label resolution only), while the sole frame
+`push_back` (`0x17eb20`) is called from the `call` helper `0x144ba0`
+(`0x157d1f`) and `0x1cf561` — so a jump never pushes, and the adapter modelled
+the jump as a pop-and-push that left one frame. The retail title returns to
+itself after the config screen, so a frame survives the jump: `0x1cf561` is the
+dispatcher's push for a command the Lua side issued, which is why
+`tags.reset2` can pop `#getScriptStack() - 1` frames with `[return]` to get back
+to `first.iet` `*top` (`system/ui/title.lua:313-357`) and `releaseStack` reads
+the frame below the top's `reservedCommands[…]{"parameter"}{"handler"}`
+(`system/adv/func.lua:412-422`). The jump arm now re-targets the running frame
+for a stream `[jump]` (0x144a30) and runs a queue-dispatched jump to another
+container in a reserved frame on top of it, so `fn.pop`'s `[return]` pops that
+frame and the title's own stream resumes. Evidence:
+`docs/validation/artemis-title-interaction.md` §20, and the gated
+`artemis_conf_round_trip_returns_to_the_title`.
+
 **Remaining work.** Locate the native resume writer — the input pump that
 delivers a registered handler is the remaining candidate — and replace this
-model with its cell write and its ordering against the handler call.
+model with its cell write and its ordering against the handler call. The
+reserved-command tables of a frame are still not modelled
+(`docs/native-api/artemis.md`, `getScriptStack`), so `releaseStack` reads an
+empty list and releases nothing.
 
 **Closure evidence.** A call-site or cell-write trace showing status leaving 3,
 plus a boot whose click continues the stream without the jump-driven resume.
+The frame half is closed by the gated round trip above; the status cell remains
+this row's open part.
 
 ## SATD-artemis-explicit-unsupported
 
@@ -981,7 +1029,7 @@ byte format would corrupt the native save payload.
 `pluto.persist`/`unpersist` round trip whose payload the native engine accepts.
 
 **Closed 2026-12-06 (leaf 07.10).** The premise of a pack-provided module was
-false: `pluto` is a static C module of `启动程序.exe` (module table VA
+false: `pluto` is a static C module of `launcher.exe` (module table VA
 0x89411c), and the shared VM is pure Rust. The adapter now installs the two
 entries as the `pluto` global, reimplemented from the binary's wire format
 (`src/pluto.rs`); the original text above is kept as the record. Evidence:
@@ -1361,7 +1409,7 @@ handle, plus a test that asserts the boot error is reported at creation.
 
 **Scope and current location.** `src/pluto.rs` `decode`/`encode` and the Lua
 bridge `to_wire`/`from_wire`. The serializer is installed as the `pluto` global
-(`persist`/`unpersist`), reimplemented from the wire format in `启动程序.exe`
+(`persist`/`unpersist`), reimplemented from the wire format in `launcher.exe`
 (`persist` VA 0x641110, `unpersist` VA 0x642ac0, module table VA 0x89411c).
 
 **Detail.** The recovered grammar covers nil, the 32-bit integer head, and

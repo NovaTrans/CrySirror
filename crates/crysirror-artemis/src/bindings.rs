@@ -1074,9 +1074,11 @@ impl Host for Bindings {
                 // 0x143680) walks the nearest nonzero key-state word at or
                 // below the code and then the per-key event slot: down is
                 // `state & 4` with event 1..=3, down edge `state & 8` with
-                // event 1, up edge `state & 16` with event 4.
+                // event 1, up edge `state & 16` with event 4. The code's
+                // canonical bit plus any host surrogate bit presses it
+                // (`host_map::SURROGATE_KEYS`: TAB→F7, SHIFT→F8).
                 let code = Self::number_arg(args, &name)?;
-                let mask = host_map::key_button(code);
+                let mask = host_map::key_press_mask(code);
                 let forced = self
                     .key_overrides
                     .range(..=code)
