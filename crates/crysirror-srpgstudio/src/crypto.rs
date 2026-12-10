@@ -239,9 +239,11 @@ pub fn decrypt(schedule: &KeySchedule, stored: &[u8]) -> Result<Vec<u8>> {
 
 /// Decrypt one `data.dts` record payload.
 ///
-/// The payload is one keystream over every part of the record, so the caller
-/// receives the concatenated plaintext and slices it by the record's part
-/// lengths.
+/// The call applies one keystream over the exact stored length. An
+/// offset-indexed group record stores several parts and the game encrypted each
+/// part separately, so a caller that carries part lengths must call this once
+/// per part ([`crate::archive::sdts::read_group_parts`]); one call over the
+/// concatenated payload is only the stored form of a single-part record.
 pub fn decrypt_record(schedule: &KeySchedule, payload: &[u8]) -> Result<Vec<u8>> {
     if schedule.alg != KeyAlg::Rc4 || schedule.mask.is_some() {
         bail!(

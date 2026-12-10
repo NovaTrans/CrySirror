@@ -18,6 +18,17 @@ use crysirror_srpgstudio::script_js::{
     Js, LoadReport, RootDispatch, SRPG_STUDIO_JS, engine_hooks, inventory,
 };
 
+/// FNV-1a over the directory text's UTF-8 bytes: retail names stay out of the
+/// repository while the pins keep the exact content.
+fn text_digest(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 fn utf16z(text: &str) -> Vec<u8> {
     let mut bytes: Vec<u8> = text
         .encode_utf16()
@@ -122,7 +133,7 @@ fn srpg_js_loads_all_script_units_in_definition_order() -> Result<()> {
                 "order.push('third'); var replaced = defineObject({ tag: 'kept' }, { tag: 'ignored' });",
             ),
         ),
-        ("CursorEx\\カーソル.png", b"\x89PNG\r\n\x1a\n".to_vec()),
+        ("CursorEx\\sample.png", b"\x89PNG\r\n\x1a\n".to_vec()),
     ]);
     let mut js = js();
     let report: LoadReport = js.load_store(&store, &mut reader)?;
@@ -246,7 +257,11 @@ fn srpg_js_single_interpreter_only() {
             continue;
         }
         let source = fs::read_to_string(&path).expect("source");
-        if source.contains("boa_engine") {
+        // The invariant is one interpreter *instance per session*: only the
+        // script host builds a `Context`. `draw.rs` builds native objects
+        // inside the context it is handed, so it names the crate without
+        // constructing a second interpreter.
+        if source.contains("Context::default") {
             owners.push(
                 path.file_name()
                     .expect("name")
@@ -325,14 +340,18 @@ fn srpg_js_loads_retail_store_when_gated() -> Result<()> {
     let mut js = js();
     let report = js.load_store(scripts, &mut file)?;
     assert_eq!(report.units, 255);
-    // Unit 219 (`ユニット一覧.js`) writes `var i、unit, dataList;`: an ideographic
-    // comma no JavaScript grammar accepts. This copy's `game.ini` carries
-    // `ScriptErrorTerminate=0`, so the engine logs the error and keeps the rest
-    // of the store; 36 later units still evaluated.
+    // Unit 219's declaration carries an ideographic comma no JavaScript
+    // grammar accepts (the file name is pinned by digest). This copy's
+    // `game.ini` carries `ScriptErrorTerminate=0`, so the engine logs the
+    // error and keeps the rest of the store; 36 later units still evaluated.
     assert_eq!(report.evaluated, 254, "{:?}", report.failed);
     assert_eq!(report.failed.len(), 1, "{:?}", report.failed);
     let (unit, error) = &report.failed[0];
-    assert_eq!(unit, "ユニット一覧.js");
+    assert_eq!(
+        text_digest(unit),
+        0xf0a6_8eb2_574f_c58f,
+        "unit 219's script name matches the measured text"
+    );
     assert!(
         error.contains('、') && error.contains("673"),
         "the error locates the invalid character: {error}"
@@ -340,3 +359,4 @@ fn srpg_js_loads_retail_store_when_gated() -> Result<()> {
     assert_eq!(report.root_members, Vec::<String>::new());
     Ok(())
 }
+

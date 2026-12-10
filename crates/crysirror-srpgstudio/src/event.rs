@@ -82,6 +82,13 @@ use anyhow::{Context, Result, bail};
 /// `load` was read only as a prefix.
 pub const SATD_EVENT_PARAMS: &str = "SATD-srpgstudio-event-params";
 
+/// Command type of `MessageShow`, the factory's zero case (`load` `0x486A60`).
+///
+/// The native event draw layer passes this type as its command wherever it
+/// asks for the message window (`0x404E3D..0x404E4A` pushes `0`), and the
+/// `MessageShow` wrapper (`0x4E012C`) is the one this port read.
+pub const MESSAGE_SHOW: u32 = 0;
+
 /// `MoveResult.SELECT`: the command's selection resolved.
 pub const MOVE_SELECT: i32 = 0;
 /// `MoveResult.CANCEL`: the command was cancelled.
@@ -420,12 +427,83 @@ pub struct CommandClass {
     /// Fields in read order; the `u32 index` of `loadDataList` precedes them.
     pub fields: &'static [Field],
     /// The store class that implements this command's cycle. `None` means the 32
-    /// classes this copy ships carry no class of this command's name, so neither
-    /// its cycle nor whether `game.exe` implements it alone is established.
+    /// classes this copy ships carry no class of this command's name; the native
+    /// side is then either [`CommandClass::native`] or still unread.
     pub cycle: Option<&'static str>,
+    /// The cycle of a command whose script container is `null` in
+    /// `EventCommandManager._getEventCommandContainer`, measured in the native
+    /// event driver. `None` when the class is a script class or its native
+    /// cycle is not read.
+    pub native: Option<NativeCycle>,
     /// Set when only a prefix of the `load` was read: a record of this class then
     /// fails by name instead of being decoded half-way.
     pub unread: Option<&'static str>,
+}
+
+/// The EXE-side cycle of a command the store ships no class for.
+///
+/// `EventCommandManager._getEventCommandContainer` maps these types to `null`
+/// — "the event is not supported at the script level in a current version. The
+/// implementation of the event is done at the EXE side" — so their enter/move
+/// runs in `game.exe`, not in the `eventcommand\*.js` classes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeCycle {
+    /// `EventCommandType.VICTORYMAP` (`1401`, `0x579`), the class of `load`
+    /// `0x486B80` (three words at `+0xC`/`+0x10`/`+0x14`).
+    ///
+    /// The driver's enter arm (`0x40F19D..0x40F2B6`) stores the three words into
+    /// the session cells `+0x56FA4`/`+0x56FA8`/`+0x56FAC`, resets the event
+    /// message/scene state (`0x412600`), clears the map-object list's `+0xDC`
+    /// cells, sets `+0x4F1E0 = 0` and `+0x2B8 = 1`, and continues to the next
+    /// command in the same pass — the command takes no per-frame move and its
+    /// enter does not set the event's `PENDING` exit code (`0x411130` does not
+    /// list `0x579`), so `EventCommandManager.returnEnterCode` answers
+    /// `NOTENTER` after it.
+    VictoryMap,
+}
+
+/// What one native command did when it ran.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeEffect {
+    /// [`NativeCycle::VictoryMap`]: the three cells the command's record wrote.
+    VictoryMap {
+        /// The next map id (`+0x56FA4`).
+        next_map_id: u32,
+        /// The rest-save type (`+0x56FA8`).
+        rest_save_type: u32,
+        /// The map-victory display flag (`+0x56FAC`).
+        map_victory_displayable: u32,
+    },
+}
+
+impl NativeCycle {
+    /// What this command does when its one enter call runs.
+    ///
+    /// The record must carry the class's decoded words exactly; a record whose
+    /// word count differs cannot be one of this class's records and fails by
+    /// name instead of reading neighbouring fields.
+    pub fn effect(self, record: &CommandRecord) -> Result<NativeEffect> {
+        match self {
+            NativeCycle::VictoryMap => {
+                let words = record.words();
+                if words.len() != 3 {
+                    bail!(
+                        "srpgstudio event: the {} record at {:#x} carries {} word(s); the \
+                         class's `load` (0x486B80) reads three (+0xC/+0x10/+0x14), so the \
+                         record is not decoded and the command cannot run",
+                        record.class.class,
+                        record.offset,
+                        words.len()
+                    );
+                }
+                Ok(NativeEffect::VictoryMap {
+                    next_map_id: words[0],
+                    rest_save_type: words[1],
+                    map_victory_displayable: words[2],
+                })
+            }
+        }
+    }
 }
 
 /// The command classes whose `load` was read, in type order.
@@ -442,6 +520,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486A60,
         fields: &[Field::Word, Field::Word, Field::Word, Field::Word, Field::Text],
         cycle: Some("MessageShowEventCommand"),
+        native: None,
         unread: None,
     },
     // Three words, no text (`0x486B80`). The store ships no `MessageErase`
@@ -452,6 +531,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486B80,
         fields: &[Field::Word, Field::Word, Field::Word],
         cycle: None,
+        native: None,
         unread: None,
     },
     // Two words, three more when the tag reaches 0x40F (`+0x1C`, `+0x20`,
@@ -469,6 +549,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
             Field::Text,
         ],
         cycle: Some("MessageTeropEventCommand"),
+        native: None,
         unread: None,
     },
     // Two words, one more word when the tag reaches 0x40F, then one text
@@ -479,6 +560,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486C50,
         fields: &[Field::Word, Field::Word, Field::GatedWord, Field::Text],
         cycle: Some("StillMessageEventCommand"),
+        native: None,
         unread: None,
     },
     // Four words, then one text (`0x486A60`).
@@ -488,6 +570,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486A60,
         fields: &[Field::Word, Field::Word, Field::Word, Field::Word, Field::Text],
         cycle: Some("MessageScrollEventCommand"),
+        native: None,
         unread: None,
     },
     // Two words, then one text (`0x486AF0`).
@@ -497,6 +580,7 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486AF0,
         fields: &[Field::Word, Field::Word, Field::Text],
         cycle: Some("MessageTitleEventCommand"),
+        native: None,
         unread: None,
     },
     // `0x486DC0` reads two words and then continues into the accessor set the
@@ -508,11 +592,26 @@ pub const COMMAND_CLASSES: &[CommandClass] = &[
         load: 0x486DC0,
         fields: &[Field::Word, Field::Word],
         cycle: Some("ChoiceShowEventCommand"),
+        native: None,
         unread: Some(
             "its `load` was read through two `u32` only; the accessor set of the unit body \
              (`isTwoLines`, `getMessage(i)`, `getIconResourceHandle(i)`, `getSelfSwitchId(i)`) \
              does not fix the remaining field order",
         ),
+    },
+    // Three words, no text (`0x486B80`, vtable `0x4E1DCC` of factory case
+    // `0x48642F`). `EventCommandType.VICTORYMAP` is `1401` (`0x579`) in
+    // `executive\executive-eventcommandmanager.js`, whose
+    // `_getEventCommandContainer` maps the type to `null`; the enter arm at
+    // `0x40F19D` runs the command in `game.exe` (see [`NativeCycle`]).
+    CommandClass {
+        id: 0x579,
+        class: "VictoryMap",
+        load: 0x486B80,
+        fields: &[Field::Word, Field::Word, Field::Word],
+        cycle: None,
+        native: Some(NativeCycle::VictoryMap),
+        unread: None,
     },
 ];
 
@@ -967,6 +1066,210 @@ pub fn locate_page_list(section: &[u8], start: usize, tag: u32) -> Result<Locate
     )
 }
 
+/// One command-layout entry: the data record `root.getBaseData()` answers
+/// through `getCommandLayoutList(type).getData(i)`.
+///
+/// Wire order (verified byte-level against the retail section, 2026-12-07:
+/// five lists at `0x1484F2E..0x1485A1A`, 10/23/21/21/2 records, 77/77): the
+/// stored index, the visible/action/layout words, one condition word, the two
+/// `(kind, index)` condition words exactly when that word is non-zero, then
+/// the UTF-16LE name blob (u32 byte length including the NUL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutRecord {
+    /// The `u32` `loadDataList` stores in the record's `+8`.
+    pub index: u32,
+    /// `getCommandVisibleType`: `CommandVisibleType` (`SHOW` 0, `SWITCH` 1,
+    /// `TESTPLAY` 2, `HIDE` 3, `constants\constants-enumeratedtype.js`).
+    pub visible: u32,
+    /// `getCommandActionType`: `CommandActionType` id.
+    pub action: u32,
+    /// The `CommandLayoutType` the record belongs to (`TITLE` 0 …
+    /// `UNITMARSHAL` 4); every record of one list carries the list's type.
+    pub layout: u32,
+    /// The referenced `(kind, index)` pair a conditional record carries.
+    ///
+    /// Present exactly when the stored condition word is non-zero; the pair's
+    /// semantics are the decoder's open item (`docs/validation/…`, loader
+    /// report 2026-12-07).
+    pub condition: Option<(u32, u32)>,
+    /// `getName`, without the stored NUL terminator.
+    pub name: String,
+    /// Offset of the record's first word inside the section.
+    pub offset: usize,
+}
+
+/// One command-layout list (`getCommandLayoutList(type)`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LayoutList {
+    /// The `CommandLayoutType` this list holds.
+    pub layout: u32,
+    pub records: Vec<LayoutRecord>,
+    /// Offset one past the last record's text.
+    pub end: usize,
+}
+
+/// The number of `CommandLayoutType` values (`constants\constants-enumeratedtype.js`:
+/// `TITLE` 0, `BATTLESETUP` 1, `MAPCOMMAND` 2, `REST` 3, `UNITMARSHAL` 4).
+pub const COMMAND_LAYOUT_TYPES: u32 = 5;
+
+/// `CommandVisibleType.SWITCH`: the record carries its switch reference.
+pub const COMMAND_VISIBLE_SWITCH: u32 = 1;
+
+/// `CommandVisibleType` values the store defines (`SHOW` 0, `SWITCH` 1,
+/// `TESTPLAY` 2, `HIDE` 3).
+const COMMAND_VISIBLE_MAX: u32 = 3;
+
+/// Upper bound for one layout list: this copy's largest is 23.
+const MAX_LAYOUT_RECORDS: u32 = 256;
+
+/// Whether `action` is one of the ids `CommandActionType` names.
+fn command_action_known(action: u32) -> bool {
+    matches!(
+        action,
+        0..=2 | 10..=17 | 20..=27 | 30..=35 | 40..=44
+    )
+}
+
+/// Decode one command-layout list at `offset`.
+///
+/// A record is the stored index word, `visible`, `action`, `layout`, the two
+/// switch words when `visible` is `SWITCH`, and the name text. The
+/// `layout` word is checked against the list's expected type, and the action
+/// against `CommandActionType`'s vocabulary, so arbitrary bytes cannot pass as
+/// a list.
+fn decode_layout_list(section: &[u8], offset: usize, expected: u32) -> Result<LayoutList> {
+    let count = word_at(section, offset, "command layout count")?;
+    if count == 0 || count > MAX_LAYOUT_RECORDS {
+        bail!(
+            "srpgstudio event: command layout list at {offset:#x} declares {count} records \
+             (limit {MAX_LAYOUT_RECORDS}, at least one)"
+        );
+    }
+    let mut cursor = offset + 4;
+    let mut records = Vec::with_capacity(count as usize);
+    for _ in 0..count {
+        let record_at = cursor;
+        let index = word_at(section, cursor, "command layout index")?;
+        cursor += 4;
+        let visible = word_at(section, cursor, "command visible type")?;
+        cursor += 4;
+        if visible > COMMAND_VISIBLE_MAX {
+            bail!(
+                "srpgstudio event: command layout record at {record_at:#x} declares visible \
+                 type {visible} (CommandVisibleType has 0..={COMMAND_VISIBLE_MAX})"
+            );
+        }
+        let action = word_at(section, cursor, "command action type")?;
+        cursor += 4;
+        if !command_action_known(action) {
+            bail!(
+                "srpgstudio event: command layout record at {record_at:#x} declares action \
+                 {action}, which CommandActionType does not name"
+            );
+        }
+        let layout = word_at(section, cursor, "command layout type")?;
+        cursor += 4;
+        if layout != expected {
+            bail!(
+                "srpgstudio event: command layout record at {record_at:#x} carries layout \
+                 type {layout}, not the list's {expected}"
+            );
+        }
+        if index != records.len() as u32 {
+            bail!(
+                "srpgstudio event: command layout record at {record_at:#x} carries index \
+                 {index}, not the list position {}",
+                records.len()
+            );
+        }
+        let condition_type = word_at(section, cursor, "command condition type")?;
+        cursor += 4;
+        let condition = if condition_type != 0 {
+            let kind = word_at(section, cursor, "command condition kind")?;
+            cursor += 4;
+            let number = word_at(section, cursor, "command condition index")?;
+            cursor += 4;
+            Some((kind, number))
+        } else {
+            None
+        };
+        let (name, next) = text_at(section, cursor)?;
+        cursor = next;
+        records.push(LayoutRecord {
+            index,
+            visible,
+            action,
+            layout,
+            condition,
+            name: name.trim_end_matches('\0').to_string(),
+            offset: record_at,
+        });
+    }
+    Ok(LayoutList {
+        layout: expected,
+        records,
+        end: cursor,
+    })
+}
+
+/// One command-layout run the section scan accepted.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocatedLayouts {
+    /// Offset of the first list's `u32 count` inside the section.
+    pub offset: usize,
+    /// The five lists in `CommandLayoutType` order.
+    pub lists: Vec<LayoutList>,
+}
+
+/// Decode the run of five layout lists starting at `offset`.
+fn decode_layout_run(section: &[u8], offset: usize) -> Result<Vec<LayoutList>> {
+    let mut cursor = offset;
+    let mut lists = Vec::with_capacity(COMMAND_LAYOUT_TYPES as usize);
+    for expected in 0..COMMAND_LAYOUT_TYPES {
+        let list = decode_layout_list(section, cursor, expected)?;
+        cursor = list.end;
+        lists.push(list);
+    }
+    Ok(lists)
+}
+
+/// Find the five `CommandLayoutType` lists the section carries.
+///
+/// The native loader reaches them through the data-section class sequence
+/// (`0x45CE5A` onward), which the port does not decode; the lists are
+/// addressed by structure like the page list. A candidate must yield all five
+/// lists in order: non-empty, `layout` equal to the list's position, every
+/// action named by `CommandActionType`, every visible type inside
+/// `CommandVisibleType`, every name a non-empty UTF-16 text, and the word after
+/// the fifth list names a following record (`1..=4096`). `docs/native-api/srpgstudio.md`
+/// records the offset this finds in the retail copy and the table it decodes.
+pub fn locate_command_layouts(section: &[u8], start: usize) -> Result<LocatedLayouts> {
+    for offset in (start..section.len().saturating_sub(16)).step_by(2) {
+        let Ok(lists) = decode_layout_run(section, offset) else {
+            continue;
+        };
+        if lists.iter().any(|list| {
+            list.records.is_empty() || list.records.iter().any(|record| record.name.is_empty())
+        }) {
+            continue;
+        }
+        let end = lists.last().map_or(offset, |list| list.end);
+        let next = match section.get(end..end + 4) {
+            Some(bytes) => u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
+            None => continue,
+        };
+        if !(1..=4096).contains(&next) {
+            continue;
+        }
+        return Ok(LocatedLayouts { offset, lists });
+    }
+    bail!(
+        "srpgstudio event: no command layout table in the {}-byte data section (the scan starts \
+         at {start:#x}); the copy carries no five-list CommandLayoutType run",
+        section.len()
+    )
+}
+
 /// What the command object answers for one accessor.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccessorAnswer {
@@ -1032,14 +1335,13 @@ impl CommandObject {
     /// table has an entry per type, not a null for unknown ones).
     pub fn accessors(&self) -> &'static [&'static str] {
         match self.type_id {
-            0 => MESSAGE_SHOW_ACCESSORS,
+            MESSAGE_SHOW => MESSAGE_SHOW_ACCESSORS,
             _ => &[],
         }
     }
 
     /// Answer one accessor.
-    pub fn answer(&self, name: &str) -> AccessorAnswer {
-        if !self.accessors().contains(&name) {
+    pub fn answer(&self, name: &str) -> AccessorAnswer {        if !self.accessors().contains(&name) {
             return AccessorAnswer::Refused(
                 "the accessor is not one the type's interface declares",
             );
@@ -1194,52 +1496,91 @@ pub enum Frame {
         /// Move calls the command has taken so far.
         moves: u32,
     },
+    /// The current command is EXE-side (its script container is `null`) and ran
+    /// its native enter in this frame; the effect is the caller's to apply.
+    ///
+    /// The native driver runs such a command in the enter pass and continues to
+    /// the next command in the same pass, so the machine has already advanced
+    /// (or ended) when this frame is returned.
+    Native {
+        /// Record index of the command inside its list.
+        record: usize,
+        /// Command type the list was keyed by.
+        type_id: u32,
+        /// What the native body did.
+        effect: NativeEffect,
+    },
     /// No command is left: the list ended and the session has no event work.
     End,
 }
 
-/// The event machine: a decoded command list run one cycle call per frame.
-///
 /// The engine's frame order is one enter or one move call per command
 /// (`ScriptCall_Enter`/`ScriptCall_Move` are the engine's own hooks for it),
 /// with the command's class body answering and the next command starting at the
 /// boundary. The machine holds no clock and no randomness, so one list and one
 /// answer sequence always produce one frame trace.
+///
+/// A command the store ships no class for but whose native cycle was read
+/// ([`NativeCycle`]) runs in one [`Frame::Native`] step: its enter executes and
+/// the machine continues, because the native driver runs those commands in its
+/// own enter pass and gives them no per-frame move.
 #[derive(Debug)]
 pub struct Machine {
     commands: Vec<CommandRecord>,
     program: usize,
-    cycle: Option<Cycle>,
+    cycle: Option<Running>,
     frames: u64,
-    /// The record the machine stopped on because its class has no script cycle.
+    /// The record the machine stopped on because its class has no cycle.
     halted: Option<usize>,
+}
+
+/// The cycle behind the current command.
+#[derive(Debug)]
+enum Running {
+    /// A script class of the store, driven one call per frame.
+    Script(Cycle),
+    /// The EXE-side implementation, which executes in one enter step.
+    Native(NativeCycle),
+}
+
+/// The running cycle of one record, or `None` when neither side is read.
+fn running_of(record: &CommandRecord) -> Result<Option<Running>> {
+    match (record.class.cycle, record.class.native) {
+        (Some(name), _) => Ok(Some(Running::Script(Cycle::start(name)?))),
+        (None, Some(native)) => Ok(Some(Running::Native(native))),
+        (None, None) => Ok(None),
+    }
 }
 
 impl Machine {
     /// Start the machine on `list`, entering its first command.
     ///
-    /// Fails by name when the store ships no class for the command's cycle, so a
-    /// list of such commands never pretends to run.
+    /// Fails by name when neither the store ships a class for the command's
+    /// cycle nor the native cycle was read, so a list of such commands never
+    /// pretends to run.
     pub fn new(list: RecordList) -> Result<Machine> {
-        let Some(cycle_name) = list.class.cycle else {
+        if list.records.is_empty() {
+            return Ok(Machine {
+                commands: list.records,
+                program: 0,
+                cycle: None,
+                frames: 0,
+                halted: None,
+            });
+        }
+        let Some(running) = running_of(&list.records[0])? else {
             bail!(
-                "srpgstudio event: {} has no class among the {} event commands this copy ships, \
-                 so its cycle is not established (type {}); whether `game.exe` implements it \
-                 alone was not read",
+                "srpgstudio event: {} has no class among the {} event commands this copy ships \
+                 and no read native cycle, so its cycle is not established (type {})",
                 list.class.class,
                 EVENT_COMMANDS.len(),
                 list.type_id
             );
         };
-        let cycle = if list.records.is_empty() {
-            None
-        } else {
-            Some(Cycle::start(cycle_name)?)
-        };
         Ok(Machine {
             commands: list.records,
             program: 0,
-            cycle,
+            cycle: Some(running),
             frames: 0,
             halted: None,
         })
@@ -1248,11 +1589,10 @@ impl Machine {
     /// Start the machine on one page's tagged command list.
     ///
     /// Each record's class comes from its own type tag. A record whose class has
-    /// no script cycle does not stop the page from starting: the machine runs up
-    /// to it and reports it through [`Machine::halted`], because the engine
-    /// implements such a command alone and the port has no body for it. That
-    /// also holds for the first record, which then leaves the page with no
-    /// cycle and an immediate halt.
+    /// no cycle at all does not stop the page from starting: the machine runs up
+    /// to it and reports it through [`Machine::halted`]. That also holds for the
+    /// first record, which then leaves the page with no cycle and an immediate
+    /// halt.
     pub fn new_page(page: Page) -> Result<Machine> {
         let mut machine = Machine {
             commands: page.commands,
@@ -1261,12 +1601,11 @@ impl Machine {
             frames: 0,
             halted: None,
         };
-        match machine.commands.first() {
-            None => {}
-            Some(first) => match first.class.cycle {
-                Some(name) => machine.cycle = Some(Cycle::start(name)?),
+        if let Some(first) = machine.commands.first() {
+            match running_of(first)? {
+                Some(running) => machine.cycle = Some(running),
                 None => machine.halted = Some(0),
-            },
+            }
         }
         Ok(machine)
     }
@@ -1288,7 +1627,12 @@ impl Machine {
 
     /// The cycle method the current command is in.
     pub fn phase(&self) -> Phase {
-        self.cycle.as_ref().map_or(Phase::Done, Cycle::phase)
+        match self.cycle.as_ref() {
+            Some(Running::Script(cycle)) => cycle.phase(),
+            // The native body runs whole in its enter pass.
+            Some(Running::Native(_)) => Phase::Enter,
+            None => Phase::Done,
+        }
     }
 
     /// Whether the list ended.
@@ -1299,6 +1643,104 @@ impl Machine {
     /// Frames produced so far.
     pub fn frames(&self) -> u64 {
         self.frames
+    }
+
+    /// Run one frame of the event layer with the port's own answers.
+    ///
+    /// The port does not evaluate the class bodies
+    /// ([`crate::event`]'s header; `SATD-srpgstudio-event-command-body`), so
+    /// the answer is the boundary the port already reports:
+    ///
+    /// * `enterEventCommandCycle` is answered `OK` — the port draws the record
+    ///   itself;
+    /// * a `MessageShow` move is answered `CONTINUE` while the frame carries no
+    ///   confirm and `END` on the frame that does: the native view
+    ///   (`utility\utility-messageview.js` `moveMessageView` →
+    ///   `moveMessageAnalyzer`, whose `MessageAnalyzerState.READBLOCK` leaves on
+    ///   `InputControl.isSelectAction`) waits on screen until the player's
+    ///   select edge, and that edge is what advances the command;
+    /// * every other class's move is answered `END`, the plain boundary the
+    ///   machine ran before this layer existed. Such a command draws nothing
+    ///   (`message_text` answers `None`), so the answer invents no effect.
+    ///
+    /// A finished machine keeps answering [`Frame::End`].
+    ///
+    /// A command whose script container is `null` but whose native cycle was read
+    /// ([`NativeCycle`]) runs in one [`Frame::Native`] step instead: its body
+    /// executes, the effect is returned, and the machine advances to the next
+    /// command in the same step, because the native driver gives such a command
+    /// no per-frame move.
+    pub fn step(&mut self) -> Result<Frame> {
+        self.step_with_confirm(false)
+    }
+
+    /// [`Self::step`] with the frame's select edge.
+    ///
+    /// `confirmed` is the running frame's `InputControl.isSelectAction` — the
+    /// action word's BTN1 entry, which the engine sets only on the up→down
+    /// transition (`singleton\singleton-inputcontrol.js` `isSelectAction` →
+    /// `root.isInputAction(InputType.BTN1)`). It ends a `MessageShow` that has
+    /// been waiting; the enter pass of the next command ignores it because its
+    /// phase is [`Phase::Enter`].
+    pub fn step_with_confirm(&mut self, confirmed: bool) -> Result<Frame> {
+        let Some(record) = self.current() else {
+            return Ok(Frame::End);
+        };
+        let native = match self.cycle.as_ref() {
+            Some(Running::Native(native)) => *native,
+            _ => {
+                let answer = match self.phase() {
+                    Phase::Enter => Answer::Enter(true),
+                    Phase::Move if record.type_id == MESSAGE_SHOW && confirmed => {
+                        Answer::Move(MOVE_END)
+                    }
+                    Phase::Move if record.type_id == MESSAGE_SHOW => Answer::Move(MOVE_CONTINUE),
+                    Phase::Move => Answer::Move(MOVE_END),
+                    Phase::Done => return Ok(Frame::End),
+                };
+                return self.frame(answer);
+            }
+        };
+        let record_index = self.program;
+        let effect = native.effect(&self.commands[record_index])?;
+        let type_id = self.commands[record_index].type_id;
+        self.frames += 1;
+        self.advance()?;
+        Ok(Frame::Native {
+            record: record_index,
+            type_id,
+            effect,
+        })
+    }
+
+    /// Move past the current command once its cycle ended or its native body
+    /// ran, and start the next record's cycle.
+    fn advance(&mut self) -> Result<()> {
+        self.program += 1;
+        self.cycle = match self.commands.get(self.program) {
+            None => None,
+            Some(next) => match running_of(next)? {
+                Some(running) => Some(running),
+                None => {
+                    self.halted = Some(self.program);
+                    None
+                }
+            },
+        };
+        Ok(())
+    }
+
+    /// The record whose view the event layer draws this frame.
+    ///
+    /// `MessageShowEventCommand.drawEventCommandCycle` draws only while its
+    /// `_messageView` exists, and the enter call builds it — so a record still
+    /// entering has no view, and a record whose cycle ended is no longer
+    /// current. The window's own hidden flag (`MessageViewControl`) is read by
+    /// the caller, which owns the script realm.
+    pub fn drawn(&self) -> Option<&CommandRecord> {
+        (self.phase() == Phase::Move)
+            .then(|| self.current())
+            .flatten()
     }
 
     /// Run one cycle call with what the class body answered.
@@ -1314,7 +1756,13 @@ impl Machine {
         let record = self.program;
         let type_id = self.commands[record].type_id;
         let (phase, moves) = {
-            let cycle = self.cycle.as_mut().expect("checked above");
+            let Some(Running::Script(cycle)) = self.cycle.as_mut() else {
+                bail!(
+                    "srpgstudio event: record {record} of the {}-command list is EXE-side and \
+                     takes no ScriptCall answer ({answer:?})",
+                    self.commands.len()
+                );
+            };
             let phase = cycle.phase();
             match (phase, answer) {
                 (Phase::Enter, Answer::Enter(entered)) => cycle.entered(entered)?,
@@ -1328,18 +1776,12 @@ impl Machine {
             (phase, cycle.moves())
         };
         self.frames += 1;
-        if self.cycle.as_ref().is_some_and(|cycle| cycle.phase() == Phase::Done) {
-            self.program += 1;
-            self.cycle = match self.commands.get(self.program) {
-                None => None,
-                Some(next) => match next.class.cycle {
-                    Some(name) => Some(Cycle::start(name)?),
-                    None => {
-                        self.halted = Some(self.program);
-                        None
-                    }
-                },
-            };
+        if self
+            .cycle
+            .as_ref()
+            .is_some_and(|cycle| matches!(cycle, Running::Script(cycle) if cycle.phase() == Phase::Done))
+        {
+            self.advance()?;
         }
         Ok(Frame::Ran {
             record,
@@ -1374,4 +1816,19 @@ impl Machine {
         }
         Ok(frames)
     }
+}
+
+/// The line the event layer's message window draws for `record`.
+///
+/// A `MessageShow` record carries its text at the command object's `+0xC`,
+/// which the wrapper's `getText` (`0x429A30`) answers; the stored NUL the
+/// retail lines carry is trimmed. Any other class, or an empty line, draws no
+/// message text — a class whose view the port does not build draws nothing
+/// rather than a borrowed line.
+pub fn message_text(record: &CommandRecord) -> Option<&str> {
+    if record.type_id != MESSAGE_SHOW {
+        return None;
+    }
+    let text = record.texts().first()?.trim_end_matches('\0');
+    (!text.is_empty()).then_some(text)
 }
