@@ -1,7 +1,7 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
 //! `system.dat` fidelity, snapshot round trips and the original-`save.dat`
 //! import. Game data never enters the repository: every fixture here is
-//! synthetic, and the one real file is gated on `PRISON_GAME_DIR`.
+//! synthetic, and the one real file is gated on `PASTURE_TITLE_DIR`.
 
 use crysirror_core::{
     path::{Mount, VfsPath},
@@ -198,7 +198,7 @@ fn test_system_table_rejects_truncated_blob() {
 }
 
 #[test]
-fn prison_save_dat_import_roundtrips() {
+fn pasture_save_dat_import_roundtrips() {
     let files = Arc::new(Mutex::new(Files::default()));
     let mut host = Host {
         files: files.clone(),
@@ -238,7 +238,7 @@ fn prison_save_dat_import_roundtrips() {
 }
 
 #[test]
-fn prison_save_dat_rejects_foreign_length() {
+fn pasture_save_dat_rejects_foreign_length() {
     let files = Arc::new(Mutex::new(Files::default()));
     let mut host = Host {
         files: files.clone(),
@@ -278,7 +278,7 @@ fn prison_save_dat_rejects_foreign_length() {
 }
 
 #[test]
-fn prison_save_dat_unnamed_fields_stay_named_open() {
+fn pasture_save_dat_unnamed_fields_stay_named_open() {
     // Both tables tile their block exactly once, and every unproven span is a
     // named `Open` that carries the residual SATD id.
     let mut at = 0;
@@ -376,9 +376,9 @@ fn test_snapshot_reopen_is_consistent() {
         let files = files.lock().unwrap();
         assert_eq!(files.writes.len(), 2);
         assert_eq!(files.writes[0].0, Mount::Save);
-        assert_eq!(files.writes[0].1, "prison_003.sav");
+        assert_eq!(files.writes[0].1, "pasture_003.sav");
         assert_eq!(files.writes[0].2, blob.snapshot());
-        assert_eq!(files.writes[1].1, "prison_autosave.sav");
+        assert_eq!(files.writes[1].1, "pasture_autosave.sav");
         assert_eq!(files.writes[1].2, blob.snapshot());
     }
     // A fresh host handle resumes exactly the state that was written.
@@ -398,8 +398,8 @@ fn test_snapshot_reopen_is_consistent() {
 
 #[test]
 fn test_system_table_real_file_parses_261_slots() {
-    let Some(dir) = std::env::var_os("PRISON_GAME_DIR") else {
-        eprintln!("test_system_table_real_file_parses_261_slots: no PRISON_GAME_DIR; not run");
+    let Some(dir) = std::env::var_os("PASTURE_TITLE_DIR") else {
+        eprintln!("test_system_table_real_file_parses_261_slots: no PASTURE_TITLE_DIR; not run");
         return;
     };
     let path = std::path::Path::new(&dir).join("system").join("system.dat");

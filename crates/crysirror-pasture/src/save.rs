@@ -34,7 +34,7 @@ use crysirror_core::{
 };
 
 /// Snapshot magic; a foreign or truncated blob fails before any parse.
-pub const SNAPSHOT_MAGIC: [u8; 8] = *b"PRISONSV";
+pub const SNAPSHOT_MAGIC: [u8; 8] = *b"PASTURES";
 /// Snapshot layout version carried in every blob (`Machine::snapshot_schema`).
 pub const SNAPSHOT_SCHEMA: u32 = 1;
 /// Magic, schema and the port-section length.
@@ -54,10 +54,10 @@ pub const SAVE_DAT_BASE_VA: u32 = 0x00C4_BECA8;
 pub const STATE_BLOCK_VA: u32 = 0x00C4_BC318;
 /// File name of the imported original image in the client's Save namespace.
 ///
-/// The `prison_` prefix is the title archive's namespace (`text::TITLE_PROFILE`),
+/// The `pasture_` prefix is the title archive's namespace (`text::TITLE_PROFILE`),
 /// not the engine id: an installed save belongs to that archive and must keep
 /// loading by the same name.
-pub const ORIGINAL_SAVE_FILE: &str = "prison_save_dat.orig";
+pub const ORIGINAL_SAVE_FILE: &str = "pasture_save_dat.orig";
 /// Day word inside one record (`0xc4bc320`: `mov`/`inc`/`mov` at
 /// `0x27b1b`–`0x27b21`, `cmp 0x3c` at `0x27b26`).
 pub const SLOT_DAY_OFFSET: usize = 0x008;
@@ -324,12 +324,12 @@ impl Slot {
     /// Port-side file name inside the client's Save namespace. The native slot
     /// count is not established by the probe, so any `u32` id is accepted.
     ///
-    /// The `prison_` prefix keeps the title archive's namespace: renaming it to
+    /// The `pasture_` prefix keeps the title archive's namespace: renaming it to
     /// the engine id would orphan every save written by the implemented archive.
     pub fn file_name(self) -> String {
         match self {
-            Self::Numbered(slot) => format!("prison_{slot:03}.sav"),
-            Self::Autosave => "prison_autosave.sav".to_owned(),
+            Self::Numbered(slot) => format!("pasture_{slot:03}.sav"),
+            Self::Autosave => "pasture_autosave.sav".to_owned(),
         }
     }
 }

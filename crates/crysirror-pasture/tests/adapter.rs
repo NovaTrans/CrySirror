@@ -131,8 +131,8 @@ fn foreign_executable() -> Vec<u8> {
 }
 
 #[test]
-fn test_register_adds_prison_factory_to_registry() {
-    // The test name is the domain's frozen anchor (leaf 08.10); `prison` there
+fn test_register_adds_pasture_factory_to_registry() {
+    // The test name is the domain's frozen anchor (leaf 08.10); `pasture` there
     // names the title archive, while the factory registered is the Pasture
     // engine's single archive.
     let mut registry = AdapterRegistry::default();

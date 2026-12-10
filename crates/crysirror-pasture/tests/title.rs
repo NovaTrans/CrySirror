@@ -905,8 +905,8 @@ fn pasture_save_slot_list_roundtrips() {
     let writes = host.save.lock().unwrap().writes.clone();
     assert_eq!(writes.len(), 2);
     assert!(writes.iter().all(|(mount, _, _)| *mount == Mount::Save));
-    assert_eq!(writes[0].1, "prison_003.sav");
-    assert_eq!(writes[1].1, "prison_autosave.sav");
+    assert_eq!(writes[0].1, "pasture_003.sav");
+    assert_eq!(writes[1].1, "pasture_autosave.sav");
     assert_eq!(writes[0].2, blob.snapshot());
 
     // The DATA screen's return button: [80,200] x [620,670], inclusive.
@@ -1085,9 +1085,9 @@ fn pasture_title_tap_draws_the_game_hud_in_the_same_tick() {
     // user's own installation (read-only; the original program is never run)
     // and asserts the observable change r5 could not see: the click's own tick
     // retires the title layers and draws the campaign's `DAY   1` HUD.
-    let Some(dir) = std::env::var_os("PRISON_GAME_DIR") else {
+    let Some(dir) = std::env::var_os("PASTURE_TITLE_DIR") else {
         eprintln!(
-            "pasture_title_tap_draws_the_game_hud_in_the_same_tick: no PRISON_GAME_DIR; not run"
+            "pasture_title_tap_draws_the_game_hud_in_the_same_tick: no PASTURE_TITLE_DIR; not run"
         );
         return;
     };

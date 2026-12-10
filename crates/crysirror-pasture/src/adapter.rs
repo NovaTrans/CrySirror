@@ -2,7 +2,7 @@
 //! The Pasture logic-port session and its host registration.
 //!
 //! Pasture is the private engine; this crate reads its format layer and
-//! implements one title archive of it (the `Prison` / `cabi` build,
+//! implements one title archive of it (the sample build,
 //! [`text::TITLE_PROFILE`]). The engine has no script carrier: the port is one
 //! adapter over the recovered native logic, and this module is its composition
 //! root. It owns the layers the other leaves built and runs them in the order
@@ -190,6 +190,8 @@ struct Stage {
     game: GameState<OpenRecordHook>,
     story: Story,
     sampled: SampledInput,
+    /// Set by the session step when a game sub-screen owns the frame.
+    ui_owns: bool,
 }
 
 impl Stage {
@@ -199,6 +201,7 @@ impl Stage {
             // the advance path fails by name instead of being passed through.
             game: GameState::new(system, OpenRecordHook),
             story: Story::new(story_style()),
+            ui_owns: false,
             sampled: SampledInput::default(),
         }
     }
@@ -228,6 +231,11 @@ impl Stage {
 impl TickHooks for Stage {
     fn poll_input(&mut self, input: &SampledInput) -> Result<()> {
         self.sampled = *input;
+        if self.ui_owns {
+            // A game sub-screen owns the frame; the native script loop is
+            // suspended while one is open.
+            return Ok(());
+        }
         // The native wait ends on the click the screen tests: a menu answer is
         // the `PtInRect` hit (`0x25bad`), a shown page is any left press. A
         // press outside the menu rectangles consumes nothing, and a press the
@@ -236,16 +244,46 @@ impl TickHooks for Stage {
         let edge = input.pressed & buttons::MOUSE_LEFT != 0;
         // The scripted page's confirmation mask (0x38f47-0x38f69): the left
         // press byte (0x4a3ff1) or the Ctrl key-up bytes (0x4a3d8a/8b). The
-        // port presents whole lines, so the Ctrl release has no typewriter to
-        // complete and acts as a plain confirm, like the native body after the
-        // whole line is revealed.
+        // Ctrl release completes the reveal without advancing (0x38f21-
+        // 0x38f3f), and a confirm before the reveal completes consumes nothing
+        // (the reveal check at 0x38f05 gates the mask). One confirm advances
+        // one line; crossing the page boundary runs the page scheduler
+        // 0x315a0 on the current page base, which either loads the row's next
+        // page or records the row's effect and closes the page.
         let ctrl_released = input.released & buttons::CTRL != 0;
-        // One edge advances one line; crossing the page boundary runs the page
-        // scheduler 0x315a0 on the current page base, which either loads the
-        // row's next page, ends the scene or records an effect-only row.
-        if (edge || ctrl_released) && self.story.script().is_some() {
-            self.story.advance_line()?;
+        // A waiting choice group takes the delivery frame's D-pad and ENTER
+        // before the line confirm: UP/DOWN move the 1-based hover the native
+        // hit loop stores (`obj+0x8c`, 0x38881) and ENTER runs the measured
+        // per-page answer arm (0x438a0c/0x438a31/0x438a5a for the tutorial
+        // page).
+        if self.story.current_choice().is_some() {
+            if input.pressed & buttons::UP != 0 {
+                self.story.move_choice(-1);
+            }
+            if input.pressed & buttons::DOWN != 0 {
+                self.story.move_choice(1);
+            }
+            if input.pressed & buttons::ENTER != 0 {
+                self.story.answer_choice()?;
+            }
             return Ok(());
+        }
+        if self.story.script().is_some() {
+            if ctrl_released {
+                // The Ctrl key-up is in the native confirm mask itself
+                // (0x38f47 reads 0x4a3d8a/8b): an incomplete reveal is filled
+                // and consumed (0x38f21-0x38f3f), a fully revealed line is
+                // confirmed and advances.
+                if self.story.fill_line() {
+                    return Ok(());
+                }
+                self.story.confirm_line()?;
+                return Ok(());
+            }
+            if edge {
+                self.story.confirm_line()?;
+                return Ok(());
+            }
         }
         let menu = self.story.menu().is_some();
         let answered = menu
@@ -262,6 +300,20 @@ impl TickHooks for Stage {
     /// One admitted tick runs one measured record pass (`rules`).
     fn advance_rules(&mut self, tick: &Tick) -> Result<()> {
         TickHooks::advance_rules(&mut self.game, tick)
+    }
+
+    /// The story body's per-tick call: the game-mode frame at `0x3b161`
+    /// calls `0x436bd0` once per tick while the script state is 0/1, and the
+    /// body's line loop adds one revealed unit per call (`0x38f07`). The port
+    /// reproduces that ramp; the confirm edge itself is polled earlier in the
+    /// same tick.
+    fn advance_story(&mut self, _tick: &Tick) -> Result<()> {
+        self.story.tick_line();
+        // A closed page queues the measured next scene step (the start
+        // controller's event page 0x4088f6 or the rest screen's first page
+        // 0x41745c); it opens on the tick after the page ended.
+        self.story.advance_scene()?;
+        Ok(())
     }
 
     /// The port section: the day counter, the pass count and the record block.
@@ -380,6 +432,17 @@ impl Screens {
     /// The title object.
     pub const fn title(&self) -> &TitleScreen {
         &self.title
+    }
+
+    /// Whether a game sub-screen owns the frame (`0x42a3aa` screen states):
+    /// the native script loop is suspended while one is open, so pointer
+    /// edges reach that screen only - never the dialogue behind it.
+    pub fn subscreen_open(&self) -> bool {
+        self.data().is_some()
+            || self.settings().is_some()
+            || self.item().is_some()
+            || self.commission().is_some()
+            || self.network().is_some()
     }
 
     /// The open DATA screen, if any.
@@ -832,6 +895,7 @@ impl PastureVm {
             }
             _ => {}
         }
+        machine.hooks_mut().ui_owns = screens.subscreen_open();
         let outcome = machine.step(host, input, budget)?;
         if outcome == VmYield::BudgetExhausted {
             return Ok(outcome);
@@ -1018,7 +1082,7 @@ fn start_or_continue(
             machine
                 .hooks_mut()
                 .story
-                .open_page(Arc::clone(image), page)?;
+                .open_intro(Arc::clone(image), page)?;
         }
     }
     screens.enter_game();
@@ -1043,11 +1107,15 @@ fn dialogue_style() -> TextStyle {
 /// Apply the effect a page-boundary dispatch recorded on the story.
 ///
 /// The native scheduler runs inside the boundary call and writes the same
-/// globals: the row's `se` trigger (`0x431120` loads the page first, the intro
-/// row plays se 7 at `0x315e9`), the game screen-state store (`0xc4bdf5c`) and
-/// the command-bar hover store (`0xc4bdf88`). The transition words themselves
-/// stay recorded on the story: transition rendering is the delivery table's
-/// deferred step, so the port does not draw them.
+/// globals, in case-body order: the rows' `se`/`bgm` loads (`0x431120` loads a
+/// page first where a row does both, the intro row plays se 7 at `0x315e9`),
+/// the game screen-state word (`0xc4bdf5c`) and the command-bar hover word
+/// (`0xc4bdf88`). Every other write on the effect stays recorded and is not
+/// applied: the transition words (`0xc4bdf6c`) and overlay quads are the
+/// delivery table's deferred render, the game screen words `1/2/3/5/8/0xc/
+/// 0x11/0x12/0x13` select screens this crate has not ported (ward/record
+/// screens of other rows), and the remaining words belong to those screens'
+/// own state. The screen word `0` is the map and is applied.
 fn apply_story_effect(
     host: &mut dyn HostServices,
     client: ClientId,
@@ -1057,15 +1125,18 @@ fn apply_story_effect(
     let Some(effect) = machine.hooks_mut().story.take_effect() else {
         return Ok(());
     };
-    if let Some(site) = effect.se_site {
+    for site in effect.se_sites() {
         let gain = trigger_gain(machine.hooks().game.system(), site)?;
         audio::trigger(host, client, site, false, gain)
             .with_context(|| format!("page scheduler se trigger {site:#06x}"))?;
     }
-    if let Some(word) = effect.screen_state {
-        screens.store_game_screen(word)?;
+    match effect.screen_state() {
+        Some(0) => screens.store_game_screen(0)?,
+        // The measured non-map words select unported screens; the effect keeps
+        // them so a later row can consume the same record.
+        Some(_) | None => {}
     }
-    if let Some(word) = effect.bar_hover {
+    if let Some(word) = effect.bar_hover() {
         ensure!(
             word == 0,
             "the measured page scheduler rows store command-bar hover 0 (0xc4bdf88); a row \

@@ -1,6 +1,6 @@
-//! Summarise the user's installed `Prison` title archive without printing game text.
+//! Summarise the user's installed title archive without printing game text.
 //!
-//! Reads the installation named by the `PRISON_GAME_DIR` environment variable,
+//! Reads the installation named by the `PASTURE_TITLE_DIR` environment variable,
 //! requires the digest to select the implemented title archive, rebuilds the
 //! text table, decodes every `.tad` container and parses `system\system.dat`,
 //! then prints `key=value` counts.
@@ -35,7 +35,7 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<()> {
-    let game_dir = require_game_dir(env::var_os("PRISON_GAME_DIR"))?;
+    let game_dir = require_game_dir(env::var_os("PASTURE_TITLE_DIR"))?;
     let exe_path = game_dir.join("game.exe");
     let exe_bytes = fs::read(&exe_path).with_context(|| format!("read {}", exe_path.display()))?;
 

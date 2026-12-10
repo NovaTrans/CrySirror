@@ -1,5 +1,5 @@
 //! Text table tests. Every PE fixture here is synthetic and ASCII-only in
-//! source form; the real-binary checks run only when `PRISON_GAME_DIR` points
+//! source form; the real-binary checks run only when `PASTURE_TITLE_DIR` points
 //! at an installation, and they never print segment content.
 
 use std::ffi::OsString;
@@ -212,7 +212,7 @@ fn test_extract_requires_game_dir_env() {
         .expect_err("an unset variable must fail by name")
         .to_string();
     assert!(
-        error.contains("PRISON_GAME_DIR"),
+        error.contains("PASTURE_TITLE_DIR"),
         "unexpected error: {error}"
     );
 
@@ -223,7 +223,7 @@ fn test_extract_requires_game_dir_env() {
         .expect_err("a non-directory must fail by name")
         .to_string();
     assert!(
-        error.contains("PRISON_GAME_DIR"),
+        error.contains("PASTURE_TITLE_DIR"),
         "unexpected error: {error}"
     );
 }
@@ -242,7 +242,7 @@ fn test_sources_embed_no_game_text() {
         "repository sources embed kana/ideographs: {literals:?}"
     );
 
-    match std::env::var_os("PRISON_GAME_DIR") {
+    match std::env::var_os("PASTURE_TITLE_DIR") {
         Some(dir) => {
             let table = scan_real_pool(Path::new(&dir));
             let needles: Vec<String> = table
@@ -277,8 +277,8 @@ fn test_sources_embed_no_game_text() {
 
 #[test]
 fn test_scan_pool_real_exe_matches_probe_counts() {
-    let Some(dir) = std::env::var_os("PRISON_GAME_DIR") else {
-        eprintln!("skipping: PRISON_GAME_DIR is not set");
+    let Some(dir) = std::env::var_os("PASTURE_TITLE_DIR") else {
+        eprintln!("skipping: PASTURE_TITLE_DIR is not set");
         return;
     };
     let table = scan_real_pool(Path::new(&dir));

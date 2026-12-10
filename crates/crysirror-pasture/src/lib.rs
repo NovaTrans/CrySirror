@@ -1,4 +1,4 @@
-//! crysirror-pasture: Pasture engine format layer and the `Prison` title
+//! crysirror-pasture: Pasture engine format layer and the sample title
 //! archive's native logic port (image, text, save, input, rules).
 
 #[cfg(feature = "runtime")]
@@ -11,6 +11,7 @@ pub mod image;
 pub mod input;
 pub mod render;
 pub mod rules;
+pub mod schedule;
 pub mod save;
 pub mod settings;
 pub mod story;
