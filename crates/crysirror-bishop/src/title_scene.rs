@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: MIT
 //! The rewritten title menu (design §02.10.8, 02.10h).
 //!
-//! **rewritten title scene — not a restoration.** The retail title UI's
-//! layout, order, wording, input and behaviour all live in the unreadable
-//! engine (design §02.10.8: the title/opening start functions are not in the
-//! readable code sections), so nothing here is a reconstruction. What the
-//! shipped data does support:
+//! **rewritten title scene — not a restoration, and the delivery's documented
+//! fallback.** The retail `title` body is measured (label 4, code 0xefa–0xf48:
+//! the marker, `#museum_cg_rate`/`#museum_st_rate` reset to 0, `#day` reset to
+//! -1, the `title` name stage and the `0x37`), and it carries no `0x33` select
+//! option and no `0x1d` line, so the title menu is not script-provided. The
+//! engine's title UI (`title` entry 0x417680) sits in the packed image and is
+//! not readable (design §02.10.8), so nothing here is a reconstruction: what
+//! the shipped data supports is the item set and the background, and the
+//! adapter defines the rest (`SATD-bishop-title-scene`). A copy whose `title`
+//! body did carry a surface stops by name at the handoff instead of being
+//! masked by this menu ([`crate::entry::SceneManager::on_handoff`]).
+//!
+//! What the shipped data does support:
 //!
 //! - the six menu items are the readable `Graphics.bsa` entries
 //!   `system/title/title_menu_{start,load,config,museum,opening,quit}.bsg`
@@ -512,6 +520,13 @@ impl TitleMenu {
 }
 
 /// The named reason an item is unreachable in the minimal rewrite.
+///
+/// Every reason names the measured absence instead of guessing: the retail
+/// `title` body (label 4, code 0xefa–0xf48) carries a marker, three variable
+/// resets, the `title` name stage and the `0x37`, and no `0x33`/`0x1d` site, so
+/// no title item is script-provided; the 2,010-entry label table names no
+/// `config`, `save`, `backlog`, `auto`, `skip` or `menu` label either
+/// (`SATD-bishop-title-scene`).
 fn unreachable_reason(action: MenuAction) -> &'static str {
     match action {
         MenuAction::Start => "the start item is implemented",
@@ -520,12 +535,14 @@ fn unreachable_reason(action: MenuAction) -> &'static str {
              (SATD-bishop-save)"
         }
         MenuAction::Config => {
-            "the engine configuration UI is not in the readable image; \
-             `system_config_ex.layout` is configuration/museum layout text, not the title"
+            "the title body carries no option site and the label table names no `config` label, \
+             so the script offers no configuration entry; the engine's own configuration UI is \
+             not in the readable image (`system_config_ex.layout` is layout text, not the title)"
         }
         MenuAction::Museum => {
-            "the museum engine is not decoded; `bgv_layout`/`museum_buex_layout` are layout \
-             text only"
+            "the script keeps museum counters (`#museum_cg_rate`/`#museum_st_rate`, reset by the \
+             title body) but names no museum label; the museum engine is not decoded \
+             (`bgv_layout`/`museum_buex_layout` are layout text only)"
         }
         MenuAction::Opening => {
             "`data/movie/op.mpg` exists but the movie playback mapping is not landed; the `0x37` \

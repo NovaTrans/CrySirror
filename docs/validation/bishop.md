@@ -3,7 +3,7 @@
 Engine: Bishop / `BSXX`. ABI profiles `bishop-bsa-v3`, `bishop-bsa-v1`,
 `bishop-bsx-3.3`, `bishop-packed` (`docs/native-api/bishop.md`).
 
-Sample: one local retail copy at `~/Downloads/黑教室/解压/黒の教室/`, read-only,
+Sample: one local retail copy at `<game-root>/`, read-only,
 never copied into this repository. The three evidence classes are kept apart: a
 green build says nothing about the game, a decoded image says nothing about a
 playable title, and the retail boot reaches no gameplay; the declared execution
@@ -57,13 +57,16 @@ Source implemented in this crate (nothing below is a behavior claim):
   (`SATD-bishop-entry-rewrite`, `SATD-bishop-title-scene`).
 - [`vm`](../../crates/crysirror-bishop/src/vm.rs) (design §02.10.9): the
   **rewritten game-scene execution — not a restoration**. `Machine::
-  begin_game_execution` runs the declared table for the unread operators the
-  Game flow meets (`0x1B` timer, the five comparison forms, the conditional
-  jumps that consume their condition, recorded no-ops for the other 18-byte
-  operators and unread compact commands) and records one note per site; outside
-  the policy the same operators keep their `SATD-bishop-bsx-semantics` named
-  stop, and an unset variable or a jump with no pending condition fails by name
-  (`SATD-bishop-game-execution`).
+  begin_game_execution` runs the declared table the Game flow meets (`0x1B`/
+  `0x1C` steps, the six comparison forms, the arithmetic/logic family,
+  `0x1A`/`0x3D`, the `0x33`/`0x34` select family, the conditional jumps that
+  consume their condition, recorded no-ops for unread compact commands) and
+  records one note per site; the script-variable file starts from the measured
+  engine state (cell 0 `-1`, every other cell `0`). Outside the policy the same
+  operators keep their `SATD-bishop-bsx-semantics` named stop, and an unset
+  temp cell or a jump with no pending condition fails by name
+  (`SATD-bishop-game-execution`, `SATD-bishop-select-family`,
+  `SATD-bishop-variable-init`).
 - [`bootstrap`](../../crates/crysirror-bishop/src/bootstrap.rs):
   `BISHOP_SIGNATURES`, `SCRIPT_SIGNATURE` and the bounded `probe_archive` over
   one byte source, driven by the caller's `Cancellation`.
@@ -104,7 +107,7 @@ Every entry below names the command that produced it and the copy it read. All
 runs are read-only.
 
 - 2026-12-06 — crate surface over the retail copy:
-  `BISHOP_CENSUS_GAME="~/Downloads/黑教室/解压/黒の教室" cargo run --release -p crysirror-bishop --example bishop_census`
+  `BISHOP_CENSUS_GAME="<game-root>" cargo run --release -p crysirror-bishop --example bishop_census`
   →
   `boot_volume_entries=1`, `boot_volume_has_boot_lua=true`,
   `script_pack_signature=true`, `canvas=1024x768`, `bsa_volumes=15`,
@@ -126,7 +129,7 @@ runs are read-only.
   measured shape of the retail boot: no title screen, no script record, no
   gameplay.
 - 2026-12-06 — read-only guarantee, same command:
-  `find ~/Downloads/黑教室/解压/黒の教室 -newer /tmp/bishop-census-marker | wc -l`
+  `find <game-root> -newer /tmp/bishop-census-marker | wc -l`
   → `0`. No file under the game root was created, modified or renamed; the
   census reads `data/embed.bsa`, `data/bsxx.dat` and `data/define.bsa` only.
 - 2026-12-08 — rewritten title scene — not a restoration, synthetic fixtures
@@ -138,14 +141,14 @@ runs are read-only.
   declared rewrite; no retail title frame, layout or input behaviour is
   claimed and no retail run produced these anchors.
 - 2026-12-09 — rewritten game-scene execution — not a restoration, read-only
-  retail gate: `BISHOP_CENSUS_GAME="$HOME/Downloads/黑教室/解压/黒の教室"
+  retail gate: `BISHOP_CENSUS_GAME="<game-root>"
   cargo test -p crysirror-bishop --test vm
   bishop_retail_game_flow_crosses_a_scene -- --nocapture` → `1 passed`, and the
   gate's own output `retail_game_flow=lines:8 notes:72 stop:Bishop BSXScript pc
   0x11c3: comparison 0x11 reads script variable 10 `#w`, which holds True, not
   an integer (SATD-bishop-game-execution)`. The eight lines are `L07_001` pool
-  36939–36945 (「…………嗯，嗯……」 to 「好，从今天开始就要彻底搞定那群家伙了，一定要干劲十足地去执行才行……！」)
-  then the next story segment `L01_022` pool 6210 「那么……」 — one scene
+  36939–36945 (texts pinned by digest in the test) then the next story segment
+  `L01_022` pool 6210 — one scene
   crossing. The notes carry `main`'s timer (pc 0x111c, `#time` 0→1), the
   `#time >= 6` night branch (0x1165), `#time > 7` (0x1149), night's own
   comparisons and the post-night `#day` timer (0x1193, `#day` 1→2). Erratum to
@@ -159,12 +162,12 @@ runs are read-only.
   `#w` / `notes:72`）是**定义语义 v1** 的产物；运行时取证（design §02.10.9.6：
   0x0C=`>`、0x0D=`<`、0x0E=`>=`、0x0F=`<=`、0x1C=`--`、0x13–0x19/0x3A–0x3C 算术逻辑族）
   落地后按**真语义**复跑同一门控 `bishop_retail_game_flow_crosses_a_scene`：跨段仍成立，
-  但下一段为 `L02_000` pool 8808 「——那么，去看看情况吧」（8 行 / 421 注），新停点
+  但下一段为 `L02_000` pool 8808（文本以摘要钉住；8 行 / 421 注），新停点
   `pc 0x1b05: comparison 0x0c operand 1 reads script variable 163 `#idea` before any
   executed instruction wrote it`（unset≠0 严格执行）。锚名不变；`97 passed` 的计数随新锚
   变为 `107 passed`（见提交 `f9e700dc`）。
 - 2026-12-09 — rewritten save — not a restoration, synthetic fixtures and the
-  read-only retail gate: `BISHOP_CENSUS_GAME="$HOME/Downloads/黑教室/解压/黒の教室"
+  read-only retail gate: `BISHOP_CENSUS_GAME="<game-root>"
   cargo test -p crysirror-bishop --release` → exit 0, `102 passed` (lib 14,
   adapter 5, archive 9, image 10, system 7, vm 57), including
   `bishop_rewritten_save_round_trip_restores_variables_and_position`,
@@ -184,6 +187,49 @@ runs are read-only.
   is written. The retail gate `bishop_retail_game_flow_crosses_a_scene` stays
   green in the same run. No retail save behaviour is claimed: the native
   container's body layout remains unread (`SATD-bishop-save-body`).
+- 2026-12-10 — select family and measured variable-file start (BSXX machine
+  batch), plus the mid-edit residue repair. Synthetic: the select fixture
+  (`0x33` ×2 + `0x34`, alias 1000 → slot 4) registers both options, holds the
+  menu, moves the highlight and writes the pick into `#select_type`; the
+  variable-file anchor pins the initial `#day=-1 / #time=0 / #idea=0`, the
+  `0x1B` step and the taken `#day == -1` branch; the save round trip's fresh
+  boot now pins the measured initial file instead of `None`. Read-only gate,
+  same copy: with `BISHOP_CENSUS_GAME` pointing at the installed game directory, `cargo
+  test -p crysirror-bishop --release` → `108 passed` (lib 14, adapter 5,
+  archive 9, image 10, system 7, vm 63), and the gate's own output
+  `retail_game_flow=lines:8 notes:441 stop:<none>`: `main` → `morning` →
+  `L07_001` (36939–36945) → `L02_000` (8808) in 8 lines / 441 notes, then the
+  6,000-step continuation reaches no named stop. The 2026-12-09 `#idea` unset
+  stop (pc 0x1b05) is gone under the measured initial file (`#idea = 0`,
+  `0 > 0` false); the 2026-12-09 entries stay as recorded — they describe the
+  unset≠0 policy. New anchors appear in `SATD-bishop-game-execution`;
+  `SATD-bishop-select-family`/`SATD-bishop-variable-init` record the evidence.
+- 2026-12-10 — measured continuation across the 0x00 script end (BSXX machine batch).
+  Runtime evidence corrects the previous "record and halt" reading: 0x44A7CB calls
+  0x449F80, which is not a plain reset. It zeroes the 168-cell variable array
+  (+0x40/+0x44), the stack pointer (+0xC), 200 bytes at +0xC0..+0xC8 and +0xCC, sets
+  label +0x1B0 = -1, clears the pending target/guard +0x1B4/+0x1B8, destroys the
+  +0x194 record queue through 0x44C0C0, then uses 0x44B280 with the UTF-16 constant
+  `boot` (0x574604) to look up the label table and write the entry back into
+  [script+8]; the pc therefore returns to `boot`. Host command 0 (0x40E4E3) calls
+  vtable+0x114, belonging to `CFreeSightControl` (RTTI 0x57636C -> 0x59A26C); the slot
+  is the system-key handler 0x40E1B0 whose state gate ([0x5A1900]&0xF0, state in
+  {1,3,4,9,8}) returns directly in the post-message states 0/2 and which is called
+  without arguments — it is not a continuation point. Under the Game execution policy
+  `exec_script_end` runs the reset above and resumes at `boot`; the strict surface
+  keeps record-and-halt. Synthetic anchors `bishop_bsxx_game_script_end_restarts_at_boot`
+  (a scene body's #day=9/#time=7 are zeroed; boot rewrites #day=42, #time stays 0,
+  yields at 0x27) and the negative
+  `bishop_bsxx_game_script_end_resumes_into_named_refusal` (after the reset the boot
+  body's 0x39 fails by name at its own pc). The retail read-only gate
+  `bishop_bsxx_retail_probe_crosses_the_script_end` on the same copy: 10,931 lines to
+  the 0x00 at 0x3d34 (`map_begin`), then `boot` 0xd8c -> `boot_end` -> the `title` 0x37
+  @0xf47 (staged name 2 = `title`) parks, printing
+  `probe_after_end=boot:0xd8c title_handoff:0xf47 name:title`; the full suite reports
+  `115 passed` (lib 14, adapter 5, archive 9, image 10, system 7, vm 70). The earlier
+  save anchor ("the restored point still executes into its 0x00 stop") therefore reads
+  "the restored point crosses 0x00 and reaches the title handoff"; earlier 2026-12-10
+  entries stay as recorded.
 - 未观察 (not observed): any frame, screen, sound, movie or save produced from
   the original program. The engine image is never executed — the copy carries no
   licence file, and the packer's self-check ends even an emulated run before any
