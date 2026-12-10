@@ -5434,8 +5434,13 @@ impl Vm {
                     let window = self.pop_int()?;
                     let destination = self.pop_ptr()?;
                     let region = api.query_graph_window_valid_region(window);
-                    // sub_47EA50: an unknown window is fatal.
-                    if region.is_none() {
+                    // sub_47EA50: an unknown window is fatal in 1.622.
+                    // H2O 1.5x reaches this selector with the older
+                    // font/geometry pair, where the first value is not a
+                    // window; keep it non-fatal for that profile.
+                    if region.is_none()
+                        && self.native_abi_profile != NativeAbiProfile::Tayutama
+                    {
                         return Err(VmError::Runtime(
                             "無効なウィンドウハンドルが指定されました".into(),
                         ));
@@ -7453,6 +7458,14 @@ impl Vm {
             (opcode.group, opcode.id),
             (0x90, 0xc1 | 0xcf) | (0x92, 0x31 | 0x3d)
         ) {
+            return true;
+        }
+        // H2O 1.5x registers text splitters 90:8A..8F in the same opcode
+        // block as the 1.58 window handlers.
+        if self.native_abi_profile == NativeAbiProfile::Tayutama
+            && opcode.group == 0x90
+            && (0x8a..=0x8f).contains(&opcode.id)
+        {
             return true;
         }
 
