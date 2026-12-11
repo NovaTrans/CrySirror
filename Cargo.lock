@@ -3710,6 +3710,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-translation"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-resource",
+ "encoding_rs",
+]
+
+[[package]]
 name = "crysirror-tyrano"
 version = "0.2.0"
 dependencies = [
@@ -3948,6 +3958,7 @@ dependencies = [
  "crysirror-runtime",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "crysirror-vfx",
  "encoding_rs",
  "log",

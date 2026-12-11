@@ -73,7 +73,7 @@ WS2 string operands are strict CP932. A game patched by VNTextPatch ships
 `sjis_ext.bin` beside its executable; while it is present, string operands
 decode VNTextPatch's SJIS tunnel pairs (a CP932 lead byte followed by a trail
 byte below 0x40) through that table and keep every other byte strict CP932,
-following `SjisTunnelEncoding` in VNTranslationTools. The table is read once
-before the first script loads. No table leaves CP932 unchanged; a malformed
+following `SjisTunnelEncoding` in VNTranslationTools. The shared [crysirror-translation](../crysirror-translation/src/vntextpatch.rs)
+loader reads the table from the client asset mount before the first script loads. No table leaves CP932 unchanged; a malformed
 table, an unknown tunnel code or a truncated pair fails visibly. Save-data
 names and the Lua-side SJIS conversions keep strict CP932.
