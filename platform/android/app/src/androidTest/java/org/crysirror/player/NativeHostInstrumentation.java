@@ -118,6 +118,17 @@ public final class NativeHostInstrumentation extends Instrumentation {
             Os.setenv("WGPU_BACKEND", backend, true);
             activity = startActivitySync(new Intent(getTargetContext(), MainActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
             response(Native.initialize(getTargetContext().getApplicationContext()));
+            MainActivity library = (MainActivity) activity;
+            File cache = getTargetContext().getCacheDir();
+            File firstGame = new File(cache, "one/Game"), secondGame = new File(cache, "two/Game");
+            require(!library.stateDirectory(firstGame.getPath()).equals(library.stateDirectory(secondGame.getPath())),
+                "Two game folders with the same name share a save directory");
+            File imported = new File(getTargetContext().getFilesDir(), "games/legacy-id");
+            require(library.stateDirectory(imported.getPath()).equals(new File(getTargetContext().getFilesDir(), "saves/legacy-id")),
+                "Imported game lost its existing saves");
+            android.net.Uri opaque = android.provider.DocumentsContract.buildTreeDocumentUri(
+                "test.provider", "primary:Game");
+            require(library.directPath(opaque) == null, "Opaque provider was mapped onto external storage");
             File root = fixture();
             JSONObject request = new JSONObject().put("game",new File(root,"project.json").getAbsolutePath())
                 .put("state_dir",new File(root,"state").getAbsolutePath()).put("muted",false);

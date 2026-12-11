@@ -36,6 +36,8 @@ pub struct Status {
     pub phase: &'static str,
     pub message: String,
     pub frames: u64,
+    pub text_focused: bool,
+    pub text_dropped: u64,
     pub attached: bool,
     pub surface_generation: u64,
     /// Translation override counters; absent while no table is mounted.
@@ -66,7 +68,14 @@ struct SurfaceRequest {
     generation: u64,
     factory: Option<SurfaceFactory>,
 }
+#[derive(Debug, PartialEq, Eq)]
+enum TextEdit {
+    Insert(String),
+    Backspace(usize),
+}
 struct Mailbox {
+    text_edits: Vec<TextEdit>,
+    input_requested: u64,
     size: [u32; 2],
     pointer: [f64; 2],
     down: u64,
@@ -126,6 +135,8 @@ impl Session {
                 pointer: [0.; 2],
                 down: 0,
                 pressed: 0,
+                text_edits: Vec::new(),
+                input_requested: 0,
                 pointer_activity: 0,
                 paused: false,
                 fullscreen,
@@ -134,6 +145,8 @@ impl Session {
                 status: Status {
                     phase: "loading",
                     message: String::new(),
+                    text_focused: false,
+                    text_dropped: 0,
                     frames: 0,
                     attached: false,
                     surface_generation: 0,
@@ -218,6 +231,67 @@ impl Session {
             m = self.shared.changed.wait(m).unwrap();
         }
         Ok(())
+    }
+    pub fn text(&self, text: &str) {
+        if text.len() > 4096 {
+            let mut m = self.shared.state.lock().unwrap();
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        let text: String = text.chars().filter(|c| !c.is_control()).collect();
+        if text.is_empty() {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Insert(existing)) = m.text_edits.last_mut() {
+            if existing.len().saturating_add(text.len()) <= 4096 {
+                existing.push_str(&text);
+                self.shared.changed.notify_one();
+                return;
+            }
+        }
+        if m.text_edits.len() >= 128 {
+            m.text_edits.remove(0);
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+        }
+        m.text_edits.push(TextEdit::Insert(text));
+        self.shared.changed.notify_one();
+    }
+    /// Platform input-method backspace (one or more Unicode scalars). Queued
+    /// alongside [`Self::text`] so rapid/multi-char deletes and subsequent
+    /// commits preserve exact arrival order without bitmask coalescing.
+    pub fn backspace(&self, count: usize) {
+        let count = count.min(256);
+        if count == 0 {
+            return;
+        }
+        let mut m = self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached {
+            m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            return;
+        }
+        if let Some(TextEdit::Backspace(existing)) = m.text_edits.last_mut() {
+            *existing = existing.saturating_add(count).min(256);
+        } else {
+            if m.text_edits.len() >= 128 {
+                m.text_edits.remove(0);
+                m.status.text_dropped = m.status.text_dropped.saturating_add(1);
+            }
+            m.text_edits.push(TextEdit::Backspace(count));
+        }
+        self.shared.changed.notify_one();
+    }
+    /// Tell the platform shell whether a text field is waiting for keys, so it
+    /// can show or hide its soft keyboard.
+    pub fn text_input_state(&self) -> serde_json::Value {
+        let mut m = self.shared.state.lock().unwrap();
+        let wanted = m.input_requested > 0;
+        m.input_requested = 0;
+        serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
     }
     pub fn status(&self) -> Status {
         self.shared.state.lock().unwrap().status.clone()
@@ -434,6 +508,21 @@ fn attach_surface(
         config,
     })
 }
+fn should_request_text_input(
+    previous_focus: Option<(u32, u32)>,
+    focused_widget: Option<(u32, u32)>,
+    pointer_on_focused: bool,
+    ticked_press: u64,
+) -> bool {
+    let Some(focused) = focused_widget else {
+        return false;
+    };
+    let newly_focused = Some(focused) != previous_focus;
+    let tapped_focused = (ticked_press & crysirror_core::service::buttons::MOUSE_LEFT != 0)
+        && pointer_on_focused;
+    newly_focused || tapped_focused
+}
+
 fn run(options: Options, shared: &Shared) -> Result<()> {
     let mut core = prepare(&options, shared)?;
     let mut audio = Audio::new(options.muted);
@@ -448,6 +537,7 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
         let mut paused = true;
         let mut frames = 0u64;
         let mut audio_remainder_us = 0u64;
+        let mut text_focus_widget = None;
         let mut pointer_activity = None;
         let mut epoch = (core.rt().assets.store_id(), core.rt().restored);
         audio.pause()?;
@@ -612,6 +702,23 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
             };
             materialize_canvases(renderer, core.rt())?;
             if !core.frame_pending(&audio) && !audio.device_opening() {
+                let ui = &core.rt().host.engine.ui;
+                if let Some(focus) = ui.focus.filter(|_| ui.focused_text_field()) {
+                    let edits = std::mem::take(&mut shared.state.lock().unwrap().text_edits);
+                    let mut ops = Vec::new();
+                    for edit in edits {
+                        match edit {
+                            TextEdit::Insert(text) => ops.push(json!({"op":"insert_text","text":text})),
+                            TextEdit::Backspace(count) => ops.extend((0..count).map(|_| json!({"op":"backspace","id":focus.id}))),
+                        }
+                    }
+                    if !ops.is_empty() {
+                        crysirror_core::service::HostServices::submit_engine(
+                            &mut core.rt().host, crysirror_core::state::ClientId(focus.owner), 1,
+                            &serde_json::to_vec(&json!({"ui":ops}))?,
+                        )?;
+                    }
+                }
                 let now = Instant::now();
                 let elapsed_us = (now.duration_since(previous).as_micros().min(2_000_000) as u64)
                     .saturating_add(audio_remainder_us);
@@ -633,6 +740,29 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
             if !core.poll_tick(&mut audio)? {
                 thread::sleep(Duration::from_millis(1));
                 continue;
+            }
+            {
+                let ui = &core.rt().host.engine.ui;
+                let focused_widget = ui
+                    .focused_text_field()
+                    .then_some(ui.focus)
+                    .flatten()
+                    .map(|id| (id.owner, id.id));
+                let pointer_on_focused = focused_widget
+                    .and_then(|(owner, id)| ui.interaction(owner, id))
+                    .is_some_and(|i| i.hovered || i.pressed);
+                let request = should_request_text_input(
+                    text_focus_widget,
+                    focused_widget,
+                    pointer_on_focused,
+                    pressed,
+                );
+                text_focus_widget = focused_widget;
+                let mut m = shared.state.lock().unwrap();
+                if request {
+                    m.input_requested = m.input_requested.saturating_add(1);
+                }
+                m.status.text_focused = focused_widget.is_some();
             }
             if core.should_exit() {
                 break;
@@ -733,6 +863,8 @@ mod lifecycle_tests {
                     pointer: [0.; 2],
                     down: 0,
                     pressed: 0,
+                    text_edits: Vec::new(),
+                    input_requested: 0,
                     pointer_activity: 0,
                     paused: false,
                     fullscreen: None,
@@ -741,6 +873,8 @@ mod lifecycle_tests {
                     status: Status {
                         phase: "loading",
                         message: String::new(),
+                        text_focused: false,
+                        text_dropped: 0,
                         frames: 73,
                         attached: false,
                         surface_generation: 0,
@@ -876,6 +1010,8 @@ mod window_observation_tests {
             pointer: [0.; 2],
             down: 0,
             pressed: 0,
+            text_edits: Vec::new(),
+            input_requested: 0,
             pointer_activity: 0,
             paused,
             fullscreen,
@@ -884,6 +1020,8 @@ mod window_observation_tests {
             status: Status {
                 phase: "running",
                 message: String::new(),
+                text_focused: false,
+                text_dropped: 0,
                 frames: 0,
                 attached: true,
                 surface_generation: 1,

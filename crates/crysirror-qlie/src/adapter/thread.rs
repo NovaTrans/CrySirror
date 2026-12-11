@@ -280,10 +280,12 @@ impl QlieVm {
         // (routine +8/+104, 6EA164). Button/key actions deliver ResultBtn*.
         let results = callback.action.is_empty().then(|| m.capture_call_results());
         m.jump(label, Some(&callback.file), Some(vec![]), false)?;
-        if results.is_some() {
-            m.frame.call_results = results;
+        if let Some(results) = results {
+            m.set_call_results(context.depth, results);
         }
-        m.stack.last_mut().unwrap().pc = resume;
+        // jump advanced the interrupted reader before pushing the call and
+        // any textual include frames. Resume that reader at its original PC.
+        m.stack[context.depth].pc = resume;
         self.frame_event = Some(context);
         Ok(())
     }
@@ -613,5 +615,41 @@ impl QlieVm {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod callback_tests {
+    use super::*;
+    use crate::adapter::objects::cfg_query_tests::{vm, Host};
+
+    #[test]
+    fn nested_inline_callback_resumes_interrupted_branch_with_original_result() {
+        let mut vm = vm();
+        let mut m = vm.machine.take().unwrap();
+        for (name, source) in [
+            ("startup.s", "@@@middle.s\n@@!reset\n\t\\jmp,@@!done\n\t\\ret\n@@!done\n\t\\stop\n"),
+            ("middle.s", "@@@events.s\n"),
+            ("events.s", "@@!onframe\n\t\\ret\n"),
+        ] {
+            let p = Program::parse_text(name, source).unwrap();
+            m.programs.insert(p.path.clone(), Arc::new(p));
+        }
+        m.reset_to("startup.s", "@@!reset").unwrap();
+        m.result_text(0, "caller");
+        vm.dispatch_callback(&mut Host, &mut m, Callback {
+            action: String::new(), file: "self".into(),
+            label: "@@!onframe".into(), same_reader: true,
+        }).unwrap();
+        assert_eq!(m.frame.path, "events.s");
+        m.result_text(0, "event");
+        let ret = m.current().unwrap().unwrap();
+        assert!(m.control(&ret).unwrap());
+        assert!(m.stack.is_empty());
+        let branch = m.current().unwrap().unwrap();
+        assert_eq!(branch.op, "jmp");
+        assert_eq!(m.value("resultstr[0]").unwrap().text(), "caller");
+        assert!(m.control(&branch).unwrap());
+        assert_eq!(m.current().unwrap().unwrap().op, "stop");
     }
 }

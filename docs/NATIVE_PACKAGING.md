@@ -132,13 +132,12 @@ Session IDs are opaque integers, never VM or GPU pointers.
 The renderer crate does not depend on UIKit, Android views or winit.
 
 Apple file selection balances security-scoped URL access for the duration of
-the selected source. Android SAF document trees are imported through their
-provider into application storage, preserving file bytes/names; `content://`
-URIs are not passed to Rust as filesystem paths. Imports are bounded and failed
-imports remove only their newly-created destination. Saves are separate from
-the selected game directory. Current launchers select one game at a time; Apple
-selection is not persisted across launches, and Android remembers its last
-successful import.
+the selected source. Android keeps a library of selected games. For an external-storage
+document tree it probes a readable canonical path within the selected volume.
+Other providers and inaccessible paths use a bounded provider copy into a
+temporary app directory. A completed import is renamed into the library.
+Saves use a separate directory per project. Existing imports retain their
+original save directory. Apple selection lasts for the current launch.
 
 Boot/archive completion polling and GPU initialization check cancellation before
 continuing; detaching during archive preparation does not wait for that
@@ -146,9 +145,9 @@ preparation to finish because the view has not been acquired by the owner yet.
 The instance registry is not held while waiting for Surface retirement.
 
 The host supports touch/pointer clicks, right-click/menu, basic hardware keyboard
-buttons, resize, suspend/resume and native close requests. Full native IME,
-platform file dialogs requested by a running VM, clipboard UI and software
-keyboard integration remain separate host work. Android Surface recreation and
+buttons, resize, suspend/resume and native close requests. Android bridges committed IME text
+and backspace to the focused engine text field. VM-requested platform file
+dialogs and clipboard UI remain separate host work. Android Surface recreation and
 Activity recreation within the same process reconnect the existing session. Per-holder
 session/generation bindings prevent callbacks from removed views affecting a
 new game or view. Apple representable-view recreation likewise detaches and

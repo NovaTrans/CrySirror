@@ -881,6 +881,12 @@ impl Machine {
         self.stack.push(std::mem::replace(&mut self.frame, frame));
         Ok(())
     }
+    /// A textual include may add frames above the native routine. Its result
+    /// bank belongs to the routine that an explicit return unwinds to.
+    pub(crate) fn set_call_results(&mut self, caller_depth: usize, results: BTreeMap<String, Value>) {
+        let routine = self.stack.get_mut(caller_depth + 1).unwrap_or(&mut self.frame);
+        routine.call_results = Some(results);
+    }
     pub(crate) fn capture_call_results(&self) -> BTreeMap<String, Value> {
         let mut result = BTreeMap::new();
         for (prefix, count) in [
@@ -1224,10 +1230,11 @@ impl Machine {
                 } else {
                     None
                 };
+                let caller_depth = self.stack.len();
                 let results = (ins.op == "subr").then(|| self.capture_call_results());
                 self.jump(&label, file.as_deref(), call, ins.op == "go")?;
                 if let Some(results) = results {
-                    self.frame.call_results = Some(results);
+                    self.set_call_results(caller_depth, results);
                 }
 
                 return Ok(true);
@@ -1403,6 +1410,23 @@ mod sub_parameter_tests {
     fn startup(source: &str) -> Machine {
         let p = Program::parse_text("startup.s", source).unwrap();
         Machine::new(BTreeMap::from([(p.path.clone(), Arc::new(p))]), "startup.s").unwrap()
+    }
+
+    #[test]
+    fn subr_restores_results_when_returning_from_a_textual_include() {
+        let mut m = startup("@@@events.s\n@@!top\n\t\\subr,@@!event\n\t\\stop\n");
+        let p = Program::parse_text("events.s", "@@!event\n\t\\ret\n").unwrap();
+        m.programs.insert(p.path.clone(), Arc::new(p));
+        m.jump("@@!top", None, None, true).unwrap();
+        m.result_text(0, "caller");
+        let call = m.current().unwrap().unwrap();
+        assert!(m.control(&call).unwrap());
+        assert_eq!(m.frame.path, "events.s");
+        m.result_text(0, "changed");
+        let ret = m.current().unwrap().unwrap();
+        assert!(m.control(&ret).unwrap());
+        assert_eq!(m.value("resultstr[0]").unwrap().text(), "caller");
+        assert_eq!(m.current().unwrap().unwrap().op, "stop");
     }
 
     #[test]
