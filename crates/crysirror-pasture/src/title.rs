@@ -48,8 +48,11 @@
 //!   (design 08.16): five visible rows over `y = 193 + 80i +/- 40`, the top
 //!   row clamped to `0..16`, the wheel/scrollbar/arrow stepping, the delete
 //!   strip on occupied rows, and states 4–7 whose yes arms write, load or
-//!   clear one record. The screen's container art and the two unnamed record
-//!   fields stay the known differences of that leaf (README).
+//!   clear one record. The screen's container art is drawn from `sys.tad`
+//!   (window, row bands, strip, confirmation buttons, scrollbar), `map.tad`
+//!   (corner icon), `ward.tad` (row icons) and `item.tad` (action and close
+//!   buttons); the two unnamed record fields and the six per-row icon slots
+//!   stay the known differences of that leaf (README).
 
 use anyhow::{bail, Context, Result};
 use crysirror_core::{
@@ -58,6 +61,7 @@ use crysirror_core::{
 };
 
 use crate::{
+    game::{ITEM_SITE, SITE as MAP_SITE},
     render::{NativeDraw, Scene, TextStyle, DATA_TEXT_COLOR},
     rules,
     save::{self, SaveBlob, Slot},
@@ -681,6 +685,144 @@ pub const CLOSE_BOX: Rect = Rect {
     height: 38,
 };
 
+// -- the DATA window's container art (body `0x424270`) ------------------------
+//
+// Each art draw of the body is a quad pushed into the loaded container and
+// handed to `0x406690` with the segment index; the quad corners are two x and
+// two y literals converted as `x = (1 + ndc) * 640`, `y = (1 - ndc) * 360`.
+// Every destination below is that conversion at the literal the body loads.
+
+/// RVA of the `pic\menu\sys.tad` literal the window object `0x4a8e18` is loaded
+/// from (`0x4451f7`). The body draws the frame, the row bands, the strip, the
+/// confirmation buttons and the scrollbar out of it.
+pub const DATA_SITE: u32 = 0x76498;
+/// RVA of the `pic\menu\ward.tad` literal (object `0x4a5b90`, `0x4451d9`): the
+/// two icons an occupied row carries.
+pub const WARD_SITE: u32 = 0x76450;
+
+/// The window background: `sys.tad` segment 0 (`push 0` @ `0x42430c`) across the
+/// quad `0x477334`/`0x4769b4` .. `0x476974`/`0x477350`, i.e. client
+/// `187..1093 x 91..621`. The item box quotes the same four literals for its
+/// panel; its `game::PANEL` rounds them to `186,90,908,533`.
+pub const DATA_PANEL: Rect = Rect {
+    x: 187,
+    y: 91,
+    width: 906,
+    height: 530,
+};
+/// `sys.tad` segment 0: the window background.
+pub const PANEL_SEGMENT: usize = 0;
+/// `sys.tad` segment 1 (`push 1` @ `0x42447b`): one separator band per visible
+/// row, `207..1073` wide and four pixels tall at `row + 38` (`0x3f2d3333` /
+/// `0xbf2d3333` = `+/-0.676471` across, `0x476d3c` = 233 and `0x476ae0` = 2.0
+/// around the row centre `193 + 80i`). The click band is the wider
+/// `ROW_LEFT..ROW_RIGHT`.
+pub const ROW_SEPARATOR_SEGMENT: usize = 1;
+/// Separator band top from the row centre: `40 - 2`.
+pub const ROW_SEPARATOR_OFFSET: i32 = 38;
+/// Separator band height (`0x476ae0` = 2.0 half-height).
+pub const ROW_SEPARATOR_HEIGHT: u32 = 4;
+/// Separator band inset from `ROW_LEFT`/`ROW_RIGHT` (`+/-0.676471 * 640`).
+pub const ROW_SEPARATOR_LEFT: i32 = 207;
+/// Separator band right edge.
+pub const ROW_SEPARATOR_RIGHT: i32 = 1073;
+/// `sys.tad` segment 2 (`push 2` @ `0x4245c2`): the hovered row's band, the full
+/// click rectangle `ROW_LEFT..ROW_RIGHT x row +/- ROW_HALF` (`0x47730c` /
+/// `0x47695c` = `+/-0.68125`).
+pub const ROW_HOVER_SEGMENT: usize = 2;
+/// `sys.tad` segment 3 (`push 3` @ `0x4246c7`): the selected row's marker, `16`
+/// pixels wide at `212..228` (`0x4772f8` / `0x4772d4`) and `row +/- 15`
+/// (`0x476b1c`).
+pub const ROW_SELECTED_SEGMENT: usize = 3;
+/// Selected marker box.
+pub const ROW_MARK: Rect = Rect {
+    x: 212,
+    y: -15,
+    width: 16,
+    height: 30,
+};
+/// `sys.tad` segment 4 (`push 4` @ `0x424ca7`, `0x424da4`): the delete strip of
+/// an occupied row, `DELETE_LEFT..DELETE_RIGHT` (`0x476904` / `0x476944` =
+/// `0.629688` / `0.670313`) by `row +/- 36` (`0x476b68`). The body swaps the
+/// quad's texture coordinates between the hover and the resting state
+/// (`0x477760` against the ambient `0x4777b0`); the port draws the segment at
+/// the same destination for both, so the strip's hover look stays open.
+pub const DELETE_STRIP_SEGMENT: usize = 4;
+/// Delete strip half-height (`0x476b68` = 36.0).
+pub const DELETE_STRIP_HALF: i32 = 36;
+/// `sys.tad` segments 5/6/7 (`0x4248ca`/`0x4249e6`/`0x424a59`): a confirmation
+/// button's resting, hovered and frame layers. The body draws 5 for both
+/// buttons, 6 over the hovered one and 7 last over each; 7 is the wider
+/// `centre +/- 45` x `row +/- 21` layer of 5/6's `centre +/- 43` x `row +/- 19`.
+pub const CONFIRM_SEGMENT: usize = 5;
+/// The hovered confirmation button.
+pub const CONFIRM_HOVER_SEGMENT: usize = 6;
+/// The layer the body draws over every confirmation button.
+pub const CONFIRM_FRAME_SEGMENT: usize = 7;
+/// Frame layer half-width (`0x476b84` = 45.0).
+pub const CONFIRM_FRAME_HALF: i32 = 45;
+/// Frame layer half-height (`0x476b34` = 21.0).
+pub const CONFIRM_FRAME_HALF_HEIGHT: i32 = 21;
+/// `sys.tad` segment 8 (`push 8` @ `0x4257a4`): the scrollbar track, the same
+/// [`SCROLLBAR_BOX`] the drag test uses.
+pub const SCROLLBAR_SEGMENT: usize = 8;
+/// `sys.tad` segment 9 (`push 9` @ `0x425986`): the thumb, `1103..1125`
+/// (`0x476998` / `0x4769c8`) at `THUMB_BASE + THUMB_STEP * top +/- THUMB_HALF`.
+pub const THUMB_SEGMENT: usize = 9;
+/// Thumb width (`0.723438` / `0.757813` across).
+pub const THUMB_WIDTH: u32 = 22;
+/// Thumb left edge.
+pub const THUMB_LEFT: i32 = 1103;
+/// `sys.tad` segment `0xa` (`push 0xa` @ `0x42584c`): the up arrow,
+/// `ARROW_LEFT..ARROW_RIGHT x ARROW_Y +/- ARROW_HALF`.
+pub const ARROW_UP_SEGMENT: usize = 0xA;
+/// `sys.tad` segment `0xb` (`push 0xb` @ `0x4258e6`): the down arrow, one
+/// [`ARROW_STEP`] lower.
+pub const ARROW_DOWN_SEGMENT: usize = 0xB;
+/// `ward.tad` segment 1 (`push 1` @ `0x424f50`): an occupied row's left icon,
+/// `487..527` (`0x47716c` / `0x477138`) by `row - 20 .. row + 20`.
+pub const ROW_ICON_SEGMENT: usize = 1;
+/// `ward.tad` segment 3 (`push 3` @ `0x4250ee`): the second row icon,
+/// `681..721` (`0x476714` / `0x476744`).
+pub const ROW_ICON_ALT_SEGMENT: usize = 3;
+/// Left row icon box (`487` = `0x47716c`; half-size `0x476b30` = 20.0).
+pub const ROW_ICON: Rect = Rect {
+    x: 487,
+    y: -20,
+    width: 40,
+    height: 40,
+};
+/// Second row icon box (`681` = `0x476714`).
+pub const ROW_ICON_ALT: Rect = Rect {
+    x: 681,
+    y: -20,
+    width: 40,
+    height: 40,
+};
+/// `item.tad` segment 8 (`0x42564f` pushes `8 + hover`): an action button; the
+/// hovered one is segment 9. The box is `ACTION_X + ACTION_STEP * i +/-
+/// ACTION_HALF` across `ACTION_TOP..ACTION_BOTTOM`.
+pub const ACTION_SEGMENT: usize = 8;
+/// The hovered action button (`9`); the body adds the hover word to `8`
+/// (`sete` + `addl $0x8` @ `0x425645`).
+pub const ACTION_HOVER_SEGMENT: usize = 9;
+/// `item.tad` segment `0xf` (`push 0xf` @ `0x425af6`): the close button; the
+/// hovered one is segment `0xe` (`push 0xe` @ `0x425a6c`). Both cover
+/// [`CLOSE_BOX`] (`0x4768e0`/`0x476940` by `0x476984`/`0x4768e8`).
+pub const CLOSE_SEGMENT: usize = 0xF;
+/// The hovered close button (`0xe`).
+pub const CLOSE_HOVER_SEGMENT: usize = 0xE;
+/// `map.tad` segment `0xb` (`push 0xb` @ `0x4243a6`): the window's corner icon,
+/// `197..247` (`0x47731c` / `0x4772a4`) by `97..147` (`0x4769a0` / `0x4768d0`).
+pub const WINDOW_ICON_SEGMENT: usize = 0xB;
+/// Corner icon box.
+pub const WINDOW_ICON: Rect = Rect {
+    x: 197,
+    y: 97,
+    width: 50,
+    height: 50,
+};
+
 /// The DATA window title's box (`0x477820` = 258,102,200,40) and face size
 /// (`0x41c00000` = 24.0), drawn from the label id [`LABEL_WINDOW`].
 pub const TITLE_BOX: Rect = Rect {
@@ -1108,19 +1250,35 @@ impl DataScreen {
         })
     }
 
-    /// Queue the screen's texts: the window title, the five visible rows, the
-    /// selected row's action bar and the confirmation dialog.
+    /// Queue the screen's art and texts: the window background and its corner
+    /// icon, the five row bands, the selected row's action bar, the
+    /// confirmation dialog, the scrollbar and the close button, then the
+    /// measured texts.
     ///
-    /// The backing art (`pic\menu\sys.tad`, `pic\menu\ward.tad`,
-    /// `pic\menu\item.tad`) and the two unnamed record fields are the known
-    /// differences of this leaf (README); every text here goes through the
-    /// shared layout at its measured box.
+    /// The two unnamed record fields (`+0` at x 225, `+0x18` at x 370) stay the
+    /// open differences of this leaf (README).
+    ///
+    /// Open gap: the six per-row icon slots (`0x4251bc`–`0x4254b0`) key on the
+    /// six record words at `0xc4bee78 + 0x30i` that the port does not carry —
+    /// `pic\unit\<i + 1>.tad` segment 0 at `828 + 25i` across `row +/- 30`, or
+    /// `sys.tad` segment `0x15 + i` when the word is `-1`.
     pub fn draw(
         &self,
         scene: &mut Scene,
         host: &mut dyn HostServices,
         table: &TextTable,
     ) -> Result<()> {
+        draw_frame(scene, host, DATA_SITE, PANEL_SEGMENT, DATA_PANEL)?;
+        draw_frame(scene, host, MAP_SITE, WINDOW_ICON_SEGMENT, WINDOW_ICON)?;
+        for index in 0..VISIBLE_ROWS {
+            draw_frame(
+                scene,
+                host,
+                DATA_SITE,
+                ROW_SEPARATOR_SEGMENT,
+                row_separator(index),
+            )?;
+        }
         draw_segment_text(
             scene,
             host,
@@ -1134,6 +1292,27 @@ impl DataScreen {
             let absolute = self.top as usize + index;
             let row = self.list.row(absolute)?;
             let y = row_y(index);
+            if self.clicked_row as usize == absolute + 1 {
+                draw_frame(scene, host, DATA_SITE, ROW_HOVER_SEGMENT, row_hover(index))?;
+            }
+            if self.selected as usize == absolute + 1 {
+                draw_frame(
+                    scene,
+                    host,
+                    DATA_SITE,
+                    ROW_SELECTED_SEGMENT,
+                    row_mark(index),
+                )?;
+            }
+            if row.occupied() && self.selected == 0 {
+                draw_frame(
+                    scene,
+                    host,
+                    DATA_SITE,
+                    DELETE_STRIP_SEGMENT,
+                    delete_strip(index),
+                )?;
+            }
             let site = if absolute == AUTOSAVE_ROW {
                 0x424b9a
             } else {
@@ -1181,11 +1360,38 @@ impl DataScreen {
                     NO_DATA_SIZE_PX,
                 )?;
             }
+            if row.occupied() {
+                draw_frame(
+                    scene,
+                    host,
+                    WARD_SITE,
+                    ROW_ICON_SEGMENT,
+                    row_icon(index, ROW_ICON),
+                )?;
+                draw_frame(
+                    scene,
+                    host,
+                    WARD_SITE,
+                    ROW_ICON_ALT_SEGMENT,
+                    row_icon(index, ROW_ICON_ALT),
+                )?;
+            }
         }
 
         if self.selected != 0 {
             let row_index = self.selected as usize - 1;
             let y = row_y(row_index.saturating_sub(self.top as usize));
+            for index in 0..3 {
+                if self.actions[index] == 0 {
+                    continue;
+                }
+                let segment = if self.action_hover as usize == index + 1 {
+                    ACTION_HOVER_SEGMENT
+                } else {
+                    ACTION_SEGMENT
+                };
+                draw_frame(scene, host, ITEM_SITE, segment, action_button(index))?;
+            }
             for index in 0..3 {
                 let action = self.actions[index];
                 if action == 0 {
@@ -1208,6 +1414,31 @@ impl DataScreen {
                 )?;
             }
             if self.dialog != DataDialog::None {
+                for index in 0..2 {
+                    draw_frame(
+                        scene,
+                        host,
+                        DATA_SITE,
+                        CONFIRM_SEGMENT,
+                        confirm_button(index, y),
+                    )?;
+                    if self.confirm_hover as usize == index + 1 {
+                        draw_frame(
+                            scene,
+                            host,
+                            DATA_SITE,
+                            CONFIRM_HOVER_SEGMENT,
+                            confirm_button(index, y),
+                        )?;
+                    }
+                    draw_frame(
+                        scene,
+                        host,
+                        DATA_SITE,
+                        CONFIRM_FRAME_SEGMENT,
+                        confirm_frame(index, y),
+                    )?;
+                }
                 draw_label(
                     scene,
                     host,
@@ -1241,6 +1472,16 @@ impl DataScreen {
                 }
             }
         }
+        draw_frame(scene, host, DATA_SITE, SCROLLBAR_SEGMENT, SCROLLBAR_BOX)?;
+        draw_frame(scene, host, DATA_SITE, ARROW_UP_SEGMENT, scroll_arrow(0))?;
+        draw_frame(scene, host, DATA_SITE, ARROW_DOWN_SEGMENT, scroll_arrow(1))?;
+        draw_frame(scene, host, DATA_SITE, THUMB_SEGMENT, scroll_thumb(self.top))?;
+        let close = if self.close_hover {
+            CLOSE_HOVER_SEGMENT
+        } else {
+            CLOSE_SEGMENT
+        };
+        draw_frame(scene, host, ITEM_SITE, close, CLOSE_BOX)?;
         Ok(())
     }
 
@@ -1274,6 +1515,106 @@ pub const fn row_y(index: usize) -> i32 {
     ROW_Y + ROW_STEP * index as i32
 }
 
+/// One row's separator band (`row + 38`, `207..1073`, four pixels tall).
+pub const fn row_separator(index: usize) -> Rect {
+    Rect {
+        x: ROW_SEPARATOR_LEFT,
+        y: row_y(index) + ROW_SEPARATOR_OFFSET,
+        width: (ROW_SEPARATOR_RIGHT - ROW_SEPARATOR_LEFT) as u32,
+        height: ROW_SEPARATOR_HEIGHT,
+    }
+}
+
+/// One row's hover band: the full click rectangle.
+pub const fn row_hover(index: usize) -> Rect {
+    Rect {
+        x: ROW_LEFT,
+        y: row_y(index) - ROW_HALF,
+        width: (ROW_RIGHT - ROW_LEFT) as u32,
+        height: (ROW_HALF * 2) as u32,
+    }
+}
+
+/// One row's selected marker.
+pub const fn row_mark(index: usize) -> Rect {
+    Rect {
+        x: ROW_MARK.x,
+        y: row_y(index) + ROW_MARK.y,
+        width: ROW_MARK.width,
+        height: ROW_MARK.height,
+    }
+}
+
+/// One occupied row's delete strip.
+pub const fn delete_strip(index: usize) -> Rect {
+    Rect {
+        x: DELETE_LEFT,
+        y: row_y(index) - DELETE_STRIP_HALF,
+        width: (DELETE_RIGHT - DELETE_LEFT) as u32,
+        height: (DELETE_STRIP_HALF * 2) as u32,
+    }
+}
+
+/// One row icon at `template`'s x, centred on the row.
+pub const fn row_icon(index: usize, template: Rect) -> Rect {
+    Rect {
+        x: template.x,
+        y: row_y(index) + template.y,
+        width: template.width,
+        height: template.height,
+    }
+}
+
+/// One action button's box.
+pub const fn action_button(index: usize) -> Rect {
+    Rect {
+        x: ACTION_X + ACTION_STEP * index as i32 - ACTION_HALF,
+        y: ACTION_TOP,
+        width: (ACTION_HALF * 2) as u32,
+        height: (ACTION_BOTTOM - ACTION_TOP) as u32,
+    }
+}
+
+/// One confirmation button's box, centred on `row`.
+pub const fn confirm_button(index: usize, row: i32) -> Rect {
+    Rect {
+        x: CONFIRM_X + CONFIRM_STEP * index as i32 - CONFIRM_HALF,
+        y: row - CONFIRM_HALF_HEIGHT,
+        width: (CONFIRM_HALF * 2) as u32,
+        height: (CONFIRM_HALF_HEIGHT * 2) as u32,
+    }
+}
+
+/// The frame layer the body draws over every confirmation button.
+pub const fn confirm_frame(index: usize, row: i32) -> Rect {
+    Rect {
+        x: CONFIRM_X + CONFIRM_STEP * index as i32 - CONFIRM_FRAME_HALF,
+        y: row - CONFIRM_FRAME_HALF_HEIGHT,
+        width: (CONFIRM_FRAME_HALF * 2) as u32,
+        height: (CONFIRM_FRAME_HALF_HEIGHT * 2) as u32,
+    }
+}
+
+/// One scroll arrow's box; `0` is the up arrow, `1` the down one.
+pub const fn scroll_arrow(index: usize) -> Rect {
+    Rect {
+        x: ARROW_LEFT,
+        y: ARROW_Y + ARROW_STEP * index as i32 - ARROW_HALF,
+        width: (ARROW_RIGHT - ARROW_LEFT) as u32,
+        height: (ARROW_HALF * 2) as u32,
+    }
+}
+
+/// The scrollbar thumb at `top`.
+pub const fn scroll_thumb(top: u32) -> Rect {
+    Rect {
+        x: THUMB_LEFT,
+        y: THUMB_BASE + THUMB_STEP * top as i32 - THUMB_HALF,
+        width: THUMB_WIDTH,
+        height: (THUMB_HALF * 2) as u32,
+    }
+}
+
 /// The top row a scrollbar click at `y` maps to: `(y - 132) / (448/17)`,
 /// truncated and clamped to `0..=16` (`0x423bb3`–`0x423be1`).
 pub fn scroll_top_for(y: i32) -> u32 {
@@ -1300,6 +1641,25 @@ pub const fn in_band(value: i32, low: i32, high: i32) -> bool {
     value >= low && value <= high
 }
 
+/// Queue one segment of a loaded container at `dest`.
+fn draw_frame(
+    scene: &mut Scene,
+    host: &mut dyn HostServices,
+    site: u32,
+    segment: usize,
+    dest: Rect,
+) -> Result<()> {
+    scene.draw(
+        host,
+        &NativeDraw::Frame {
+            site,
+            segment,
+            dest,
+            tint: TINT,
+        },
+    )
+}
+
 fn draw_text(
     scene: &mut Scene,
     host: &mut dyn HostServices,
@@ -1307,8 +1667,7 @@ fn draw_text(
     text: &str,
     bounds: Rect,
     size_px: u16,
-) -> Result<()> {
-    scene.draw(
+) -> Result<()> {    scene.draw(
         host,
         &NativeDraw::DataText {
             site,

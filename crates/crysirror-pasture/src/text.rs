@@ -24,10 +24,10 @@ use sha2::{Digest, Sha256};
 pub const PROFILE_ID: &str = "pasture-i386-2026-06";
 
 /// Title archive the port's rules, RVA tables and save layout belong to: the
-/// `Prison` title (`cabi`, Chinese fan-translation build, 2026-06). It is the
+/// sample title (Chinese fan-translation build, 2026-06). It is the
 /// only implemented archive; the engine's other titles share the format layer,
 /// not these tables.
-pub const TITLE_PROFILE: &str = "prison-i386-2026-06";
+pub const TITLE_PROFILE: &str = "pasture-title-2026-06";
 
 /// SHA-256 of the reference `game.exe` (926,720 B) of [`TITLE_PROFILE`],
 /// measured with `shasum -a 256`. The pool layout and every RVA-derived id are
@@ -235,20 +235,20 @@ pub fn verify_pool_identity(exe_bytes: &[u8]) -> Result<()> {
     title_archive(&exe_sha256(exe_bytes)).map(|_title| ())
 }
 
-/// Resolve `PRISON_GAME_DIR` into the game root.
+/// Resolve `PASTURE_TITLE_DIR` into the game root.
 ///
 /// The extraction tool reads from this directory and never writes to it; an
 /// unset or non-directory value fails by name instead of scanning nothing.
 pub fn require_game_dir(value: Option<OsString>) -> Result<PathBuf> {
     let Some(value) = value else {
         bail!(
-            "PRISON_GAME_DIR is not set: point it at the game installation \
+            "PASTURE_TITLE_DIR is not set: point it at the game installation \
              directory that contains game.exe (the tool only reads)"
         );
     };
     let dir = PathBuf::from(value);
     if !dir.is_dir() {
-        bail!("PRISON_GAME_DIR={} is not a directory", dir.display());
+        bail!("PASTURE_TITLE_DIR={} is not a directory", dir.display());
     }
     Ok(dir)
 }
@@ -407,7 +407,11 @@ pub(crate) fn is_text_unit(unit: u16) -> bool {
         || (0x20..=0x7e).contains(&unit)
         || matches!(
             unit,
-            0x2015
+            // 0x2014 occurs twice in the retail Briefing page text run
+            // (record 0x883a0 -> pointer 0x4586cc); the 0x2015-only set
+            // refused that page by name.
+            0x2014
+                | 0x2015
                 | 0x2018
                 | 0x2019
                 | 0x201c

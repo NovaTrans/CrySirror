@@ -109,12 +109,12 @@ fn test_tad_redecode_is_deterministic() {
 
 /// Reads one installed container read-only. Ignored by default so the leaf run
 /// needs no game data; run it with the installation named:
-/// `PRISON_GAME_DIR=<dir> cargo test --release --test image -- --ignored`.
+/// `PASTURE_TITLE_DIR=<dir> cargo test --release --test image -- --ignored`.
 #[test]
-#[ignore = "reads the installed game directory named by PRISON_GAME_DIR"]
+#[ignore = "reads the installed game directory named by PASTURE_TITLE_DIR"]
 fn test_tad_real_sample_decodes() {
-    let root = std::env::var_os("PRISON_GAME_DIR")
-        .expect("set PRISON_GAME_DIR to the cabi installation to run this check");
+    let root = std::env::var_os("PASTURE_TITLE_DIR")
+        .expect("set PASTURE_TITLE_DIR to the installation to run this check");
     let bytes = std::fs::read(std::path::Path::new(&root).join("pic/bg/1.tad")).unwrap();
     // Take the expected frame size from the PNG's own IHDR rather than
     // restating it, so the check is the container boundary and not a constant.

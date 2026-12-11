@@ -23,6 +23,7 @@ use crysirror_core::state::{
 use crysirror_core::{Error, Result};
 use crysirror_image::{ImageSurface, encode_png};
 use crysirror_pasture::render::{self, FormatArg, NativeDraw, PicTable, Scene, TextStyle};
+use crysirror_pasture::title;
 
 const CLIENT: ClientId = ClientId(7);
 
@@ -729,8 +730,43 @@ fn test_pic_table_matches_documented_census() {
     );
 }
 
-fn collect_tad(dir: &Path, root: &Path, out: &mut Vec<String>) {
-    let Ok(entries) = fs::read_dir(dir) else {
+/// The DATA screen's four containers and the deepest segment index its draw
+/// body `0x424270` selects, read off the installed build: the literals the
+/// native loader pushes are `0x44518e` (`map.tad`), `0x4451d9` (`ward.tad`),
+/// `0x4451f7` (`sys.tad`) and `0x4519d` (`item.tad`).
+#[test]
+fn test_data_art_sites_resolve_on_the_reference_build() {
+    let dir = std::env::var_os("PC2A_PASTURE_GAME")
+        .or_else(|| std::env::var_os("PRISON_GAME_DIR"));
+    let Some(dir) = dir else {
+        eprintln!(
+            "test_data_art_sites_resolve_on_the_reference_build: neither PC2A_PASTURE_GAME \
+             nor PRISON_GAME_DIR is set; not run"
+        );
+        return;
+    };
+    let root = PathBuf::from(dir);
+    let exe = fs::read(root.join("game.exe")).expect("game.exe reads");
+    let table = PicTable::scan(&exe).expect("the reference build scans");
+
+    let expected = [
+        (title::DATA_SITE, r"pic\menu\sys.tad", title::ARROW_DOWN_SEGMENT),
+        (title::WARD_SITE, r"pic\menu\ward.tad", title::ROW_ICON_ALT_SEGMENT),
+        (0x76398, r"pic\menu\map.tad", title::WINDOW_ICON_SEGMENT),
+        (0x763bc, r"pic\menu\item.tad", title::CLOSE_SEGMENT),
+    ];
+    for (rva, path, deepest) in expected {
+        assert_eq!(table.path(rva).unwrap(), path, "literal at {rva:#x}");
+        let bytes = fs::read(root.join(path.replace('\\', "/"))).expect("the container reads");
+        let atlas = crysirror_pasture::image::decode_tad(&bytes).expect("the container decodes");
+        assert!(
+            atlas.segment(deepest).is_ok(),
+            "{path} carries segment {deepest}, the deepest the DATA body selects"
+        );
+    }
+}
+
+fn collect_tad(dir: &Path, root: &Path, out: &mut Vec<String>) {    let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
     for entry in entries.flatten() {

@@ -12,8 +12,8 @@ there is no third-party code here to license.
 | Reference artifact | `game.exe`, 926,720 B, supplied by the installation owner |
 | Identity | SHA-256 `9c5f86d6448d4767ce56bd10c10f85fc30f4ca23be909268f28445fb4bd5da67` |
 | Engine ABI profile | `pasture-i386-2026-06` (`text::PROFILE_ID`) |
-| Title archive | `prison-i386-2026-06` (`text::TITLE_PROFILE`, the only implemented archive) |
-| Debug identity | PDB path `C:\Users\86187\Desktop\Prison\Release\Prison.pdb`, GUID `b4e8672d…cbe1b8`, age 721 |
+| Title archive | `pasture-title-2026-06` (`text::TITLE_PROFILE`, the only implemented archive) |
+| Debug identity | PDB path `<project>\Release\<project>.pdb`, GUID `b4e8672d…cbe1b8`, age 721 |
 | Format | PE32 GUI i386, image base `0x400000`, entry RVA `0x4a59f`, 6 sections |
 
 The reference was never executed. No debugger, tracer, emulator, screen capture
