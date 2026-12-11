@@ -24,8 +24,9 @@ const MAX_NAME_BYTES: u32 = 512;
 /// divisions per record; the bound keeps a corrupt count from allocating before
 /// the file-length check rejects it.
 const MAX_PARTS: u16 = 64;
-/// Words between the name and the division lengths: meaning unproved, so they
-/// stay unexposed and are only skipped by their length.
+/// Bytes between the name and the division lengths: the record's own id word,
+/// a flag word whose meaning stays unproved, and the `u16` division count with
+/// two padding bytes.
 const RECORD_TAIL_LEN: usize = 0x0C;
 
 /// One of the three pointer runs the original loader walks, with its own
@@ -79,14 +80,19 @@ pub struct ResourceRef {
     pub len: u32,
 }
 
-/// One pool record. The record's own ordinal and flag words stay unexposed
-/// until their meaning is proved; only the name and the divisions are contract.
+/// One pool record. The record's own id word is contract: the element loader
+/// `0x47E900` stores it as the node's `+8` and the chip lookup `0x48E660`
+/// matches a cell word's chip bits against it. The flag word stays unexposed
+/// until its meaning is proved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Record {
     /// Index of the owning pool (`0..POOL_COUNT`).
     pub pool: u8,
     /// Ordinal of this record inside its pool.
     pub index: u32,
+    /// The record's own id word (the `u32` right after the name), which names
+    /// the resource the record carries, not its position.
+    pub id: u32,
     /// UTF-16LE name without its terminator; empty when the record declares none.
     pub name: String,
     /// Divisions in file order. A record with four divisions holds four whole
@@ -217,6 +223,7 @@ fn parse_record(
         "srts: record at {offset:#010x} name overruns the logical size {limit:#010x}"
     );
     let name = decode_utf16(&bytes[name_start..name_end], offset)?;
+    let id = u32_at(bytes, name_end, "record id")?;
     let lengths_start = name_end + RECORD_TAIL_LEN;
     let part_count = u16_at(bytes, name_end + 8, "record division count")?;
     ensure!(
@@ -258,6 +265,7 @@ fn parse_record(
         Record {
             pool,
             index,
+            id,
             name,
             parts,
         },

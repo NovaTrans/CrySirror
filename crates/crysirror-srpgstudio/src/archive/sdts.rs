@@ -4,9 +4,9 @@
 //! address-level container and transform evidence lives in
 //! `docs/native-api/srpgstudio.md` (`container:SDTS`, `bulk:decryptable`).
 //!
-//! Stores are plaintext; every offset-indexed group payload is an RC4 keystream
-//! under the key of [`crypto::derive_record_schedule`], and one keystream covers
-//! all parts of a record.
+//! Stores are plaintext; every part of an offset-indexed group payload is an
+//! RC4 keystream under the key of [`crypto::derive_record_schedule`], and each
+//! part carries its own keystream (measured on group 0, [`read_group_parts`]).
 //!
 //! Header (`0x00..=0x11F`, 288 bytes):
 //!
@@ -451,6 +451,11 @@ pub fn read_data_section<R: Read + Seek>(
 /// is a named error. `Opaque` is always a named error, because no transform is
 /// established for such a payload and the stored bytes must never be passed off
 /// as plaintext.
+///
+/// The decryptor is one keystream over the whole payload, which is only the
+/// stored form of a single-part record. A group record's payload carries
+/// several parts and each part has its own keystream; use
+/// [`read_group_parts`] for it.
 pub fn read_record<R: Read + Seek>(
     r: &mut R,
     record: &Record,
@@ -485,6 +490,56 @@ pub fn read_record<R: Read + Seek>(
                 .map_err(|error| anyhow::anyhow!("sdts: record {}: {error}", record.name))
         }
     }
+}
+
+/// Read one group record's parts, each decrypted under its own keystream.
+///
+/// The game encrypted every part of an offset-indexed group record separately:
+/// the record schedule restarts at each part boundary. Measured on `data.dts`
+/// group 0 (the original char-chip block): the decryptor over the whole payload
+/// answers a whole PNG only for part 0, while a fresh keystream per part answers
+/// a 192x320 PNG for every non-empty part, each with its own `IEND` CRC.
+/// [`read_record`] therefore cannot serve a multi-part group record; this
+/// reader slices the payload by the declared part lengths and decrypts each
+/// slice on its own.
+pub fn read_group_parts<R: Read + Seek>(
+    r: &mut R,
+    record: &GroupRecord,
+    schedule: Option<&KeySchedule>,
+) -> Result<Vec<Vec<u8>>> {
+    let len = usize::try_from(record.payload_len).context("sdts: group record too large")?;
+    let mut stored = vec![0u8; len];
+    r.seek(SeekFrom::Start(record.payload_offset))?;
+    r.read_exact(&mut stored)
+        .with_context(|| format!("sdts: group record {} truncated", record.name))?;
+    let mut parts = Vec::with_capacity(record.parts.len());
+    let mut at = 0usize;
+    for (index, &part_len) in record.parts.iter().enumerate() {
+        let part_len = part_len as usize;
+        let slice = &stored[at..at + part_len];
+        at += part_len;
+        let plain = match record.state {
+            RecordState::Plain => slice.to_vec(),
+            RecordState::Opaque => bail!(
+                "sdts: group record {} part {index} has no established transform (opaque); \
+                 refusing to return stored bytes",
+                record.name
+            ),
+            RecordState::Encrypted => {
+                let schedule = schedule.with_context(|| {
+                    format!(
+                        "sdts: group record {} is encrypted and no key schedule was supplied",
+                        record.name
+                    )
+                })?;
+                crypto::decrypt_record(schedule, slice).with_context(|| {
+                    format!("sdts: group record {} part {index}", record.name)
+                })?
+            }
+        };
+        parts.push(plain);
+    }
+    Ok(parts)
 }
 
 fn read_u32<R: Read>(r: &mut R, what: &str) -> Result<u32> {

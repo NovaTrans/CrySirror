@@ -109,7 +109,9 @@ fn srpg_factory_create_is_repeatable() -> anyhow::Result<()> {
         report.get("parked").is_none(),
         "the obsolete parked field is gone: {report}"
     );
-    assert_eq!(report["event_idle"], false);
+    // 06.10 replaced the parked/idle stop with the frame driver; a dormant
+    // session has no event machine, so its event state is the finished one.
+    assert_eq!(report["event_done"], true);
     assert_eq!(report["root_members"], 98);
     let first: Value = serde_json::from_slice(&first.diagnostics())?;
     assert_eq!(first["client"], 1);
