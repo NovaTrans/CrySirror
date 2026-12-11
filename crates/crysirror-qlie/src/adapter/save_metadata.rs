@@ -456,6 +456,35 @@ impl QlieVm {
     pub(super) fn save_key(&self) -> u32 {
         self.native_save_key()
     }
+    // A menu can abandon a pending native instruction and request another slot.
+    // Drop uninstalled work; finish already-issued writes and scene rebuilds
+    // before the next reader observes storage or captures live state.
+    fn ready_for_reader(&mut self, h: &mut dyn HostServices, m: &mut Machine, owner: &str) -> Result<bool> {
+        let Some(job) = self.save_job.as_mut() else { return Ok(true) };
+        if job.owner == owner {
+            return Ok(true);
+        }
+        match &mut job.phase {
+            SavePhase::Write(task) => {
+                if task.try_take().with_context(|| format!("finish previous QLIE save {}", job.owner))?.is_none() {
+                    return Ok(false);
+                }
+            }
+            SavePhase::Rebuild if self.rebuild.is_some() => {
+                if matches!(self.poll_rebuild(h, m)?, super::save_state::RebuildPoll::Pending) {
+                    return Ok(false);
+                }
+            }
+            SavePhase::Prepare(prepare) if prepare.thumbnail_job.is_some() => {
+                prepare.thumbnail_job.take();
+                self.end_thumbnail(h)?;
+            }
+            _ => {}
+        }
+        self.save_job = None;
+        self.load_rolled_back = false;
+        Ok(true)
+    }
     /// 6D5218 (dat\s, mdat\s, tdat\s). Flags: 1 embeds mdat, 4 skips the
     /// SystemData write, 8 skips the thumbnail. Mode selects 6B6F78's body
     /// codec (0 none, 1 byte pair, 2 word run length; native default 2).
@@ -468,6 +497,9 @@ impl QlieVm {
         mode: i32,
     ) -> Result<bool> {
         let owner = target.owner("s");
+        if !self.ready_for_reader(h, m, &owner)? {
+            return Ok(false);
+        }
         if self.save_job.is_none() {
             ensure!((0..=2).contains(&mode), "unsupported QLIE save encoding mode {mode}");
             if flags & 4 == 0 {
@@ -489,10 +521,6 @@ impl QlieVm {
                 })),
             });
         }
-        ensure!(
-            self.save_job.as_ref().unwrap().owner == owner,
-            "QLIE save completion owner"
-        );
         if let SavePhase::Prepare(_) = &self.save_job.as_ref().unwrap().phase {
             if !self.poll_prepare(h)? {
                 return Ok(false);
@@ -649,6 +677,9 @@ impl QlieVm {
         target: SaveTarget,
     ) -> Result<bool> {
         let owner = target.owner("l");
+        if !self.ready_for_reader(h, m, &owner)? {
+            return Ok(false);
+        }
         if self.save_job.is_none() {
             match &target {
                 SaveTarget::File(name) => {
@@ -688,10 +719,6 @@ impl QlieVm {
                 }
             }
         }
-        ensure!(
-            self.save_job.as_ref().unwrap().owner == owner,
-            "QLIE load completion owner"
-        );
         if let SavePhase::Read(task) = &mut self.save_job.as_mut().unwrap().phase {
             let bytes = match task.try_take() {
                 Ok(Some(bytes)) => bytes,
@@ -862,6 +889,49 @@ impl QlieVm {
 mod save_parse_offload_tests {
     use super::{decode_save_body, Envelope};
     use crate::adapter::save_state::BODY_TAG;
+
+    #[test]
+    fn replacement_load_uses_its_own_slot_and_result() {
+        use super::{SaveJob, SavePhase, SaveTarget};
+        use crate::adapter::objects::cfg_query_tests::{Host, vm};
+        let mut vm = vm();
+        let mut machine = vm.machine.take().unwrap();
+        let previous = SaveTarget::File("previous.sav".into());
+        vm.save_job = Some(SaveJob {
+            owner: previous.owner("l"),
+            phase: SavePhase::Read(vm.pool.spawn(|_| Ok(Some(vec![0xff]))).unwrap()),
+        });
+        machine.result(0, crate::expression::Value::Int(1));
+        let next = SaveTarget::Memory { store: "stack".into(), name: "absent".into() };
+        assert!(vm.load_reader(&mut Host, &mut machine, next).unwrap());
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 0);
+        assert!(vm.save_job.is_none());
+    }
+
+    #[test]
+    fn replacement_waits_for_previous_write_before_reporting_missing_slot() {
+        use super::{SaveJob, SavePhase, SaveTarget};
+        use crate::adapter::objects::cfg_query_tests::{Host, vm};
+        let mut vm = vm();
+        let mut machine = vm.machine.take().unwrap();
+        let (finish, wait) = std::sync::mpsc::channel();
+        vm.save_job = Some(SaveJob {
+            owner: SaveTarget::File("previous.sav".into()).owner("s"),
+            phase: SavePhase::Write(vm.pool.spawn(move |_| { wait.recv()?; Ok(()) }).unwrap()),
+        });
+        let next = || SaveTarget::Memory { store: "stack".into(), name: "absent".into() };
+        machine.result(0, crate::expression::Value::Int(7));
+        assert!(!vm.load_reader(&mut Host, &mut machine, next()).unwrap());
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 7);
+        finish.send(()).unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !vm.load_reader(&mut Host, &mut machine, next()).unwrap() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert_eq!(machine.value("resultint[0]").unwrap().integer().unwrap(), 0);
+        assert!(vm.save_job.is_none());
+    }
 
     fn document(body: &[u8], key: u32, mode: u8) -> Vec<u8> {
         let strings: [String; 8] = std::array::from_fn(|_| String::new());

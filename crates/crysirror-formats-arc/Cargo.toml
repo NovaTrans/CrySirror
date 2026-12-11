@@ -14,6 +14,7 @@ crysirror-image.workspace = true
 crysirror-audio.workspace = true
 image.workspace = true
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+log = "0.4"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

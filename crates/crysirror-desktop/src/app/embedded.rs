@@ -41,6 +41,25 @@ pub struct Status {
     /// Translation override counters; absent while no table is mounted.
     pub translation: Option<crysirror_runtime::translation::Status>,
 }
+impl Status {
+    fn finish(&mut self, result: thread::Result<Result<()>>) {
+        match result {
+            Ok(Ok(())) => self.phase = "stopped",
+            Ok(Err(error)) => {
+                self.phase = "failed";
+                self.message = format!("{error:#}");
+            }
+            Err(payload) => {
+                self.phase = "failed";
+                let reason = payload.downcast_ref::<String>().map(String::as_str)
+                    .or_else(|| payload.downcast_ref::<&str>().copied())
+                    .unwrap_or("non-string panic payload");
+                self.message = format!("Native session panicked: {reason}");
+            }
+        }
+    }
+}
+
 pub type SurfaceFactory =
     Box<dyn Fn(&wgpu::Instance) -> Result<wgpu::Surface<'static>> + Send + Sync + 'static>;
 struct SurfaceRequest {
@@ -143,17 +162,7 @@ impl Session {
                 m.surface_in_use = None;
                 m.worker_done = true;
                 m.status.attached = false;
-                match result {
-                    Ok(Ok(())) => m.status.phase = "stopped",
-                    Ok(Err(e)) => {
-                        m.status.phase = "failed";
-                        m.status.message = format!("{e:#}");
-                    }
-                    Err(_) => {
-                        m.status.phase = "failed";
-                        m.status.message = "Native session panicked".into();
-                    }
-                }
+                m.status.finish(result);
                 state.changed.notify_all();
             })?;
         Ok(Self {
@@ -748,6 +757,21 @@ mod lifecycle_tests {
             }),
         }
     }
+    #[test]
+    fn session_status_exposes_worker_panic_reason() {
+        let session = loading(&Arc::new(AtomicUsize::new(0)));
+        let mut status = session.status();
+        for (payload, expected) in [
+            (Box::new("borrowed") as Box<dyn std::any::Any + Send>, "borrowed"),
+            (Box::new(String::from("owned")), "owned"),
+            (Box::new(42u32), "non-string panic payload"),
+        ] {
+            status.finish(Err(payload));
+            assert_eq!(status.phase, "failed");
+            assert_eq!(status.message, format!("Native session panicked: {expected}"));
+        }
+    }
+
     #[test]
     fn detach_during_boot_releases_view_without_waiting_for_vm_or_resetting_frames() {
         let drops = Arc::new(AtomicUsize::new(0));

@@ -43,3 +43,43 @@ fn owner_omv_uses_streamed_theora_planes_and_native_display_metadata() {
     }).unwrap();
     assert!(count>0);
 }
+
+#[test]
+fn ogg_picture_offsets_crop_the_decoded_frame_at_the_header_origin() {
+    // One original 32x32 testsrc2 frame encoded by libtheora. Keep all picture
+    // packets identical and change only the identification header and page CRC.
+    let ogg = include_bytes!("fixtures/colour-grid.ogv");
+    let decode = |input: &[u8]| {
+        let mut frames = Vec::new();
+        theora::decode_video(Cursor::new(input), || false, |frame| {
+            frames.push(frame);
+            Ok(true)
+        }).unwrap();
+        assert_eq!(frames.len(), 1);
+        frames.pop().unwrap()
+    };
+    let full = decode(ogg);
+    assert_eq!([full.width, full.height], [32, 32]);
+    let mut cropped = ogg.to_vec();
+    let segments = usize::from(cropped[26]);
+    let packet = 27 + segments;
+    let end = packet + cropped[27..packet].iter().map(|&n| usize::from(n)).sum::<usize>();
+    assert_eq!(&cropped[packet..packet + 7], b"\x80theora");
+    cropped[packet + 14..packet + 22].copy_from_slice(&[0, 0, 26, 0, 0, 24, 3, 1]);
+    cropped[22..26].fill(0);
+    let mut crc = 0u32;
+    for &byte in &cropped[..end] {
+        crc ^= u32::from(byte) << 24;
+        for _ in 0..8 {
+            crc = if crc & 0x8000_0000 != 0 { (crc << 1) ^ 0x04c1_1db7 } else { crc << 1 };
+        }
+    }
+    cropped[22..26].copy_from_slice(&crc.to_le_bytes());
+    let picture = decode(&cropped);
+    assert_eq!([picture.width, picture.height], [26, 24]);
+    // The bitstream encodes bottom padding (1), the plane starts at row 7.
+    for (y, row) in picture.rgba.chunks_exact(26 * 4).enumerate() {
+        let at = ((y + 7) * 32 + 3) * 4;
+        assert_eq!(row, &full.rgba[at..at + row.len()]);
+    }
+}

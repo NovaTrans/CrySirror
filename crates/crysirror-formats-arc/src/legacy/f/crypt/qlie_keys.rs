@@ -27,26 +27,34 @@ pub(super) fn companions(cx: &DecodeContext) -> Result<(Option<KeyMaterial>, Opt
         Some(cx.keys.key(cx.client, id)?)
     } else if let Some(path) = p.and_then(|p| p["executable"].as_str()) {
         let source = cx.open_dependency(path)?;
-        let bytes = crysirror_resource::read_all(
-            source.as_ref(),
-            crysirror_resource::pe::MAX_PE_BYTES as u64,
-        )?;
-        let pe = PeData::parse(&bytes)?;
-        let mut found: Option<Vec<u8>> = None;
-        for resource in pe.raw_resources(&PeResourceName::Id(10), &|| cx.check_cancelled())? {
-            if !matches!(resource.name, PeResourceName::Name(ref name) if name.eq_ignore_ascii_case("TFORM1"))
-            {
-                continue;
+        let max_pe = crysirror_resource::pe::MAX_PE_BYTES as u64;
+        let len = source
+            .len()
+            .map_err(|e| anyhow::anyhow!("QLIE executable size: {e}"))?;
+        if len > max_pe {
+            log::warn!(
+                "QLiE: executable {path} ({len} bytes) exceeds PE budget ({max_pe}); skipping executable IconKeyImage lookup"
+            );
+            None
+        } else {
+            let bytes = crysirror_resource::read_all(source.as_ref(), max_pe)?;
+            let pe = PeData::parse(&bytes)?;
+            let mut found: Option<Vec<u8>> = None;
+            for resource in pe.raw_resources(&PeResourceName::Id(10), &|| cx.check_cancelled())? {
+                if !matches!(resource.name, PeResourceName::Name(ref name) if name.eq_ignore_ascii_case("TFORM1"))
+                {
+                    continue;
+                }
+                if let Some(key) = icon_key(&resource.bytes)? {
+                    ensure!(
+                        found.as_ref().is_none_or(|previous| *previous == key),
+                        "QLIE conflicting TFORM1 language keys"
+                    );
+                    found = Some(key);
+                }
             }
-            if let Some(key) = icon_key(&resource.bytes)? {
-                ensure!(
-                    found.as_ref().is_none_or(|previous| *previous == key),
-                    "QLIE conflicting TFORM1 language keys"
-                );
-                found = Some(key);
-            }
+            found.map(KeyMaterial::new).transpose()?
         }
-        found.map(KeyMaterial::new).transpose()?
     } else {
         None
     };
@@ -156,4 +164,38 @@ fn value<'a>(c: &mut Cursor<'a>, depth: usize) -> Result<Option<&'a [u8]>> {
         _ => bail!("QLIE unsupported Delphi property type {kind}"),
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crysirror_core::{service::AssetReader, state::ClientId};
+    use std::sync::Arc;
+
+    struct OversizedReader(u64);
+    impl AssetReader for OversizedReader {
+        fn len(&self) -> crysirror_core::Result<u64> {
+            Ok(self.0)
+        }
+        fn read_at(&self, _at: u64, _out: &mut [u8]) -> crysirror_core::Result<usize> {
+            unreachable!("oversized executable must be skipped before reading bytes");
+        }
+    }
+
+    #[test]
+    fn oversized_executable_companion_skips_icon_key_without_error() {
+        let mut cx = DecodeContext::new(ClientId(1));
+        cx.parameters.insert(
+            "qlie/pack".into(),
+            serde_json::json!({ "executable": "packed.exe" }),
+        );
+        cx.resolver = Some(Arc::new(|_name: &str| {
+            Ok(Arc::new(OversizedReader(
+                crysirror_resource::pe::MAX_PE_BYTES as u64 + 1024,
+            )) as Arc<dyn AssetReader>)
+        }));
+        let (key1, key2) = companions(&cx).expect("oversized executable should not error");
+        assert!(key1.is_none());
+        assert!(key2.is_none());
+    }
 }

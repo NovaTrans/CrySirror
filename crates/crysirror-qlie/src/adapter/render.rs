@@ -2117,6 +2117,8 @@ mod tests {
     }
     #[derive(Default)]
     struct Host {
+        unpublished: Option<u32>,
+        canvas_commands: Vec<serde_json::Value>,
         image_lookups: usize,
         now: u64,
         change: Option<f32>,
@@ -2149,13 +2151,18 @@ mod tests {
             &mut self,
             _client: ClientId,
             _schema: u32,
-            _data: &[u8],
+            data: &[u8],
         ) -> CoreResult<()> {
+            let batch: serde_json::Value = serde_json::from_slice(data).unwrap();
+            if let Some(commands) = batch["canvases"].as_array() {
+                self.canvas_commands.extend(commands.iter().cloned());
+            }
             Ok(())
         }
         fn query_engine(&mut self, _client: ClientId, query: EngineQuery) -> CoreResult<Vec<u8>> {
             let value = match query {
-                EngineQuery::Layer(_) => json!({"rect":[10.,20.,0.,0.]}),
+                EngineQuery::Layer(id) if Some(id) == self.unpublished => serde_json::Value::Null,
+                EngineQuery::Layer(_) => json!({"rect":[10.,20.,0.,0.], "opacity":255}),
                 EngineQuery::UiSubtreeEvents(_) => {
                     if let Some(value) = self.change {
                         json!([{"widget":{"owner":1,"id":2},"kind":"change","value":value}])
@@ -2227,6 +2234,24 @@ mod tests {
             },
         );
         vm
+    }
+
+    #[test]
+    fn capture_keeps_game_and_clear_when_system_root_is_unpublished() {
+        let mut vm = vm();
+        let game = vm.root_layer_for(ThreadKind::Game);
+        let system = vm.root_layer_for(ThreadKind::System);
+        let mut host = Host { unpublished: Some(system), ..Default::default() };
+        let clear = json!({"op":"clear","id":42,"color":[0,0,0,255]});
+        let copy = |source| json!({"op":"copy_subtree","destination":42,"source":source,
+                                    "rect":[0,0,640,480],"position":[0,0]});
+        let commands = vec![clear.clone(), copy(game), copy(system)];
+        assert!(vm.capture_scene(&mut host, commands.clone(), 0xffff, [true,true]).unwrap());
+        assert_eq!(host.canvas_commands, vec![clear, copy(game)]);
+        host.unpublished = None;
+        host.canvas_commands.clear();
+        assert!(vm.capture_scene(&mut host, commands.clone(), 0xffff, [true,true]).unwrap());
+        assert_eq!(host.canvas_commands, commands);
     }
 
     fn load_bar(vm: &mut QlieVm, host: &mut Host, thumb: &str) {

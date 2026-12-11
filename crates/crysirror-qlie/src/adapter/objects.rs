@@ -1246,6 +1246,7 @@ impl QlieVm {
                 }
                 // ?k answers the raw 6E9520 read state, k its ==1 test.
                 "?k" | "?k2" | "k2" | "k" if kind == "llog" => {
+                    native_log::clear_results(m);
                     m.result(0, Value::Int(i32::from(self.last_read)))
                 }
                 _ => bail!("unsupported QLIE native {kind} method \\{op}"),
@@ -3200,10 +3201,10 @@ impl QlieVm {
 }
 
 #[cfg(test)]
-mod cfg_query_tests {
+pub(super) mod cfg_query_tests {
     use super::*;
 
-    struct Host;
+    pub(in crate::adapter) struct Host;
     impl crysirror_core::service::FileSystem for Host {
         fn read(&mut self, _client: ClientId, _path: &crysirror_core::path::VfsPath) -> crysirror_core::Result<Vec<u8>> {
             Err(Error::NotFound)
@@ -3225,7 +3226,7 @@ mod cfg_query_tests {
         }
     }
 
-    fn vm() -> QlieVm {
+    pub(in crate::adapter) fn vm() -> QlieVm {
         let script = "layout.s";
         let config = Config {
             script: script.into(),
@@ -3270,6 +3271,27 @@ mod cfg_query_tests {
         let mut vm = vm();
         assert_eq!(query(&mut vm, "?md"), 2);
         assert_eq!(query(&mut vm, "?cm"), 1);
+    }
+
+    #[test]
+    fn llog_read_state_clears_previous_query_results() {
+        let mut vm = vm();
+        for read in [false, true] {
+            vm.last_read = read;
+            for op in ["k", "?k", "k2", "?k2"] {
+                let machine = vm.machine.as_mut().unwrap();
+                machine.scope = "llog".into();
+                machine.object_types.insert("llog".into(), "llog".into());
+                machine.result_text(0, "Release");
+                machine.result(1, Value::Int(71));
+                machine.thread_globals_mut().insert("resultobj[1]".into(), Value::Int(5));
+                assert_eq!(query(&mut vm, op), i32::from(read), "{op}");
+                let machine = vm.machine.as_ref().unwrap();
+                assert_eq!(machine.value("resultstr[0]").unwrap().text(), "", "{op}");
+                assert_eq!(machine.value("resultint[1]").unwrap().integer().unwrap(), 0, "{op}");
+                assert_eq!(machine.value("resultobj[1]").unwrap().integer().unwrap(), 0, "{op}");
+            }
+        }
     }
 
     #[test]

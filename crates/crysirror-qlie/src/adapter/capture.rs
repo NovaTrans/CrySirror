@@ -15,7 +15,7 @@ impl QlieVm {
     pub(super) fn capture_scene(
         &mut self,
         h: &mut dyn HostServices,
-        commands: Vec<serde_json::Value>,
+        mut commands: Vec<serde_json::Value>,
         priority: i32,
         threads: [bool; 2],
     ) -> Result<bool> {
@@ -130,7 +130,16 @@ impl QlieVm {
             .values()
             .filter_map(|l| l["parent"].as_u64().map(|v| v as u32))
             .collect();
+        // Both thread roots may be requested before the first System frame.
+        // The engine returns null for an unpublished layer. Do not submit a
+        // copy from that root, but preserve every other canvas operation.
+        commands.retain(|command| {
+            if command["op"] != "copy_subtree" { return true; }
+            let source = command["source"].as_u64().and_then(|id| u32::try_from(id).ok());
+            !source.and_then(|id| tree.get(&id)).is_some_and(serde_json::Value::is_null)
+        });
         for (&id, layer) in &tree {
+            if layer.is_null() { continue; }
             let original = layer["opacity"]
                 .as_u64()
                 .context("QLIE capture layer alpha")?;
@@ -141,6 +150,7 @@ impl QlieVm {
                 let p = tree
                     .get(&(id as u32))
                     .context("QLIE capture alpha parent")?;
+                if p.is_null() { break; }
                 chain.push(p["opacity"].as_u64().context("QLIE ancestor alpha")?);
                 parent = p["parent"].as_u64();
             }

@@ -1,10 +1,16 @@
 use super::*;
 mod cpz5_cmvs;
 mod crypt;
+mod evb;
 mod pictures;
 mod tables;
 
 pub(crate) static FORMATS: &[Legacy] = &[
+    Legacy {
+        id: "evb/container",
+        probe: Some(evb::probe),
+        open: evb::open,
+    },
     Legacy {
         id: "kaguya/link",
         probe: Some(tables::probe_link),

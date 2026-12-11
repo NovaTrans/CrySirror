@@ -11,7 +11,7 @@ fn text(arguments: &[Value], index: usize) -> String {
 fn integer(arguments: &[Value], index: usize) -> Result<i32> {
     Ok(arguments.get(index).map(Value::integer).transpose()?.unwrap_or(0))
 }
-fn clear_results(machine: &mut Machine) {
+pub(super) fn clear_results(machine: &mut Machine) {
     //547EC0 calls5519FC for all three result banks before a query.
     for index in 0..16 {
         machine.result_text(index, "");

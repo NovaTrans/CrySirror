@@ -82,65 +82,6 @@ fn omv_plane_layout(
     (uv_w, uv_h, y_len, uv_len, uv_len)
 }
 
-fn convert_omv_frame(
-    data: &[u8],
-    frame_width: i32,
-    frame_height: i32,
-    fmt: i32,
-    display_width: i32,
-    display_height: i32,
-    theora_type: u32,
-) -> Vec<u8> {
-    convert_omv_frame_to_size(
-        data,
-        frame_width,
-        frame_height,
-        fmt,
-        display_width,
-        display_height,
-        theora_type,
-        display_width.max(1) as usize,
-        display_height.max(1) as usize,
-    )
-}
-
-fn convert_omv_frame_to_size(
-    data: &[u8],
-    frame_width: i32,
-    frame_height: i32,
-    fmt: i32,
-    display_width: i32,
-    display_height: i32,
-    theora_type: u32,
-    output_width: usize,
-    output_height: usize,
-) -> Vec<u8> {
-    // tona3 does not apply Theora pic_x/pic_y to OMV video. It asks
-    // th_decode_ycbcr_out() for the decoded planes, starts at plane.data, and
-    // advances each row by the plane stride while using the OMV header's
-    // theora_size as the visible rectangle. `data` is the same set of full
-    // decoded planes repacked tightly, so frame_width/frame_height are the
-    // source strides here and display_width/display_height are the output size.
-    let (uv_w, _uv_h, y_plane_len, u_plane_len, _v_plane_len) =
-        omv_plane_layout(frame_width, frame_height, fmt);
-    let planes = PackedOmvPlanes {
-        data,
-        offsets: [0, y_plane_len, y_plane_len.saturating_add(u_plane_len)],
-        widths: [frame_width.max(1) as usize, uv_w, uv_w],
-    };
-    convert_omv_planes_to_size(
-        &planes,
-        frame_width,
-        frame_height,
-        fmt,
-        display_width,
-        display_height,
-        theora_type,
-        output_width,
-        output_height,
-    )
-}
-
 trait OmvPlanes {
     /// Plane `pli`'s sample at (`x`, `y`), or `default` outside it.
     fn sample(&self, pli: usize, x: usize, y: usize, default: u8) -> u8;
@@ -200,33 +141,6 @@ fn bilinear_omv_sample(
     ((top * (ONE - fy) + bottom * fy + (1 << 31)) >> 32) as u8
 }
 
-fn convert_omv_planes_to_size(
-    planes: &impl OmvPlanes,
-    frame_width: i32,
-    frame_height: i32,
-    fmt: i32,
-    display_width: i32,
-    display_height: i32,
-    theora_type: u32,
-    output_width: usize,
-    output_height: usize,
-) -> Vec<u8> {
-    let mut rgba = Vec::new();
-    convert_omv_planes_into(
-        planes,
-        frame_width,
-        frame_height,
-        fmt,
-        display_width,
-        display_height,
-        theora_type,
-        output_width,
-        output_height,
-        &mut rgba,
-    );
-    rgba
-}
-
 fn convert_omv_planes_into(
     planes: &impl OmvPlanes,
     frame_width: i32,
@@ -237,6 +151,7 @@ fn convert_omv_planes_into(
     theora_type: u32,
     output_width: usize,
     output_height: usize,
+    origin: [usize; 2],
     rgba: &mut Vec<u8>,
 ) {
     let sw = frame_width.max(1) as usize;
@@ -340,9 +255,9 @@ fn convert_omv_planes_into(
             // sampled at the same x/y and the float result is truncated by the
             // C++ `(int)` cast before clamping.
             for out_y in 0..output_height {
-                let y = out_y * dh / output_height;
+                let y = origin[1] + out_y * dh / output_height;
                 for out_x in 0..output_width {
-                    let x = out_x * dw / output_width;
+                    let x = origin[0] + out_x * dw / output_width;
                     let yv = planes.sample(0, x, y, 0) as f32;
                     let u = planes.sample(1, x, y, 128) as f32 - 128.0;
                     let v = planes.sample(2, x, y, 128) as f32 - 128.0;
@@ -360,10 +275,10 @@ fn convert_omv_planes_into(
             // fallback for nonstandard files, but base it on the full coded
             // frame rather than the Theora picture rectangle.
             let chroma_x: Vec<_> = (0..dw)
-                .map(|x| centred_resample_coordinate(x, uv_w, sw))
+                .map(|x| centred_resample_coordinate(origin[0] + x, uv_w, sw))
                 .collect();
             let chroma_y: Vec<_> = (0..dh)
-                .map(|y| centred_resample_coordinate(y, uv_h, sh))
+                .map(|y| centred_resample_coordinate(origin[1] + y, uv_h, sh))
                 .collect();
 
             for out_y in 0..output_height {
@@ -371,7 +286,7 @@ fn convert_omv_planes_into(
                 let y_coord = chroma_y[y];
                 for out_x in 0..output_width {
                     let x = out_x * dw / output_width;
-                    let yv = planes.sample(0, x, y, 0) as f32;
+                    let yv = planes.sample(0, origin[0] + x, origin[1] + y, 0) as f32;
                     let x_coord = chroma_x[x];
                     let u = bilinear_omv_sample(planes, 1, x_coord, y_coord, 128) as f32 - 128.0;
                     let v = bilinear_omv_sample(planes, 2, x_coord, y_coord, 128) as f32 - 128.0;
@@ -494,6 +409,19 @@ pub fn to_rgba(
     display_height: i32,
     kind: u32,
 ) -> Result<Vec<u8>> {
+    to_rgba_window(data, width, height, fmt, display_width, display_height, kind, [0, 0])
+}
+
+pub(crate) fn to_rgba_window(
+    data: &[u8],
+    width: i32,
+    height: i32,
+    fmt: i32,
+    display_width: i32,
+    display_height: i32,
+    kind: u32,
+    origin: [i32; 2],
+) -> Result<Vec<u8>> {
     ensure!(
         data.len() == packed_len(width, height, fmt)?,
         "Theora plane input length"
@@ -504,10 +432,12 @@ pub fn to_rgba(
     )?;
     ensure!(kind <= OMV_THEORA_TYPE_YUV, "OMV plane interpretation");
     ensure!(
-        display_width <= width && display_height <= height,
-        "OMV display exceeds coded frame"
+        origin[0] >= 0 && origin[1] >= 0 &&
+            origin[0] <= width - display_width && origin[1] <= height - display_height,
+        "Theora picture window exceeds coded frame"
     );
     if kind != OMV_THEORA_TYPE_YUV {
+        ensure!(origin == [0, 0], "OMV RGB display origin");
         ensure!(
             fmt == siglus_omv_decoder::TH_PF_444,
             "OMV RGB planes require full chroma resolution"
@@ -519,21 +449,40 @@ pub fn to_rgba(
             "OMV alpha rows exceed coded frame"
         );
     }
-    Ok(convert_omv_frame(
+    let (uv_w, _uv_h, y_plane_len, u_plane_len, _v_plane_len) =
+        omv_plane_layout(width, height, fmt);
+    let planes = PackedOmvPlanes {
         data,
-        width,
-        height,
-        fmt,
-        display_width,
-        display_height,
-        kind,
-    ))
+        offsets: [0, y_plane_len, y_plane_len.saturating_add(u_plane_len)],
+        widths: [width.max(1) as usize, uv_w, uv_w],
+    };
+    let mut rgba = Vec::new();
+    convert_omv_planes_into(
+        &planes, width, height, fmt, display_width, display_height, kind,
+        display_width as usize, display_height as usize,
+        [origin[0] as usize, origin[1] as usize], &mut rgba,
+    );
+    Ok(rgba)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use siglus_omv_decoder::{TH_PF_420, TH_PF_444};
+
+    #[test]
+    fn odd_picture_origin_matches_full_frame_crop_in_all_chroma_layouts() {
+        for fmt in [TH_PF_420, siglus_omv_decoder::TH_PF_422, TH_PF_444] {
+            let planes: Vec<_> = (0..packed_len(8, 6, fmt).unwrap()).map(|i| (i * 37) as u8).collect();
+            let full = to_rgba(&planes, 8, 6, fmt, 8, 6, OMV_THEORA_TYPE_YUV).unwrap();
+            let picture = to_rgba_window(&planes, 8, 6, fmt, 7, 3, OMV_THEORA_TYPE_YUV, [1, 3]).unwrap();
+            for (y, row) in picture.chunks_exact(7 * 4).enumerate() {
+                let at = ((y + 3) * 8 + 1) * 4;
+                assert_eq!(row, &full[at..at + row.len()]);
+            }
+            assert!(to_rgba_window(&planes, 8, 6, fmt, 7, 3, OMV_THEORA_TYPE_YUV, [2, 3]).is_err());
+        }
+    }
 
     #[test]
     fn native_bgr_planes_and_vertical_alpha_remain_distinct() {

@@ -722,13 +722,14 @@ fn qlie_pack_table_names_and_dictionary_compression() {
     t.extend(le(1));
     t.extend(le(0));
     t.extend(le(0));
-    t.extend([0; 28]);
+    t.extend(b"HashVer1.3\0");
+    t.extend([0; 17]);
     t.extend(le(0));
     t.extend([0; 36]);
-    t.extend([0; 256]);
+    t.extend([0; 1024]);
     // A zero seed block has nonzero derive_seed; invert its words so every
     // xor term is zero and the archive seed is explicitly zero.
-    let at = t.len() - 256;
+    let at = t.len() - 1024;
     for i in 0..32 {
         let k = (i as u16 + 1).wrapping_mul(0x0307);
         for j in 0..4 {
@@ -914,7 +915,8 @@ fn qlie_cipher_fixture(body: &[u8]) -> Vec<u8> {
     t.extend(le(0));
     t.extend(le(1));
     t.extend(le(0));
-    t.extend([0; 28]);
+    t.extend(b"HashVer1.3\0");
+    t.extend([0; 17]);
     t.extend(le(0));
     t.extend([0; 36]);
     for i in 0u16..32 {
@@ -923,6 +925,7 @@ fn qlie_cipher_fixture(body: &[u8]) -> Vec<u8> {
             t.extend(k.to_le_bytes());
         }
     }
+    t.extend([0; 768]);
     let mut v = body.to_vec();
     v.extend(t);
     v.extend(b"FilePackVer3.0\0\0");
@@ -961,5 +964,500 @@ fn qlie_basic_and_external_key_ciphers() {
         )[0]
         .1,
         b"abcdefgh"
+    );
+}
+
+#[test]
+fn qlie_encrypted_embedded_keyfile_is_not_rubber_stamped_without_probe() {
+    let build_archive = |entries: &[(&[u8], &[u8], u32, u32, u32)]| -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut t = Vec::new();
+        for &(name, data, orig_size, compressed, encrypted) in entries {
+            let offset = body.len() as u64;
+            body.extend(data);
+            t.extend(sh(name.len() as u16));
+            let x = (0x3e_u32 + name.len() as u32) as u8;
+            t.extend(name.iter().enumerate().map(|(i, b)| {
+                let i = (i + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            }));
+            t.extend(offset.to_le_bytes());
+            t.extend(le(data.len() as u32));
+            t.extend(le(orig_size));
+            t.extend(le(compressed));
+            t.extend(le(encrypted));
+            t.extend(le(0));
+        }
+        t.extend(b"HashVer1.3\0");
+        t.extend([0; 17]);
+        t.extend(le(0));
+        t.extend([0; 36]);
+        for i in 0u16..32 {
+            let k = (i + 1).wrapping_mul(0x307);
+            for _ in 0..4 {
+                t.extend(k.to_le_bytes());
+            }
+        }
+        t.extend([0; 768]);
+        let table_at = body.len() as u64;
+        let mut v = body;
+        v.extend(t);
+        v.extend(b"FilePackVer3.0\0\0");
+        v.extend(le(entries.len() as u32));
+        v.extend(table_at.to_le_bytes());
+        v
+    };
+
+    // Unencrypted compressed sibling + encrypted uncompressed pack_keyfile +
+    // encrypted uncompressed payload. Without companion keys or basic=true,
+    // the unencrypted sibling must NOT validate the ciphertext keyfile.
+    let mut plain_packed = b"1PC\xff".to_vec();
+    plain_packed.extend([0, 0, 0, 0]);
+    plain_packed.extend(le(3));
+    plain_packed.extend([1, 255, b'a', b'b', b'c']);
+    let fake_key = vec![0x5au8; 256];
+    let archive = build_archive(&[
+        (b"plain.txt", &plain_packed, 3, 1, 0),
+        (b"pack_keyfile", &fake_key, fake_key.len() as u32, 0, 1),
+        (b"a.txt", &[99, 158, 155, 172, 64, 243, 94, 33], 8, 0, 1),
+    ]);
+    let cx = DecodeContext::new(ClientId(77));
+    let fmt = crysirror_formats_arc::legacy_archive("qlie/pack").unwrap();
+    let opened = fmt.open(memory(archive), &cx).unwrap();
+    let a = opened.entries().iter().find(|e| e.path == "a.txt").unwrap();
+    assert!(
+        opened.open(a.id, &cx).is_err(),
+        "encrypted entry must remain unsupported when embedded keyfile is unvalidated"
+    );
+}
+
+#[test]
+fn qlie_filepack_v1_raw_compressed_encrypted_and_gbk_names() {
+    let encode_name_v1 = |name: &[u8]| -> Vec<u8> {
+        let x = ((0xC4u32 ^ 0x3Eu32).wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+
+    // Uncompressed raw ASCII, CP932 Japanese, and GBK-only (invalid in CP932) names.
+    let cp932_name = encoding_rs::SHIFT_JIS.encode("文字.txt").0.into_owned();
+    let (gbk_name_bytes, _, gbk_err) = encoding_rs::GB18030.encode("龤.txt");
+    assert!(!gbk_err);
+    assert!(
+        encoding_rs::SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&gbk_name_bytes)
+            .is_none(),
+        "test fixture GBK name must be invalid in strict CP932"
+    );
+
+    let mut comp_payload = b"1PC\xff".to_vec();
+    comp_payload.extend([0, 0, 0, 0]);
+    comp_payload.extend(le(3));
+    comp_payload.extend([255, 128, 254]);
+    comp_payload.extend(le(3));
+    comp_payload.extend(b"xyz");
+
+    let mut enc_payload = b"12345678".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut enc_payload, 0);
+
+    let entries: Vec<(&[u8], &[u8], u32, u32, u32)> = vec![
+        (b"raw.txt", b"hello-v1", 8, 0, 0),
+        (&cp932_name, b"jp", 2, 0, 0),
+        (&gbk_name_bytes, b"gbk", 3, 0, 0),
+        (b"comp.txt", &comp_payload, 3, 1, 0),
+        (b"enc.txt", &enc_payload, 8, 0, 1),
+    ];
+
+    let mut body = Vec::new();
+    let mut table = Vec::new();
+    for (name, data, orig_size, compressed, encrypted) in &entries {
+        let offset = body.len() as u64;
+        body.extend_from_slice(data);
+        table.extend(sh(name.len() as u16));
+        table.extend(encode_name_v1(name));
+        table.extend(offset.to_le_bytes());
+        table.extend(le(data.len() as u32));
+        table.extend(le(*orig_size));
+        table.extend(le(*compressed));
+        table.extend(le(*encrypted));
+        table.extend(le(0));
+    }
+    let table_at = body.len() as u64;
+    let mut archive = body;
+    archive.extend(table);
+    archive.extend(b"FilePackVer1.0\0\0");
+    archive.extend(le(entries.len() as u32));
+    archive.extend(table_at.to_le_bytes());
+
+    let mut cx = DecodeContext::new(ClientId(77));
+    cx.parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic":true}));
+    let extracted = extract(&cx, "qlie/pack", archive);
+    assert_eq!(extracted[0], ("raw.txt".into(), b"hello-v1".to_vec()));
+    assert_eq!(extracted[1], ("文字.txt".into(), b"jp".to_vec()));
+    assert_eq!(extracted[2], ("龤.txt".into(), b"gbk".to_vec()));
+    assert_eq!(extracted[3], ("comp.txt".into(), b"xyz".to_vec()));
+    assert_eq!(extracted[4], ("enc.txt".into(), b"12345678".to_vec()));
+}
+
+#[test]
+fn qlie_filepack_v2_with_trailer() {
+    let encode_name_v2 = |name: &[u8]| -> Vec<u8> {
+        let x = ((0xC4u32 ^ 0x3Eu32).wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+
+    let mut enc_payload = b"abcdefgh".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut enc_payload, 0);
+
+    let mut body = Vec::new();
+    let mut table = Vec::new();
+    for (name, data, encrypted) in [(&b"plain.txt"[..], &b"ok"[..], 0u32), (&b"cipher.bin"[..], enc_payload.as_slice(), 1u32)] {
+        let offset = body.len() as u64;
+        body.extend_from_slice(data);
+        table.extend(sh(name.len() as u16));
+        table.extend(encode_name_v2(name));
+        table.extend(offset.to_le_bytes());
+        table.extend(le(data.len() as u32));
+        table.extend(le(data.len() as u32));
+        table.extend(le(0));
+        table.extend(le(encrypted));
+        table.extend(le(0));
+    }
+    // FilePackVer2.0 includes a trailing hash/key directory after the entry table.
+    table.extend(b"HashVer1.3\0");
+    table.extend([0; 17]);
+    table.extend(le(0));
+    table.extend([0; 36]);
+    table.extend([0; 1024]);
+
+    let table_at = body.len() as u64;
+    let mut archive = body;
+    archive.extend(table);
+    archive.extend(b"FilePackVer2.0\0\0");
+    archive.extend(le(2));
+    archive.extend(table_at.to_le_bytes());
+
+    let mut cx = DecodeContext::new(ClientId(77));
+    cx.parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic":true}));
+    let extracted = extract(&cx, "qlie/pack", archive);
+    assert_eq!(extracted[0], ("plain.txt".into(), b"ok".to_vec()));
+    assert_eq!(extracted[1], ("cipher.bin".into(), b"abcdefgh".to_vec()));
+}
+
+fn build_evb_node(name: &str, objs: u32, node_type: u8, meta: &[u8]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.extend([0u8; 8]);
+    body.extend(le(objs));
+    for u in name.encode_utf16() {
+        body.extend(sh(u));
+    }
+    body.extend([0u8, 0]);
+    body.push(node_type);
+    body.extend_from_slice(meta);
+    let mut out = le(body.len() as u32).to_vec();
+    out.extend(body);
+    out
+}
+
+fn evb_file_meta(orig_size: u64, stored_size: u64) -> Vec<u8> {
+    let mut meta = vec![0u8; 49];
+    meta[2..10].copy_from_slice(&orig_size.to_le_bytes());
+    meta[41..49].copy_from_slice(&stored_size.to_le_bytes());
+    meta
+}
+
+fn evb_folder_meta() -> Vec<u8> {
+    vec![0u8; 29]
+}
+
+fn build_evb_blob(entries: Vec<u8>) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend(b"EVB\0");
+    out.extend(le(64));
+    out.extend([0u8; 56]);
+    // Main node (15 bytes body, root_objs = 2)
+    out.extend(le(15));
+    out.extend([0u8; 8]);
+    out.extend(le(2));
+    out.extend([0u8; 3]);
+    out.extend(entries);
+    out
+}
+
+#[test]
+fn evb_container_parses_pe_enigma1_legacy_interleaved_and_strips_default_folder() {
+    let mut evb_stream = Vec::new();
+    // Root child 1: %DEFAULT FOLDER% -> 2 items: script/hello.s and root.txt
+    evb_stream.extend(build_evb_node("%DEFAULT FOLDER%", 2, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("script", 1, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("hello.s", 0, 2, &evb_file_meta(6, 6)));
+    evb_stream.extend(b"\\end\r\n");
+    evb_stream.extend(build_evb_node("root.txt", 0, 2, &evb_file_meta(4, 4)));
+    evb_stream.extend(b"data");
+    // Root child 2: %System Folder% (skipped in rows, payload still stepped over)
+    evb_stream.extend(build_evb_node("%System Folder%", 1, 3, &evb_folder_meta()));
+    evb_stream.extend(build_evb_node("ignored.dll", 0, 2, &evb_file_meta(3, 3)));
+    evb_stream.extend(b"MZ!");
+
+    // Minimal PE embedding .enigma1 section at offset 0x200
+    let mut pe = vec![0u8; 0x200];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&le(0x80));
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+    pe[0x86..0x88].copy_from_slice(&sh(1)); // NumberOfSections
+    pe[0x94..0x96].copy_from_slice(&sh(0xe0)); // SizeOfOptionalHeader
+    let sec_off = 0x80 + 24 + 0xe0;
+    pe[sec_off..sec_off + 8].copy_from_slice(b".enigma1");
+    let raw_off = 0x200u32;
+    let evb_blob = build_evb_blob(evb_stream);
+    let sec_data = [&[0u8; 16][..], &evb_blob[..]].concat();
+    pe[sec_off + 16..sec_off + 20].copy_from_slice(&le(sec_data.len() as u32));
+    pe[sec_off + 20..sec_off + 24].copy_from_slice(&le(raw_off));
+    pe.extend(sec_data);
+
+    let mut reg = FormatRegistry::default();
+    crysirror_formats_arc::register(&mut reg).unwrap();
+    let fmt = crysirror_formats_arc::legacy_archive("evb/container").unwrap();
+    assert_eq!(fmt.probe(memory(pe.clone()).as_ref()).unwrap().confidence, 100);
+
+    let cx = DecodeContext::new(ClientId(77));
+    let out = extract(&cx, "evb/container", pe);
+    assert_eq!(
+        out,
+        vec![
+            ("script/hello.s".into(), b"\\end\r\n".to_vec()),
+            ("root.txt".into(), b"data".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn evb_container_parses_standalone_modern_separated_layout() {
+    let mut tree = Vec::new();
+    tree.extend(build_evb_node("%DEFAULT FOLDER%", 1, 3, &evb_folder_meta()));
+    tree.extend(build_evb_node("avg", 2, 3, &evb_folder_meta()));
+    tree.extend(build_evb_node("a.s", 0, 2, &evb_file_meta(5, 5)));
+    tree.extend(build_evb_node("b.bin", 0, 2, &evb_file_meta(3, 3)));
+    tree.extend(build_evb_node("loose_top.txt", 0, 2, &evb_file_meta(2, 2)));
+
+    let mut blob = build_evb_blob(tree);
+    blob.extend(b"first");
+    blob.extend(b"2nd");
+    blob.extend(b"hi");
+
+    let fmt = crysirror_formats_arc::legacy_archive("evb/container").unwrap();
+    assert_eq!(fmt.probe(memory(blob.clone()).as_ref()).unwrap().confidence, 100);
+
+    let cx = DecodeContext::new(ClientId(77));
+    let out = extract(&cx, "evb/container", blob);
+    assert_eq!(
+        out,
+        vec![
+            ("avg/a.s".into(), b"first".to_vec()),
+            ("avg/b.bin".into(), b"2nd".to_vec()),
+            ("loose_top.txt".into(), b"hi".to_vec()),
+        ]
+    );
+}
+
+#[test]
+fn qlie_abmp10_ignores_trailing_bytes_after_absound10_and_supports_abimgdat12_gbk() {
+    let mut base = fixed(b"abmp12", 16);
+    base.extend(fixed(b"abdata13", 16));
+    base.extend(le(3));
+    base.extend(b"abc");
+
+    base.extend(fixed(b"abimage10", 16));
+    base.push(2);
+    let (gbk_name, _, err) = encoding_rs::GB18030.encode("警告");
+    assert!(!err);
+    base.extend(fixed(b"abimgdat12", 16));
+    base.extend(sh(gbk_name.len() as u16));
+    base.extend_from_slice(&gbk_name);
+    base.extend(sh(0));
+    base.push(3);
+    base.extend(le(10));
+    base.extend(le(20));
+    base.extend(le(4));
+    base.extend(b"img1");
+
+    base.extend(fixed(b"abimgdat13", 16));
+    base.extend(sh(2));
+    base.extend(b"bg");
+    base.extend(sh(0));
+    base.push(3);
+    base.extend(le(1));
+    base.extend(le(2));
+    base.extend(le(3));
+    base.extend(le(4));
+    base.extend(b"img2");
+
+    let no_sound_prefix = base.clone();
+
+    base.extend(fixed(b"absound10", 16));
+    base.push(1);
+    base.extend(fixed(b"absnddat11", 16));
+    base.extend(sh(0));
+    base.extend(sh(0));
+    base.push(1);
+    base.extend(le(0));
+
+    let fmt = crysirror_formats_arc::legacy_archive("qlie/abmp10").unwrap();
+    let cx = DecodeContext::new(ClientId(77));
+
+    for pad_len in [10usize, 20usize] {
+        let mut blob = base.clone();
+        blob.extend(std::iter::repeat_n(0xAAu8, pad_len));
+        let archive = fmt.open(memory(blob), &cx).expect("open abmp12 with trailing bytes");
+        let entries = archive.entries();
+        assert_eq!(entries.len(), 4);
+        assert_eq!(entries[0].path, "unknown.dat");
+        assert_eq!(
+            read_all(archive.open(entries[0].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"abc"
+        );
+        assert_eq!(entries[1].path, "警告.dat");
+        assert_eq!(entries[1].metadata["offset"], serde_json::json!([10, 20, 0]));
+        assert_eq!(
+            read_all(archive.open(entries[1].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"img1"
+        );
+        assert_eq!(entries[2].path, "bg.dat");
+        assert_eq!(entries[2].metadata["offset"], serde_json::json!([1, 2, 3]));
+        assert_eq!(
+            read_all(archive.open(entries[2].id, &cx).unwrap().as_ref(), 1024).unwrap(),
+            b"img2"
+        );
+        assert_eq!(entries[3].path, "__empty/3.dat");
+    }
+
+    let mut bad = no_sound_prefix;
+    bad.extend([0u8; 10]);
+    assert!(fmt.open(memory(bad), &cx).is_err());
+}
+
+#[test]
+fn qlie_v3_lane_feedback_pack_with_companion_fkey_and_compressed_keyfile() {
+    let encode_name_v3 = |name: &[u8]| -> Vec<u8> {
+        let x = (0x3e_u32.wrapping_add(name.len() as u32)) as u8;
+        name.iter()
+            .enumerate()
+            .map(|(idx, b)| {
+                let i = (idx + 1) as u8;
+                b ^ (i ^ x).wrapping_add(i)
+            })
+            .collect()
+    };
+    let make_1pc = |raw: &[u8]| -> Vec<u8> {
+        let mut out = b"1PC\xff".to_vec();
+        out.extend([0, 0, 0, 0]);
+        out.extend(le(raw.len() as u32));
+        out.extend([255, 128, 254]);
+        out.extend(le(raw.len() as u32));
+        out.extend_from_slice(raw);
+        out
+    };
+    let build_v3 = |entries: &[(&[u8], Vec<u8>, u32, u32)]| -> Vec<u8> {
+        let mut body = Vec::new();
+        let mut t = Vec::new();
+        for (name, data, orig_size, compressed) in entries {
+            let offset = body.len() as u64;
+            body.extend_from_slice(data);
+            t.extend(sh(name.len() as u16));
+            t.extend(encode_name_v3(name));
+            t.extend(offset.to_le_bytes());
+            t.extend(le(data.len() as u32));
+            t.extend(le(*orig_size));
+            t.extend(le(*compressed));
+            t.extend(le(1)); // encrypted = 1
+            t.extend(le(0));
+        }
+        t.extend(b"HashVer1.3\0");
+        t.extend([0; 17]);
+        t.extend(le(0));
+        t.extend([0; 36]);
+        for i in 0u16..32 {
+            let k = (i + 1).wrapping_mul(0x307);
+            for _ in 0..4 {
+                t.extend(k.to_le_bytes());
+            }
+        }
+        t.extend([0; 768]);
+        let table_at = body.len() as u64;
+        let mut v = body;
+        v.extend(t);
+        v.extend(b"FilePackVer3.0\0\0");
+        v.extend(le(entries.len() as u32));
+        v.extend(table_at.to_le_bytes());
+        v
+    };
+
+    let keyfile_plain = vec![0x42u8; 256];
+    let mut keyfile_enc = make_1pc(&keyfile_plain);
+    crysirror_resource::lane_feedback::encrypt(&mut keyfile_enc, 0);
+
+    let msg_plain = b"hello-v3-lf";
+    let mut msg_enc = make_1pc(msg_plain);
+    crysirror_resource::lane_feedback::encrypt(&mut msg_enc, 0);
+
+    let mut raw_enc = b"12345678".to_vec();
+    crysirror_resource::lane_feedback::encrypt(&mut raw_enc, 0);
+
+    let with_probe = build_v3(&[
+        (b"pack_keyfile_test.key", keyfile_enc.clone(), keyfile_plain.len() as u32, 1),
+        (b"script/a.txt", msg_enc, msg_plain.len() as u32, 1),
+    ]);
+    let without_probe = build_v3(&[
+        (b"pack_keyfile_test.key", keyfile_enc, keyfile_plain.len() as u32, 1),
+        (b"asset.bin", raw_enc, 8, 0),
+    ]);
+
+    let mut cx_comp = DecodeContext::new(ClientId(77));
+    let keys = MemoryKeyProvider::default();
+    keys.insert(cx_comp.client, "fkey", vec![0x11u8; 256]).unwrap();
+    cx_comp.keys = Arc::new(keys);
+    cx_comp
+        .parameters
+        .insert("qlie/pack".into(), serde_json::json!({"key1_id": "fkey"}));
+
+    let rows_probe = extract(&cx_comp, "qlie/pack", with_probe);
+    assert!(
+        rows_probe
+            .iter()
+            .any(|(p, d)| p == "script/a.txt" && d == msg_plain),
+        "compressed lane_feedback payload must decode cleanly even with unrelated companion fkey"
+    );
+
+    let rows_raw_companion = extract(&cx_comp, "qlie/pack", without_probe.clone());
+    assert!(
+        rows_raw_companion
+            .iter()
+            .any(|(p, d)| p == "asset.bin" && d == b"12345678"),
+        "uncompressed lane_feedback archive with compressed keyfile must verify via keyfile"
+    );
+
+    let mut cx_basic = DecodeContext::new(ClientId(78));
+    cx_basic
+        .parameters
+        .insert("qlie/pack".into(), serde_json::json!({"basic": true}));
+    let rows_raw_basic = extract(&cx_basic, "qlie/pack", without_probe);
+    assert!(
+        rows_raw_basic
+            .iter()
+            .any(|(p, d)| p == "asset.bin" && d == b"12345678"),
+        "basic=true profile must decode lane_feedback archive carrying compressed pack_keyfile"
     );
 }

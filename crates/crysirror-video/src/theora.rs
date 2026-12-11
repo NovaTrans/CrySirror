@@ -111,12 +111,9 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
     let duration_ms = siglus_omv_decoder::theora_duration_ms(&mut reader, &mut cancelled)?;
     let mut decoder = siglus_omv_decoder::TheoraVideoStream::open(reader)?;
     let info = decoder.info();
-    if header.is_none() {
-        ensure!(
-            info.pic_x == 0 && info.pic_y == 0,
-            "Ogg picture offsets unsupported"
-        );
-    }
+    // The raw Ogg header carries a picture origin. OMV deliberately samples
+    // from the coded plane origin and supplies its own display rectangle.
+    let origin = if header.is_none() { [info.pic_x, info.pic_y] } else { [0, 0] };
     let size = header
         .as_ref()
         .map(|h| [h.display_width, h.display_height])
@@ -147,7 +144,7 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
         let Some(planes) = decoder.read_video_frame()? else {
             break;
         };
-        let rgba = omv::to_rgba(
+        let rgba = omv::to_rgba_window(
             &planes,
             info.frame_width,
             info.frame_height,
@@ -155,6 +152,7 @@ pub fn decode_video_with_metadata<R: Read + Seek>(
             size[0] as i32,
             size[1] as i32,
             kind,
+            origin,
         )?;
         let tick = if header.is_some() {
             stats.outputs as u64
