@@ -3295,6 +3295,7 @@ version = "0.2.0"
 name = "crysirror_vita_player"
 version = "0.2.0"
 dependencies = [
+ "cc",
  "crysirror-console-player",
  "vitasdk-sys",
 ]

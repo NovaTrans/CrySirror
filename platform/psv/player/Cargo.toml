@@ -12,6 +12,9 @@ build = "build.rs"
 
 [workspace]
 
+[build-dependencies]
+cc = "1"
+
 # LLVM's SLP vectorizer pairs 64-bit saturating ops into NEON vqadd/vqsub.s64,
 # which Vita3K computes wrongly (siglus_rs finding); loop vectorization stays.
 [profile.release]
