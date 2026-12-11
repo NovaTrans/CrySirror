@@ -196,8 +196,9 @@ pub struct State {
     pub strings: BTreeMap<i64, String>,
     /// `cclass.lua_Layers` sets (Lua system layer).
     pub ui: crate::layers::Layers,
-    /// `NeedProcess(LUA_PROCESS_GAME_PAUSED)` until `..._UNPAUSED`.
-    pub paused: bool,
+    /// Nesting depth of `NeedProcess(LUA_PROCESS_GAME_PAUSED)` minus `..._UNPAUSED`.
+    #[serde(default)]
+    pub pause_depth: u32,
     /// Pointer in canvas pixels.
     pub cursor: [f64; 2],
     /// `lua_Registry` DWORD values by key (settings).
@@ -236,6 +237,12 @@ pub struct State {
     pub saves: BTreeMap<String, Option<Arc<crate::save::SaveFile>>>,
     pub last_frame: Option<u64>,
     pub mouse_held: bool,
+}
+
+impl State {
+    pub(crate) fn is_paused(&self) -> bool {
+        self.pause_depth > 0
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -334,7 +341,10 @@ impl Machine {
         Self {
             client,
             state: State { scene: scene.to_ascii_uppercase(), next_id: 1, ..Default::default() },
-            system: Default::default(),
+            //The scripts are Lua 5.1: `tostring`/concatenation must print
+            //integral floats without a `.0` suffix, or names the scripts
+            //build (`"sys_config_P" .. page .. ".pna"`) miss real files.
+            system: crate::system::System { lua: crysirror_lua::Lua::with_dialect(crysirror_lua::Dialect::Lua51), ..Default::default() },
             res: Resources { client, archives, index: BTreeMap::new(), pna: BTreeMap::new() },
             programs: BTreeMap::new(),
             tunnel: None,
@@ -389,9 +399,9 @@ impl Machine {
         }
         self.system.install()?;
         let now = host.now_ms();
-        let Machine { system, state, client, res, .. } = self;
+        let Machine { system, state, client, res, checkpoint, checkpoint_text, global_written, .. } = self;
         let crate::system::System { lua, registry, loaded } = system;
-        let mut bridge = Bridge { state, registry, services: host, client: *client, res, now };
+        let mut bridge = Bridge { state, registry, services: host, client: *client, res, now, checkpoint, checkpoint_text, global_written };
         crate::system::run_chunks(lua, &chunks, &mut bridge)?;
         *loaded = true;
         Ok(())
@@ -414,11 +424,11 @@ impl Machine {
             }
         }
         let now = host.now_ms();
-        let Machine { system, state, client, res, .. } = self;
+        let Machine { system, state, client, res, checkpoint, checkpoint_text, global_written, .. } = self;
         let crate::system::System { lua, registry, .. } = system;
         let function = lua.global(name);
         ensure!(matches!(function, crysirror_lua::Value::Function(_)), "AdvHD Lua function {name:?} is not defined");
-        let mut bridge = Bridge { state, registry, services: host, client: *client, res, now };
+        let mut bridge = Bridge { state, registry, services: host, client: *client, res, now, checkpoint, checkpoint_text, global_written };
         let result = lua.call(&function, args, &mut bridge).with_context(|| format!("AdvHD Lua {name}"));
         if lua.allocations() > 50_000 {
             lua.collect(&[]);
@@ -426,10 +436,13 @@ impl Machine {
         //Lua never re-enters the host's lua_call, so the outermost call
         //owns the queue; processes may call Lua again (and queue more).
         if self.lua_depth == 0 && result.is_ok() && std::mem::take(&mut self.state.log_redraw) {
-            self.lua_depth += 1;
-            let drawn = self.lua_call(host, "onLogDraw", vec![]);
-            self.lua_depth -= 1;
-            drawn?;
+            self.dirty = true;
+            if matches!(self.system.lua.global("onLogDraw"), crysirror_lua::Value::Function(_)) {
+                self.lua_depth += 1;
+                let drawn = self.lua_call(host, "onLogDraw", vec![]);
+                self.lua_depth -= 1;
+                drawn?;
+            }
         }
         if self.lua_depth == 0 && result.is_ok() && std::mem::take(&mut self.state.volume_update) {
             self.lua_depth += 1;
@@ -520,6 +533,8 @@ impl Machine {
     }
 
     fn put_layer(&mut self, name: &str, source: Source) {
+        self.state.tweens.retain(|tween| tween.layer != name);
+        self.state.queued.retain(|(layer, _), _| layer != name);
         let id = match self.state.layers.get(name) {
             Some(layer) => layer.id,
             None => {
@@ -546,8 +561,14 @@ impl Machine {
         if !self.uploads.contains_key(&key) {
             let upload = self.next_upload;
             self.next_upload += 1;
-            let image = host.upload_encoded_image(self.client, upload, &format!("{file}#{id}.png"), &pna.1[part.png.clone()])?;
-            self.uploads.insert(key.clone(), (image.path.relative().to_owned(), image.size));
+            // AdvHD PNA embedded PNGs store sRGB-premultiplied RGB with zeroed
+            // transparent pixels; unpremultiply and bleed adjacent opaque RGB
+            // into border transparent texels so linear sampling adds no seams.
+            let mut surface = crysirror_image::decode_standard(&pna.1[part.png.clone()])
+                .with_context(|| format!("decode AdvHD PNA part {file}#{id}.png"))?;
+            unpremultiply_and_bleed_rgba(&mut surface.rgba, surface.width, surface.height);
+            let path = host.upload_rgba(self.client, upload, surface.width, surface.height, &surface.rgba)?;
+            self.uploads.insert(key.clone(), (path.relative().to_owned(), [surface.width, surface.height]));
         }
         let (path, size) = self.uploads[&key].clone();
         Ok(Some((path, size, part.offset)))
@@ -1040,7 +1061,7 @@ impl Machine {
         }
         self.tick_tweens(now)?;
         let consumed = self.ui_frame(host, &input, now)?;
-        if self.state.paused {
+        if self.state.is_paused() {
             self.flush(host)?;
             return Ok(VmYield::WaitUntil(now + 16));
         }
@@ -1264,6 +1285,26 @@ impl Machine {
                 let _timer = string(program, &o[0])?;
                 let _mode = string(program, &o[1])?;
             }
+            0x73 => {
+                //0x73 key group slot: face-image set of a layer key. In
+                //CastOff every set sits behind `if flag130` and flag130's only
+                //write is 0x0B=0, so the reachable form is the empty-group
+                //clear right before that test; the slot operand names the
+                //variable the scripts would branch on. Nothing to unload —
+                //the port has no face-set state yet — but keep it visible.
+                let key = string(program, &o[0])?;
+                let group = string(program, &o[1])?;
+                let _slot = short(&o[2])?;
+                log::info!("AdvHD 0x73 face set key={key:?} group={group:?} (no state)");
+            }
+            0x75 => {
+                //0x75 alias source: bind the first layer key to the layer the
+                //second key currently names (CastOff sets @STKEYNAME per
+                //var140, then aliases @STNAME onto it; 0x2100 unbinds both).
+                let alias = string(program, &o[0])?;
+                let source = string(program, &o[1])?;
+                alias_layer_key(&mut self.state.keys, &alias, &source);
+            }
             0x14 => {
                 let id = match o[0] {
                     Operand::Integer(v) => v,
@@ -1380,23 +1421,22 @@ impl Machine {
                 let name = string(program, &o[0])?;
                 self.lua_call(host, &name, vec![])?;
                 self.dirty = true;
-                if self.state.paused {
+                if self.state.is_paused() {
                     self.state.wait = Wait::System;
                     return Ok(Some(VmYield::WaitUntil(now + 16)));
                 }
             }
-            //0x1B b: title-menu system screens (MAINMENU: b1 after CONFIG,
-            //b5 after LOAD) -> openConfig page (0 system, 4 save, 5 load),
-            //the pages the window buttons open.
+            //0x1B b: title-menu system screens -> openConfig page (b0/b1
+            //system 0, b4 save, b5 load). mainmenu reaches b0 on the CONFIG
+            //entry and b5 on the LOAD entry; b1 was the config return path
+            //seen earlier, so both open page 0.
             0x1b => {
-                let page = match byte(&o[0])? {
-                    1 => 0,
-                    n @ (4 | 5) => i64::from(n),
-                    other => bail!("AdvHD 0x1B system screen {other} is not connected"),
-                };
+                let raw = byte(&o[0])?;
+                let page = system_screen_page(raw)
+                    .with_context(|| format!("AdvHD 0x1B system screen {raw} is not connected"))?;
                 self.lua_call(host, "openConfig", vec![crysirror_lua::Value::Int(page), crysirror_lua::Value::Bool(false)])?;
                 self.dirty = true;
-                if self.state.paused {
+                if self.state.is_paused() {
                     self.state.wait = Wait::System;
                     return Ok(Some(VmYield::WaitUntil(now + 16)));
                 }
@@ -1409,7 +1449,7 @@ impl Machine {
                 //A menu the call opened (openGalleryTitle, openGallery) holds
                 //the script until it unpauses, as 0x1A does.
                 self.dirty = true;
-                if self.state.paused {
+                if self.state.is_paused() {
                     self.state.wait = Wait::System;
                     return Ok(Some(VmYield::WaitUntil(now + 16)));
                 }
@@ -1431,9 +1471,11 @@ impl Machine {
                 if pattern == "*" {
                     self.state.layers.clear();
                     self.state.tweens.clear();
+                    self.state.queued.clear();
                 } else {
                     self.state.layers.remove(&pattern);
                     self.state.tweens.retain(|tween| tween.layer != pattern);
+                    self.state.queued.retain(|(layer, _), _| layer != &pattern);
                 }
                 self.dirty = true;
             }
@@ -1620,6 +1662,9 @@ struct Bridge<'a> {
     client: ClientId,
     res: &'a mut Resources,
     now: u64,
+    checkpoint: &'a Option<Box<State>>,
+    checkpoint_text: &'a str,
+    global_written: &'a mut u64,
 }
 
 ///PNA/image geometry for `layers` through the scoped resources.
@@ -1710,14 +1755,23 @@ impl Bridge<'_> {
                 }
                 let named = |n: &str| crate::system::constants().into_iter().find(|(k, _)| *k == n).map(|(_, v)| v);
                 if Some(process) == named("LUA_PROCESS_GAME_PAUSED") {
-                    self.state.paused = true;
+                    self.state.pause_depth = self.state.pause_depth.saturating_add(1);
                 } else if Some(process) == named("LUA_PROCESS_GAME_UNPAUSED") {
-                    self.state.paused = false;
+                    self.state.pause_depth = self.state.pause_depth.saturating_sub(1);
+                } else if Some(process) == named("LUA_PROCESS_MOUSEMOVE") {
+                    self.state.cursor = [f64::NAN; 2];
+                } else if Some(process) == named("LUA_PROCESS_SAVEGAME") {
+                    crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_NORMAL, int(args, 1)?)?;
+                } else if Some(process) == named("LUA_PROCESS_QUICKSAVEGAME") {
+                    let next = crate::save::newest_in(self.state, self.services, self.client, crate::save::MODE_QUICK) % 5 + 1;
+                    crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_QUICK, next)?;
+                } else if Some(process) == named("LUA_PROCESS_SELECTSAVEGAME") {
+                    crate::save::save_slot(self.state, self.checkpoint.as_deref(), self.checkpoint_text, self.global_written, self.services, self.client, crate::save::MODE_SELECT, 0)?;
                 } else if Some(process) == named("LUA_PROCESS_RTSNAP") {
                     //Snapshot of the composed screen for menu backgrounds;
                     //menus compose over the live scene instead.
                 } else {
-                    //Saves, loads, title and the rest run after this Lua call.
+                    //Loads, title and the rest run after this Lua call.
                     self.state.processes.push((process, int(args, 1)?));
                 }
                 vec![]
@@ -1750,6 +1804,7 @@ impl Bridge<'_> {
             "CSaveDataManager__lua_IsResume" => vec![V::Bool(self.save(crate::save::MODE_RESUME, 0).is_some())],
             "CSaveDataManager__lua_IsData" | "CSaveDataManager__lua_GetEnabled" => vec![V::Bool(self.save(int(args, 0)?, int(args, 1)?).is_some())],
             "CSaveDataManager__lua_GetSaveDataDate" => vec![V::str(&self.save(int(args, 0)?, int(args, 1)?).map(|s| s.date.clone()).unwrap_or_default())],
+            "CSaveDataManager__lua_GetSaveDataChapter" => vec![V::str(&self.save(int(args, 0)?, int(args, 1)?).map(|s| s.chapter.clone()).unwrap_or_default())],
             "CSaveDataManager__lua_GetSaveDataText" => vec![V::str(&self.save(int(args, 0)?, int(args, 1)?).map(|s| s.text.clone()).unwrap_or_default())],
             "CSaveDataManager__lua_GetThumbnailPath" => {
                 let (mode, slot) = (int(args, 0)?, int(args, 1)?);
@@ -1931,8 +1986,60 @@ impl Bridge<'_> {
     }
 }
 
+fn unpremultiply_and_bleed_rgba(rgba: &mut [u8], width: u32, height: u32) {
+    for p in rgba.chunks_exact_mut(4) {
+        let a = u32::from(p[3]);
+        if a == 0 {
+            p[0] = 0;
+            p[1] = 0;
+            p[2] = 0;
+        } else if a < 255 {
+            for c in &mut p[..3] {
+                *c = ((u32::from(*c) * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let src = rgba.to_vec();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = (y * w + x) * 4;
+            if src[idx + 3] != 0 {
+                continue;
+            }
+            let (mut sr, mut sg, mut sb, mut sa) = (0u32, 0u32, 0u32, 0u32);
+            let y0 = y.saturating_sub(1);
+            let y1 = (y + 1).min(h - 1);
+            let x0 = x.saturating_sub(1);
+            let x1 = (x + 1).min(w - 1);
+            for ny in y0..=y1 {
+                for nx in x0..=x1 {
+                    let nidx = (ny * w + nx) * 4;
+                    let na = u32::from(src[nidx + 3]);
+                    if na > 0 {
+                        sr += u32::from(src[nidx]) * na;
+                        sg += u32::from(src[nidx + 1]) * na;
+                        sb += u32::from(src[nidx + 2]) * na;
+                        sa += na;
+                    }
+                }
+            }
+            if sa > 0 {
+                rgba[idx] = ((sr + sa / 2) / sa) as u8;
+                rgba[idx + 1] = ((sg + sa / 2) / sa) as u8;
+                rgba[idx + 2] = ((sb + sa / 2) / sa) as u8;
+            }
+        }
+    }
+}
+
 ///`save\\name` paths address the client's Save mount; others read the
-///game directory (Asset) and never write it.
+///game directory (Asset). Writes go to the save overlay under the same
+///relative name: the scripts keep CWD bookkeeping (`savenmsBookMark.dat`)
+///beside the game, and the packed game directory admits no writes.
 fn lua_path(path: &str) -> Result<(bool, VfsPath)> {
     let path = path.replace('\\', "/");
     let (save, rest) = match path.strip_prefix("save/") {
@@ -1940,6 +2047,12 @@ fn lua_path(path: &str) -> Result<(bool, VfsPath)> {
         None => (false, path.trim_start_matches("./").to_owned()),
     };
     Ok((save, VfsPath::new(if save { Mount::Save } else { Mount::Asset }, &rest)?))
+}
+
+/// The save-side name of a CWD-relative script path.
+fn lua_overlay_path(path: &str) -> Result<VfsPath> {
+    let path = path.replace('\\', "/");
+    Ok(VfsPath::new(Mount::Save, path.trim_start_matches("./"))?)
 }
 
 ///Civil date from Unix seconds (UTC).
@@ -2028,8 +2141,9 @@ impl Bridge<'_> {
                 vec![V::str(&out)]
             }
             ("os", "remove") => {
-                let (save, path) = lua_path(&text(args, 0)?)?;
-                ensure!(save, "AdvHD os.remove outside the save directory");
+                let raw = text(args, 0)?;
+                let (save, path) = lua_path(&raw)?;
+                let (_, path) = if save { (save, path) } else { (true, lua_overlay_path(&raw)?) };
                 match self.services.storage(self.client)?.remove(&path) {
                     Ok(()) => vec![V::Bool(true)],
                     Err(e) => vec![V::Nil, V::str(&e.to_string())],
@@ -2040,11 +2154,20 @@ impl Bridge<'_> {
                 let mode = if args.len() > 1 { text(args, 1)? } else { "r".to_owned() };
                 let (save, path) = lua_path(&raw)?;
                 let write = mode.contains('w') || mode.contains('a');
-                ensure!(save || !write, "AdvHD io.open({raw:?}, {mode:?}) would write the game directory");
+                let (save, path) = if write && !save { (true, lua_overlay_path(&raw)?) } else { (save, path) };
                 let data = if mode.contains('w') {
                     Vec::new()
                 } else {
-                    match self.services.storage(self.client)?.read(&path) {
+                    let storage = self.services.storage(self.client)?;
+                    let read = if save {
+                        storage.read(&path)
+                    } else {
+                        match storage.read(&lua_overlay_path(&raw)?) {
+                            Ok(bytes) => Ok(bytes),
+                            Err(_) => storage.read(&path),
+                        }
+                    };
+                    match read {
                         Ok(bytes) => bytes.to_vec(),
                         Err(_) if write => Vec::new(),
                         Err(e) => return Ok(vec![V::Nil, V::str(&e.to_string())]),
@@ -2074,7 +2197,7 @@ impl crysirror_lua::Host for Bridge<'_> {
             Some(crysirror_lua::Value::UserData(object)) => self.registry.objects.get(object).cloned(),
             _ => None,
         }
-        .with_context(|| format!("AdvHD method {method} called on a non-object"))?;
+        .with_context(|| format!("AdvHD method {method} called on a non-object (arg0 {:?})", args.first().map(|v| match v { crysirror_lua::Value::UserData(u) => format!("userdata {u}"), crysirror_lua::Value::Table(_) => "table".into(), crysirror_lua::Value::Nil => "nil".into(), other => format!("{other:?}") })))?;
         self.method(lua, object, id, &method, &args)
     }
     fn index(&mut self, lua: &mut crysirror_lua::Lua, object: u32, key: &crysirror_lua::Value) -> Result<crysirror_lua::Value> {
@@ -2299,9 +2422,59 @@ pub(crate) fn sound_channel(name: &str) -> u32 {
     16 + hash % 4000
 }
 
+///openConfig page a 0x1B value selects (b0/b1 system, b4 save, b5 load).
+fn system_screen_page(value: u8) -> Option<i64> {
+    match value {
+        0 | 1 => Some(0),
+        n @ (4 | 5) => Some(i64::from(n)),
+        _ => None,
+    }
+}
+
+///Bind ``alias`` to the layer ``source`` currently names (WS2 0x75). An
+///unbound or empty source clears the alias, mirroring the 0x6E empty form.
+fn alias_layer_key(keys: &mut BTreeMap<String, String>, alias: &str, source: &str) {
+    match keys.get(source).cloned() {
+        Some(target) if !target.is_empty() => {
+            keys.insert(alias.to_owned(), target);
+        }
+        _ => {
+            keys.remove(alias);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_screen_values_map_to_openconfig_pages() {
+        // mainmenu: b0 CONFIG entry, b5 LOAD entry; b1 was the earlier config
+        // return path, b4 the save page.
+        assert_eq!(system_screen_page(0), Some(0));
+        assert_eq!(system_screen_page(1), Some(0));
+        assert_eq!(system_screen_page(4), Some(4));
+        assert_eq!(system_screen_page(5), Some(5));
+        assert_eq!(system_screen_page(2), None);
+        assert_eq!(system_screen_page(0xff), None);
+    }
+
+    #[test]
+    fn alias_layer_key_follows_the_source_binding() {
+        use std::collections::BTreeMap;
+        let mut keys = BTreeMap::new();
+        keys.insert("@STKEYNAME".to_owned(), "bg02".to_owned());
+        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
+        assert_eq!(keys.get("@STNAME").map(String::as_str), Some("bg02"));
+        // An unbound source clears the alias, mirroring the 0x6E empty form.
+        alias_layer_key(&mut keys, "@STNAME", "@MISSING");
+        assert!(!keys.contains_key("@STNAME"));
+        keys.insert("@STNAME".to_owned(), "stale".to_owned());
+        keys.insert("@STKEYNAME".to_owned(), String::new());
+        alias_layer_key(&mut keys, "@STNAME", "@STKEYNAME");
+        assert!(!keys.contains_key("@STNAME"));
+    }
     #[test]
     fn ruby_spans_index_plain_characters() {
         let (plain, spans) = ruby_spans("{表示:ひょうじ}の\n{漢字:かんじ}");
@@ -2332,5 +2505,324 @@ mod tests {
         assert_eq!(file_name(MODE_NORMAL, 1).as_deref(), Some("willplus_001.sav"));
         assert_eq!(file_name(MODE_QUICK, 5).as_deref(), Some("willplus_q5.sav"));
         assert!(file_name(MODE_AUTO, 6).is_none() && file_name(MODE_NORMAL, 0).is_none());
+    }
+    #[test]
+    fn cwd_bookkeeping_paths_overlay_into_the_save_mount() {
+        let p = lua_overlay_path("savenmsBookMark.dat").unwrap();
+        assert_eq!(p.mount(), Mount::Save);
+        assert_eq!(p.relative(), "savenmsBookMark.dat");
+        assert_eq!(lua_overlay_path("./sub\\x.dat").unwrap().relative(), "sub/x.dat");
+        assert!(lua_overlay_path("../escape.dat").is_err());
+    }
+
+    struct MemStorage(std::sync::Mutex<BTreeMap<(Mount, String), Vec<u8>>>);
+    impl crysirror_core::service::ClientStorage for MemStorage {
+        fn read(&self, path: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            self.0.lock().unwrap().get(&(path.mount(), path.relative().to_owned())).cloned().ok_or(crysirror_core::Error::NotFound)
+        }
+        fn write_atomic(&self, path: &VfsPath, data: &[u8]) -> crysirror_core::Result<()> {
+            self.0.lock().unwrap().insert((path.mount(), path.relative().to_owned()), data.to_vec());
+            Ok(())
+        }
+        fn remove(&self, path: &VfsPath) -> crysirror_core::Result<()> {
+            self.0.lock().unwrap().remove(&(path.mount(), path.relative().to_owned()));
+            Ok(())
+        }
+        fn list(&self, mount: Mount, dir: &str) -> crysirror_core::Result<Vec<String>> {
+            let prefix = if dir.is_empty() { String::new() } else { format!("{dir}/") };
+            let mut out: Vec<String> = self.0.lock().unwrap().keys()
+                .filter(|(m, k)| *m == mount && k.starts_with(&prefix))
+                .map(|(_, k)| k[prefix.len()..].split('/').next().unwrap_or("").to_owned())
+                .filter(|s| !s.is_empty())
+                .collect();
+            out.sort();
+            out.dedup();
+            Ok(out)
+        }
+    }
+
+    struct StubHost {
+        now: u64,
+        storage: Arc<MemStorage>,
+        uploaded_rgba: BTreeMap<u32, (u32, u32, Vec<u8>)>,
+    }
+    impl StubHost {
+        fn new() -> Self {
+            Self { now: 1000, storage: Arc::new(MemStorage(Default::default())), uploaded_rgba: BTreeMap::new() }
+        }
+        fn put_asset(&self, rel: &str, bytes: &[u8]) {
+            self.storage.0.lock().unwrap().insert((Mount::Asset, rel.to_owned()), bytes.to_vec());
+        }
+    }
+    impl crysirror_core::service::FileSystem for StubHost {
+        fn read(&mut self, _: ClientId, p: &VfsPath) -> crysirror_core::Result<Vec<u8>> {
+            crysirror_core::service::ClientStorage::read(self.storage.as_ref(), p)
+        }
+        fn write_atomic(&mut self, _: ClientId, p: &VfsPath, data: &[u8]) -> crysirror_core::Result<()> {
+            crysirror_core::service::ClientStorage::write_atomic(self.storage.as_ref(), p, data)
+        }
+    }
+    impl HostServices for StubHost {
+        fn now_ms(&self) -> u64 { self.now }
+        fn submit(&mut self, _: ClientId, _: &[crysirror_core::state::Command]) -> crysirror_core::Result<()> { Ok(()) }
+        fn storage(&mut self, _: ClientId) -> crysirror_core::Result<Arc<dyn crysirror_core::service::ClientStorage>> {
+            Ok(self.storage.clone())
+        }
+        fn upload_rgba(&mut self, _: ClientId, id: u32, width: u32, height: u32, rgba: &[u8]) -> crysirror_core::Result<VfsPath> {
+            self.uploaded_rgba.insert(id, (width, height, rgba.to_vec()));
+            VfsPath::new(Mount::Asset, &format!("__upload/{id}.rgba"))
+        }
+        fn upload_encoded_image(&mut self, client: ClientId, id: u32, _name: &str, bytes: &[u8]) -> crysirror_core::Result<crysirror_core::service::UploadedImage> {
+            let s = crysirror_image::decode_standard(bytes).map_err(|e| crysirror_core::Error::Io(e.to_string()))?;
+            let opaque = s.rgba.chunks_exact(4).all(|p| p[3] == 255);
+            let path = self.upload_rgba(client, id, s.width, s.height, &s.rgba)?;
+            Ok(crysirror_core::service::UploadedImage { path, size: [s.width, s.height], opaque })
+        }
+    }
+
+    fn install_stub_lua(host: &StubHost, legacy_lua: &str) {
+        host.put_asset("script/VariableSize.lua", b"");
+        host.put_asset("script/VersionInfo.lua", b"");
+        host.put_asset("script/GameInfo.lua", b"");
+        host.put_asset("script/LegacyGame.lua", legacy_lua.as_bytes());
+    }
+
+    fn make_single_part_pna(id: i32, width: u32, height: u32, png: &[u8]) -> Vec<u8> {
+        let mut buf = b"PNAP".to_vec();
+        for v in [804u32, width, height, 1] {
+            buf.extend(v.to_le_bytes());
+        }
+        for v in [0i32, id, 10, 20, width as i32, height as i32, 0] {
+            buf.extend(v.to_le_bytes());
+        }
+        buf.extend(1.0f64.to_le_bytes());
+        buf.extend((png.len() as i32).to_le_bytes());
+        buf.extend(png);
+        buf
+    }
+
+    #[test]
+    fn pna_part_upload_unpremultiplies_and_bleeds_transparent_edges() {
+        let png = crysirror_image::encode_png(&crysirror_image::ImageSurface {
+            width: 5,
+            height: 2,
+            rgba: vec![
+                // Row 0: opaque, edge-adj, far transparent, edge-adj, premultiplied semi
+                255, 241, 218, 255,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  71, 60, 59, 137,
+                // Row 1: edge-adj, diag-adj, far transparent, diag-adj, edge-adj
+                0, 0, 0, 0,          0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,  0, 0, 0, 0,
+            ],
+        }).unwrap();
+        let pna = make_single_part_pna(14, 5, 2, &png);
+        let mut host = StubHost::new();
+        host.put_asset("graphic/char.pna", &pna);
+        let mut vm = Machine::new(ClientId(1), vec!["graphic".into()], "START");
+        let _ = vm.part_image(&mut host, "char.pna", 14).unwrap().unwrap();
+        let (_, _, rgba) = host.uploaded_rgba.values().next().unwrap();
+        let px = |x: usize, y: usize| -> &[u8] { let i = (y * 5 + x) * 4; &rgba[i..i + 4] };
+        assert_eq!(px(0, 0), &[255, 241, 218, 255]);
+        assert_eq!(px(1, 0), &[255, 241, 218, 0], "transparent edge next to opaque must inherit RGB");
+        assert_eq!(px(0, 1), &[255, 241, 218, 0]);
+        assert_eq!(px(1, 1), &[255, 241, 218, 0], "diagonal corner transparent pixel must inherit RGB");
+        assert_eq!(px(2, 0), &[0, 0, 0, 0], "distant transparent pixel stays zero");
+        assert_eq!(px(2, 1), &[0, 0, 0, 0]);
+        assert_eq!(px(4, 0), &[132, 112, 110, 137], "premultiplied PNA seam pixel must be unpremultiplied");
+        assert_eq!(px(3, 0), &[132, 112, 110, 0]);
+        assert_eq!(px(3, 1), &[132, 112, 110, 0]);
+        assert_eq!(px(4, 1), &[132, 112, 110, 0]);
+    }
+
+    #[test]
+    fn legacy_save_without_pause_depth_deserializes() {
+        let mut value = serde_json::to_value(State::default()).unwrap();
+        value.as_object_mut().unwrap().remove("pause_depth");
+        value.as_object_mut().unwrap().insert("paused".into(), serde_json::Value::Bool(false));
+        let restored: State = serde_json::from_value(value).unwrap();
+        assert_eq!(restored.pause_depth, 0);
+        assert!(!restored.is_paused());
+    }
+
+    #[test]
+    fn nested_pause_keeps_overlay_modal_after_confirm_closes() {
+        let lua = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen()
+  local l = cclass.lua_Layers:create()
+  l:add("system")
+end
+function addFrame() end
+function onMouseMove() end
+function onLButtonDown() end
+last_up_set = ""
+function onLButtonUp(set) last_up_set = set end
+function isSystemEffect() return false end
+function isMessageWindowEffect() return false end
+function getMessageSpeed() return 0 end
+function openSaveOverlay()
+  local l = cclass.lua_Layers:create()
+  l:add("configBase")
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_GAME_PAUSED, 0)
+end
+function openConfirmDialog()
+  local l = cclass.lua_Layers:create()
+  l:add("dialog")
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_GAME_PAUSED, 0)
+end
+function closeConfirmDialog()
+  local l = cclass.lua_Layers:create()
+  l:remove("dialog")
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_GAME_UNPAUSED, 0)
+end
+function closeSaveOverlay()
+  local l = cclass.lua_Layers:create()
+  l:remove("configBase")
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_GAME_UNPAUSED, 0)
+end
+function getLastUpSet() return last_up_set end
+"#;
+        let mut host = StubHost::new();
+        install_stub_lua(&host, lua);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        vm.lua_call(&mut host, "openSaveOverlay", vec![]).unwrap();
+        vm.lua_call(&mut host, "openConfirmDialog", vec![]).unwrap();
+        vm.lua_call(&mut host, "closeConfirmDialog", vec![]).unwrap();
+
+        let click = InputFrame { buttons_down: 0, buttons_pressed: buttons::MOUSE_LEFT, pointer_x: 100, pointer_y: 100 };
+        let now = host.now;
+        let consumed = vm.ui_frame(&mut host, &click, now).unwrap();
+        assert!(consumed, "click while save overlay stays open must not pass through to advance story");
+        let target = vm.lua_call(&mut host, "getLastUpSet", vec![]).unwrap();
+        assert_eq!(target.first().and_then(|v| v.as_bytes()), Some(b"configBase".as_slice()), "clicks must still route to configBase so the overlay can exit");
+
+        vm.lua_call(&mut host, "closeSaveOverlay", vec![]).unwrap();
+        let consumed_after = vm.ui_frame(&mut host, &click, now + 16).unwrap();
+        assert!(!consumed_after, "once save overlay closes, clicks should advance the story again");
+    }
+
+    #[test]
+    fn menu_click_dispatches_once_without_duplicate_helper() {
+        let lua = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen()
+  local l = cclass.lua_Layers:create()
+  l:add("system")
+end
+function addFrame() end
+function onMouseMove() end
+function isSystemEffect() return false end
+function isMessageWindowEffect() return false end
+function getMessageSpeed() return 0 end
+job_calls = 0
+local cfg = {
+  MenuInf = { SetName = "configBase", enabled = true, effect = false },
+  MenuButton = {
+    mouseLdown = function() return 431 end,
+    mouseLup = function() return 431 end,
+  },
+}
+function cfg:MenuButtonJobPos(ret, kind)
+  if kind == "LU" then job_calls = job_calls + 1 end
+end
+function cfg:MenuLButtonDown(set, k, r, x, y, f)
+  local ret = self.MenuButton:mouseLdown(k, r, x, y, f)
+  self:MenuButtonJobPos(ret, "LD", x, y)
+end
+function cfg:MenuLButtonUp(set, k, r, x, y, f)
+  local ret = self.MenuButton:mouseLup(k, r, x, y, f)
+  self:MenuButtonJobPos(ret, "LU", x, y)
+end
+g_Menu = { Config = { ptr = cfg } }
+function onLButtonDown(set, k, r, x, y, f)
+  if set == "configBase" then cfg:MenuLButtonDown(set, k, r, x, y, f) end
+end
+function onLButtonUp(set, k, r, x, y, f)
+  if set == "configBase" then cfg:MenuLButtonUp(set, k, r, x, y, f) end
+end
+function openSaveOverlay()
+  local l = cclass.lua_Layers:create()
+  l:add("configBase")
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_GAME_PAUSED, 0)
+end
+function getJobCalls() return job_calls end
+"#;
+        let mut host = StubHost::new();
+        install_stub_lua(&host, lua);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        vm.lua_call(&mut host, "openSaveOverlay", vec![]).unwrap();
+        let click = InputFrame { buttons_down: 0, buttons_pressed: buttons::MOUSE_LEFT, pointer_x: 100, pointer_y: 100 };
+        let now = host.now;
+        vm.ui_frame(&mut host, &click, now).unwrap();
+        let calls = vm.lua_call(&mut host, "getJobCalls", vec![]).unwrap();
+        assert_eq!(calls.first().and_then(|v| v.as_i64()), Some(1), "a single tap must fire MenuButtonJobPos(LU) exactly once");
+    }
+
+    #[test]
+    fn savegame_process_is_visible_within_same_lua_call() {
+        let lua = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen() end
+function saveAndCheck()
+  cfunc.LegacyGame__lua_NeedProcess(LUA_PROCESS_SAVEGAME, 1)
+  return cfunc.CSaveDataManager__lua_IsData(DATA_MODE_NORMAL, 1)
+end
+"#;
+        let mut host = StubHost::new();
+        install_stub_lua(&host, lua);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        let out = vm.lua_call(&mut host, "saveAndCheck", vec![]).unwrap();
+        assert_eq!(out.first().map(|v| v.truthy()), Some(true), "save slot must be visible to initThumbnail in the same Lua call");
+    }
+
+    #[test]
+    fn put_layer_clears_running_tweens_of_replaced_layer() {
+        let mut vm = Machine::new(ClientId(1), vec![], "START");
+        vm.put_layer("bg01", Source::Image("bg_wide.png".into()));
+        vm.state.tweens.push(Tween {
+            layer: "bg01".into(),
+            queue: "effect01".into(),
+            tracks: vec![Track { group: 1, mode: 2, target: [-500., -360., 0., 0.], seconds: 20., delay: 0. }],
+            index: 0,
+            from: None,
+            start: 0,
+            loops: 0,
+        });
+        vm.tick_tweens(5_000).unwrap();
+        assert!(vm.state.layers["bg01"].offset[0] < -100.);
+
+        vm.put_layer("bg01", Source::Image("bg_std.png".into()));
+        vm.tick_tweens(10_000).unwrap();
+        assert_eq!(vm.state.layers["bg01"].offset, [0.; 4], "replacing a layer must not inherit the old layer's running tween");
+        assert!(vm.state.tweens.is_empty());
+    }
+
+    #[test]
+    fn log_redraw_skips_missing_optional_on_log_draw() {
+        let lua_without = r#"
+function checkInitVersion() end
+function initLegacyGame() end
+function initSystemScreen() end
+function openBackLog()
+  local l = cclass.lua_Layers:create()
+  l:add("messageLog")
+  l:insertLogLayer("messageLog", "LogText01", 800, 500, 10, 10, 10, 10, 0.2, 1)
+end
+"#;
+        let mut host = StubHost::new();
+        install_stub_lua(&host, lua_without);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        vm.dirty = false;
+        vm.lua_call(&mut host, "openBackLog", vec![]).unwrap();
+        assert!(vm.dirty, "log redraw must mark scene dirty even without onLogDraw");
+
+        let lua_with = format!("{lua_without}\ndraw_count = 0\nfunction onLogDraw() draw_count = draw_count + 1 end\nfunction getDrawCount() return draw_count end\n");
+        let mut host = StubHost::new();
+        install_stub_lua(&host, &lua_with);
+        let mut vm = Machine::new(ClientId(1), vec!["script".into()], "START");
+        vm.lua_call(&mut host, "openBackLog", vec![]).unwrap();
+        let count = vm.lua_call(&mut host, "getDrawCount", vec![]).unwrap();
+        assert_eq!(count.first().and_then(|v| v.as_i64()), Some(1));
     }
 }

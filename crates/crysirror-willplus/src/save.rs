@@ -39,6 +39,10 @@ pub struct SaveFile {
     pub time: i64,
     pub date: String,
     pub text: String,
+    /// Save-list chapter label. The packed native executable's source for it
+    /// is not recovered, so saves written here keep it empty for now.
+    #[serde(default)]
+    pub chapter: String,
     pub state: State,
 }
 
@@ -100,60 +104,101 @@ pub fn date_text(seconds: i64) -> String {
     format!("{y:04}/{mo:02}/{d:02} {h:02}:{mi:02}")
 }
 
+pub(crate) fn newest_in(state: &mut State, host: &mut dyn HostServices, client: crysirror_core::state::ClientId, mode: i64) -> i64 {
+    let mut best = (i64::MIN, 0);
+    let top = if mode == MODE_NORMAL { 100 } else { 5 };
+    for slot in 1..=top {
+        if let Some(save) = cached(&mut state.saves, host, client, mode, slot) {
+            if save.time > best.0 || (save.time == best.0 && best.1 == 0) {
+                best = (save.time, slot);
+            }
+        }
+    }
+    best.1
+}
+
+pub(crate) fn capture_state(current: &State, pc: u32) -> State {
+    let mut state = current.clone();
+    state.pc = pc;
+    state.wait = Wait::None;
+    state.ui = Default::default();
+    state.msg = Default::default();
+    state.select = None;
+    state.read.clear();
+    state.chosen.clear();
+    state.log.clear();
+    state.processes.clear();
+    state.saves.clear();
+    state.audio_pending.clear();
+    state.pause_depth = 0;
+    state.flags.retain(|f| *f < GLOBAL_INDEX);
+    state.vars.retain(|v, _| *v < GLOBAL_INDEX);
+    state
+}
+
+pub(crate) fn save_global_in(state: &State, host: &mut dyn HostServices, client: crysirror_core::state::ClientId, global_written: &mut u64) -> Result<()> {
+    let global = Global {
+        read: state.read.clone(),
+        chosen: state.chosen.clone(),
+        flags: state.flags.iter().copied().filter(|f| *f >= GLOBAL_INDEX).collect(),
+        vars: state.vars.iter().filter(|v| *v.0 >= GLOBAL_INDEX).map(|(k, v)| (*k, *v)).collect(),
+        registry: state.registry_dwords.clone(),
+        strings: BTreeMap::new(),
+    };
+    host.write_atomic(client, &VfsPath::new(Mount::Save, "willplus_system.json")?, &serde_json::to_vec(&global)?)?;
+    *global_written = host.now_ms();
+    Ok(())
+}
+
+pub(crate) fn refresh_data_states_in(state: &mut State, host: &mut dyn HostServices, client: crysirror_core::state::ClientId) {
+    let quick = newest_in(state, host, client, MODE_QUICK) > 0;
+    let normal = newest_in(state, host, client, MODE_NORMAL) > 0 || quick || newest_in(state, host, client, MODE_AUTO) > 0;
+    let select = cached(&mut state.saves, host, client, MODE_SELECT, 0).is_some();
+    state.game_state.insert(Machine::state_id("LUA_STATE_ENABLEQLOAD"), quick);
+    state.game_state.insert(Machine::state_id("LUA_STATE_ENABLELOAD"), normal);
+    state.game_state.insert(Machine::state_id("LUA_STATE_ENABLESELECTLOAD"), select);
+}
+
+pub(crate) fn save_slot(
+    state: &mut State,
+    checkpoint: Option<&State>,
+    checkpoint_text: &str,
+    global_written: &mut u64,
+    host: &mut dyn HostServices,
+    client: crysirror_core::state::ClientId,
+    mode: i64,
+    slot: i64,
+) -> Result<()> {
+    let captured = checkpoint.cloned().unwrap_or_else(|| capture_state(state, state.pc));
+    let time = unix();
+    let text = if state.save_comment.is_empty() { checkpoint_text.to_owned() } else { std::mem::take(&mut state.save_comment) };
+    let date = date_text(time + i64::from(state.utc_offset));
+    let file = SaveFile { version: 1, time, date, text, chapter: String::new(), state: captured };
+    let name = file_name(mode, slot).with_context(|| format!("AdvHD save slot {mode}/{slot}"))?;
+    host.write_atomic(client, &VfsPath::new(Mount::Save, &name)?, &serde_json::to_vec(&file)?)?;
+    state.saves.insert(name, Some(Arc::new(file)));
+    save_global_in(state, host, client, global_written)?;
+    refresh_data_states_in(state, host, client);
+    Ok(())
+}
+
 impl Machine {
     pub(crate) fn read_save(&mut self, host: &mut dyn HostServices, mode: i64, slot: i64) -> Option<Arc<SaveFile>> {
         cached(&mut self.state.saves, host, self.client, mode, slot)
     }
 
-    fn write_save(&mut self, host: &mut dyn HostServices, mode: i64, slot: i64, file: SaveFile) -> Result<()> {
-        let name = file_name(mode, slot).with_context(|| format!("AdvHD save slot {mode}/{slot}"))?;
-        host.write_atomic(self.client, &VfsPath::new(Mount::Save, &name)?, &serde_json::to_vec(&file)?)?;
-        self.state.saves.insert(name, Some(Arc::new(file)));
-        self.save_global(host)?;
-        self.refresh_data_states(host);
-        Ok(())
-    }
-
     /// Newest quick/auto slot (0 when none).
     pub(crate) fn newest(&mut self, host: &mut dyn HostServices, mode: i64) -> i64 {
-        let mut best = (i64::MIN, 0);
-        let top = if mode == MODE_NORMAL { 100 } else { 5 };
-        for slot in 1..=top {
-            if let Some(save) = self.read_save(host, mode, slot) {
-                if save.time > best.0 || (save.time == best.0 && best.1 == 0) {
-                    best = (save.time, slot);
-                }
-            }
-        }
-        best.1
+        newest_in(&mut self.state, host, self.client, mode)
     }
 
     /// State at the start of the current line/choice, for saving.
     pub(crate) fn capture(&self, pc: u32) -> State {
-        let mut state = self.state.clone();
-        state.pc = pc;
-        state.wait = Wait::None;
-        state.ui = Default::default();
-        state.msg = Default::default();
-        state.select = None;
-        state.read.clear();
-        state.chosen.clear();
-        state.log.clear();
-        state.processes.clear();
-        state.saves.clear();
-        state.audio_pending.clear();
-        state.paused = false;
-        state.flags.retain(|f| *f < GLOBAL_INDEX);
-        state.vars.retain(|v, _| *v < GLOBAL_INDEX);
-        state
+        capture_state(&self.state, pc)
     }
 
     pub(crate) fn save_to(&mut self, host: &mut dyn HostServices, mode: i64, slot: i64) -> Result<()> {
-        let state = self.checkpoint.as_deref().cloned().unwrap_or_else(|| self.capture(self.state.pc));
-        let time = unix();
-        let text = if self.state.save_comment.is_empty() { self.checkpoint_text.clone() } else { std::mem::take(&mut self.state.save_comment) };
-        let date = date_text(time + i64::from(self.state.utc_offset));
-        self.write_save(host, mode, slot, SaveFile { version: 1, time, date, text, state })
+        save_slot(&mut self.state, self.checkpoint.as_deref(), &self.checkpoint_text, &mut self.global_written, host, self.client, mode, slot)
     }
 
     /// Replace the game state with a save; the Lua layer, settings and
@@ -185,7 +230,7 @@ impl Machine {
         next.audio_pending = std::mem::take(&mut current.audio_pending);
         next.system_ready = current.system_ready;
         next.cursor = current.cursor;
-        next.paused = current.paused;
+        next.pause_depth = current.pause_depth;
         next.last_frame = current.last_frame;
         next.flags.extend(current.flags.iter().filter(|f| **f >= GLOBAL_INDEX));
         next.vars.extend(current.vars.iter().filter(|v| *v.0 >= GLOBAL_INDEX));
@@ -231,17 +276,7 @@ impl Machine {
     }
 
     pub(crate) fn save_global(&mut self, host: &mut dyn HostServices) -> Result<()> {
-        let global = Global {
-            read: self.state.read.clone(),
-            chosen: self.state.chosen.clone(),
-            flags: self.state.flags.iter().copied().filter(|f| *f >= GLOBAL_INDEX).collect(),
-            vars: self.state.vars.iter().filter(|v| *v.0 >= GLOBAL_INDEX).map(|(k, v)| (*k, *v)).collect(),
-            registry: self.state.registry_dwords.clone(),
-            strings: BTreeMap::new(),
-        };
-        host.write_atomic(self.client, &VfsPath::new(Mount::Save, "willplus_system.json")?, &serde_json::to_vec(&global)?)?;
-        self.global_written = host.now_ms();
-        Ok(())
+        save_global_in(&self.state, host, self.client, &mut self.global_written)
     }
 
     /// `NeedProcess` requests queued during a Lua call, run after it.
@@ -250,12 +285,6 @@ impl Machine {
             let (process, argument) = self.state.processes.remove(0);
             let name = crate::system::constants().into_iter().find(|(k, v)| *v == process && k.starts_with("LUA_PROCESS_")).map_or("?", |(k, _)| k);
             match name {
-                "LUA_PROCESS_SAVEGAME" => self.save_to(host, MODE_NORMAL, argument)?,
-                "LUA_PROCESS_QUICKSAVEGAME" => {
-                    let next = self.newest(host, MODE_QUICK) % 5 + 1;
-                    self.save_to(host, MODE_QUICK, next)?;
-                }
-                "LUA_PROCESS_SELECTSAVEGAME" => self.save_to(host, MODE_SELECT, 0)?,
                 "LUA_PROCESS_LOADGAME" => self.load_from(host, MODE_NORMAL, argument)?,
                 "LUA_PROCESS_QUICKLOADGAME" => {
                     let slot = if argument > 0 { argument } else { self.newest(host, MODE_QUICK) };
@@ -297,7 +326,7 @@ impl Machine {
                 //data list refreshes, and window-system requests a
                 //host-presented canvas does not have.
                 "LUA_PROCESS_UPDATEDATA" | "LUA_PROCESS_UPDATEMSGSPEED" | "LUA_PROCESS_UPDATEBGMCUT" | "LUA_PROCESS_UPDATEBGV" | "LUA_PROCESS_ASPECTMODE"
-                | "LUA_PROCESS_SCREENMODE" | "LUA_PROCESS_MINIMIZED" | "LUA_PROCESS_MOUSEMOVE" | "LUA_PROCESS_CHANGELANGUAGE" | "LUA_PROCESS_RTSNAP" => {}
+                | "LUA_PROCESS_SCREENMODE" | "LUA_PROCESS_MINIMIZED" | "LUA_PROCESS_CHANGELANGUAGE" | "LUA_PROCESS_RTSNAP" => {}
                 other => anyhow::bail!("AdvHD NeedProcess({other}, {argument}) is not connected"),
             }
         }
