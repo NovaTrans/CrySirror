@@ -58,7 +58,7 @@ fn ids_value(ids: Vec<Id>, ctx: &mut Context) -> JsResult<JsValue> {
 }
 
 fn ids_arg(args: &[JsValue], i: usize, ctx: &mut Context) -> Vec<Id> {
-    match arg(args, i).to_json(ctx) {
+    match arg(args, i).to_json(ctx).map(Option::unwrap_or_default) {
         Ok(serde_json::Value::Array(a)) => a.iter().filter_map(|v| v.as_u64()).map(|v| v as Id).collect(),
         _ => Vec::new(),
     }
@@ -501,7 +501,7 @@ pub fn register(ctx: &mut Context) -> anyhow::Result<()> {
             "__tyrano_request",
             N::from_fn_ptr(|_, a, ctx| {
                 let kind = s(a, 0, ctx)?;
-                let data = arg(a, 1).to_json(ctx).unwrap_or(serde_json::Value::Null);
+                let data = arg(a, 1).to_json(ctx).ok().flatten().unwrap_or(serde_json::Value::Null);
                 push(Request::Page(kind, data));
                 Ok(JsValue::undefined())
             }),
@@ -510,7 +510,7 @@ pub fn register(ctx: &mut Context) -> anyhow::Result<()> {
             "__template",
             N::from_fn_ptr(|_, a, ctx| {
                 let t = s(a, 0, ctx)?;
-                let data = arg(a, 1).to_json(ctx).unwrap_or(serde_json::Value::Null);
+                let data = arg(a, 1).to_json(ctx).ok().flatten().unwrap_or(serde_json::Value::Null);
                 match crysirror_html::template::render(&t, &data) {
                     Ok(h) => Ok(JsValue::from(boa_engine::JsString::from(h.as_str()))),
                     Err(e) => Err(boa_engine::JsNativeError::error().with_message(format!("{e}")).into()),

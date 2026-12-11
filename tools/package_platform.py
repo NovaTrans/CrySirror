@@ -23,8 +23,9 @@ def rust(target: str | None, kind: str) -> Path:
         args += ['--target', target]
     env = os.environ.copy()
     if target and target.startswith('aarch64-apple-ios'):
-        sdk = 'iphonesimulator' if target.endswith('-sim') else 'iphoneos'
-        env['SDKROOT'] = subprocess.check_output(['xcrun', '--sdk', sdk, '--show-sdk-path'], text=True).strip()
+        # Cargo builds macOS host tools alongside iOS code. Let rustc and cc
+        # select each compiler invocation's SDK for its own target.
+        env.pop('SDKROOT', None)
         env['IPHONEOS_DEPLOYMENT_TARGET'] = '16.0'
     run(*args, env=env)
     return ROOT / 'target' / (target or '') / 'release'

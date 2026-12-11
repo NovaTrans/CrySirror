@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 //! MultiByteToWideChar and WideCharToMultiByte for the guest's installed code
 //! pages. Table lookups and default/best-fit validation follow Wine 10.0
-//! dlls/kernelbase/locale.c (LGPL-2.1, consulted as a reference only).
+//! `dlls/kernelbase/locale.c` (consulted as a reference only).
 use super::{ANSI, OEM, codepage::Table};
 use unicode_normalization::{UnicodeNormalization, char::compose};
 

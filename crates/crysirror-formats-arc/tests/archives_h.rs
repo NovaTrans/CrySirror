@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored fixtures for TSA and Twilight Frontier native archives.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},

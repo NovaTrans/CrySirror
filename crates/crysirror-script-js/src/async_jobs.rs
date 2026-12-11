@@ -4,21 +4,21 @@
 //! Bounded Boa microtasks/futures and service Promise bindings. No thread waits.
 use boa_engine::{
     Context, JsNativeError, JsResult, JsValue,
-    job::{FutureJob, JobQueue, NativeJob},
+    job::{Job, JobExecutor},
 };
 use crysirror_engine::{EngineContext, async_api::AsyncCalls};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
-    sync::Arc,
-    task::{Context as PollContext, Poll, Wake, Waker},
+    rc::Rc,
 };
 const CAPACITY: usize = 1024;
 const TURN_BUDGET: usize = 64;
+/// Promise and generic jobs, run in bounded turns. The host creates no
+/// asynchronous or timed native jobs; one arriving is reported as an error.
 #[derive(Default)]
 pub(crate) struct Jobs {
-    jobs: RefCell<VecDeque<NativeJob>>,
-    futures: RefCell<VecDeque<FutureJob>>,
+    jobs: RefCell<VecDeque<Job>>,
     outstanding: Cell<usize>,
     error: RefCell<Option<String>>,
 }
@@ -38,46 +38,45 @@ impl Jobs {
     }
     pub fn clear(&self) {
         self.jobs.borrow_mut().clear();
-        self.futures.borrow_mut().clear();
         self.outstanding.set(0);
     }
 }
-struct NoWake;
-impl Wake for NoWake {
-    fn wake(self: Arc<Self>) {}
-}
-impl JobQueue for Jobs {
-    fn enqueue_promise_job(&self, job: NativeJob, _: &mut Context) {
-        if self.admit() {
-            self.jobs.borrow_mut().push_back(job);
-        }
-    }
-    fn enqueue_future_job(&self, future: FutureJob, _: &mut Context) {
-        if self.admit() {
-            self.futures.borrow_mut().push_back(future);
-        }
-    }
-    fn run_jobs(&self, context: &mut Context) {
-        let waker = Waker::from(Arc::new(NoWake));
-        let mut cx = PollContext::from_waker(&waker);
-        let count = self.futures.borrow().len().min(TURN_BUDGET);
-        for _ in 0..count {
-            let mut future = self.futures.borrow_mut().pop_front().unwrap();
-            match future.as_mut().poll(&mut cx) {
-                Poll::Ready(job) => self.jobs.borrow_mut().push_back(job),
-                Poll::Pending => self.futures.borrow_mut().push_back(future),
-            }
-        }
+impl Jobs {
+    pub(crate) fn run_turn(&self, context: &mut Context) {
         for _ in 0..TURN_BUDGET {
             let Some(job) = self.jobs.borrow_mut().pop_front() else {
                 break;
             };
             self.outstanding.set(self.outstanding.get() - 1);
-            if let Err(error) = job.call(context) {
+            let result = match job {
+                Job::PromiseJob(job) => job.call(context),
+                Job::GenericJob(job) => job.call(context),
+                _ => continue,
+            };
+            if let Err(error) = result {
                 *self.error.borrow_mut() = Some(format!("script microtask failed: {error}"));
                 break;
             }
         }
+    }
+}
+impl JobExecutor for Jobs {
+    fn enqueue_job(self: Rc<Self>, job: Job, _: &mut Context) {
+        match job {
+            Job::PromiseJob(_) | Job::GenericJob(_) => {
+                if self.admit() {
+                    self.jobs.borrow_mut().push_back(job);
+                }
+            }
+            _ => {
+                *self.error.borrow_mut() =
+                    Some("asynchronous or timed native jobs are not supported by the script host".into());
+            }
+        }
+    }
+    fn run_jobs(self: Rc<Self>, context: &mut Context) -> JsResult<()> {
+        self.run_turn(context);
+        Ok(())
     }
 }
 thread_local! {pub(crate) static CALLS:RefCell<AsyncCalls>=RefCell::new(AsyncCalls::default());}

@@ -20,6 +20,7 @@ Each reference contains the native ABI, dispatch/return and wait contracts, shar
 | N-System | [nsystem](nsystem.md) | 134 | 128 |
 | CMVS | [cmvs](cmvs.md) | 1547 | 1415 |
 | SRPG Studio | [srpgstudio](srpgstudio.md) | 157 | 0 |
+| LiveMaker | [livemaker](livemaker.md) | 235 | 0 |
 | Artemis / pf8 | [artemis](artemis.md) | 218 | 6 |
 | Bishop / BSXX | [bishop](bishop.md) | 638 | — |
 | Pasture (Prison / cabi) | [pasture](pasture.md) | — | — |

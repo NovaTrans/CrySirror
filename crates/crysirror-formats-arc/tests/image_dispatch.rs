@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use crysirror_image::DecoderRegistry;
 #[test]
 fn identical_raw_mask_layouts_use_declared_extensions_and_unknown_names_need_a_choice(){

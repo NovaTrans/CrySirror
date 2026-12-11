@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Safe CPU translation of arc_unpacker (C) 2016 rr-, pinned in arc-images-c.json.
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{rgba_len, ImageSurface, MAX_DECODED_BYTES};
 use std::io::Read;

@@ -17,7 +17,9 @@ fn main() -> Result<()> {
                 }
                 let lo = [0, 1].map(|k| uvs.iter().map(|v| v[k]).fold(f32::MAX, f32::min));
                 let hi = [0, 1].map(|k| uvs.iter().map(|v| v[k]).fold(f32::MIN, f32::max));
-                println!("uv lo {:7.2?} hi {:7.2?} {}", lo, hi, g.material.name);
+                let secondary: Vec<_> = m.fragments[g.fragments.clone()].iter().flat_map(|f| f.secondary_uvs.iter()).collect();
+                let range = (!secondary.is_empty()).then(|| [0, 1].map(|k| secondary.iter().fold([f32::MAX, f32::MIN], |[lo,hi],uv| [lo.min(uv[k]),hi.max(uv[k])])));
+                println!("uv lo {:7.2?} hi {:7.2?} secondary (u,v) {:7.3?} {}", lo, hi, range, g.material.name);
             }
         }
     }

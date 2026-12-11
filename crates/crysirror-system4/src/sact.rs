@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Native SACT handle/initialization policy. Canvas, layers, fonts and audio are
 //! existing CrySirror services; no SDL/gfx/font/mixer implementation is embedded.
 use anyhow::{Context, Result, ensure};

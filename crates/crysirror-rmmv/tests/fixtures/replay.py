@@ -9,7 +9,9 @@ Checks per edition: title capture; New Game -> menu -> Save writes the
 NW.js save file (save/file1.rpgsave, save/file1.rmmzsave) into the client
 save root; a new process continues from it to the same map capture; an
 encrypted copy of the project (.rpgmvp / .png_ images) renders the title
-identically. MV also checks the screen tint (a PIXI colour matrix filter
+identically; with FFmpeg present (a test-data tool only), the Play Movie
+command on the title shows a synthetic 4:3 WebM letterboxed over the hidden
+screen and the title returns unchanged when it ends. MV also checks the screen tint (a PIXI colour matrix filter
 program) against the colour matrix arithmetic. With a local Effekseer
 TestData checkout, MZ also checks Effekseer blending, a lit model drawn over
 the window layer and a material file program.
@@ -159,9 +161,50 @@ def main():
     assert image.getpixel((100, 50)) != (255, 0, 0) and image.getpixel((220, 120)) != (0, 255, 0)
     print("mz: PIXI.Graphics circle, stroked path and star rasterized")
 
+    for edition, project in projects.items():
+        movie(binary, project, edition, out)
     effekseer(binary, projects["mz"], out)
     effekseer_lit(binary, projects["mz"], out)
     effekseer_material(binary, projects["mz"], out)
+
+
+def movie(binary, project, edition, out):
+    """Play Movie (event command 261) from the title: the core picks the
+    .webm file (canPlayType), plays it in a <video> over the canvas and hides
+    the canvas; a 4:3 picture letterboxed in the 816×624 screen leaves black
+    bars. When it ends the canvas shows again: the title is unchanged."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        print(f"{edition}: movie check skipped (no FFmpeg to author the synthetic movie)")
+        return
+    game = out / f"{edition}-movie"
+    shutil.rmtree(game, ignore_errors=True)
+    shutil.copytree(project, game)
+    (game / "movies").mkdir()
+    subprocess.run([ffmpeg, "-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=red:s=320x240:r=30:d=3",
+                    "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=44100:duration=3", "-c:v", "libvpx", "-b:v", "200k",
+                    "-c:a", "vorbis", "-strict", "-2", "-ac", "2", "-shortest", str(game / "movies" / "fixture.webm")], check=True)
+    (game / "js" / "plugins.js").write_text("""var $plugins = [];
+(function () {
+    var start = Scene_Title.prototype.start;
+    Scene_Title.prototype.start = function () {
+        start.call(this);
+        var interpreter = new Game_Interpreter();
+        interpreter._params = ['fixture'];
+        interpreter.command261(['fixture']);
+    };
+})();
+""")
+    playing = run(binary, game, out / f"data-{edition}-movie", 150, out / f"{edition}-movie.png")
+    r, g, b = playing.getpixel((408, 312))
+    assert r > 200 and g < 40 and b < 40, ("picture", (r, g, b))
+    # 320×240 in 816×624: 816×612 at y 6, so 6-pixel bars above and below.
+    assert all(playing.getpixel((x, y)) == (0, 0, 0) for x in (10, 408, 800) for y in (0, 2, 621, 623)), "letterbox bars"
+    assert playing.getpixel((408, 8))[0] > 200
+    ended = run(binary, game, out / f"data-{edition}-movie-end", 600, out / f"{edition}-movie-end.png")
+    base = run(binary, project, out / f"data-{edition}-movie-base", 600, out / f"{edition}-movie-base.png")
+    assert ended.tobytes() == base.tobytes(), "title after the movie differs"
+    print(f"{edition}: Play Movie letterboxed over the hidden screen; the title returns when it ends")
 
 
 def animation_plugin(effect):

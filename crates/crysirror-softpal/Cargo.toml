@@ -21,6 +21,14 @@ default = ["host-audio"]
 host-audio = []
 vita-gxm = ["host-audio"]
 
+[[test]]
+name = "upstream_crossfade"
+path = "tests/upstream_crossfade.rs"
+
+[[test]]
+name = "stream_shutdown"
+path = "tests/stream_shutdown.rs"
+
 [dependencies]
 game-network = { package = "crysirror-network", path = "../crysirror-network", optional = true, default-features = false }
 anyhow = "1"
@@ -32,12 +40,17 @@ crysirror-scene = { path = "../crysirror-scene" }
 ab_glyph = "0.2"
 encoding_rs = "0.8"
 log = "0.4"
-kira = { package = "crysirror-softpal-kira", path = "../crysirror-softpal-kira", default-features = false, features = ["mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
+atomic-arena = "0.1.2"
+glam = { version = "0.33.0", features = ["mint"] }
+mint = "0.5.9"
+pastey = "0.2.1"
+rtrb = "0.3.2"
+triple_buffer = "9.0.0"
 na_mpeg2_decoder = { package = "crysirror-codec-mpeg", path = "../crysirror-codec-mpeg" }
 wmv-decoder = { package = "crysirror-codec-wmv", path = "../crysirror-codec-wmv", default-features = false, features = ["video-only", "audio"] }
 png = "0.17"
 jpeg-decoder = { version = "=0.3.2", default-features = false }
-symphonia = { version = "=0.5.5", default-features = false, features = ["mp1", "mp2", "mp3"] }
+symphonia = { version = "=0.5.5", default-features = false, features = ["mp1", "mp2", "mp3", "ogg", "vorbis", "flac", "wav", "pcm"] }
 sha2 = { version = "=0.10.9", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
@@ -49,6 +62,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage
 [target.'cfg(target_os = "android")'.dependencies]
 android_logger = "0.15"
 ndk-context = "0.1"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+send_wrapper = "0.6.0"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 js-sys = "0.3"

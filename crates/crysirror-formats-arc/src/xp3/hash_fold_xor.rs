@@ -1,11 +1,7 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Constant-byte filter derived from the folded entry Adler-32, with an optional
 //! separately authenticated zero-key substitution. No title/module/key catalog.
 //! The generic algorithm is documented by GARbro b09ee4570ccb1daf6ac56710ee8934dc0b8baeb0
-//! ArcFormats/KiriKiri/CryptAlgorithms.cs (YuzuCrypt, MIT); copyright morkt,
-//! notice retained in docs/third-party/garbro-kirikiri.txt. Here parameters are
+//! ArcFormats/KiriKiri/CryptAlgorithms.cs (YuzuCrypt). Here parameters are
 //! inferred using the shared checksum solver, then checked on every entry open.
 use super::{cxdec::Adler, *};
 use crate::common::{EntryPlan, ParsedArchive};

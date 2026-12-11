@@ -1,6 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
-// This Source Code Form is subject to the terms of the Mozilla Public
-// License, v. 2.0. A copy is available at https://mozilla.org/MPL/2.0/.
 //! Opt-in check against an owner-authorized local ADLER_XOR game. The game stays
 //! an explicit runtime input (`CRYSIRROR_ADLER_XOR_GAME`, `CRYSIRROR_ADLER_XOR_MODULES`
 //! comma-separated companion names); no game bytes or parameters are shipped.

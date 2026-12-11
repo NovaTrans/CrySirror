@@ -30,7 +30,7 @@
 //! Catmull-Rom with clamped (open) or wrapped (closed) end points.
 use crate::collision::Edge;
 use crate::mesh::Loaded;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use std::collections::{BinaryHeap, HashMap};
 
@@ -317,7 +317,7 @@ pub struct Spline {
     /// Parent spawner name (`StringId`).
     pub parent: Option<u32>,
     pub flags: u32,
-    /// `{key, type, value}` properties.
+    /// `{key, type, value}` properties. String values (type 3) are stored as StringIds.
     pub properties: Vec<(u32, u32, u32)>,
     pub points: Vec<Vec3>,
     /// Cumulative segment end lengths.
@@ -327,6 +327,11 @@ pub struct Spline {
 }
 
 impl Spline {
+    pub(crate) fn fixed_pipe(&self) -> bool {
+        let tag = |key: &str, value: &str| self.properties.contains(&(crate::dc::sid(key), 3, crate::dc::sid(value)));
+        tag("type", "fixed-rope") && tag("sound-type", "pipe")
+    }
+
     pub fn closed(&self) -> bool {
         self.flags & 1 != 0
     }
@@ -431,6 +436,20 @@ impl Spline {
     /// Arc distance of the closest sampled point to `point` (the native
     /// closest-point search, `sub_35DB8`, is not decoded).
     pub fn closest_distance(&self, point: Vec3) -> f32 {
+        if self.linear() {
+            let mut best = (f32::MAX, 0.);
+            for i in 0..self.segments() {
+                let start = self.points[i];
+                let span = self.points[(i + 1) % self.points.len()] - start;
+                let t = ((point - start).dot(span) / span.length_squared().max(1e-12)).clamp(0., 1.);
+                let d = (start + t * span).distance_squared(point);
+                if d < best.0 {
+                    let base = if i == 0 { 0. } else { self.cumulative[i - 1] };
+                    best = (d, base + span.length() * t);
+                }
+            }
+            return best.1;
+        }
         let steps = 64;
         let mut best = (f32::MAX, 0.);
         for i in 0..self.segments() {
@@ -472,7 +491,17 @@ pub fn splines(p: &Loaded, directory: &crate::package::Directory) -> Result<Vec<
             let props = p.u32(a + 0x10)? as usize;
             ensure!(props <= 256, "ND spline property count");
             let properties = match p.ptr(a + 0x14) {
-                Ok(base) => (0..props).map(|k| Ok((p.u32(base + 12 * k)?, p.u32(base + 12 * k + 4)?, p.u32(base + 12 * k + 8)?))).collect::<Result<Vec<_>>>()?,
+                Ok(base) => (0..props).map(|k| {
+                    let prop = base + 12 * k;
+                    let kind = p.u32(prop + 4)?;
+                    let value = if kind == 3 {
+                        let start = p.ptr(prop + 8)?;
+                        let bytes = p.data.get(start..).context("ND spline string address")?;
+                        let end = bytes.iter().position(|b| *b == 0).context("unterminated ND spline string")?;
+                        crate::dc::sid_bytes(&bytes[..end])
+                    } else { p.u32(prop + 8)? };
+                    Ok((p.u32(prop)?, kind, value))
+                }).collect::<Result<_>>()?,
                 Err(_) => Vec::new(),
             };
             let mut spline = Spline { id: p.u32(a)?, parent, flags: p.u32(a + 0xc)?, properties, points, cumulative: Vec::new(), arc: Vec::new() };

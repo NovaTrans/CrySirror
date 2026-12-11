@@ -1,6 +1,3 @@
-// Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-3.0-or-later. Format reference: xsystem4 a85467d78eb5c7fb6e581d7fe5a6fdaec42b9ef7
-// src/audio_meta.c (GPL-2.0-or-later). No VM, decoder/mixer or ambient IO.
 //! Bounded AliceSoft BGI music-loop and XI2/WAI wave-routing metadata. These
 //! are independent resource catalogues, not executable engine/plugin code.
 use anyhow::{ensure, Context, Result};

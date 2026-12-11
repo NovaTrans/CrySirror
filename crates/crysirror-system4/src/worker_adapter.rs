@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Owner/worker boundary for original VM execution. All file reads, AIN parsing,
 //! heap/array allocation and instruction batches run on the shared task pool.
 //! The owner alone completes typed host calls. No factory is registered here.

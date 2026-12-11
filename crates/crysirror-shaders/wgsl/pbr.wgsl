@@ -18,6 +18,48 @@ struct AuxIn {
     @location(6) aux: vec4<f32>,
 };
 
+// Receiver-space detail normals. The material input and diffuse color are
+// unchanged. The storage hash bins all prints; a fragment visits only its bin.
+fn pn_base() -> u32 { return light_indices[arrayLength(&light_indices)-1u]; }
+fn pn_u(at:u32) -> u32 {return light_indices[pn_base()+at];}
+fn pn_f(at: u32) -> f32 { return bitcast<f32>(pn_u(at)); }
+fn pn_texel(p: vec2<i32>, sz: vec2<i32>) -> vec3<f32> {
+    let xy=clamp(p,vec2<i32>(0),sz-vec2<i32>(1));
+    let x=pn_u(pn_u(3)+u32(xy.x+xy.y*sz.x));
+    return vec3<f32>(f32(x&255u),f32((x>>8u)&255u),f32((x>>16u)&255u))*(1.0/255.0);
+}
+fn pn_sample(uv: vec2<f32>) -> vec3<f32> {
+    let sz=vec2<i32>(i32(pn_u(1)),i32(pn_u(2)));
+    let p=uv*vec2<f32>(sz)-vec2<f32>(0.5);
+    let ij=vec2<i32>(floor(p)); let d=fract(p);
+    return mix(mix(pn_texel(ij,sz),pn_texel(ij+vec2<i32>(1,0),sz),d.x),
+               mix(pn_texel(ij+vec2<i32>(0,1),sz),pn_texel(ij+vec2<i32>(1,1),sz),d.x),d.y);
+}
+fn projected_detail_normal(world: vec3<f32>, normal: vec3<f32>, eye: vec3<f32>) -> vec3<f32> {
+    if pn_base()==0u || pn_u(0)==0u {return normal;}
+    let cell=vec2<i32>(floor(world.xz*0.5));
+    let bucket=((bitcast<u32>(cell.x)*73856093u)^(bitcast<u32>(cell.y)*19349663u))&1023u;
+    let h=16u+2u*bucket;let start=pn_u(h);let count=pn_u(h+1u);var out=normal;
+    for(var i=0u;i<count;i+=1u) {
+        let at=pn_u(8)+8u*pn_u(start+i);
+        let delta=world-vec3<f32>(pn_f(at),pn_f(at+1u),pn_f(at+2u));
+        let forward=vec3<f32>(pn_f(at+3u),0.,pn_f(at+4u));let right=vec3<f32>(forward.z,0.,-forward.x);
+        let extent=vec3<f32>(pn_f(at+5u),pn_f(at+6u),pn_f(at+7u));
+        let lp=vec3<f32>(dot(delta,right),delta.y,dot(delta,forward))/extent;
+        if any(abs(lp)>vec3<f32>(1.)) {continue;}
+        let uv=lp.xz*0.5+vec2<f32>(0.5);
+        let v=normalize(eye-world);
+        let hgt=pn_sample(uv).x*pn_f(4u)-pn_f(5u);
+        let coords=uv+hgt*vec2<f32>(dot(v,right),-dot(v,forward));
+        let xy=pn_sample(coords).yz*2.-vec2<f32>(1.);
+        let detail=xy*pn_f(6u);
+        let nz=sqrt(max(0.,1.-dot(xy,xy)));
+        let bump=right*detail.x+forward*detail.y;
+        out=normalize(mix(out,normalize(out*nz+bump-out*dot(out,bump)),pn_f(7u)));
+    }
+    return out;
+}
+
 @vertex
 fn vs_main(v: VertexIn) -> VertexOut {
     return transform_vertex(v);
@@ -25,7 +67,10 @@ fn vs_main(v: VertexIn) -> VertexOut {
 
 @vertex
 fn vs_aux(v: VertexIn, a: AuxIn) -> VertexOut {
-    var o = transform_vertex(v);
+    return with_aux(transform_vertex(v), a);
+}
+fn with_aux(transformed: VertexOut, a: AuxIn) -> VertexOut {
+    var o = transformed;
     o.aux = a.aux;
     if material.surface.y == 11.0 {
         o.aux.w = pow(clamp(a.aux.w, 0.0, 1.0), material.effect_params[1].x);
@@ -42,7 +87,7 @@ fn transform_vertex(v: VertexIn) -> VertexOut {
     o.tangent = vec4<f32>((object.model * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     o.uv = v.uv + object.uv.xy;
     o.aux = vec4<f32>(1.0);
-    if material.surface.y == 11.0 {
+    if material.surface.y == 11.0 || material.surface.y == 16.0 {
         o.normal = normalize(o.normal);
         let view = frame.camera_pos.xyz - world.xyz;
         o.blinn_view = view / max(length(view), 1e-8);
@@ -52,6 +97,13 @@ fn transform_vertex(v: VertexIn) -> VertexOut {
 
 @vertex
 fn vs_skinned(v: VertexIn, s: SkinIn) -> VertexOut {
+    return skin_vertex(v,s);
+}
+@vertex
+fn vs_skinned_aux(v: VertexIn,s: SkinIn,a: AuxIn) -> VertexOut {
+    return with_aux(skin_vertex(v,s),a);
+}
+fn skin_vertex(v: VertexIn, s: SkinIn) -> VertexOut {
     let k = skin_matrix(s, object.skin.x);
     var w = v;
     w.position = (k * vec4<f32>(v.position, 1.0)).xyz;
@@ -126,6 +178,20 @@ struct ShadowData {
     gi: array<vec4<f32>>,
 };
 @group(0) @binding(12) var<storage, read> shadow_data: ShadowData;
+// Packed 64x64 R8 after 4096 radiance+visibility probe records. Reuses
+// the existing bounded storage binding, not another sampled-texture slot.
+fn drawable_mask_byte(at:vec2<i32>)->f32{
+    let p=vec2<u32>(clamp(at,vec2<i32>(0),vec2<i32>(63)));
+    let idx=p.y*64u+p.x;
+    let w=bitcast<vec4<u32>>(shadow_data.gi[147456u+idx/16u])[(idx/4u)%4u];
+    return f32((w>>((idx%4u)*8u))&255u)/255.0;
+}
+fn drawable_mask(uv:vec2<f32>)->f32{
+    let p=clamp(uv,vec2<f32>(0.0),vec2<f32>(1.0))*64.0-0.5;
+    let ij=vec2<i32>(floor(p));let f=fract(p);
+    return mix(mix(drawable_mask_byte(ij),drawable_mask_byte(ij+vec2<i32>(1,0)),f.x),
+        mix(drawable_mask_byte(ij+vec2<i32>(0,1)),drawable_mask_byte(ij+vec2<i32>(1,1)),f.x),f.y);
+}
 @group(0) @binding(13) var shadow_atlas: texture_depth_2d;
 // Mirrors lights::SHADOW_TILES_PER_ROW / SHADOW_ATLAS / SHADOW_TILE; the
 // atlas is 8192×4096: local tiles left, virtual shadow pages right (vsm.rs).
@@ -245,6 +311,44 @@ fn toon_step(nl: f32) -> f32 {
     return select(1.0, 0.7, nl * 0.5 + 0.5 < 0.7);
 }
 
+// A cube stored as six square faces in a 3x2 atlas (native face order).
+fn material_cube(r: vec3<f32>) -> vec3<f32> {
+    let ar = abs(r);
+    var face = 0u;
+    var st = vec2<f32>(0.0);
+    if ar.x >= ar.y && ar.x >= ar.z {
+        face = select(1u, 0u, r.x >= 0.0);
+        st = vec2<f32>(select(r.z, -r.z, r.x >= 0.0), -r.y) / ar.x;
+    } else if ar.y >= ar.z {
+        face = select(3u, 2u, r.y >= 0.0);
+        st = vec2<f32>(r.x, select(-r.z, r.z, r.y >= 0.0)) / ar.y;
+    } else {
+        face = select(5u, 4u, r.z >= 0.0);
+        st = vec2<f32>(select(-r.x, r.x, r.z >= 0.0), -r.y) / ar.z;
+    }
+    let texel = 1.5 / f32(textureDimensions(t_emissive).x);
+    let face_uv = clamp(st * 0.5 + 0.5, vec2<f32>(texel), vec2<f32>(1.0-texel));
+    let tile = vec2<f32>(f32(face % 3u), f32(face / 3u));
+    return textureSampleLevel(t_emissive, s_material,(tile+face_uv)/vec2<f32>(3.0,2.0),0.0).rgb;
+}
+var<private> strand_one: vec3<f32>;
+var<private> strand_two: vec3<f32>;
+var<private> strand_albedo: vec3<f32>;
+fn strand_lobe(direction: vec3<f32>, half_vec: vec3<f32>, exponent: f32) -> f32 {
+    let d=clamp(dot(direction,half_vec),-1.0,1.0);
+    return smoothstep(-1.0,0.0,d) * pow(sqrt(max(1.0-d*d,0.0)),exponent);
+}
+fn strand_highlights(h:vec3<f32>) -> vec3<f32> {
+    let p=material.effect_params;
+    return strand_albedo * (p[0].rgb*p[0].w*strand_lobe(strand_one,h,p[2].z) +
+        p[1].rgb*p[1].w*strand_lobe(strand_two,h,p[2].w));
+}
+var<private> local_gloss_mask: f32;
+fn masked_local_gloss(nh: f32) -> vec3<f32> {
+    let p = material.effect_params;
+    return p[0].rgb * local_gloss_mask * (p[0].w * pow(nh, p[1].x) + p[1].y * pow(nh, p[1].z));
+}
+
 fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, metallic: f32, f0: vec3<f32>, a: f32, nv: f32) -> vec3<f32> {
     if material.surface.y == 14.0 {
         return base * (1.0 - metallic) / PI * toon_step(dot(n, l));
@@ -254,6 +358,12 @@ fn brdf(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, base: vec3<f32>, metallic: f32
         return vec3<f32>(0.0);
     }
     let h = normalize(v + l);
+    if material.surface.y == 17.0 {
+        return (base / PI + masked_local_gloss(max(dot(n,h),0.0))) * nl;
+    }
+    if material.surface.y == 18.0 {
+        return (base/PI + strand_highlights(h)) * nl;
+    }
     let f = f_schlick(max(dot(v, h), 0.0), f0) * spec_weight;
     let spec = d_ggx(max(dot(n, h), 0.0), a) * v_smith_ggx_correlated(nv, nl, a) * f;
     let kd = (vec3<f32>(1.0) - f) * (1.0 - metallic);
@@ -707,6 +817,20 @@ fn fs_outline(i: VertexOut) -> @location(0) vec4<f32> {
 @fragment
 fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     if raster_culled(front) { discard; }
+    if frame.planar_mode.y > 0.5 && dot(frame.planar_clip,vec4<f32>(i.world,1.0))<0.0 {discard;}
+    if material.surface.y == 20.0 {
+        if frame.planar_mode.x < 0.5 {discard;}
+        let q=frame.planar_vp*vec4<f32>(i.world,1.0);
+        if q.w<=0.0 {discard;}
+        let uv=q.xy/q.w*vec2<f32>(0.5,-0.5)+vec2<f32>(0.5);
+        if any(uv<vec2<f32>(0.0)) || any(uv>vec2<f32>(1.0)) {discard;}
+        let f=material.effect_params[0];let ends=material.effect_params[1].xy;
+        let ndv=abs(dot(normalize(i.normal),normalize(frame.camera_pos.xyz-i.world)));
+        let t=pow(clamp((ndv-f.z)/(f.w-f.z),0.0,1.0),f.y);
+        let reflectance=mix(ends.y,ends.x,t);
+        let reflected=textureSampleLevel(ssr_texture,s_material,uv,2,0.0).rgb;
+        return vec4<f32>(reflected*f.x,clamp(reflectance,0.0,1.0));
+    }
     // Sample everything first: derivatives stay in uniform control flow.
     if object.uv.w > 0.0 && !bayer_visible(1.0 - object.uv.w, vec2<u32>(vec2<f32>(i.clip.x, frame.screen.y - i.clip.y))) { discard; }
     let uv=material_uv(i.uv);
@@ -728,7 +852,9 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     // green channel rises above the vertex mask (`_AUX` w).
     let dual_blinn = material.surface.y == 11.0;
     let mask_layer = (material.surface.y == 8.0 && material.effect_params[1].w > 1.5) || dual_blinn;
-    let layer_mask = textureSample(t_occlusion, s_material, uv).g;
+    let painted_mask = mask_layer && !dual_blinn && material.effect_params[3].w > 0.0;
+    let mask_scale=select(1.0,material.effect_params[3].w,painted_mask);
+    let layer_mask = textureSample(t_occlusion, s_material, uv*mask_scale).g;
     var layer_weight = 1.0;
     if material.surface.y == 9.0 || (material.surface.y == 8.0 && material.effect_params[1].w > 0.5) || dual_blinn {
         var w = clamp(1.0 - normalize(i.normal).y, 0.0, 1.0);
@@ -739,10 +865,15 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         layer_weight = w;
         let tint = select(material.effect_params[1].rgb, vec3<f32>(1.0), dual_blinn);
         let top = layer_b.rgb * tint * material.base_color.rgb;
-        surface.color = vec4<f32>(mix(top, surface.color.rgb, w), surface.color.a);
+        let paint = select(vec3<f32>(1.0),mix(vec3<f32>(1.0),material.effect_params[3].rgb,w),painted_mask);
+        surface.color = vec4<f32>(mix(top, surface.color.rgb, w)*paint, surface.color.a);
         surface.emission = vec3<f32>(0.0);
     }
-    let base=surface.color;
+    var base=surface.color;
+    if material.indirect.y>0.5 {
+        base=vec4<f32>(base.rgb*mix(1.0,material.indirect.z,drawable_mask(i.uv)),base.a);
+    }
+
     let lm_uv = i.aux.xy * material.effect_params[0].xy + material.effect_params[0].zw;
     let lm_dx = dpdx(lm_uv);
     let lm_dy = dpdy(lm_uv);
@@ -970,7 +1101,48 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     }
     let t = normalize(i.tangent.xyz - ng * dot(ng, i.tangent.xyz));
     let b = cross(ng, t) * i.tangent.w;
-    let n = normalize(mat3x3<f32>(t, b, ng) * vec3<f32>(tn.xy * material.params.z, tn.z));
+    var n = normalize(mat3x3<f32>(t, b, ng) * vec3<f32>(tn.xy * material.params.z, tn.z));
+    if material.surface.y == 19.0 {
+        // Original actor-frost FP: 0xaf0 samples TEX0.zw, 0xb50..0xc90
+        // derives the snow/base weight, 0x5a0..0x620 mixes the two diffuse colors.
+        // The host lights that diffuse lobe; the original sparkle and secondary
+        // normal passes are intentionally not smuggled in as an ambient tint.
+        let p = material.effect_params;
+        let mask = drawable_mask(i.aux.xy);
+        if mask > 0.0 {
+            let slope = length(tn.xy * material.params.z) + mask * p[0].z * (layer_mask - 0.5);
+            let dry = clamp((slope - p[0].y) / (mask * (p[0].x - p[0].y)), 0.0, 1.0);
+            let coverage = (1.0-dry) * clamp(min(mask,5.0*mask-0.2),0.0,1.0);
+            let lit = clamp((max(dot(n,normalize(-frame.sun_dir.xyz)),0.0)-p[2].w)/(p[3].x-p[2].w),0.0,1.0);
+            let frost = mix(p[2].rgb,p[1].rgb,lit) * p[1].w;
+            base = vec4<f32>(mix(base.rgb,frost,coverage),base.a);
+        }
+    }
+    n = projected_detail_normal(i.world, n, frame.camera_pos.xyz);
+    if material.surface.y == 18.0 {
+        let p=material.effect_params;
+        // Signed green noise shifts the two longitudinal tangents against
+        // the normal. V is the strand axis on the cast cards. Meshes lacking
+        // authored tangents currently supply the UV-derived basis.
+        let shift=(textureSample(t_specular,s_material,uv*p[3].x).g-0.5)*p[3].y;
+        strand_one=normalize(b+n*(shift+p[2].x)); strand_two=normalize(b+n*(shift+p[2].y));
+        let gray=dot(toon_base.rgb,vec3<f32>(1.0/3.0));
+        strand_albedo=mix(vec3<f32>(gray),toon_base.rgb,p[3].w);
+    }
+    var eye_gate = 1.0;
+    if material.surface.y == 15.0 {
+        // The native alpha is a corneal height, not cutout coverage.
+        let q = uv - vec2<f32>(0.5);
+        let height = clamp(0.03 - dot(q, q), 0.0, 1.0) * 4.5989;
+        let veye = normalize(frame.camera_pos.xyz - i.world);
+        let eye_uv = uv - height * vec2<f32>(dot(t, veye), dot(b, veye));
+        let pupil = material.effect_params[1].x;
+        let iris_uv = vec2<f32>(0.5) + (eye_uv - vec2<f32>(0.5)) * (1.0 - 10.0 * height * pupil);
+        let iris = textureSample(t_base, s_material, iris_uv).rgb;
+        base = vec4<f32>(iris * material.base_color.rgb * material.effect_params[0].w, base.a);
+        n = normalize(ng + (t * q.x + b * q.y) * (1.25 * toon_base.a));
+        eye_gate = 0.3999 + 0.6001 * clamp(height * 100.0, 0.0, 1.0);
+    }
     if dual_blinn {
         // V and the geometric normal are normalised at the vertices, then
         // interpolated before the two half vectors are normalised.
@@ -997,7 +1169,7 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         let alignment = max(dot(n, ng), 0.0);
         let baked = i.aux.rgb * (parameters.x * frame.baked_lighting.x / PI) * (ao * alignment * alignment);
         let direct = frame.sun_color.rgb * (frame.sun_dir.w * nl * visibility);
-        let rgb = (base.rgb + vec3<f32>(sun_spec)) * direct + (base.rgb + vec3<f32>(ao * ambient_spec)) * baked;
+        let rgb = (base.rgb + vec3<f32>(sun_spec)) * direct + (base.rgb + vec3<f32>(ao * ambient_spec)) * baked * material.indirect.x;
         let fog = height_fog(i.world);
         let color = mix(rgb, fog.rgb, fog.a);
         if frame.misc.w > 0.5 {
@@ -1009,7 +1181,7 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     let nv = max(dot(n, v), 1e-4);
     let f0 = mix(min(vec3<f32>(0.04) * specular_color, vec3<f32>(1.0)), base.rgb, metallic);
     let a = roughness * roughness;
-    spec_weight = mix(material.surface.w, 1.0, metallic);
+    spec_weight = select(mix(material.surface.w, 1.0, metallic), 0.0, material.surface.y == 17.0);
 
     // Direct sun.
     let l = normalize(-frame.sun_dir.xyz);
@@ -1025,6 +1197,13 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         visibility = mix(1.0, sun_shadow(i.world, max(dot(ng, l), 0.0),i.clip.xy), frame.sun_color.w);
     }
     var direct = (kd * base.rgb / PI + spec) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    if material.surface.y == 18.0 {
+        direct=(base.rgb/PI + strand_highlights(h)) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    }
+    if material.surface.y == 17.0 {
+        local_gloss_mask = toon_hi.g;
+        direct = (base.rgb / PI + masked_local_gloss(nh)) * frame.sun_color.rgb * frame.sun_dir.w * nl * visibility;
+    }
     if material.surface.y == 14.0 {
         direct = base.rgb * (1.0 - metallic) / PI * toon_step(dot(n, l)) * frame.sun_color.rgb * frame.sun_dir.w * visibility;
     }
@@ -1043,7 +1222,14 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
         prefiltered = mix(prefiltered, s.rgb, clamp(s.a * gloss * frame.ssr.x, 0.0, 1.0));
     }
     let lut = textureSampleLevel(brdf_lut, env_sampler, vec2<f32>(nv, roughness), 0.0).rg;
-    let specular_ibl = prefiltered * (fr * lut.x + lut.y * spec_weight);
+    var specular_ibl = prefiltered * (fr * lut.x + lut.y * spec_weight);
+    if material.surface.y == 15.0 {
+        // Original eye cubemap: +X,-X,+Y,-Y,+Z,-Z. Address the authored
+        // texels rather than borrowing an arbitrarily bright level probe.
+        let eye = material.effect_params[0].xyz;
+        specular_ibl = material_cube(r) * eye.x;
+        direct += frame.sun_color.rgb * frame.sun_dir.w * visibility * nl * eye.y * pow(nh, eye.z) * eye_gate;
+    }
     var occlusion = mix(1.0, occ_tex, material.params.w);
     if frame.misc.x > 0.0 && material.alpha.x<2.0 {
         let ssao = textureLoad(ao_texture, vec2<i32>(i.clip.xy), 0).r;
@@ -1054,6 +1240,42 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     var diffuse_irr = gi_irradiance(i.world, n, v, irradiance * frame.env.x);
     if frame.ssr.w > 0.0 && material.alpha.x < 2.0 {
         diffuse_irr = textureLoad(ssr_texture, vec2<i32>(i.clip.xy), 1, 0).rgb * frame.ssr.w;
+    }
+    if material.surface.y == 22.0 {
+        // The glass resolve writes a color and a separate *saturated* alpha:
+        // the green trans-map, additive red highlight, and angular incidence.
+        // TEX4 is this window's environment cube, never the generic sky.
+        let p=material.effect_params;
+        let t=pow(clamp((abs(dot(n,v))-p[1].x)/(p[1].y-p[1].x),0.,1.),p[0].w);
+        let ambient=sh_irradiance(n)*(frame.env.x/PI);
+        let key=frame.sun_color.rgb*(frame.sun_dir.w*visibility*p[2].x);
+        let lighting=ambient+key*nl;
+        let av=v+ng;
+        let amb_spec=pow(clamp(dot(n,av/max(length(av),1e-7)),0.,1.),p[0].z);
+        let key_spec=pow(clamp(dot(n,h),0.,1.),p[0].z);
+        let highlight=material_cube(r)*p[0].x*lighting+p[0].y*(ambient*amb_spec+key*key_spec);
+        let a=clamp(mix(p[1].z,p[1].w,t)+occ_sample.g+highlight.r,0.,1.);
+        let fog=height_fog(i.world);
+        let color=max(highlight+lighting*base.rgb,vec3<f32>(0.0001));
+        return vec4<f32>(mix(color,fog.rgb,fog.a),a);
+    }
+    if material.surface.y == 21.0 {
+        // The authored program samples light data. Do not apply a second
+        // Lambert or GGX BRDF to the prepass resolved albedo. The environment
+        // here is the host's convolved irradiance; convert that to the
+        // ambient-cubemap light term. AO gates ambient, not the solar term.
+        let gain=material.effect_params[0].x;
+        let exponent=material.effect_params[0].y;
+        let key=frame.sun_color.rgb*(frame.sun_dir.w*visibility*nl);
+        let sky=diffuse_irr*(occlusion/PI)*material.indirect.x;
+        let ha=normalize(v+ng);
+        let key_spec=pow(max(dot(n,h),0.0),exponent)*gain*base.r;
+        let sky_spec=pow(max(dot(n,ha),0.0),exponent)*gain*base.r;
+        let rgb=key*(base.rgb+vec3<f32>(key_spec))+sky*(base.rgb+vec3<f32>(sky_spec));
+        let fog=height_fog(i.world);
+        let c=mix(rgb,fog.rgb,fog.a);
+        if frame.misc.w>0.5{return gi_capture(c,i.world,front);}
+        return vec4<f32>(c,1.);
     }
     if material.surface.y == 6.0 {
         let st = material.effect_params[0];
@@ -1068,7 +1290,43 @@ fn fs_main(i: VertexOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if material.surface.y == 8.0 {
         diffuse_irr = i.aux.rgb * material.effect_params[0].x * frame.baked_lighting.x;
     }
-    let ambient = (kd_ibl * base.rgb * diffuse_irr / PI + specular_ibl) * occlusion;
+    if material.surface.y == 18.0 {
+        // Elena FP +0x840 TEX5 samples the material cube, +0x850
+        // multiplies it by hair color/saturation, +0x870 by its author
+        // scale, +0x9d0 by ambient illumination along the reflected vector.
+        // Its last ambient term has saturate(0.75*N.up+0.25), not Fresnel.
+        // Host SH irradiance is the available analogue of AmbientColorSampler.
+        let env_scale=material.effect_params[3].z;
+        specular_ibl=vec3<f32>(0.0);
+        if env_scale > 0.0 {
+            let indir=sh_irradiance(r)*frame.env.x/PI;
+            specular_ibl=material_cube(r)*strand_albedo*env_scale*indir*clamp(0.75*n.y+0.25,0.0,1.0);
+        }
+    }
+    if material.surface.y == 16.0 {
+        let p = material.effect_params;
+        if p[2].y > 0.5 { diffuse_irr = i.aux.rgb * frame.baked_lighting.x; }
+        let stored_n = normalize(i.normal);
+        let through = max(-dot(stored_n, l), 0.0);
+        let sun = frame.sun_color.rgb * (frame.sun_dir.w * visibility);
+        let light_half = i.blinn_view + l;
+        let sky_half = i.blinn_view + stored_n;
+        let key_spec = pow(max(dot(n, light_half / max(length(light_half), 1e-7)), 0.0), p[2].x);
+        let amb_spec = pow(max(dot(n, sky_half / max(length(sky_half), 1e-7)), 0.0), p[2].x);
+        let strength = toon_hi.g * p[0].w;
+        direct += sun * (base.rgb / PI * through * p[1].rgb * p[1].w
+                         + p[0].rgb * strength * nl * key_spec);
+        specular_ibl = diffuse_irr / PI * p[0].rgb * strength * amb_spec;
+    }
+    if material.surface.y == 15.0 {
+        // Native TEX3 is not emissive: multiply it by the same incident
+        // illumination as the iris (Chloe pass 0 at +0x810, Drake +0x990)
+        // before applying its radial corneal gate. Our ambient and direct
+        // terms come from the host light field, not the PS3 prepass buffers.
+        let incident = diffuse_irr / PI + frame.sun_color.rgb * (frame.sun_dir.w * nl * visibility);
+        specular_ibl *= incident * eye_gate;
+    }
+    let ambient = (kd_ibl * base.rgb * diffuse_irr / PI + specular_ibl) * occlusion * material.indirect.x;
     let local = local_lights(i.world, i.clip.xy, ng, n, v, base.rgb, metallic, f0, max(a, 0.002), nv);
     let fog = height_fog(i.world);
     let color=mix(direct+local+ambient+emissive, fog.rgb, fog.a);

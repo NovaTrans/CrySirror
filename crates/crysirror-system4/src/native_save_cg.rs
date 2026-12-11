@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned sprite_save_cg/SACT2.c and complete native
+// Pinned sprite_save_cg/SACT2.c and complete native
 // SACT2.B740 -> SactEngine.6890 -> EncodeCG QNT interface were read statically.
 //! Only native surface/file policy. Shared Image workers and QNT encoder own
 //! all pixel preparation, prediction/interleaving and compression mechanisms.

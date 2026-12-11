@@ -90,6 +90,7 @@ impl Session {
                 font_data: None,
                 font_face_index: 0,
                 gbk: false,
+                hidpi_text: false,
                 backend: 0,
                 strict: true,
                 trace: false,

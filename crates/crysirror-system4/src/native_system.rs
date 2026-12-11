@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d hll/SystemService.c and util.c.
+// xsystem4 a85467d hll/SystemService.c and util.c.
 //! Native platform policy over scoped engine UI/input/civil-time services.
 //! Public warning stubs, hardcoded trial keys and missing platform functions
 //! are deliberately not acknowledged as successful SystemService exports.

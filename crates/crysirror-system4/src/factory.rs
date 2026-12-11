@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Explicit first-class AIN factory. Host detection supplies original paths;
 //! it does not translate a game into data-VM actions or run an old engine.
 use anyhow::{ensure, Result};

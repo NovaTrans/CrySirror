@@ -9,7 +9,7 @@
 //! cooked fails visibly, naming its hash.
 use crate::driver::{Driver, Id};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
@@ -53,7 +53,13 @@ pub trait ShaderLibrary: Send + Sync + 'static {
         hash: &str,
         entry: Option<&str>,
         stage: Stage,
+        constants: &[(&str, f64)],
     ) -> Result<Arc<Program>, String>;
+}
+
+// Preserve floating point identity and make the key independent of descriptor order.
+fn specialization(constants: &[(&str, f64)]) -> BTreeMap<String, u64> {
+    constants.iter().map(|&(name, value)| (name.to_owned(), value.to_bits())).collect()
 }
 
 pub fn hash(source: &str) -> String {
@@ -65,6 +71,8 @@ pub struct CookedEntry {
     pub entry: String,
     pub stage: Stage,
     pub file: String,
+    #[serde(default)]
+    pub constants: BTreeMap<String, u64>,
     #[serde(flatten)]
     pub reflection: Reflection,
 }
@@ -76,7 +84,7 @@ pub struct CookedIndex {
 pub struct Cooked {
     dir: PathBuf,
     index: CookedIndex,
-    loaded: Mutex<HashMap<(String, String, Stage), Arc<Program>>>,
+    loaded: Mutex<HashMap<String, Arc<Program>>>,
 }
 impl Cooked {
     pub fn open(dir: impl Into<PathBuf>) -> Result<Self, String> {
@@ -88,23 +96,23 @@ impl Cooked {
     }
 }
 impl ShaderLibrary for Cooked {
-    fn program(&self, driver: &dyn Driver, _source: &str, hash: &str, entry: Option<&str>, stage: Stage) -> Result<Arc<Program>, String> {
+    fn program(&self, driver: &dyn Driver, _source: &str, hash: &str, entry: Option<&str>, stage: Stage, constants: &[(&str, f64)]) -> Result<Arc<Program>, String> {
         let entries = self
             .index
             .modules
             .get(hash)
             .ok_or_else(|| format!("shader module {hash} was not cooked for this console build"))?;
+        let constants = specialization(constants);
         let found: Vec<&CookedEntry> = entries
             .iter()
-            .filter(|e| e.stage == stage && entry.is_none_or(|n| n == e.entry))
+            .filter(|e| e.stage == stage && e.constants == constants && entry.is_none_or(|n| n == e.entry))
             .collect();
         let e = match found.as_slice() {
             [one] => *one,
-            [] => return Err(format!("shader module {hash}: no cooked {stage:?} entry {entry:?}")),
+            [] => return Err(format!("shader module {hash}: no cooked {stage:?} entry {entry:?} with constants {constants:?}")),
             _ => return Err(format!("shader module {hash}: {stage:?} entry is ambiguous")),
         };
-        let key = (hash.to_string(), e.entry.clone(), stage);
-        if let Some(p) = self.loaded.lock().unwrap().get(&key) {
+        if let Some(p) = self.loaded.lock().unwrap().get(&e.file) {
             return Ok(p.clone());
         }
         let code = std::fs::read(self.dir.join(&e.file)).map_err(|err| format!("{}: {err}", e.file))?;
@@ -113,16 +121,16 @@ impl ShaderLibrary for Cooked {
             return Err(format!("{}: deko3d rejected the DKSH", e.file));
         }
         let program = Arc::new(Program { shader, reflection: e.reflection.clone() });
-        self.loaded.lock().unwrap().insert(key, program.clone());
+        self.loaded.lock().unwrap().insert(e.file.clone(), program.clone());
         Ok(program)
     }
 }
 
 /// Records requested modules: `<dir>/<hash>.wgsl` and `<dir>/<hash>.entries`
-/// (one `stage entry` per line, `-` when the pipeline named no entry).
+/// (stage, entry or `-`, and optional JSON map of constant names to f64 bits).
 pub struct Capture {
     dir: PathBuf,
-    seen: Mutex<std::collections::HashSet<(String, String, Stage)>>,
+    seen: Mutex<std::collections::HashSet<(String, String, Stage, BTreeMap<String, u64>)>>,
 }
 impl Capture {
     pub fn new(dir: impl Into<PathBuf>) -> Self {
@@ -132,9 +140,12 @@ impl Capture {
     }
 }
 impl ShaderLibrary for Capture {
-    fn program(&self, driver: &dyn Driver, source: &str, hash: &str, entry: Option<&str>, stage: Stage) -> Result<Arc<Program>, String> {
+    fn program(&self, driver: &dyn Driver, source: &str, hash: &str, entry: Option<&str>, stage: Stage, constants: &[(&str, f64)]) -> Result<Arc<Program>, String> {
         let name = entry.unwrap_or("-").to_string();
-        if self.seen.lock().unwrap().insert((hash.to_string(), name.clone(), stage)) {
+        let constants = specialization(constants);
+        let mut seen = self.seen.lock().unwrap();
+        let key = (hash.to_string(), name.clone(), stage, constants);
+        if !seen.contains(&key) {
             let wgsl = self.dir.join(format!("{hash}.wgsl"));
             if !wgsl.exists() {
                 std::fs::write(&wgsl, source).map_err(|e| e.to_string())?;
@@ -150,7 +161,14 @@ impl ShaderLibrary for Capture {
                 Stage::Fragment => "fragment",
                 Stage::Compute => "compute",
             };
-            writeln!(f, "{stage} {name}").map_err(|e| e.to_string())?;
+            let record = if key.3.is_empty() {
+                format!("{stage} {name}")
+            } else {
+                let constants = serde_json::to_string(&key.3).map_err(|e| e.to_string())?;
+                format!("{stage} {name} {constants}")
+            };
+            writeln!(f, "{record}").map_err(|e| e.to_string())?;
+            seen.insert(key);
         }
         Ok(Arc::new(Program { shader: driver.shader(&[]), reflection: Reflection::default() }))
     }

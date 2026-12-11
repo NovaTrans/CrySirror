@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Original Rance7 SACT2 E290/B1C0 (log + newline, return0), 112F0
 //! (debugger pause) and 11310/C0E0 (function stack, trailing81A9).
 //! SystemService1390 registers URL/title pairs through MainSystem; System40

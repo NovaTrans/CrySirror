@@ -29,6 +29,7 @@ mod mv2;
 pub mod legacy_envelopes;
 mod encoded_resource;
 pub mod opus;
+pub mod movie_audio;
 pub mod synth;
 mod pcm_ring;
 pub mod capture;

@@ -52,7 +52,10 @@ fn remap(
 }
 
 impl ScriptRuntime {
-    pub(in crate::native_vm::runtime) fn capture_actions(&self, sprites: &SpriteSystem) -> SavedActions {
+    pub(in crate::native_vm::runtime) fn capture_actions(
+        &self,
+        sprites: &SpriteSystem,
+    ) -> SavedActions {
         let mut bindings = Vec::new();
         let mut map = BTreeMap::new();
         let targets = self
@@ -160,6 +163,11 @@ impl ScriptRuntime {
                 // Text textures are rebuilt by the font system on load.
                 let mut base = binding.base;
                 base.texture_size = sprite.texture_size;
+                if kind == 3 && self.adv_voice_button_key().is_some() {
+                    // Keep the name layout calculated from the current glyphs
+                    // and plate. Saved action lanes are rebound separately.
+                    base.position.y = sprite.position.y;
+                }
                 sprite.set_info(base);
                 sprite.action_lanes = SpriteActionLanes::default();
             } else if kind >= 2 {
@@ -175,11 +183,7 @@ fn invalid() -> Error {
 }
 fn count(reader: &mut impl Read, cap: usize) -> Result<usize> {
     let n = read_u32_from(reader)? as usize;
-    if n > cap {
-        Err(invalid())
-    } else {
-        Ok(n)
-    }
+    if n > cap { Err(invalid()) } else { Ok(n) }
 }
 fn flag(reader: &mut impl Read) -> Result<bool> {
     match read_u32_from(reader)? {
@@ -434,7 +438,10 @@ pub(in crate::native_vm::runtime) fn write(out: &mut Vec<u8>, saved: &SavedActio
     Ok(())
 }
 
-pub(in crate::native_vm::runtime) fn read(reader: &mut impl Read, version: u32) -> Result<SavedActions> {
+pub(in crate::native_vm::runtime) fn read(
+    reader: &mut impl Read,
+    version: u32,
+) -> Result<SavedActions> {
     let random = if flag(reader)? {
         let seeds = read_i32_vec_capped(reader, 4096)?;
         if seeds.is_empty() {

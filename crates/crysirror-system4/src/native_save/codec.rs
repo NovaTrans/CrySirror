@@ -1,5 +1,5 @@
 // Copyright (C) 2023 kichikuou; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. libsys4 b14839f23af0963abbdb17f7cac57a36fd8e9bd2,
+// libsys4 b14839f23af0963abbdb17f7cac57a36fd8e9bd2,
 // src/savefile.c and include/system4/savefile.h. No original code is executed.
 //! Native GD11 global/group records; encoded strings retain original bytes.
 use anyhow::{ensure, Context, Result};

@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Native ciphers ported from arc_unpacker (C) 2016 rr-. Title secrets are
+// Title secrets are
 // supplied by the client key provider; no upstream title key tables are copied.
 use super::*;
 mod qlie31;

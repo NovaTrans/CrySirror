@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! CMVS mask images. The original memory decoder at `0x140036240` reads
 //! a tightly packed grayscale plane from the offset stored in the header.
 

@@ -136,6 +136,56 @@ pub enum ShaderEffect {
         specular_scale: f32,
         specular_exponent: f32,
     },
+    /// Foreground albedo multiplied by direct + ambient light buffers; the
+    /// two authored Blinn lobes are masked by the *red albedo* channel.
+    DirectionalProbeBlinn { strength:f32, exponent:f32 },
+    /// Translucent late-pass glass with authored local cubemap and opacity mask.
+    WindowGlass{env:f32,gloss:[f32;2],exponent:f32,clamp:[f32;2],incidence:[f32;2],sun:bool},
+    /// Two-sided foliage with a masked, tinted Blinn highlight, not a
+    /// reflection from the global scene environment.
+    LeafBlinn {
+        specular_color: [f32; 3],
+        strength: f32,
+        exponent: f32,
+        translucency: [f32; 4],
+        vertex_light: bool,
+    },
+    /// Shifted strand lobes; optional material-local reflection cube (packed
+    /// in the emissive atlas) is lit and tinted by the hair albedo, not emissive.
+    HairStrands {
+        lobe1: [f32;4], lobe2: [f32;4],
+        shift: [f32;2], exponent: [f32;2],
+        noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32,
+    },
+    /// Up to two direct-light Blinn lobes masked by the green channel of
+    /// the specular map. Neither Fresnel nor a scene reflection is added.
+    MaskedLocalGloss {
+        tint: [f32; 3],
+        strength: f32,
+        exponent: f32,
+        second_strength: f32,
+        second_exponent: f32,
+    },
+    /// A material-local second UV connects the actor contact atlas to its
+    /// original slope map, bump and the two diffuse snow colors. Other lighting
+    /// remains in the host forward pass (not a full RSX shader emulation).
+    ActorContactFrost {
+        slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3],
+    },
+    /// Original projective water reflection lobe. The primary scene
+    /// behind the transparent receiver remains available as transmitted light.
+    PlanarWater { brightness:f32, exponent:f32, clamp:[f32;2], incidence:[f32;2] },
+    /// Material-local authored reflection plus a direct eye highlight.
+    AuthoredEyeReflection {
+        /// Material-local cube (3 by 2 face atlas in the emissive slot),
+        /// replacing scene SSR/IBL on the eye only.
+        env_scale: f32,
+        #[serde(default)]
+        pupil_size: f32,
+        diffuse_scale: f32,
+        highlight_scale: f32,
+        highlight_exponent: f32,
+    },
     /// Two albedo layers by surface slope: the base texture on walls, the
     /// emissive-slot texture (white when unbound) × `tint` on upward-facing
     /// surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the
@@ -206,7 +256,7 @@ impl ShaderEffect {
                 intensity.is_finite()
                     && (0. ..=64.).contains(intensity)
                     && slope_layer.iter().flatten().all(|x| range(*x, 0., 16.))
-                    && mask_layer.iter().all(|m| m.tint.iter().all(|x| range(*x, 0., 16.)) && range(m.softness, 1e-4, 16.))
+                    && mask_layer.iter().all(|m| m.tint.iter().chain(m.mix_tint.iter()).all(|x| range(*x, 0., 16.)) && range(m.mask_uv_scale,1e-4,256.) && range(m.softness, 1e-4, 16.))
                     && !(slope_layer.is_some() && mask_layer.is_some()),
                 "baked irradiance parameter range"
             ),
@@ -215,6 +265,24 @@ impl ShaderEffect {
                     && range(*specular_scale, 0., 64.) && range(*specular_exponent, 1e-4, 4096.),
                 "layered Blinn parameter range"
             ),
+            Self::HairStrands { lobe1, lobe2, shift, exponent, noise_repeat, noise_scale, env_scale, spec_saturation } => ensure!(
+                lobe1.iter().chain(lobe2).all(|v|range(*v,0.,128.)) && shift.iter().all(|v|range(*v,-16.,16.))
+                && exponent.iter().all(|v|range(*v,1.,4096.)) && range(*noise_scale,-64.,64.) && range(*noise_repeat,0.,128.)
+                && range(*env_scale,0.,128.) && range(*spec_saturation,0.,1.), "strand shader range"),
+            Self::PlanarWater{brightness,exponent,clamp,incidence}=>ensure!(range(*brightness,0.,64.) && range(*exponent,0.,128.) && clamp.iter().chain(incidence).all(|x|x.is_finite()) && (clamp[1]-clamp[0]).abs()>1e-7,"invalid water Fresnel"),
+            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse } => ensure!(
+                slope.iter().chain(snow_in).chain(snow_out).chain(diffuse).all(|x| x.is_finite())
+                && slope[0] != slope[1] && diffuse[1] != diffuse[2], "invalid contact frost gradient"),
+            Self::MaskedLocalGloss { tint, strength, exponent, second_strength, second_exponent } => ensure!(
+                tint.iter().all(|v| range(*v, 0., 16.)) && range(*strength, 0., 64.) && range(*second_strength, 0., 64.)
+                    && range(*exponent, 1., 4096.) && range(*second_exponent, 1., 4096.), "masked local gloss range"),
+            Self::WindowGlass{env,gloss,exponent,clamp,incidence,..}=>ensure!(range(*env,0.,64.) && range(gloss[0],0.,64.) && range(gloss[1],1.,4096.) && range(*exponent,0.,128.) && clamp.iter().chain(incidence).all(|x|x.is_finite()) && clamp[1]>clamp[0],"invalid window glass"),
+            Self::DirectionalProbeBlinn{strength,exponent}=>ensure!(range(*strength,0.,64.)&&range(*exponent,1.,4096.),"directional probe Blinn range"),
+            Self::LeafBlinn { specular_color, strength, exponent, translucency, .. } => ensure!(
+                specular_color.iter().chain(translucency).all(|x| range(*x, 0., 16.))
+                    && range(*strength, 0., 64.) && range(*exponent, 1., 4096.), "leaf Blinn parameter range"),
+            Self::AuthoredEyeReflection { env_scale, pupil_size, diffuse_scale, highlight_scale, highlight_exponent } => ensure!(
+                range(*pupil_size, 0., 4.) && range(*diffuse_scale, 0., 64.) && range(*env_scale, 0., 64.) && range(*highlight_scale, 0., 64.) && range(*highlight_exponent, 1., 4096.), "eye reflection parameter range"),
             Self::SlopeLayerBlend { tint } => ensure!(tint.iter().all(|x| range(*x, 0., 16.)), "slope layer tint range"),
             Self::Custom { asset, parameters } => {
                 let p =
@@ -288,7 +356,39 @@ impl ShaderEffect {
                 p[1] = [shadow_color[0], shadow_color[1], shadow_color[2], 0.];
                 10.
             }
+            Self::WindowGlass{env,gloss,exponent,clamp,incidence,sun}=>{p[0]=[*env,gloss[0],gloss[1],*exponent];p[1]=[clamp[0],clamp[1],incidence[0],incidence[1]];p[2][0]=if *sun{1.}else{0.};22.}
+            Self::DirectionalProbeBlinn{strength,exponent}=>{p[0]=[*strength,*exponent,0.,0.];21.}
+            Self::LeafBlinn { specular_color, strength, exponent, translucency, vertex_light } => {
+                p[0] = [specular_color[0], specular_color[1], specular_color[2], *strength];
+                p[1] = *translucency;
+                p[2] = [*exponent, if *vertex_light { 1. } else { 0. }, 0., 0.];
+                16.
+            }
+            Self::MaskedLocalGloss { tint, strength, exponent, second_strength, second_exponent } => {
+                p[0] = [tint[0], tint[1], tint[2], *strength];
+                p[1] = [*exponent, *second_strength, *second_exponent, 0.];
+                17.
+            }
+            Self::PlanarWater{brightness,exponent,clamp,incidence}=>{
+                p[0]=[*brightness,*exponent,clamp[0],clamp[1]];p[1]=[incidence[0],incidence[1],0.,0.];20.
+            }
+            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse } => {
+                p[0]=*slope; p[1]=[snow_in[0],snow_in[1],snow_in[2],diffuse[0]];
+                p[2]=[snow_out[0],snow_out[1],snow_out[2],diffuse[1]];
+                p[3][0]=diffuse[2];
+                19.
+            }
+            Self::HairStrands { lobe1, lobe2, shift, exponent, noise_repeat, noise_scale, env_scale, spec_saturation } => {
+                p[0]=*lobe1; p[1]=*lobe2; p[2]=[shift[0],shift[1],exponent[0],exponent[1]];
+                p[3]=[*noise_repeat,*noise_scale,*env_scale,*spec_saturation];
+                18.
+            }
             Self::VertexLayerBlend => 7.,
+            Self::AuthoredEyeReflection { env_scale, pupil_size, diffuse_scale, highlight_scale, highlight_exponent } => {
+                p[0] = [*env_scale, *highlight_scale, *highlight_exponent, *diffuse_scale];
+                p[1][0] = *pupil_size;
+                15.
+            }
             Self::VertexColor => 12.,
             Self::ViewNormal { display_referred } => {
                 p[0][0] = if *display_referred { 1. } else { 0. };
@@ -303,6 +403,7 @@ impl ShaderEffect {
                 if let Some(m) = mask_layer {
                     p[1] = [m.tint[0], m.tint[1], m.tint[2], 2.];
                     p[2][0] = m.softness;
+                    p[3]=[m.mix_tint[0],m.mix_tint[1],m.mix_tint[2],m.mask_uv_scale];
                 }
                 8.
             }
@@ -359,6 +460,12 @@ mod tests {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaskLayer {
+    /// Multiplies the mixed color by mix(white, mix_tint, base weight).
+    #[serde(default = "white")]
+    pub mix_tint: [f32;3],
+    /// Scale of the mask coordinates relative to the base UV; not the albedos.
+    #[serde(default = "one")]
+    pub mask_uv_scale:f32,
     #[serde(default = "white")]
     pub tint: [f32; 3],
     pub softness: f32,

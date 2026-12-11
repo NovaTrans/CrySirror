@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! PB2A images. Mode 5 stores each numbered overlay relative to the same base.
 
 use super::common::{bgr, image, purple_lz, Bits, C};

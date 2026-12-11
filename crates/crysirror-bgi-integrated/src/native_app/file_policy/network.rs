@@ -101,6 +101,7 @@ impl NetworkRoot {
     pub fn manager(
         &self,
         root: &Path,
+        encoding: &'static encoding_rs::Encoding,
     ) -> crate::native_core::Result<crate::native_archive::ResourceManager> {
         let mut files: Vec<(PathBuf, Box<dyn ArchiveSource>)> = Vec::new();
         self.walk("", 0, &mut 0, true, &mut |path, meta| {
@@ -125,10 +126,11 @@ impl NetworkRoot {
             Ok(())
         })?;
         files.sort_by(|a, b| a.0.cmp(&b.0));
-        crate::native_archive::ResourceManager::from_authorized_sources_with_limits(
+        crate::native_archive::ResourceManager::from_authorized_sources_with_encoding(
             root.to_owned(),
             files,
             crate::native_archive::ResourceBudget::android(),
+            encoding,
         )
     }
     pub fn enumerate(

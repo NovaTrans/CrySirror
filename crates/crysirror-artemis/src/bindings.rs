@@ -373,6 +373,23 @@ impl Bindings {
         self.key_overrides.clear();
     }
 
+    /// Whether this frame's override words carry a synthesised **push**.
+    ///
+    /// `e:overrideKey{status=…}` writes `(status & 0x3e) | 1` and the three
+    /// bits the `isDown`/`isDownEdge`/`isUpEdge` readers test are `4`/`8`/`16`
+    /// (body 0x143680); the framework's only other status value is `32`
+    /// (`system/adv/vsync.lua:42`, `:48`, `:54`, `:74`, `:100`, `:112`,
+    /// `:129`, `:147`), which writes `0x21` and is the framework's way of
+    /// asking the engine to *generate a key press*: `adv_click` turns a
+    /// click-wait advance into `flg.exclick = 124` (`system/adv/adv.lua:188`)
+    /// and `vsync` converts exactly that into `overrideKey{key=124,
+    /// status=32}`. The native input poll publishes the word as the key's
+    /// push event for that frame, which is what releases the `@` wait
+    /// (`SATD-artemis-input-keys`).
+    pub fn override_push(&self) -> bool {
+        self.key_overrides.values().any(|word| word & 0x20 != 0)
+    }
+
     /// The script status cell (`[engine+0xb60]`).
     pub fn script_status(&self) -> i64 {
         self.script_status
@@ -1057,9 +1074,11 @@ impl Host for Bindings {
                 // 0x143680) walks the nearest nonzero key-state word at or
                 // below the code and then the per-key event slot: down is
                 // `state & 4` with event 1..=3, down edge `state & 8` with
-                // event 1, up edge `state & 16` with event 4.
+                // event 1, up edge `state & 16` with event 4. The code's
+                // canonical bit plus any host surrogate bit presses it
+                // (`host_map::SURROGATE_KEYS`: TAB→F7, SHIFT→F8).
                 let code = Self::number_arg(args, &name)?;
-                let mask = host_map::key_button(code);
+                let mask = host_map::key_press_mask(code);
                 let forced = self
                     .key_overrides
                     .range(..=code)

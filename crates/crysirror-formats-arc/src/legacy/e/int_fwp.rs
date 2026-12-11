@@ -1,4 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors.
 //! Frontwing installation-media transform, reviewed in the owner's install.exe:
 //! 0x487380 -> 0x482EE0 -> 0x482DE0. The inclusive middle-three-fifths
 //! region is XORed before ordinary INT decoding. No executable is run.

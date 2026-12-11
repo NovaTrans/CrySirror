@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: LGPL-2.1-or-later
-//
 // Native WMA Lossless decoder (format tag 0x0163).  The bitstream and packet
 // state machine follow FFmpeg libavcodec/wmalosslessdec.c (n7.1) and the C
 // reference of lossless_audiodsp.c; the implementation is Rust and uses this

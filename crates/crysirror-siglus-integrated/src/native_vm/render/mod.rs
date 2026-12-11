@@ -450,21 +450,34 @@ impl Renderer {
     }
 
     pub async fn new_offscreen(width: u32, height: u32) -> Result<Self> {
-        anyhow::ensure!(width > 0 && height > 0 && u64::from(width) * u64::from(height) * 4 <= 64 * 1024 * 1024, "Siglus host canvas budget");
+        anyhow::ensure!(
+            width > 0 && height > 0 && u64::from(width) * u64::from(height) * 4 <= 64 * 1024 * 1024,
+            "Siglus host canvas budget"
+        );
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         Self::new_from_instance_surface(instance, None, width, height, 1.0).await
     }
     fn host_texture(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Texture {
         device.create_texture(&wgpu::TextureDescriptor {
             label: Some("crysirror-siglus-host-frame"),
-            size: wgpu::Extent3d { width: config.width, height: config.height, depth_or_array_layers: 1 },
-            mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2,
+            size: wgpu::Extent3d {
+                width: config.width,
+                height: config.height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
             format: config.format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         })
     }
-    pub fn take_host_frame(&mut self) -> Option<crate::native_vm::assets::RgbaImage> { self.host_frame.take() }
+    pub fn take_host_frame(&mut self) -> Option<crate::native_vm::assets::RgbaImage> {
+        self.host_frame.take()
+    }
 
     pub async fn new<W>(window: W) -> Result<Self>
     where
@@ -486,12 +499,38 @@ impl Renderer {
             backends,
             ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(window.clone()))
         });
+        Self::new_with_instance(instance, window).await
+    }
 
+    /// Create a renderer for another window using an existing `wgpu::Instance`.
+    ///
+    /// Secondary windows (configuration, message boxes, Twitter, …) must share
+    /// the main window's instance. Creating a second Vulkan instance and then
+    /// destroying it corrupts NVIDIA's Wayland/EGL WSI state, which makes the
+    /// next `vkAcquireNextImageKHR` on the *main* surface jump through a null
+    /// function pointer. The instance is cheap to clone and keeps the Vulkan
+    /// instance alive as long as any window still uses it.
+    pub async fn new_with_instance<W>(instance: wgpu::Instance, window: W) -> Result<Self>
+    where
+        W: std::ops::Deref<Target = dyn Window>
+            + Into<wgpu::SurfaceTarget<'static>>
+            + std::fmt::Debug
+            + Clone
+            + Send
+            + Sync
+            + 'static,
+    {
         let size = window.surface_size();
         let scale_factor = window.scale_factor() as f32;
         let surface = instance.create_surface(window).context("create_surface")?;
-        Self::new_from_instance_surface(instance, Some(surface), size.width, size.height, scale_factor)
-            .await
+        Self::new_from_instance_surface(
+            instance,
+            Some(surface),
+            size.width,
+            size.height,
+            scale_factor,
+        )
+        .await
     }
 
     #[cfg(any(target_os = "android", target_os = "ios"))]
@@ -613,7 +652,9 @@ impl Renderer {
         // D3DSAMP_SRGBTEXTURE or D3DRS_SRGBWRITEENABLE.  Prefer the non-sRGB
         // surface view so texture sampling, blending, and render-target writes
         // operate directly on the stored 8-bit channel values.
-        let format = surface_caps.as_ref().and_then(|c| c.formats.iter().copied().find(|f| !f.is_srgb()))
+        let format = surface_caps
+            .as_ref()
+            .and_then(|c| c.formats.iter().copied().find(|f| !f.is_srgb()))
             .unwrap_or(wgpu::TextureFormat::Rgba8Unorm);
         if format.is_srgb() {
             log::error!(
@@ -630,10 +671,14 @@ impl Renderer {
         let height = height.max(1);
         let logical_width = ((width as f32) / scale_factor).max(1.0);
         let logical_height = ((height as f32) / scale_factor).max(1.0);
-        let alpha_mode = surface_caps.as_ref().and_then(|c| c.alpha_modes.first().copied())
+        let alpha_mode = surface_caps
+            .as_ref()
+            .and_then(|c| c.alpha_modes.first().copied())
             .unwrap_or(wgpu::CompositeAlphaMode::Opaque);
         let wait_display_vsync = true;
-        let present_mode = surface_caps.as_ref().map(|c| present_mode_for_wait_display_vsync(true, &c.present_modes))
+        let present_mode = surface_caps
+            .as_ref()
+            .map(|c| present_mode_for_wait_display_vsync(true, &c.present_modes))
             .unwrap_or(wgpu::PresentMode::Fifo);
         let config = wgpu::SurfaceConfiguration {
             color_space: wgpu::SurfaceColorSpace::Auto,
@@ -646,7 +691,9 @@ impl Renderer {
             view_formats: vec![],
             desired_maximum_frame_latency: 2,
         };
-        if let Some(surface) = surface.as_ref() { surface.configure(&device, &config); }
+        if let Some(surface) = surface.as_ref() {
+            surface.configure(&device, &config);
+        }
 
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("siglus-sprite-bgl"),
@@ -965,7 +1012,11 @@ impl Renderer {
         Ok(Self {
             instance,
             adapter,
-            host_output: if surface.is_none() { Some(Self::host_texture(&device, &config)) } else { None },
+            host_output: if surface.is_none() {
+                Some(Self::host_texture(&device, &config))
+            } else {
+                None
+            },
             host_frame: None,
             surface,
             device,
@@ -1109,7 +1160,9 @@ impl Renderer {
         }
         self.wait_display_vsync = wait_display_vsync;
 
-        let Some(surface) = self.surface.as_ref() else { return };
+        let Some(surface) = self.surface.as_ref() else {
+            return;
+        };
         let caps = surface.get_capabilities(&self.adapter);
         let present_mode =
             present_mode_for_wait_display_vsync(wait_display_vsync, &caps.present_modes);
@@ -1130,7 +1183,9 @@ impl Renderer {
             return;
         }
         self.config.present_mode = present_mode;
-        if let Some(surface) = self.surface.as_ref() { surface.configure(&self.device, &self.config); }
+        if let Some(surface) = self.surface.as_ref() {
+            surface.configure(&self.device, &self.config);
+        }
     }
 
     pub fn scale_factor(&self) -> f32 {
@@ -1183,8 +1238,12 @@ impl Renderer {
         self.config.width = width;
         self.config.height = height;
         // Keep explicit reconfiguration for surface-loss recovery at the same size.
-        if let Some(surface) = self.surface.as_ref() { surface.configure(&self.device, &self.config); }
-        if surface_changed && self.surface.is_none() { self.host_output = Some(Self::host_texture(&self.device, &self.config)); }
+        if let Some(surface) = self.surface.as_ref() {
+            surface.configure(&self.device, &self.config);
+        }
+        if surface_changed && self.surface.is_none() {
+            self.host_output = Some(Self::host_texture(&self.device, &self.config));
+        }
         if surface_changed {
             self.surface_depth = create_depth_texture(&self.device, width, height);
         }
@@ -1237,28 +1296,39 @@ impl Renderer {
     }
 
     pub fn render_frame(&mut self, images: &ImageManager, frame_plan: &RenderFrame) -> Result<()> {
-        let frame = if let Some(surface) = self.surface.as_ref() { Some(match surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame) | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                // Android hands the app a new ANativeWindow whenever the activity
-                // stops, and a reconfigured surface can report Lost/Outdated for a
-                // frame. Recover in place: failing here would surface as an error
-                // from `SiglusHost::step`, which the Android frame loop treats as
-                // "exit" and would freeze the picture.
-                if let Some(surface) = self.surface.as_ref() { surface.configure(&self.device, &self.config); }
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                anyhow::bail!("surface validation failed");
-            }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(());
-            }
-        }) } else { None };
-        let view = if let Some(frame) = frame.as_ref() {
-            frame.texture.create_view(&wgpu::TextureViewDescriptor::default())
+        let frame = if let Some(surface) = self.surface.as_ref() {
+            Some(match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(frame)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                    // Android hands the app a new ANativeWindow whenever the activity
+                    // stops, and a reconfigured surface can report Lost/Outdated for a
+                    // frame. Recover in place: failing here would surface as an error
+                    // from `SiglusHost::step`, which the Android frame loop treats as
+                    // "exit" and would freeze the picture.
+                    if let Some(surface) = self.surface.as_ref() {
+                        surface.configure(&self.device, &self.config);
+                    }
+                    return Ok(());
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    anyhow::bail!("surface validation failed");
+                }
+                wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
+                    return Ok(());
+                }
+            })
         } else {
-            self.host_output.as_ref().context("Siglus host output texture missing")?
+            None
+        };
+        let view = if let Some(frame) = frame.as_ref() {
+            frame
+                .texture
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        } else {
+            self.host_output
+                .as_ref()
+                .context("Siglus host output texture missing")?
                 .create_view(&wgpu::TextureViewDescriptor::default())
         };
         self.debug_frame_serial = self.debug_frame_serial.wrapping_add(1);
@@ -1314,12 +1384,30 @@ impl Renderer {
             self.render_ordinary_frame_to_surface(images, &frame_plan.sprites, &view)?;
         }
 
-        if let Some(frame) = frame { self.queue.present(frame); } else {
-            let target = self.host_output.as_ref().context("Siglus host output texture missing")?;
-            let mut rgba = self.debug_read_texture_rgba(target, self.config.width, self.config.height, self.config.format)?;
+        if let Some(frame) = frame {
+            self.queue.present(frame);
+        } else {
+            let target = self
+                .host_output
+                .as_ref()
+                .context("Siglus host output texture missing")?;
+            let mut rgba = self.debug_read_texture_rgba(
+                target,
+                self.config.width,
+                self.config.height,
+                self.config.format,
+            )?;
             // The native final backbuffer is opaque; its alpha is not a scene layer.
-            for pixel in rgba.chunks_exact_mut(4) { pixel[3] = 255; }
-            self.host_frame = Some(crate::native_vm::assets::RgbaImage { width: self.config.width, height: self.config.height, center_x: 0, center_y: 0, rgba });
+            for pixel in rgba.chunks_exact_mut(4) {
+                pixel[3] = 255;
+            }
+            self.host_frame = Some(crate::native_vm::assets::RgbaImage {
+                width: self.config.width,
+                height: self.config.height,
+                center_x: 0,
+                center_y: 0,
+                rgba,
+            });
         }
         Ok(())
     }
@@ -3413,7 +3501,11 @@ impl Renderer {
         Ok(())
     }
 
-    fn update_texture(&self, tex: &GpuTexture, img: &crate::native_vm::assets::RgbaImage) -> Result<()> {
+    fn update_texture(
+        &self,
+        tex: &GpuTexture,
+        img: &crate::native_vm::assets::RgbaImage,
+    ) -> Result<()> {
         if tex.width != img.width || tex.height != img.height {
             return Ok(());
         }

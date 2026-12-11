@@ -1,6 +1,6 @@
 // Native seed/output/table policy from xsystem4 src/hll/Math.c, a85467d78e,
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. The generator is the existing shared Resource kernel.
+// The generator is the existing shared Resource kernel.
 use crate::vm::external::{Argument, HllReturn};
 use anyhow::{Context, Result, ensure};
 use crysirror_resource::legacy_stream::Mt19937_1998;

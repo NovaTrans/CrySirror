@@ -25,7 +25,7 @@ serde_json.workspace = true
 wgpu.workspace = true
 image.workspace = true
 log = "0.4"
-boa_engine = "=0.20.0"
+boa_engine = "=0.21.1"
 crysirror-engine.workspace = true
 crysirror-render-tier = { path = "../crysirror-render-tier" }
 crysirror-script-js.workspace = true

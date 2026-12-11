@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Derived from arc_unpacker RealLive image decoders, Copyright (C) 2016 rr-.
 use super::common::*;
 use anyhow::{ensure, Result};
 use crysirror_image::ImageSurface;

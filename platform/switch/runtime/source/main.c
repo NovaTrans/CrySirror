@@ -34,6 +34,7 @@ static void append_log(const char* message);
 static void log_result(const char* operation, Result result);
 extern void* crysirror_console_open(const char* root, uint32_t width, uint32_t height);
 extern bool crysirror_console_step(void* player, uint32_t dt_ms);
+extern void crysirror_console_move_pointer(void* player, int32_t x, int32_t y, double seconds);
 extern void crysirror_console_button(void* player, uint8_t button, bool down);
 extern void crysirror_console_touch(void* player, int32_t phase, double x, double y);
 extern void crysirror_console_render_pcm(void* player, int16_t* dst, size_t frames);
@@ -239,15 +240,11 @@ int main(void) {
     double last_x = 0.0, last_y = 0.0;
     unsigned frame_count = 0;
     uint64_t period_start = armGetSystemTick();
+    uint64_t last_input_tick = period_start;
     append_log("crysirror: main loop\n");
     while (appletMainLoop()) {
         padUpdate(&pad);
         const uint64_t down = padGetButtonsDown(&pad), up = padGetButtonsUp(&pad);
-        for (uint8_t button = 0; button < 32; ++button) {
-            const uint64_t bit = UINT64_C(1) << button;
-            if (down & bit) crysirror_console_button(player, button, true);
-            if (up & bit) crysirror_console_button(player, button, false);
-        }
         HidTouchScreenState touch_state;
         const bool has_touch = hidGetTouchScreenStates(&touch_state, 1) != 0 && touch_state.count > 0;
         if (has_touch) {
@@ -258,6 +255,20 @@ int main(void) {
             crysirror_console_touch(player, 2, last_x, last_y);
         }
         touch_active = has_touch;
+        const uint64_t input_tick = armGetSystemTick();
+        const double seconds = (double)(input_tick - last_input_tick) / armGetSystemTickFreq();
+        last_input_tick = input_tick;
+        if (padGetButtons(&pad) & (HidNpadButton_StickRLeft | HidNpadButton_StickRRight |
+                                   HidNpadButton_StickRUp | HidNpadButton_StickRDown)) {
+            const HidAnalogStickState stick = padGetStickPos(&pad, 1);
+            crysirror_console_move_pointer(player, stick.x, stick.y, seconds);
+        }
+        for (uint8_t button = 0; button < 32; ++button) {
+            if (down & (UINT64_C(1) << button)) crysirror_console_button(player, button, true);
+        }
+        for (uint8_t button = 0; button < 32; ++button) {
+            if (up & (UINT64_C(1) << button)) crysirror_console_button(player, button, false);
+        }
         if (crysirror_console_step(player, 16)) {
             failed = crysirror_console_last_error()[0] != 0;
             break;

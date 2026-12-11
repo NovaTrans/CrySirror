@@ -43,11 +43,13 @@ members = [
     "crates/crysirror-library",
     "crates/crysirror-text",
     "crates/crysirror-text-legacy",
+    "crates/crysirror-translation",
     "crates/crysirror-audio",
     "crates/crysirror-acoustics",
     "crates/crysirror-scene",
     "crates/crysirror-puppet",
     "crates/crysirror-puppet-eluna",
+    "crates/crysirror-puppet-live2d",
     "crates/crysirror-siglus-vm",
     "crates/crysirror-siglus-integrated",
     "crates/crysirror-asset",
@@ -68,6 +70,8 @@ members = [
     "crates/crysirror-ruby",
     "crates/crysirror-rpg2k",
     "crates/crysirror-rmmv",
+    "crates/crysirror-webhost",
+    "crates/crysirror-vnm",
     "crates/crysirror-effekseer",
     "crates/crysirror-amanatsu",
     "crates/crysirror-unity",
@@ -83,7 +87,6 @@ members = [
     "crates/crysirror-bgi",
     "crates/crysirror-bgi-integrated",
     "crates/crysirror-softpal",
-    "crates/crysirror-softpal-kira",
     "crates/crysirror-circus",
     "crates/crysirror-catsystem2",
     "crates/crysirror-cmvs",
@@ -113,6 +116,7 @@ members = [
     "crates/crysirror-html",
     "crates/crysirror-reallive-dll",
     "crates/crysirror-aoi",
+    "crates/crysirror-livemaker",
 ]
 exclude = [
     "vendor/sofar",
@@ -166,6 +170,7 @@ crysirror-physics = { path = "crates/crysirror-physics" }
 crysirror-siglus = { path = "crates/crysirror-siglus" }
 crysirror-text = { path = "crates/crysirror-text" }
 crysirror-text-legacy = { path = "crates/crysirror-text-legacy" }
+crysirror-translation = { path = "crates/crysirror-translation" }
 crysirror-audio = { path = "crates/crysirror-audio" }
 crysirror-acoustics = { path = "crates/crysirror-acoustics" }
 crysirror-scene = { path = "crates/crysirror-scene" }
@@ -181,6 +186,7 @@ crysirror-wgpu-gxm = { path = "crates/crysirror-wgpu-gxm" }
 crysirror-vita-io = { path = "crates/crysirror-vita-io" }
 crysirror-puppet = { path = "crates/crysirror-puppet" }
 crysirror-puppet-eluna = { path = "crates/crysirror-puppet-eluna" }
+crysirror-puppet-live2d = { path = "crates/crysirror-puppet-live2d" }
 crysirror-siglus-vm = { path = "crates/crysirror-siglus-vm" }
 crysirror-siglus-integrated = { path = "crates/crysirror-siglus-integrated" }
 crysirror-asset = { path = "crates/crysirror-asset" }
@@ -210,6 +216,8 @@ crysirror-rgss = { path = "crates/crysirror-rgss" }
 crysirror-ruby = { path = "crates/crysirror-ruby" }
 crysirror-rpg2k = { path = "crates/crysirror-rpg2k" }
 crysirror-rmmv = { path = "crates/crysirror-rmmv" }
+crysirror-webhost = { path = "crates/crysirror-webhost" }
+crysirror-vnm = { path = "crates/crysirror-vnm" }
 crysirror-effekseer = { path = "crates/crysirror-effekseer" }
 crysirror-amanatsu = { path = "crates/crysirror-amanatsu" }
 crysirror-naughty-dog = { path = "crates/crysirror-naughty-dog" }
@@ -219,6 +227,7 @@ crysirror-il2cpp = { path = "crates/crysirror-il2cpp", default-features = false 
 crysirror-rfvp-vm = { path = "crates/crysirror-rfvp-vm", default-features = false, features = ["no_std"] }
 crysirror-author = { path = "crates/crysirror-author" }
 crysirror-aoi = { path = "crates/crysirror-aoi" }
+crysirror-livemaker = { path = "crates/crysirror-livemaker" }
 serde = { version = "1.0", features = ["derive", "rc"] }
 serde_json = "1.0"
 anyhow = "1.0"

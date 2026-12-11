@@ -1,7 +1,7 @@
 // Copyright (C) 2019 Nunuhara Cabbage <nunuhara@haniwa.technology>
 // Copyright (C) 1997 Yutaka OIWA <oiwa@is.s.u-tokyo.ac.jp>
 // Copyright (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. See SOURCE.json and LICENSE.
+// See SOURCE.json and LICENSE.
 //! Shared bounded byte-string operations for legacy character profiles.
 //!
 //! Stored bytes and the prefix ending at the first NUL are deliberately

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Read-only CatSystem2 archive profile from caller-owned PE resources.
 //! Resource names and key policy independently implemented from the MIT
 //! TriggersTools.CatSystem2 VCodes.cs, commit 47fdcb605c16a5d93a97cb2894684326f21885c8.

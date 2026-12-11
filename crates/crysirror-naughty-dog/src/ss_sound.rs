@@ -79,13 +79,14 @@ impl Ctx<'_> {
                 self.world.stop_speaking(who);
                 ok(1)
             }
-            // (say-pre-roll spawner vox): start streaming the line ahead
-            // (`sub_32B5A8`); lines are read when played here.
+            // (say-pre-roll spawner vox): request the line ahead (0x32B5A8),
+            // without starting playback or changing the speaker's wait state.
             "say-pre-roll" => {
                 if n != 2 {
                     self.inner.error("say-pre-roll: Expected two arguments (spawner vox-id)".into());
                     return ok(0);
                 }
+                self.world.preroll_speech(self.speaker(a[0]), a[1]);
                 ok(1)
             }
             // (play-sound name [volume 1] [pitch 0]),

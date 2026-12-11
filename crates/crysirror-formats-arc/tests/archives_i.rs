@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! S25/WARC native layout fixtures and explicitly enabled source-corpus tests.
 use crysirror_core::{service::{AssetReader,MemoryAssetReader},state::ClientId};
 use crysirror_resource::{DecodeContext,FormatRegistry,read_all};

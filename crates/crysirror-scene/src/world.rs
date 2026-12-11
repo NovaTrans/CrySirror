@@ -363,6 +363,9 @@ pub enum WorldCommand {
         id: u32,
         material: Option<crate::material::MaterialSpec>,
     },
+    /// Replace just one procedural bone pose after the authored animation.
+    /// Other layers, playback clocks and overrides remain intact.
+    SetNodePose { id:u32, name:String, pose:Option<crate::components::NodePose> },
     SetAnimation {
         id: u32,
         animation: Option<crate::components::AnimationState>,
@@ -422,6 +425,11 @@ pub enum WorldCommand {
     SetVideo {
         name: String,
         video: Option<VideoSpec>,
+    },
+    SetPlanarReflection { plane:Option<[f32;4]> },
+    SetDrawableUvMask { field:Option<std::sync::Arc<Vec<u32>>> },
+    SetProjectedNormals {
+        field: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>,
     },
     SetEnvironment {
         environment: crate::view::Environment,
@@ -686,6 +694,24 @@ impl World {
                     staged_defs.effects.extend(defs.effects.clone());
                     staged_defs.abilities.extend(defs.abilities.clone());
                 }
+                WorldCommand::SetPlanarReflection { plane } => {
+                    ensure!(plane.is_none_or(|p|p.iter().all(|v|v.is_finite()) && p[..3].iter().map(|x|x*x).sum::<f32>()>1e-10),"invalid reflection plane");
+                    let env=staged_view.environment.get_or_insert_with(||(client.0,Default::default()));
+                    ensure!(env.0==client.0,"reflection belongs to another environment owner");
+                    env.1.planar_reflection=*plane;
+                }
+                WorldCommand::SetDrawableUvMask{field}=>{
+                    ensure!(field.as_ref().is_none_or(|p|p.len()==1024),"invalid drawable UV mask");
+                    let env=staged_view.environment.get_or_insert_with(||(client.0,Default::default()));
+                    ensure!(env.0==client.0,"UV mask belongs to another environment owner");
+                    env.1.drawable_uv_mask=field.clone();
+                }
+                WorldCommand::SetProjectedNormals { field } => {
+                    if let Some(field) = field { field.validate()?; }
+                    let env = staged_view.environment.get_or_insert_with(|| (client.0, Default::default()));
+                    ensure!(env.0 == client.0, "surface normals belong to the environment owner");
+                    env.1.projected_normals = field.clone();
+                }
                 WorldCommand::SetEnvironment { environment } => {
                     staged_view.environment = Some((client.0, environment.clone()))
                 }
@@ -698,6 +724,7 @@ impl World {
                         | WorldCommand::SetVisible { id, .. }
                         | WorldCommand::Tween { id, .. }
                         | WorldCommand::SetMaterial { id, .. }
+                        | WorldCommand::SetNodePose { id, .. }
                         | WorldCommand::SetAnimation { id, .. }
                         | WorldCommand::SetCollider { id, .. }
                         | WorldCommand::SetGameplay { id, .. }
@@ -730,6 +757,11 @@ impl World {
                         WorldCommand::SetVisible { visible, .. } => spec.visible = *visible,
                         WorldCommand::SetMaterial { material, .. } => {
                             spec.material = material.clone()
+                        }
+                        WorldCommand::SetNodePose {name,pose,..} => {
+                            anyhow::ensure!(!name.is_empty() && name.len()<=256,"invalid procedural node name");
+                            if let Some(p)=pose {p.validate()?;spec.animation.get_or_insert_with(Default::default).nodes.insert(name.clone(),*p);}
+                            else if let Some(animation)=spec.animation.as_mut(){animation.nodes.remove(name);}
                         }
                         WorldCommand::SetAnimation { animation, .. } => {
                             spec.animation = animation.clone()

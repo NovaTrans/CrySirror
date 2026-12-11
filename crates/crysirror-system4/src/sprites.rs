@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d SACT2.c / sprite.c native handle policy.
+// xsystem4 a85467d SACT2.c / sprite.c native handle policy.
 //! Native sprite properties mapped to retained CrySirror layers. There is no
 //! private pixel buffer, image decoder, font renderer or general compositor.
 use anyhow::{Context, Result, ensure};

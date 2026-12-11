@@ -15,7 +15,10 @@ use std::collections::HashMap;
 
 /// Naughty Dog `StringId`: CRC-32 MSB-first, polynomial 0x04C11DB7, initial 0.
 pub const fn sid(s: &str) -> u32 {
-    let b = s.as_bytes();
+    sid_bytes(s.as_bytes())
+}
+
+pub(crate) const fn sid_bytes(b: &[u8]) -> u32 {
     let mut c = 0u32;
     let mut i = 0;
     while i < b.len() {

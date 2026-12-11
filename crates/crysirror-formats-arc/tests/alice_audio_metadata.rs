@@ -1,4 +1,3 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-3.0-or-later.
 //! Resource formats without a native VM or audio device.
 use crysirror_core::{service::MemoryAssetReader, state::ClientId};
 use crysirror_formats_arc::alice_audio_metadata::{

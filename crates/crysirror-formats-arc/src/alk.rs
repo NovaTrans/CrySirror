@@ -1,7 +1,3 @@
-// Copyright (C) 2021 kichikuou <KichikuouChrome@gmail.com>.
-// Rust (C) 2026 CrySirror contributors. GPL-3.0-or-later.
-// Format reference: libsys4 b14839f23af0963abbdb17f7cac57a36fd8e9bd2
-// src/alk.c and include/system4/alk.h, GPL-2.0-or-later (used under GPLv3+).
 //! Numeric ALK0 container, independent of any VM. Empty original slots remain
 //! absent IDs; payloads use shared immutable subrange readers without unpacking.
 use crate::common::{bytes, length, limits, range};

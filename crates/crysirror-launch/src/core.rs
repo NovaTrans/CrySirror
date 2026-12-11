@@ -52,6 +52,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_system4::factory::register(&mut registry)?;
     crysirror_avg32::register(&mut registry)?;
     crysirror_aoi::adapter::register(&mut registry)?;
+    crysirror_livemaker::register(&mut registry)?;
     crysirror_willplus::adapter::register(&mut registry)?;
     crysirror_cm3d2::register(&mut registry)?;
     crysirror_exhibit::register(&mut registry)?;
@@ -60,6 +61,8 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     crysirror_rpg2k::register(&mut registry)?;
     #[cfg(not(target_arch = "wasm32"))]
     crysirror_rmmv::register(&mut registry)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    crysirror_vnm::register(&mut registry)?;
     crysirror_renpy::adapter::register(&mut registry)?;
     crysirror_cocos2d::adapter::register(&mut registry)?;
     crysirror_tyrano::adapter::register(&mut registry)?;
@@ -128,6 +131,9 @@ pub fn load_project(path: &Path) -> Result<Project> {
     }
     for c in project.clients.iter().filter(|c| c.adapter == crysirror_bishop::adapter::ENGINE_ID) {
         serde_json::from_value::<crysirror_bishop::adapter::Config>(c.config.clone())?.validate()?;
+    }
+    for c in project.clients.iter().filter(|c| c.adapter == crysirror_livemaker::ENGINE_ID) {
+        serde_json::from_value::<crysirror_livemaker::Config>(c.config.clone())?.validate()?;
     }
     Ok(project)
 }

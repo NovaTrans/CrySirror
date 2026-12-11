@@ -1,10 +1,10 @@
 //! PAL fades amplitude before conversion to decibels. Kira's built-in fades
 //! interpolate decibels, so ordinary PAL sounds need their own envelope.
-use kira::sound::static_sound::{StaticSoundData, StaticSoundHandle};
-use kira::sound::{PlaybackState, Sound, SoundData};
+use crate::mixer::sound::static_sound::{StaticSoundData, StaticSoundHandle};
+use crate::mixer::sound::{PlaybackState, Sound, SoundData};
 #[cfg(not(target_arch = "wasm32"))]
-use kira::sound::{FromFileError, streaming::StreamingSoundHandle};
-use kira::{Frame, Tween, info::Info};
+use crate::mixer::sound::{FromFileError, streaming::StreamingSoundHandle};
+use crate::mixer::{Frame, Tween, info::Info};
 use std::sync::{
     Arc,
     atomic::{AtomicU8, AtomicU32, Ordering, fence},
@@ -136,7 +136,7 @@ impl NativeSoundHandle {
     pub(super) fn position(&self) -> f64 {
         forward_control!(self, position)
     }
-    pub(super) fn set_loop_region(&mut self, region: Option<kira::sound::Region>) {
+    pub(super) fn set_loop_region(&mut self, region: Option<crate::mixer::sound::Region>) {
         forward_control_mut!(self, set_loop_region, region);
     }
     pub(super) fn set_volume(&mut self, value: f32, tween: Tween) {
@@ -350,7 +350,7 @@ impl NativeSound {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use kira::sound::static_sound::StaticSoundSettings;
+    use crate::mixer::sound::static_sound::StaticSoundSettings;
     fn sound(fade_ms: u32) -> NativeSoundData {
         NativeSoundData {
             data: StaticSoundData {
@@ -366,7 +366,7 @@ mod tests {
     #[test]
     fn fade_is_linear_amplitude_and_delayed_resume_retains_position() {
         let (mut sound, mut handle) = sound(1000).into_sound().unwrap();
-        let info = kira::info::MockInfoBuilder::new();
+        let info = crate::mixer::info::MockInfoBuilder::new();
         let info = info.build();
         sound.on_start_processing();
         let mut out = vec![Frame::ZERO; 500];

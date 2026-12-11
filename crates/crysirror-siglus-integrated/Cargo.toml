@@ -13,6 +13,10 @@ autobenches = false
 test = false
 doctest = false
 
+[[test]]
+name = "scene_only_bootstrap"
+path = "tests/scene_only_bootstrap.rs"
+
 [dependencies]
 game-network = { package = "crysirror-network", path = "../crysirror-network", optional = true, default-features = false }
 anyhow.workspace = true

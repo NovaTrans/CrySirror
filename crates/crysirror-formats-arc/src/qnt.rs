@@ -1,8 +1,3 @@
-// Copyright (C)2020 kichikuou; Rust (C)2026 CrySirror contributors.
-// GPL-3.0-or-later. QNT writer reference: complete libsys4
-// b14839f23af0963abbdb17f7cac57a36fd8e9bd2 src/qnt.c encode/write section,
-// GPL-2.0-or-later, used under GPLv3+. Original qnt.c additionally credits
-// Masaki Chikama and Nunuhara Cabbage. No VM, filesystem or renderer is hosted.
 //! Bounded QNT1 encoding of independent stored RGBA bytes.
 use anyhow::{Context, Result, ensure};
 use crysirror_resource::DecodeContext;

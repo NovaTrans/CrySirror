@@ -1,6 +1,5 @@
-//! FilePack3.0 companion policy. Native contracts follow arc_unpacker
-//! 456834ecf2e5686813802c37efd829310485c57d (C)2016 rr-, GPL-3.0-or-later:
-//! the complete fkey bytes seed key1; RT_RCDATA/TFORM1's IconKeyImage
+//! FilePack3.0 companion policy.
+//! The complete fkey bytes seed key1; RT_RCDATA/TFORM1's IconKeyImage
 //! Picture.Data supplies key2. PE is parsed as data, never loaded/executed.
 use super::*;
 use anyhow::bail;

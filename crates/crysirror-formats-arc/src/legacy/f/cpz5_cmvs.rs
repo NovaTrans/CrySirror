@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! CPZ5 layout used by the first-party CMVS profile. The index and member
 //! ciphers are ported from the Shinki CMVS reader so a configured scheme can
 //! open installations whose executable does not carry the x64 mode-1 table.

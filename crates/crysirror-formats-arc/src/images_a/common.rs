@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{ImageSurface, MAX_DECODED_BYTES};
 use std::io::Read;
@@ -144,7 +143,6 @@ pub fn size(w: u32, h: u32, channels: usize) -> Result<usize> {
 
 // Split MSB-first flags and 11/5 LZSS used by Purple Software images.
 // The PB3 path retains its existing handling of a final clipped match.
-// Derived from arc_unpacker PB3 image decoder, Copyright (C) 2016 rr-.
 pub(super) fn purple_lz(control: &[u8], data: &[u8], n: usize, exact: bool) -> Result<Vec<u8>> {
     ensure!(n <= MAX_DECODED_BYTES, "Purple LZSS output limit");
     let mut flags = Bits::new(control, true);

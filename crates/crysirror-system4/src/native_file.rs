@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Complete xsystem4 File.c a85467d and original Rance7 File.dll
+// Complete xsystem4 File.c a85467d and original Rance7 File.dll
 // exports/helpers10001019..10002AFc statically inspected, never executed.
 //! One native File object, with unique VM/state ownership on a worker.
 //! Native type/cursor/bitflag policy lives here; tree operations, DOS matching,

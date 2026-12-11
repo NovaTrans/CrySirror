@@ -1,6 +1,6 @@
-use super::{bitmap, raster, PalBitmapGlyphRecord32, PalFontProfile, PalFontSystem};
-use ab_glyph::{Font, PxScale, ScaleFont};
+use super::{PalBitmapGlyphRecord32, PalFontProfile, PalFontSystem, bitmap, raster};
 use crate::native_asset::Nls;
+use ab_glyph::{Font, PxScale, ScaleFont};
 use std::sync::Arc;
 
 #[repr(C)]
@@ -63,11 +63,15 @@ impl PalFontSystem {
             let mut visible = true;
             if markup {
                 match ch {
-                    '\\' if newer => { chars.next(); }
+                    '\\' if newer => {
+                        chars.next();
+                    }
                     '<' => {
                         visible = false;
                         for (_, next) in chars.by_ref() {
-                            if next == '>' { break; }
+                            if next == '>' {
+                                break;
+                            }
                         }
                     }
                     '%' if newer => {
@@ -75,7 +79,9 @@ impl PalFontSystem {
                             chars.next();
                         }
                     }
-                    '%' => { chars.next(); }
+                    '%' => {
+                        chars.next();
+                    }
                     _ => {}
                 }
             }
@@ -403,15 +409,6 @@ impl PalFontSystem {
             .map_or(i32::from(self.layout_font_size()), |font| {
                 font.height(self.layout_font_size())
             })
-    }
-
-    fn fallback_scale(&self) -> f32 {
-        let size = f32::from(self.layout_font_size());
-        if self.profile == PalFontProfile::LocalizedReference {
-            (size * 1.5).trunc()
-        } else {
-            size
-        }
     }
 
     fn native_baseline(&self) -> i32 {
@@ -881,9 +878,10 @@ mod tests {
         let mut font = bitmap_font(PalFontProfile::Totsulover);
         assert!(font.native_measure_encoded(b"<br", Nls::ShiftJis).is_err());
         assert!(font.native_measure_encoded(b"\\", Nls::ShiftJis).is_err());
-        assert!(font
-            .native_draw_encoded(&mut [0; 4], b"A", 0, 0, 10, 10, Nls::ShiftJis)
-            .is_err());
+        assert!(
+            font.native_draw_encoded(&mut [0; 4], b"A", 0, 0, 10, 10, Nls::ShiftJis)
+                .is_err()
+        );
         let mut pixels = [0; 16];
         font.native_draw_encoded(&mut pixels, b"A", -100, -100, 2, 2, Nls::ShiftJis)
             .unwrap();

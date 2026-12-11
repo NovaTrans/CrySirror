@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native SACT B590/B650/E490/E500 and GLEffectCopy
+// MPL-2.0. Native SACT B590/B650/E490/E500 and GLEffectCopy
 // 2AA0/2CC0/9D50/9ED0 read statically; no module execution.
 //! Native mask resource/lookup policy. Engine workers decode and blend bytes.
 use super::*;

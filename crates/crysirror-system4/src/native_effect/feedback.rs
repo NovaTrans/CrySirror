@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Complete native GLEffectCopy62B0/6500,2860/2E70,
+// Complete native GLEffectCopy62B0/6500,2860/2E70,
 //19F0/1B80 and constructor01000 LUT initialization read statically.
 //! Native feedback timing. Sampling, tables and blending remain shared jobs.
 use super::*;

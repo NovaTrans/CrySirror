@@ -37,6 +37,9 @@ pub struct Config {
     pub font_face_index: u32,
     #[serde(default)]
     pub gbk: bool,
+    /// Use high-DPI text rasterization on renderers that support it.
+    #[serde(default)]
+    pub hidpi_text: bool,
     #[serde(default)]
     pub trace: bool,
     #[serde(default)]
@@ -150,6 +153,7 @@ impl Worker {
                                 font_data: None,
                                 font_face_index: config.font_face_index,
                                 gbk: config.gbk,
+                                hidpi_text: config.hidpi_text,
                                 backend: 0,
                                 strict: true,
                                 trace: config.trace,
@@ -309,7 +313,7 @@ impl IntegratedVm {
             inputs: Vec::new(),
             controls: VecDeque::new(),
             events: VecDeque::new(),
-            size: [1280, 720],
+            size: [800, 600],
             canvas_initialized: false,
             input: InputFrame::default(),
             last_input_sample: None,

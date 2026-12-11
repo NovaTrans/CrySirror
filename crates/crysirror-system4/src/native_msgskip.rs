@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native MsgSkip storage/HLL policy; xsystem4 a85467d
+// Native MsgSkip storage/HLL policy; xsystem4 a85467d
 // MsgSkip.c plus reviewed owner 2004 MsgSkip.dll. (C) 2019 Nunuhara Cabbage;
 // Rust (C) 2026 CrySirror contributors. See SOURCE.json for ABI differences.
 // Bit operations use shared Core integer_fields, IO uses scoped engine workers.

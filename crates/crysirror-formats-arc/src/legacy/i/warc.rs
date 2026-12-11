@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// WARC 1.70 layout/essential/CRC/Huffman codecs: arc_unpacker (C) 2016 rr-.
 // Title-specific key/logo/image catalogues are intentionally not embedded.
 use super::super::*;
 use crysirror_resource::TransformSpec;

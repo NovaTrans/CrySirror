@@ -33,6 +33,14 @@ Native PPU behaviour is analyzed from an owner-supplied decrypted `EBOOT.elf` be
 
 ## Player
 
+To start the Shambhala chapter from its original checkpoint, use a separate save directory:
+
+```sh
+./target/release/crysirror play "$HOME/Downloads/game-Uncharted2" --start-task sham-vista-intro --data-dir "$HOME/Library/Caches/CrySirror/shambhala-test"
+```
+
+The checkpoint loads `sham-vista`, its continue spawners and the `ss-sham` state scripts. The `script_run` example accepts `--list-tasks` to list checkpoint names from the installed disc. Chapter progression and known script diagnostics are recorded in [the checkpoint validation](../../docs/validation/uncharted2-script-actions-2026-12-09.md).
+
 `crysirror play GAME_DIR` detects the installation and starts the `naughty-dog` adapter (`src/adapter.rs`) in task mode:
 
 1. `src/game.rs` loads `dc1.psarc/startup.bin`, runs its `top-level` lambda in the script interpreter (`src/script.rs`) and loads the 86 modules it requests.

@@ -9,7 +9,21 @@ use std::{
     },
 };
 static NEXT_OWNER: AtomicU64 = AtomicU64::new(1);
+struct ImeReply(Arc<std::sync::OnceLock<bool>>);
+impl DesktopRequestJob for ImeReply {
+    fn poll(&mut self)-> Result<DesktopRequestState> {
+        Ok(self.0.get().map_or(DesktopRequestState::Pending,|value|DesktopRequestState::Ready(DesktopResponse::InputMethod(*value))))
+    }
+}
+struct ImeRequest {
+    client: ClientId,
+    open: Option<bool>,
+    reply: std::sync::Weak<std::sync::OnceLock<bool>>,
+    issued: bool,
+}
 pub struct TextInputBroker {
+    ime_request:Option<ImeRequest>,
+    observed_ime:Option<bool>,
     owner: u64,
     serial: u64,
     revision: u64,
@@ -26,6 +40,7 @@ impl Default for TextInputBroker {
                 .unwrap_or(0),
             serial: 0,
             revision: 0,
+            ime_request:None, observed_ime:None,
             available: false,
             focused: false,
             active: None,
@@ -34,9 +49,30 @@ impl Default for TextInputBroker {
     }
 }
 impl TextInputBroker {
+    pub fn request_input_method(&mut self, client:ClientId, open:Option<bool>)->Result<Box<dyn DesktopRequestJob>>{
+        self.require_presenter()?;
+        self.focus_owner(client)?;
+        if self.ime_request.as_ref().is_some_and(|r|r.reply.strong_count()>0){return Err(Error::Limit("pending window IME request"));}
+        let reply=Arc::new(std::sync::OnceLock::new());
+        self.ime_request=Some(ImeRequest{client,open,reply:Arc::downgrade(&reply),issued:false});
+        Ok(Box::new(ImeReply(reply)))
+    }
+    /// A setter gets one event-loop turn for asynchronous toolkit feedback.
+    pub fn take_ime_presentation(&mut self)->Option<(ClientId,Option<bool>,bool)>{
+        let request=self.ime_request.as_mut()?;
+        if request.reply.strong_count()==0{self.ime_request=None;return None;}
+        let issued=std::mem::replace(&mut request.issued,true);
+        Some((request.client,request.open,issued))
+    }
+    pub fn observed_ime(&self)->bool{self.observed_ime.unwrap_or(false)}
+    pub fn finish_ime_presentation(&mut self, observed:bool){
+        if let Some(reply)=self.ime_request.take().and_then(|r|r.reply.upgrade()){let _=reply.set(observed);}
+    }
     pub fn set_presenter_available(&mut self, available: bool) {
         self.available = available;
         if !available {
+            self.finish_ime_presentation(false);
+            self.observed_ime=None;
             self.focus(false);
             for info in self.sessions.values_mut() {
                 info.presented_revision = 0;
@@ -49,6 +85,7 @@ impl TextInputBroker {
         self.active = None;
     }
     pub fn retire_client(&mut self, client: ClientId) {
+        if self.ime_request.as_ref().is_some_and(|r|r.client==client){self.finish_ime_presentation(false);}
         self.sessions.remove(&client);
         if self.active == Some(client) {
             self.active = None;
@@ -259,6 +296,7 @@ impl TextInputBroker {
         }
     }
     pub fn ime_enabled(&mut self, enabled: bool) {
+        self.observed_ime=Some(enabled);
         if let Some(info) = self.active.and_then(|c| self.sessions.get_mut(&c)) {
             info.platform_ime_enabled = Some(enabled);
             if !enabled {
@@ -284,5 +322,28 @@ impl TextInputBroker {
         info.presented_revision = revision;
         info.font_outcome = font;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod ime_request_tests {
+    use super::*;
+    #[test]
+    fn ime_status_is_read_back_and_canceled_requests_cannot_change_the_next_context() {
+        let mut broker=TextInputBroker::default();
+        let client=ClientId(3);
+        assert!(broker.request_input_method(client,None).is_err());
+        broker.set_presenter_available(true);
+        let mut request=broker.request_input_method(client,Some(true)).unwrap();
+        assert_eq!(request.poll().unwrap(),DesktopRequestState::Pending);
+        assert_eq!(broker.take_ime_presentation(),Some((client,Some(true),false)));
+        assert_eq!(broker.take_ime_presentation(),Some((client,Some(true),true)));
+        broker.finish_ime_presentation(false);
+        assert_eq!(request.poll().unwrap(),DesktopRequestState::Ready(DesktopResponse::InputMethod(false)));
+        drop(broker.request_input_method(client,Some(false)).unwrap());
+        assert_eq!(broker.take_ime_presentation(),None);
+        let mut query=broker.request_input_method(client,None).unwrap();
+        broker.retire_client(client);
+        assert_eq!(query.poll().unwrap(),DesktopRequestState::Ready(DesktopResponse::InputMethod(false)));
     }
 }

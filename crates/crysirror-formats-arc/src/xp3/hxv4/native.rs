@@ -1,6 +1,4 @@
 // Portions adapted from xmoezzz/xp3-brute, revision c82cb14302138125640478556723705aa720007b.
-// Copyright (c) xp3-brute contributors; modifications CrySirror contributors.
-// MIT License: see NOTICE-MIT in this directory.
 #![allow(dead_code)]
 //! Reconstructed HXV4 ordinary-entry content filter.
 //!

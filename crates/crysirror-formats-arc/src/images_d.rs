@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts/algorithms translated from pinned arc_unpacker, Copyright (C) 2016 rr-.
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_image::{rgba_len, ImageDecodeContext, ImageSurface, MAX_DECODED_BYTES};
 use std::collections::BTreeMap;

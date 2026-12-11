@@ -64,8 +64,52 @@ impl SoundTable {
 /// A tone of a bank sound: the sample's bytes in section 1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tone {
+    /// Scream volume byte, including signed register references.
+    pub volume: i8,
     pub offset: u32,
     pub size: u32,
+}
+
+/// SoundGlobals +0x480 is a one-update override; the bank system reads
+/// global register 64 after the tick (0x2F0450, 0xA8049C).
+#[derive(Default)]
+pub(crate) struct RainRegister {
+    requested: Option<i32>,
+}
+
+impl RainRegister {
+    /// BCAS20097 sub_35AF8C selects these four render-settings records
+    /// for register 64, independently of the visual precipitation intensity.
+    pub(crate) fn area_level(settings: Option<u32>) -> i32 {
+        match settings {
+            Some(0x4caa_7507 | 0x3915_bf45 | 0x50c4_a313 | 0x919c_9fcd) => 3,
+            _ => 0,
+        }
+    }
+
+    pub(crate) fn request(&mut self, level: i32) {
+        self.requested = (level >= 0).then_some(level);
+    }
+
+    pub(crate) fn next(&mut self, area_level: i32) -> u8 {
+        self.requested.take().unwrap_or(area_level).clamp(0, 3) as u8
+    }
+}
+
+impl Tone {
+    #[cfg(test)]
+    pub(crate) fn gain(self, rain:u8)->f32 { self.weather_gain(rain,None,None) }
+    pub(crate) fn weather_gain(self, rain: u8, strength:Option<u8>, wind:Option<u8>) -> f32 {
+        match self.volume {
+            0..=127 => self.volume as f32 / 127.,
+            // sub_A84EC4 indexes the global table by (-operand)-6.
+            -69 => f32::from(rain) / 127.,
+            -65 => wind.map_or(1.,|v| f32::from(v)/127.),
+            -66 => strength.map_or(1.,|v| f32::from(v)/127.),
+            // Other selectors depend on the playing voice's local registers.
+            _ => 1.,
+        }
+    }
 }
 
 /// A sound a grain plays (command 5): `{volume, 0, flags, bank, …}`;
@@ -137,7 +181,7 @@ impl Bank {
                     GRAIN_TONE => {
                         let (offset, size) = (be(&b, t + 16)?, be(&b, t + 20)?);
                         ensure!(u64::from(offset) + u64::from(size) <= u64::from(s1), "tone outside the sample data");
-                        tones.push(Tone { offset, size });
+                        tones.push(Tone { offset, size, volume: b[t + 1] as i8 });
                     }
                     GRAIN_SOUND if be(&b, t + 12)? == u32::MAX => {
                         let text = b.get(t + 20..t + 52).context("sound reference")?;
@@ -296,7 +340,7 @@ mod tests {
         let bank = Bank::read("test", Arc::new(MemoryAssetReader(bank().into()))).unwrap();
         let s = &bank.sounds["boom"];
         assert_eq!(s.volume, 100);
-        assert_eq!(s.tones, vec![Tone { offset: 0, size: 32 }]);
+        assert_eq!(s.tones, vec![Tone { offset: 0, size: 32, volume: 0 }]);
         let (w, looped) = bank.wave(s.tones[0]).unwrap();
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(w.len(), 44 + 2 * 56);

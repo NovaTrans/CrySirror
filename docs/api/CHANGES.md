@@ -1,5 +1,44 @@
 # API change log
 
+## `1616078e5038292c` (2026-12-10) — Working-tree World and material fields
+
+Regenerated after the Live2D work, which adds no engine API (the
+`crysirror-puppet-live2d` crate is not part of this reference). The change
+comes from World commands and drawable/material fields already in the tree
+(`set_planar_reflection`, `set_drawable_uv_mask`, `set_projected_normals`,
+`planar_reflection`, `drawable_uv_mask`, `projected_normals`,
+`indirect_light_scale`, `uv_mask_diffuse`, `actor_contact_frost`,
+`planar_water`). The previous generated fingerprint was `e4d3e2495f45bddd`.
+
+## `e4d3e2495f45bddd` (2026-12-10) — Media playback rate, mipmapped backdrops
+
+`MediaRequest::SetRate { id, rate, preserve_pitch }` scales a media clock
+(sound time-stretched or resampled), and `Paint::Backdrop` gains the optional
+`mip_canvas` (a mip chain over a canvas, for WebGL `generateMipmap` reads).
+This generation also picks up the World `set_node_pose` command already in
+the tree. The previous generated fingerprint was `34529f5ac7df55b3`.
+
+## `34529f5ac7df55b3` (2026-12-10) — BGI high-DPI text setting
+
+BGI accepts the optional boolean `hidpi_text` (default false). This generation
+also picks up the existing material flags `leaf_blinn`, `hair_strands`,
+`masked_local_gloss` and `authored_eye_reflection`. The previous generated
+fingerprint was `62086bc51af8e389`.
+
+## `62086bc51af8e389` — ByteLeadProfile usage description
+
+The reference generator includes `used_by` in its fingerprint. Updating the
+description of `ByteLeadProfile` changes the fingerprint from `17793302d57a54b4`.
+
+## `17793302d57a54b4` (2026-12-10) — Italic positioned glyphs
+
+`PositionedGlyphStyle.italic` (default false) draws a synthetic oblique of
+the glyph face about its baseline with slope `layer::ITALIC_SLOPE` (tan 12°);
+`crysirror_text::glyph_coverage::oblique_rgba` is the shared transform.
+Serialized runs are unchanged. Rust callers constructing the style with a
+struct literal must supply the field (or use `..Default::default()`). The
+previous fingerprint was `4648f72fbdbe3752`.
+
 ## `4648f72fbdbe3752` (2026-12-09) — Puppet clipping and destination color
 
 Existing serialized rigs and frames default to linear-light composition and

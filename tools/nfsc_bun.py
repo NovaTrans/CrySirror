@@ -6,8 +6,7 @@ Reads the owner's installer archives (`0compressed.zip`/`1compressed.zip` on
 the mounted disc) directly; nothing is extracted to disk. This is CrySirror's
 own implementation. Chunk ids and the 32-bit `streamer::section` layout
 follow the BSD-3 hyperlinked headers (MaxHwoy/hyperlinked @ f1f3fbfd,
-src/hyperlib/chunk.hpp, src/hyperlib/streamer/streamer.hpp); no code is
-copied from them or from GPL tools.
+src/hyperlib/chunk.hpp, src/hyperlib/streamer/streamer.hpp).
 
 Chunk framing: little-endian (id: u32, size: u32) followed by `size` bytes;
 ids with bit 31 set are containers of further chunks. Unknown ids are

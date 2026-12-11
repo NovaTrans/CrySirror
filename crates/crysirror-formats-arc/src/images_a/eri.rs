@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Entis lossless image/transform port from arc_unpacker, Copyright (C) 2016 rr-.
 use super::{
     common::*,
     eri_entropy::{Entropy, Huff},

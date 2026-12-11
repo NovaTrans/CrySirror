@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned vm_reset/vm_execute_ain/library lifecycle and original
+// Pinned vm_reset/vm_execute_ain/library lifecycle and original
 // Sys42VM100248F0 reset callback. Reset is a nonreturning native control request,
 // never an alias for Exit or an input-file signature accepted as a save.
 use super::*;

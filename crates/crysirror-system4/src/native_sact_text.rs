@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned SACT2.c/sprite.c/text.c plus complete authorized
+// Pinned SACT2.c/sprite.c/text.c plus complete authorized
 // SACT2 native Text wrappers and SactEngine vtable slots22..38 were read.
 //! Native retained character-list policy over scoped Glyph/Image/Layer services.
 //! There is no private font, glyph, text-image compositor or pixel plane here.

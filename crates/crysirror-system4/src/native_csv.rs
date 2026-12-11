@@ -1,4 +1,4 @@
-// Copyright (C)2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C)2026 CrySirror contributors. MPL-2.0.
 //! Original SACT2 CSV10 and complete native table/file/scanner helpers
 //! (100017E0..10002020,10011800/11830), read as static data. The pinned public
 //! SACT2.c has only TODO declarations, which are not success implementations.

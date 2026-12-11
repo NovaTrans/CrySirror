@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native v5 syscall policy from xsystem4 vm.c a85467d.
+// Native v5 syscall policy from xsystem4 vm.c a85467d.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // Storage/capability IO and metadata are shared services, never ambient paths.
 use crate::{

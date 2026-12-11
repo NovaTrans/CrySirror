@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `4648f72fbdbe3752`
+API fingerprint: `1616078e5038292c`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -963,7 +963,7 @@ Every typed engine command and the API member that issues it. `tests/api_coverag
 | runtime | `snapshot` | `Save.save` |
 | runtime | `restore` | `Save.load` |
 
-Unmapped `world` commands: ["set_program"]
+Unmapped `world` commands: ["set_node_pose", "set_program", "set_planar_reflection", "set_drawable_uv_mask", "set_projected_normals"]
 
 Unmapped `layer` commands: ["set_pose_copies", "set_blend"]
 
@@ -3037,7 +3037,7 @@ Classic split-high-word MT initialization. Each state word joins the high halves
 
 ### ByteLeadProfile
 
-Used by: Rust GPL text-legacy native lead-byte profile, separate from Unicode shaping.
+Used by: Native lead-byte profile for legacy text encodings.
 
 Test only the first byte. A native lead-byte mask can intentionally admit bytes that a standard code-page decoder would reject.
 
@@ -6020,6 +6020,9 @@ Used by: `World.setEnvironment`, `world.set_environment`.
 
 | Field | Rust type | Default | Description |
 |---|---|---|---|
+| `projected_normals` | `Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>` | — | Sparse projection of authored detail normals onto visible receiver positions. |
+| `drawable_uv_mask` | `Option<std::sync::Arc<Vec<u32>>>` | — | Shared 64×64 R8 UV mask, four texels per word, x first. |
+| `planar_reflection` | `Option<[f32;4]>` | — | World-space mirror plane (n·x+w=0) for surfaces requesting the camera-projected reflection buffer; never a global environment reflection. |
 | `hdr` | `Option<String>` | `null` | Equirectangular Radiance `.hdr` asset for image-based lighting and the sky. `None` uses a procedural gradient sky. |
 | `intensity` | `f32` | `1.0` | Multiplier of the environment light (sky, IBL, GI fallback). |
 | `rotation_degrees` | `f32` | `0.0` | Rotation of the environment around +Y, degrees. |
@@ -6209,6 +6212,8 @@ Used by: `EntitySpec.material`, `Entity.setMaterial`.
 | `normal_encoding` | `NormalEncoding` | `"rgb"` | How the normal texture stores its vector. |
 | `occlusion_strength` | `f32` | `1.0` | Ambient occlusion texture strength 0..1. |
 | `specular_factor` | `f32` | `1.0` | Dielectric specular strength (KHR_materials_specular `specularFactor`). |
+| `indirect_light_scale` | `f32` | — | Multiplier of this drawable's indirect illumination only; never scales its key light. |
+| `uv_mask_diffuse` | `Option<f32>` | — | At a value of one in the runtime UV mask, multiply linear albedo by this value. |
 | `alpha_mode` | `AlphaMode` | `"opaque"` | Opaque, mask (cutout) or one of the transparent blend modes. |
 | `raster_queue` | `Option<RasterQueue>` | `null` | Explicit raster queue and forward depth state. Omission keeps the alpha mode's default passes. |
 | `alpha_cutoff` | `f32` | `0.5` | Alpha threshold for `mask`. |
@@ -6314,6 +6319,12 @@ Variants are tagged by `"kind"`.
 | `toon_step` | — | Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 < 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a gradient map. |
 | `baked_vertex_irradiance` | `intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
 | `layered_blinn` | `intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32` | Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots. |
+| `leaf_blinn` | `specular_color: [f32; 3], strength: f32, exponent: f32, translucency: [f32; 4], vertex_light: bool` | Two-sided foliage with a masked, tinted Blinn highlight, not a reflection from the global scene environment. |
+| `hair_strands` | `lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32` | Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive. |
+| `masked_local_gloss` | `tint: [f32; 3], strength: f32, exponent: f32, second_strength: f32, second_exponent: f32` | Up to two direct-light Blinn lobes masked by the green channel of the specular map. Neither Fresnel nor a scene reflection is added. |
+| `actor_contact_frost` | `slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3]` | A material-local second UV connects the actor contact atlas to its original slope map, bump and the two diffuse snow colors. Other lighting remains in the host forward pass (not a full RSX shader emulation). |
+| `planar_water` | `brightness: f32, exponent: f32, clamp: [f32;2], incidence: [f32;2]` | Original projective water reflection lobe. The primary scene behind the transparent receiver remains available as transmitted light. |
+| `authored_eye_reflection` | `env_scale: f32, pupil_size: f32, diffuse_scale: f32, highlight_scale: f32, highlight_exponent: f32` | Material-local authored reflection plus a direct eye highlight. |
 | `slope_layer_blend` | `tint: [f32; 3]` | Two albedo layers by surface slope: the base texture on walls, the emissive-slot texture (white when unbound) × `tint` on upward-facing surfaces, mixed as `mix(top, base, saturate(1 − n.y))` with `n` the interpolated world normal; the emissive slot then contributes no emission. |
 | `custom` | `asset: String, parameters: [[f32; 4]; 4]` | — |
 
@@ -7376,7 +7387,7 @@ Variants are tagged by `"kind"`.
 | `glyph_run` | `font: String, size: f32, color: [u8; 4], bold: bool, glyphs: Vec<PositionedGlyph>, reveal: Option<GlyphReveal>, blur: Option<GlyphBlur>, outline: Option<GlyphOutline>` | Retained explicit glyph positions, rendered as independent cached glyph quads. No VM renderer or flattened text/screen image is involved. |
 | `snapshot` | `size: [u32; 2], layers: Arc<Vec<LayerSpec>>` | Frozen, source-local static scene, rasterized once at `size` before the outer Layer's transform, opacity, UV crop and filter are applied. Inputs contain no nested snapshots, external parents or dynamic state. |
 | `projected_mesh` | `frame: Arc<crate::projected_mesh::MeshFrame>, tint: [u8; 4]` | Immutable projected triangles drawn directly in retained order. Vertex depth and clip W survive to rasterization; no composed-screen texture. |
-| `backdrop` | `history: bool` | What has been drawn beneath this layer in the current frame, read back into a quad. With a filter's distortion this is a screen effect over a depth band: layers ordered above stay untouched. Only the top-level frame has such a backdrop; inside isolated targets the layer draws nothing. With `history` it shows what the previous frame had at this depth, then captures again: drawn with an opacity below 255 that is a feedback trail. |
+| `backdrop` | `history: bool, mip_canvas: Option<[f32; 2]>` | What has been drawn beneath this layer in the current frame, read back into a quad. With a filter's distortion this is a screen effect over a depth band: layers ordered above stay untouched. Only the top-level frame has such a backdrop; inside isolated targets the layer draws nothing. With `history` it shows what the previous frame had at this depth, then captures again: drawn with an opacity below 255 that is a feedback trail. |
 | `world_view` | — | The PBR World seen by its camera, rendered over a transparent background (straight colour, alpha is coverage) and fitted to this layer's rect at its place in retained order, so layers ordered beneath show through it. While a frame has such a layer the World is not drawn beneath all layers. |
 | `legacy_mesh` | `spec: Arc<crate::legacy_mesh::Spec>` | Logical fixed-function mesh resource. Shared frame extraction evaluates shading and projection against its real retained ancestor matrices. |
 | `mesh` | `frame: Arc<crysirror_puppet::PuppetFrame>, tint: [u8; 4]` | Immutable, validated engine mesh resource. Capturing an evaluated puppet freezes its completed geometry; textures remain client-scoped immutable image dependencies, with no rig/player or device handles. |
@@ -7460,6 +7471,7 @@ Used by: `PositionedGlyph.style`.
 | `underline` | `bool` | — | — |
 | `strikeout` | `bool` | — | — |
 | `bold` | `bool` | — | — |
+| `italic` | `bool` | — | Synthetic oblique of the face about the baseline (fake italic, slope `ITALIC_SLOPE`), for natives that request an italic style. |
 | `raster` | `crysirror_core::image_processing::GlyphCoverageQuality` | — | — |
 | `outline` | `Option<GlyphOutline>` | — | — |
 | `shadow` | `Option<GlyphShadow>` | — | — |
@@ -7644,6 +7656,7 @@ Engine media resources, independent of a script VM or a window.
 | `Pause` | `id: u32` | Freeze the media clock (audio stops; the current picture stays). |
 | `Resume` | `id: u32` | Continue a paused clock from where it stopped. |
 | `Seek` | `id: u32, position_ms: u64` | Restart decoding and present the picture at `position_ms` on the stream's own timeline; a paused resource stays paused there. |
+| `SetRate` | `id: u32, rate: f32, preserve_pitch: bool` | Scale the presentation clock from the current position on: `rate` stream milliseconds per clock millisecond, finite 0..=16 (0 holds the picture and silences audio). Audio follows at the same rate, keeping its pitch (time-stretched) when `preserve_pitch`, else resampled. |
 
 ### MediaPhase
 
@@ -8236,6 +8249,7 @@ Variants are tagged by `"op"`.
 | `play_sequence` | `name: String, sequence: crate::sequence::SequenceSpec, start_ms: f32` | Start (or restart) a named level sequence owned by this client. |
 | `stop_sequence` | `name: String` | Remove a named sequence; tracks keep their last applied values. |
 | `set_material` | `id: u32, material: Option<crate::material::MaterialSpec>` | Issued by `Entity.setMaterial`. |
+| `set_node_pose` | `id: u32, name: String, pose: Option<crate::components::NodePose>` | Replace just one procedural bone pose after the authored animation. Other layers, playback clocks and overrides remain intact. |
 | `set_animation` | `id: u32, animation: Option<crate::components::AnimationState>` | Issued by `Entity.play`. |
 | `set_collider` | `id: u32, collider: Option<crate::components::ColliderSpec>` | Issued by `Entity.setCollider`. |
 | `set_gameplay` | `id: u32, gameplay: Option<crate::gameplay::GameplayState>` | Issued by `Entity.applyEffect`. |
@@ -8251,6 +8265,9 @@ Variants are tagged by `"op"`.
 | `set_irradiance_volume` | `id: u32, volume: Option<crate::components::IrradianceVolumeSpec>` | Issued by `Entity.setIrradianceVolume`. |
 | `set_streaming` | `name: String, level: Option<StreamingLevel>` | Issued by `World.streamLevel`. |
 | `set_video` | `name: String, video: Option<VideoSpec>` | Create, replace (keeping its surface slot) or remove a named video. |
+| `set_planar_reflection` | `plane: Option<[f32;4]>` | — |
+| `set_drawable_uv_mask` | `field: Option<std::sync::Arc<Vec<u32>>>` | — |
+| `set_projected_normals` | `field: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>` | — |
 | `set_environment` | `environment: crate::view::Environment` | Issued by `World.setEnvironment`. |
 
 ### LayerCommand
@@ -8725,6 +8742,7 @@ Used by: UiEvent.widget client/local identity.
 | `font_file` | `Option<PathBuf>` | — |
 | `font_face_index` | `u32` | — |
 | `gbk` | `bool` | — |
+| `hidpi_text` | `bool` | Use high-DPI text rasterization on renderers that support it. |
 | `trace` | `bool` | — |
 | `silent` | `bool` | — |
 

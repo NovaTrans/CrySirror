@@ -4,7 +4,7 @@
 //! tick the processes. Reports module loads, processes and their states,
 //! script prints, errors and unimplemented natives.
 //!
-//! `script_run GAME_DIR [TASK|--all] [FRAMES]`
+//! `script_run GAME_DIR [TASK|--all|--list-tasks] [FRAMES]`
 use anyhow::{Context, Result};
 use crysirror_capfs::{ambient_authority, fs::Dir};
 use crysirror_core::{service::AssetReader, state::ClientId, vfs::VfsProvider};
@@ -110,6 +110,9 @@ impl World for Stub {
     }
     fn player_controls(&mut self, enabled: bool) {
         println!("  [controls] {enabled}");
+    }
+    fn player_control_mask(&mut self, mask: u32) {
+        println!("  [controls] explicit {mask:#x}");
     }
     fn sticks(&self, _: u32) -> [f32; 4] {
         [0.; 4]
@@ -227,6 +230,17 @@ fn main() -> Result<()> {
     let mut world = Stub::default();
     let mut game = Game::boot(&modules, &mut world)?;
     println!("boot: {} modules: {}", game.loaded.len(), game.loaded.join(" "));
+    if args.get(1).is_some_and(|a| a == "--list-tasks") {
+        let graph = &game.rt.inner.tasks;
+        for node in graph.order.iter().filter_map(|id| graph.node(*id)) {
+            for id in &node.order {
+                if let Some(sub) = node.subnodes.iter().find(|s| s.id == *id) {
+                    println!("{}\t{}\t{}\t{}\t{}", node.name, sub.name, sub.level, sub.continue_player.as_deref().unwrap_or(""), node.ss_module);
+                }
+            }
+        }
+        return Ok(());
+    }
     let task = args.get(1).cloned().or_else(|| game.default_task()).context("no task")?;
     let (node, sub) = game.select(&task)?;
     let n = &game.rt.inner.tasks.nodes[node];

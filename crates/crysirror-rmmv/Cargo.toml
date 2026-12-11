@@ -8,10 +8,11 @@ rust-version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-boa_engine = "=0.20.0"
+boa_engine = "=0.21.1"
 crysirror-core.workspace = true
 crysirror-image.workspace = true
 crysirror-text.workspace = true
+crysirror-webhost.workspace = true
 crysirror-runtime.workspace = true
 crysirror-shaders.workspace = true
 crysirror-effekseer.workspace = true

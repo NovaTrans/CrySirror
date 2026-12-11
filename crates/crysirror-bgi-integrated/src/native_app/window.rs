@@ -19,6 +19,10 @@ struct Graphics {
     presenter: frame_presenter::GpuPresenter,
     /// The game size the window was last fitted to.
     fitted_game_size: Option<(i32, i32)>,
+    /// Last time monitor geometry/refresh rate was polled from the OS.
+    last_monitor_sync: Option<Instant>,
+    scheduled_redraw: bool,
+    occluded: bool,
 }
 
 struct WindowApp {
@@ -27,6 +31,7 @@ struct WindowApp {
     text: Option<String>,
     image_size: Option<(u32, u32)>,
     runtime: Option<RuntimeEngine>,
+    hidpi_text: bool,
     graphics: Option<Graphics>,
     audio: AudioSystem,
     cursor_surface_pos: Option<(f32, f32)>,
@@ -144,6 +149,9 @@ impl ApplicationHandler for WindowApp {
             graph_textures,
             presenter,
             fitted_game_size,
+            last_monitor_sync,
+            scheduled_redraw,
+            occluded,
         }) = graphics.as_mut()
         else {
             return;
@@ -160,7 +168,14 @@ impl ApplicationHandler for WindowApp {
                     target.exit();
                 }
             }
+            WindowEvent::Occluded(hidden) if cfg!(target_os = "macos") => {
+                *occluded = hidden;
+                if !hidden {
+                    renderer.invalidate_presentation();
+                }
+            }
             WindowEvent::SurfaceResized(size) => {
+                *last_monitor_sync = None;
                 renderer.resize(size.width, size.height);
                 if let Some(runtime) = runtime.as_mut() {
                     runtime.api.window_surface_width = size.width.min(i32::MAX as u32) as i32;
@@ -168,6 +183,7 @@ impl ApplicationHandler for WindowApp {
                 }
             }
             WindowEvent::Moved(position) => {
+                *last_monitor_sync = None;
                 // WM_WINDOWPOSCHANGING: while Sys81:65 is set, a windowed game
                 // window is put back at the centre of its monitor
                 // (sub_461B40).
@@ -187,6 +203,9 @@ impl ApplicationHandler for WindowApp {
                 }
             }
             WindowEvent::Focused(focused) => {
+                // Alt+Tab away delivers the Alt release to the other window,
+                // so a stale flag would turn the next Enter into Alt+Enter.
+                *alt_held = false;
                 if let Some(runtime) = runtime.as_mut() {
                     runtime
                         .api
@@ -439,6 +458,9 @@ impl ApplicationHandler for WindowApp {
                 }
             }
             WindowEvent::RedrawRequested => {
+                if !std::mem::take(scheduled_redraw) {
+                    renderer.invalidate_presentation();
+                }
                 *frame_index = frame_index.saturating_add(1);
                 // Advance the pause-adjusted engine clock by the real elapsed
                 // milliseconds, but execute exactly one cooperative scheduler
@@ -461,39 +483,46 @@ impl ApplicationHandler for WindowApp {
                     runtime
                         .api
                         .sync_host_window_state(focused, window.is_minimized().unwrap_or(false));
-                    // GetAdapterDisplayMode (dword_5177C0..C8): the monitor's
-                    // size and refresh rate (sub_45E9E0).
-                    let video_mode = window
-                        .current_monitor()
-                        .and_then(|monitor| monitor.current_video_mode());
-                    runtime.api.performance_profile.refresh_rate = video_mode
-                        .as_ref()
-                        .and_then(|mode| mode.refresh_rate_millihertz())
-                        .map_or(0, |rate| (u32::from(rate) + 500) / 1000);
-                    if let Some(mode) = video_mode.as_ref() {
-                        runtime.api.desktop_display_size = (mode.size().width, mode.size().height);
-                    }
-                    // EnumDisplayMonitors (dword_566854) and the current
-                    // monitor for sub_46FE90 / sub_461B40.
-                    let monitor_rect = |monitor: &winit::monitor::MonitorHandle| {
-                        let origin = monitor.position()?;
-                        let size = monitor.current_video_mode()?.size();
-                        Some([
-                            origin.x,
-                            origin.y,
-                            origin.x + size.width as i32,
-                            origin.y + size.height as i32,
-                        ])
-                    };
                     // A stable session-local token, never the OS window pointer.
                     runtime.api.portable_window_identity = 1;
-                    runtime.api.monitor_rects = window
-                        .available_monitors()
-                        .filter_map(|monitor| monitor_rect(&monitor))
-                        .collect();
-                    runtime.api.current_monitor_rect = window
-                        .current_monitor()
-                        .and_then(|monitor| monitor_rect(&monitor));
+                    let should_sync_monitors = last_monitor_sync.is_none_or(|synced| {
+                        frame_now.saturating_duration_since(synced) >= Duration::from_secs(1)
+                    });
+                    if should_sync_monitors {
+                        *last_monitor_sync = Some(frame_now);
+                        // GetAdapterDisplayMode (dword_5177C0..C8): the monitor's
+                        // size and refresh rate (sub_45E9E0).
+                        let video_mode = window
+                            .current_monitor()
+                            .and_then(|monitor| monitor.current_video_mode());
+                        runtime.api.performance_profile.refresh_rate = video_mode
+                            .as_ref()
+                            .and_then(|mode| mode.refresh_rate_millihertz())
+                            .map_or(0, |rate| (u32::from(rate) + 500) / 1000);
+                        if let Some(mode) = video_mode.as_ref() {
+                            runtime.api.desktop_display_size =
+                                (mode.size().width, mode.size().height);
+                        }
+                        // EnumDisplayMonitors (dword_566854) and the current
+                        // monitor for sub_46FE90 / sub_461B40.
+                        let monitor_rect = |monitor: &winit::monitor::MonitorHandle| {
+                            let origin = monitor.position()?;
+                            let size = monitor.current_video_mode()?.size();
+                            Some([
+                                origin.x,
+                                origin.y,
+                                origin.x + size.width as i32,
+                                origin.y + size.height as i32,
+                            ])
+                        };
+                        runtime.api.monitor_rects = window
+                            .available_monitors()
+                            .filter_map(|monitor| monitor_rect(&monitor))
+                            .collect();
+                        runtime.api.current_monitor_rect = window
+                            .current_monitor()
+                            .and_then(|monitor| monitor_rect(&monitor));
+                    }
                     if let Ok(position) = window.outer_position() {
                         runtime.api.window_outer_position = (position.x, position.y);
                     }
@@ -772,26 +801,37 @@ impl ApplicationHandler for WindowApp {
                 }
                 if let Some(runtime) = runtime.as_mut() {
                     runtime.api.performance_profile.end(changed);
-                }
-                window.pre_present_notify();
-                match renderer.render() {
-                    Ok(()) => {
-                        if let Some(runtime) = runtime.as_mut() {
-                            runtime.api.presentation_state = runtime
-                                .api
-                                .clock_base_ms
-                                .wrapping_add(runtime.api.engine_time_ms as u32)
-                                as i32;
-                        }
-                    }
-                    Err(err) => {
-                        tracing::error!(%err, "render failed");
-                        if let Ok(mut slot) = failure.lock() {
-                            *slot = Some(err.to_string());
-                        }
-                        target.exit();
+                    #[cfg(target_os = "macos")]
+                    if std::mem::take(&mut runtime.api.presentation_requested) {
+                        renderer.invalidate_presentation();
                     }
                 }
+                if !cfg!(target_os = "macos") || (!*occluded && renderer.needs_present()) {
+                    window.pre_present_notify();
+                    match renderer.render_frame(self.hidpi_text) {
+                        Ok(presented) => {
+                            if (presented || !cfg!(target_os = "macos"))
+                                && let Some(runtime) = runtime.as_mut()
+                            {
+                                runtime.api.presentation_state = runtime
+                                    .api
+                                    .clock_base_ms
+                                    .wrapping_add(runtime.api.engine_time_ms as u32)
+                                    as i32;
+                            }
+                        }
+                        Err(err) => {
+                            tracing::error!(%err, "render failed");
+                            if let Ok(mut slot) = failure.lock() {
+                                *slot = Some(err.to_string());
+                            }
+                            target.exit();
+                            return;
+                        }
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                renderer.flush_texture_uploads();
             }
             _ => {}
         }
@@ -799,9 +839,12 @@ impl ApplicationHandler for WindowApp {
 
     fn about_to_wait(&mut self, target: &dyn ActiveEventLoop) {
         let now = Instant::now();
-        if let Some(graphics) = self.graphics.as_ref() {
+        if let Some(graphics) = self.graphics.as_mut() {
             if now >= self.next_frame {
-                graphics.window.request_redraw();
+                if !graphics.scheduled_redraw {
+                    graphics.scheduled_redraw = true;
+                    graphics.window.request_redraw();
+                }
                 // Keep the native 16 ms phase instead of accumulating render-time drift.
                 while self.next_frame <= now {
                     self.next_frame += Duration::from_millis(NATIVE_TICK_MS);
@@ -849,6 +892,9 @@ impl WindowApp {
             graph_textures: BTreeMap::new(),
             presenter: frame_presenter::GpuPresenter::default(),
             fitted_game_size: None,
+            last_monitor_sync: None,
+            scheduled_redraw: false,
+            occluded: false,
         })
     }
 }
@@ -920,6 +966,7 @@ pub(super) fn run_window(
     text: Option<String>,
     bgm: Option<Vec<u8>>,
     runtime: Option<RuntimeEngine>,
+    hidpi_text: bool,
 ) -> Result<()> {
     let font = snapshot::load_default_font()?;
     let _font_session = snapshot::enter_font_session(&font);
@@ -941,6 +988,7 @@ pub(super) fn run_window(
         image,
         text,
         runtime,
+        hidpi_text,
         audio,
         graphics: None,
         cursor_surface_pos: None,
@@ -972,6 +1020,20 @@ mod tests {
     use super::{TRACKPAD_POINTS_PER_NOTCH, TrackpadScroll};
     use std::time::{Duration, Instant};
     use winit::event::TouchPhase;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn presentation_query_requests_a_frame_without_changing_the_last_present_time() {
+        let manager =
+            crate::native_archive::ResourceManager::open_game(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let mut api = super::RuntimeTraceApi::new(manager);
+        api.presentation_state = 42;
+        api.engine_time_ms = 80;
+        assert!(!api.presentation_requested);
+        assert_eq!(crate::native_vm::SysApi::presentation_state(&mut api), 42);
+        assert!(api.presentation_requested);
+        assert_eq!(api.presentation_state, 42);
+    }
 
     #[test]
     fn trackpad_travel_adds_up_to_notches_and_momentum_is_left_out() {

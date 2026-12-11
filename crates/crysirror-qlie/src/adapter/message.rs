@@ -21,6 +21,7 @@ pub(super) fn native_glyph_style(flags: i32, aa: i32, color: i32) -> Result<Posi
         underline:false,
         strikeout:false,
         bold: flags & 1 != 0,
+        italic: false,
         raster: match aa {
             0 => GlyphCoverageQuality::Binary { threshold: 128 },
             1 => GlyphCoverageQuality::Supersample { factor: 2 },
@@ -273,18 +274,11 @@ fn markup(
     fonts: &BTreeMap<i32, FontSlot>,
 ) -> Result<()> {
     let mut rest = text;
-    while !rest.is_empty() {
-        let Some(at) = rest.find('[') else {
-            glyphs(h, message, rest)?;
+    while let Some((prefix, after_open)) = rest.split_once('[') {
+        let Some((body, after_tag)) = after_open.split_once(']') else {
             break;
         };
-        glyphs(h, message, &rest[..at])?;
-        let end = rest[at + 1..]
-            .find(']')
-            .context("QLIE message tag delimiter")?
-            + at
-            + 1;
-        let body = &rest[at + 1..end];
+        glyphs(h, message, prefix)?;
         let args = crate::program::arguments(body)?;
         let tag = args.first().map(String::as_str).unwrap_or("");
         let n = |i: usize, default: i32| -> Result<i32> {
@@ -407,9 +401,9 @@ fn markup(
             }
             _ => bail!("unsupported QLIE message tag [{body}]"),
         }
-        rest = &rest[end + 1..];
+        rest = after_tag;
     }
-    Ok(())
+    glyphs(h, message, rest)
 }
 impl QlieVm {
     pub(super) fn publish_message(&mut self, h: &mut dyn HostServices, id: &str) -> Result<()> {

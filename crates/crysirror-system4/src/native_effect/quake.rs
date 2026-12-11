@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Original GLEffectCopyB600 raw FPU/integer flow and
+// MPL-2.0. Original GLEffectCopyB600 raw FPU/integer flow and
 // SACT B3F0/E540/E570/E5B0 plus secondary interface getters read statically.
 //! Native shake parameters/sample policy; the shared engine copies pixels.
 use super::*;

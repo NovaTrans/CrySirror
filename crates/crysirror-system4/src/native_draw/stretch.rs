@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native policy: xsystem4 a85467d DrawGraph.c/draw.c,
+// Native policy: xsystem4 a85467d DrawGraph.c/draw.c,
 // Copyright (C)2019 Nunuhara Cabbage. Rust (C)2026 CrySirror contributors.
 //! Original stretch wrappers 40C0..4880 and Graph slots30..32/44..48 were
 //! read completely. Sampling/reduction/blending use shared immutable jobs.

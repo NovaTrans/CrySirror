@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Original SACT2 GetSurface7A60 / SactEngine target
+// Original SACT2 GetSurface7A60 / SactEngine target
 //6080/61B0/5180/05870 and pinned scene/gfx present policy read statically.
 //! Native WindowSurface state and display policy, using shared resource leases.
 use super::*;

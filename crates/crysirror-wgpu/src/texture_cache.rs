@@ -33,7 +33,10 @@ impl Renderer {
                 // Paint and one-shot seed are no longer GPU dependencies.
                 if p.target.is_none() { match &p.paint {
                     Paint::Solid { .. } => { keys.insert("solid:white".into()); }
-                    Paint::Backdrop { .. } => { keys.insert(BACKDROP_KEY.into()); }
+                    Paint::Backdrop { mip_canvas, .. } => {
+                        keys.insert(BACKDROP_KEY.into());
+                        if let Some(scale) = mip_canvas { keys.insert(crate::backdrop_mips::key(*scale)); }
+                    }
                     Paint::WorldView => { keys.insert(WORLD_VIEW_KEY.into()); }
                     Paint::Image { asset, .. } => {
                         keys.insert(Renderer::image_key(assets, p.owner, asset)?);

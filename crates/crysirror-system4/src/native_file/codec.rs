@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Native File.dll10002210/10002498 and array helper chains
+// Native File.dll10002210/10002498 and array helper chains
 // were read in full; xsystem4 File.c supplies additional type descriptions.
 //! Native typed pages only. Shared storage and compression own all I/O.
 use super::*;

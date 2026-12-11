@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native signatures/policy: xsystem4 a85467d DrawGraph.c,
+// Native signatures/policy: xsystem4 a85467d DrawGraph.c,
 // draw.c; (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // Loader identity/return policy checked against owner DrawPluginManager.dll,
 // see SOURCE.json. No original DLL, device, renderer or pixel loop is hosted.

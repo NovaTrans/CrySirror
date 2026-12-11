@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Reviewed native optional-interface policy. Modules are read as scoped data,
 //! never loaded/executed. An unknown version grants no absent-interface profile.
 use crate::bootstrap::{Document, Value};

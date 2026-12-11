@@ -200,6 +200,7 @@ struct Player {
     view_yaw: f32,
     view_pitch: f32,
     controls: bool,
+    blocked_buttons: u32,
     /// Native animation state machine and blend-tree controller.
     anim: Option<crate::player::Controller>,
     /// Highest height since leaving the ground.
@@ -211,12 +212,13 @@ struct Player {
     aim_blend: f32,
     /// The body the player stands on and its transform then: the player
     /// rides its motion (the hanging car).
-    platform: Option<(u32, glam::Mat4)>,
+    platform: Option<(crate::ground::Support, glam::Mat4)>,
     /// The edge held while hanging or climbing.
     grip: Option<Grip>,
     /// A jump between edges in progress: the root it started from, the
     /// target grip and the seconds elapsed.
     leap: Option<EdgeLeap>,
+    pipe: Option<PipeHold>,
     /// Seconds before an airborne player may grab again (after a drop).
     regrab: f32,
     /// The free rope held.
@@ -373,7 +375,17 @@ const ROPE_DAMPING: f32 = 0.3;
 /// Engine side of the script natives: spawner entities, prints and fades.
 #[derive(Default)]
 struct Stage {
+    ground: Ground,
+    // Keyed by the rendered entity, not the string-id of a whole outfit.
+    accessories:HashMap<u32,(u32,String,crate::gadget::Instance)>,
+    accessory_rigs:HashMap<String,crate::gadget::Library>,
+    leg_targets:HashMap<u32,crate::external_legs::Target>,
+    leg_surfaces:HashMap<String,Arc<crate::external_legs::Surface>>,
+    leg_readers:HashMap<u32,(u32,String,Vec<crate::gadget::Track>)>,
+    leg_libraries:HashMap<String,crate::gadget::PoseLibrary>,
+    leg_overrides:HashSet<(u32,String)>,leg_contacts:u64,leg_rays:u64,
     now: f64,
+    real_seconds: f64,
     /// Spawner records of the loaded packages by name `StringId`.
     spawners: HashMap<u32, SpawnerRecord>,
     /// Entities of each spawner.
@@ -387,7 +399,11 @@ struct Stage {
     fade_target: f32,
     fade_rate: f32,
     controls: Option<bool>,
+    blocked_buttons: u32,
     camera: Option<u32>,
+    /// Owner of an animated absolute shot, distinct from additive camera shake.
+    directed_camera: Option<u32>,
+    e3_loading_screen: bool,
     /// Pad 0 from the keyboard (`crate::pad`) and each button's last two
     /// press times.
     pad: crate::pad::Pad,
@@ -398,13 +414,25 @@ struct Stage {
     player_edge: Option<([f32; 3], [f32; 4])>,
     player_hit_age: f32,
     player_requests: Vec<crate::ss::player_natives::PlayerRequest>,
+    player_clips: HashMap<u32, crate::player::ClipInfo>,
+    foot_pose: Option<scene::AnklePose>,
+    walk_serial: u64,
+    walk_destination: Option<glam::Vec3>,
+    detached_platforms: HashSet<u32>,
+    binding_generations: HashMap<u32, u64>,
+    frozen_nonphysical_bindings: HashSet<u32>,
+    predicted_bindings:HashSet<u32>,
+    rope_collision_until: HashMap<u32, f64>,
+    player_focus_ignored: bool,
+    player_grappled: bool,
     /// Script animations by object (spawner name or `player`).
     animations: HashMap<u32, ScriptAnimation>,
+    primary_spawner:Option<u32>,
+    primary_destroyed:bool,
     /// Where the player stands, for `player` locators.
     player_locator: Option<([f32; 3], [f32; 4])>,
-    /// Props without an animation controller hold the last frame of their
-    /// finished script animation: asset, clip and time.
-    held: HashMap<u32, (String, String, f32)>,
+    /// Entity frame at the end of a prop clip, relative to its live parent.
+    held_frames: HashMap<u32, glam::Mat4>,
     /// Camera animations by name: clip, start, blend-in seconds and the
     /// time a disable began blending it out.
     camera_animations: Vec<CameraAnimation>,
@@ -417,12 +445,18 @@ struct Stage {
     camera_eye: Option<[f32; 3]>,
     /// Trigger regions of the loaded level packages, with their enter
     /// and exit lambdas' script addresses.
-    regions: Vec<(crate::trigger::Region, Option<u32>, Option<u32>)>,
+    regions: Vec<(crate::trigger::Region, [Option<u32>; 3])>,
     /// The regions the player is in (indices into `regions`).
     player_regions: HashSet<usize>,
+    camera_script_regions: HashSet<usize>,
+    region_origins: HashMap<usize,glam::Vec3>,
     /// Spawners whose objects are NPC processes (`Soldier` process
     /// type, or a character driven by the NPC state machine).
     npc_spawners: HashSet<u32>,
+    /// The current task's companion continue slots belong to the player's faction.
+    party_spawners: HashSet<u32>,
+    /// Script actor to the current task's live companion instance.
+    party_roles: HashMap<u32, u32>,
     /// NPCs that died; their spawners keep the killed flag.
     npc_dead: HashSet<u32>,
     /// The live NPCs' agent state (the NPC manager's objects).
@@ -435,10 +469,14 @@ struct Stage {
     next_sound: u32,
     /// The mixer snapshot scripts chose (`set-mixer-override`).
     mixer: Option<u32>,
+    audio_rain: crate::sound::RainRegister,
+    rain_curve: Option<crate::water::RainCurve>,
     /// Dialogue table (`vox.bin`).
     vox: Option<Arc<crate::vox::VoxTable>>,
+    mp_vox: Option<Arc<crate::vox::VoxTable>>,
     /// Lines to start: speaker and line name.
     speech_requests: Vec<(u32, String)>,
+    speech_prerolls: Vec<String>,
     /// Speakers and when their line ends (infinite while it is prepared).
     speaking: HashMap<u32, f64>,
     speech_stops: Vec<u32>,
@@ -457,6 +495,9 @@ struct Stage {
     collision_layers: HashMap<u32, u32>,
     /// Animation rates by object (`set-animation-speed`).
     animation_speeds: HashMap<u32, f32>,
+    /// Animated local transform of a rigid, single-joint spline parent.
+    /// Its scene node carries the clip's align frame; the joint carries the prop.
+    spline_parent_joint: HashMap<u32, glam::Mat4>,
     /// Splines scripts deactivated.
     inactive_splines: HashSet<u32>,
     /// A camera shake: amplitude (metres) and its start.
@@ -491,6 +532,8 @@ struct Stage {
     npc_blasts: Vec<[f32; 3]>,
     /// Hits to post as `Attack` events: target, source, damage.
     attacks: Vec<(u32, u32, f32)>,
+    /// Native NPC-death broadcasts (one for each live -> dead transition).
+    npc_death_events: Vec<u32>,
     /// Killed NPCs playing their death clip, since when.
     corpses: Vec<(u32, f64)>,
     /// One-shot effects the host spawned (shots, explosions) and when
@@ -516,6 +559,14 @@ struct Stage {
     /// The presented camera: eye, unit forward, up, vertical field of
     /// view (degrees) and aspect.
     camera_view: Option<([f32; 3], [f32; 3], [f32; 3], f32)>,
+    follow_profile: Option<(i64, f32, f32)>,
+    cover_camera_off_until: Option<i64>,
+    // PPU override 0xef851c8d points at the spawner-id field 0xf50510.
+    off_balance:Option<(u32,i64)>,
+    player_cover_point: Option<crate::nav::Cover>,
+    saved_camera_locator: Option<([f32; 3], [f32; 3], [f32; 3])>,
+    restore_camera_pending: bool,
+    camera_aim_point: Option<[f32; 3]>,
     /// Per-object `g_optionalInstanceParameters` set by scripts. The
     /// materials that read them (box cars, the pistol) do not yet apply
     /// them.
@@ -565,14 +616,15 @@ struct CameraAnimation {
 }
 
 /// A camera clip's camera channel: frames per second and per frame the
-/// optional field of view (degrees), rotation and translation.
+/// authored lens value, rotation and translation.
+#[derive(Debug)]
 struct CameraClip {
     fps: f32,
     samples: Vec<(Option<f32>, glam::Quat, glam::Vec3)>,
 }
 
 /// The camera channel of camera clips (`camera-train-wreck.pak`): per
-/// frame `[fov°, ?, ?, quat, translation]` (components 7) or
+/// frame `[lens, ?, ?, quat, translation]` (components 7) or
 /// `[quat, translation]` (components 6). No string with this `StringId`
 /// is stored in the EBOOT or the packages.
 const CAMERA_CHANNEL: u32 = 0x306c_3455;
@@ -589,6 +641,9 @@ struct ScriptAnimation {
     looping: bool,
     /// Library asset and clip name, once loaded.
     source: Option<(String, String)>,
+    collision_clip: Option<Arc<crysirror_asset::pbr::PbrModel>>,
+    clip_reference: glam::Mat4,
+    directed_clip: Option<Arc<CameraClip>>,
     /// Clip-space root motion (`align` per frame at `fps`) and the world
     /// transform of clip space, when the clip has an `align` channel.
     root: Option<(Vec<(glam::Vec3, glam::Quat)>, f32, glam::Mat4)>,
@@ -600,7 +655,45 @@ struct ScriptAnimation {
     base: f32,
 }
 
+impl CameraClip {
+    fn read(loaded: &crate::mesh::Loaded, at: usize, fps: f32) -> Option<Self> {
+        let samples: Vec<_> = crate::anim::raw_samples(loaded, at, CAMERA_CHANNEL).into_iter().filter_map(|v| {
+            let (lens, r) = match v.len() { 10 => (Some(v[0]), &v[3..]), 7 => (None, &v[..]), _ => return None };
+            let rotation = glam::Quat::from_xyzw(r[0], r[1], r[2], r[3]);
+            let t = glam::Vec3::new(r[4], r[5], r[6]);
+            (rotation.is_finite() && rotation.length_squared() > 1e-8 && t.is_finite()).then(|| (lens, rotation.normalize(), t))
+        }).collect();
+        (!samples.is_empty()).then_some(Self { fps, samples })
+    }
+
+    fn shot_at(&self, t: f32, actor: glam::Mat4) -> Option<serde_json::Value> {
+        let x = (t.max(0.) * self.fps).min(self.samples.len().checked_sub(1)? as f32);
+        let i = x.floor() as usize;
+        let (la, qa, pa) = self.samples[i];
+        let (lb, qb, pb) = self.samples[(i+1).min(self.samples.len()-1)];
+        let local = glam::Mat4::from_rotation_translation(qa.slerp(qb, x.fract()), pa.lerp(pb, x.fract()));
+        let (_, q, eye) = (actor * local).to_scale_rotation_translation();
+        // The authored film camera looks down local -Z. The lens varies
+        // from 35 to 183.9 (not degrees); 36 mm horizontal gate assumed.
+        let lens = la.zip(lb).map(|(a,b)| a+(b-a)*x.fract()).filter(|l| l.is_finite() && *l>0.)?;
+        let fov_y = 2. * ((18. * SCREEN[1] as f32 / SCREEN[0] as f32) / lens).atan().to_degrees();
+        Some(json!({"op":"set_camera","camera":{"eye":eye.to_array(),"target":(eye-q*glam::Vec3::Z).to_array(),"up":(q*glam::Vec3::Y).to_array(),"fov_y_degrees":fov_y,"near":0.1,"far":20000.0}}))
+    }
+}
+
 impl ScriptAnimation {
+    /// The same actor transform as the root-motion presentation at clip time.
+    fn directed_shot(&self, now: f64) -> Option<serde_json::Value> {
+        let clip = self.directed_clip.as_ref()?;
+        let (align, fps, base) = self.root.as_ref()?;
+        let t = self.sample_time(self.elapsed(now), self.duration?)?;
+        let x = (t * fps).clamp(0., align.len().checked_sub(1)? as f32);
+        let i = x.floor() as usize;
+        let (ta, qa) = align[i];
+        let (tb, qb) = align[(i+1).min(align.len()-1)];
+        clip.shot_at(t, *base * glam::Mat4::from_rotation_translation(qa.slerp(qb,x.fract()),ta.lerp(tb,x.fract())))
+    }
+
     /// A loop includes its closing key only once at the seam.
     fn sample_time(&self, elapsed: f32, duration: f32) -> Option<f32> {
         if self.looping && duration > 0. {
@@ -635,17 +728,14 @@ impl Stage {
     /// Whether region `r` holds world point `at` (its category unchecked).
     fn holds_point(&self, r: &crate::trigger::Region, at: [f32; 3]) -> bool {
         let at = glam::Vec3::from_array(at);
-        let local = match r.parent {
-            Some(parent) => {
-                if self.entities.contains_key(&parent) && !self.visible.contains(&parent) {
-                    return false;
-                }
-                let Some((t, q)) = World::locator(self, parent) else { return false };
-                glam::Quat::from_array(q).normalize().inverse() * (at - glam::Vec3::from_array(t))
-            }
-            None => at,
-        };
-        r.contains_local(local)
+        self.region_frame(r).is_some_and(|(origin, rotation)| r.contains_local(rotation.inverse() * (at - origin)))
+    }
+
+    fn region_frame(&self, region: &crate::trigger::Region) -> Option<(glam::Vec3, glam::Quat)> {
+        let Some(parent) = region.parent else { return Some((glam::Vec3::ZERO, glam::Quat::IDENTITY)) };
+        if self.entities.contains_key(&parent) && !self.visible.contains(&parent) { return None; }
+        let (origin, rotation) = World::locator(self, parent)?;
+        Some((glam::Vec3::from_array(origin), glam::Quat::from_array(rotation).normalize()))
     }
 
     /// The transform carrying a spline's stored (level-frame) points with
@@ -655,10 +745,90 @@ impl Stage {
         let (Some((t, q)), Some(s)) = (World::locator(self, parent), self.spawners.get(&parent)) else { return glam::Mat4::IDENTITY };
         let now = glam::Mat4::from_rotation_translation(glam::Quat::from_array(q).normalize(), glam::Vec3::from_array(t));
         let placed = glam::Mat4::from_rotation_translation(glam::Quat::from_array(s.rotation).normalize(), glam::Vec3::from_array(s.position));
-        now * placed.inverse()
+        now * self.spline_parent_joint.get(&parent).copied().unwrap_or(glam::Mat4::IDENTITY) * placed.inverse()
     }
 
+    fn nearest_pipe(&self, hands: glam::Vec3, radius: f32) -> Option<(u32, f32, glam::Vec3)> {
+        self.splines.values().filter(|s| s.fixed_pipe() && !self.inactive_splines.contains(&s.id))
+            .filter_map(|s| {
+                let frame = self.spline_frame(s);
+                let distance = s.closest_distance(frame.inverse().transform_point3(hands));
+                let at = frame.transform_point3(s.at(distance).0);
+                let gap = at.distance_squared(hands);
+                (gap <= radius * radius).then_some((gap, s.id, distance, at))
+            }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))).map(|(_,id,d,at)| (id,d,at))
+    }
+
+    fn step_accessories(&mut self, dt:f32, world:&mut Vec<serde_json::Value>)->Result<()> {
+        if self.accessories.is_empty(){return Ok(())}
+        for t in self.leg_targets.values_mut(){t.clear_frame();}
+        let mut poses=vec![];
+        for (&id,(who,_,_)) in &self.accessories {
+            if !self.visible.contains(who){continue}
+            if let Some((t,r))=World::locator(self,*who){
+                poses.push((id,glam::Mat4::from_rotation_translation(glam::Quat::from_array(r).normalize(),glam::Vec3::from_array(t))));
+            }
+        }
+        for (id,pose) in poses {
+            let (_,key,g)=self.accessories.get_mut(&id).unwrap();
+            let lib=&self.accessory_rigs[key];
+            let command=world.iter().rev().find(|w| w["id"]==id && w["op"]=="set_animation");
+            // Controller and Ss layers have explicit, absolute times. If
+            // no new layer was sent keep playing the last presentation.
+            let joints=lib.evaluate(&mut g.tracks,command,dt)?;
+            if let Some(t)=self.leg_targets.get_mut(&id) && t.enabled() {
+                t.pose(pose,&joints,&lib.def.bind.iter().map(|m|m.inverse()).collect::<Vec<_>>());
+            }
+            for(name,edit) in g.step(dt,pose,&joints)?{
+                let edit=edit.map(|m| {let (_,r,t)=m.to_scale_rotation_translation();
+                    json!({"translation":t.to_array(),"rotation":r.normalize().to_array()})});
+                world.push(json!({"op":"set_node_pose","id":id,"name":name,"pose":edit}));
+            }
+        }
+        self.step_external_legs(dt,world)?;
+        Ok(())
+    }
+
+    fn step_external_legs(&mut self,dt:f32,world:&mut Vec<serde_json::Value>)->Result<()> {
+        let mut next=HashSet::new();
+        if self.leg_targets.values().any(|v|v.enabled()) {
+            let mut receivers=vec![];
+            for (&id,(who,key,_)) in &self.leg_readers {
+                let frame=if self.primary_spawner==Some(*who) {self.player_locator} else {World::locator(self,*who)};
+                if self.visible.contains(who) && let Some((p,q))=frame {
+                    receivers.push((id,key.clone(),glam::Mat4::from_rotation_translation(glam::Quat::from_array(q).normalize(),glam::Vec3::from_array(p))));
+                }
+            }
+            for (id,key,m) in receivers {
+                let lib=&self.leg_libraries[&key];
+                let cmd=world.iter().rev().find(|w|w["op"]=="set_animation" && w["id"]==id);
+                let joints=lib.evaluate(&mut self.leg_readers.get_mut(&id).unwrap().2,cmd,dt)?;
+                let mut hits=vec![];
+                for leg in crate::external_legs::legs(&lib.base,&joints,m).into_iter().flatten(){
+                    let pos=leg.global[2].w_axis.truncate();let a=pos+glam::Vec3::Y*0.35;let b=a-glam::Vec3::Y;
+                    self.leg_rays+=1;
+                    let hit=self.leg_targets.iter().filter(|(target,_)|**target!=id).filter_map(|(_,t)|t.cast(a,b)).min_by(|a,b|a.0.total_cmp(&b.0));
+                    let Some((t,n))=hit else{continue};
+                    if self.ground.character_ray(a.to_array(),b.to_array()).is_some_and(|h|h.t<=t){continue}
+                    let contact=a.lerp(b,t);
+                    if let Some(edits)=leg.solve(contact+n*leg.rest_sole,n){hits.extend(edits);self.leg_contacts+=1;}
+                }
+                for (name,r) in hits {
+                    next.insert((id,name.clone()));
+                    world.push(json!({"op":"set_node_pose","id":id,"name":name,"pose":{"rotation":r.to_array()}}));
+                }
+            }
+        }
+        for (id,name) in self.leg_overrides.difference(&next){
+            world.push(json!({"op":"set_node_pose","id":id,"name":name,"pose":null}));
+        }
+        self.leg_overrides=next;Ok(())
+    }
+    fn party_actor(&self, name: u32) -> u32 {
+        self.party_roles.get(&name).copied().unwrap_or(name)
+    }
     fn set_visible(&mut self, name: u32, visible: bool) -> bool {
+        let name = self.party_actor(name);
         let Some(ids) = self.entities.get(&name) else { return false };
         for id in ids {
             self.ops.push(json!({"op": "set_visible", "id": id, "visible": visible}));
@@ -772,19 +942,109 @@ impl Stage {
                         _ => 0,
                     };
                     agent.archetype = archetype;
+                    if self.party_spawners.contains(&name) {
+                        agent.faction = Some(0);
+                    }
                     if let Some((a, _, w)) = self.combat.as_ref().and_then(|c| c.npc_weapon(archetype)) {
+                        agent.config.skills = a.granted_skills;
                         agent.max_hit_points = a.health.max(1) as f32;
                         agent.hit_points = agent.max_hit_points;
                         agent.gun.ammo = w.map_or(30, |w| w.clip.max(1));
                     }
                     self.agents.agents.insert(name, agent);
+                    // Native spawn config +0x30 (NPC +0x17e4): 0x1e303c
+                    // reads the authored intro; 0x1b5ef0 selects it over
+                    // the default active/ambient entry animation.
+                    if let Some(Property::Str(clip)) = World::property(self, name, 0x388f178a) {
+                        World::animate(self, name, sid(&clip), &Default::default());
+                    }
                 }
             }
         }
     }
 
-    /// Step the vehicles' orders and move their objects.
-    /// Read pad 0 from the keyboard (`crate::pad`) and note press times.
+    fn update_rope_collision(&mut self) {
+        self.rope_collision_until.retain(|name, until| {
+            let disabled = self.now < *until && self.visible.contains(name);
+            for id in self.entities.get(name).into_iter().flatten() {
+                self.ground.enable_character_collision(*id, !disabled);
+            }
+            disabled
+        });
+    }
+
+    fn limit_walk_step(&self, position: [f32; 3], step: glam::Vec3) -> glam::Vec3 {
+        let Some(to) = self.walk_destination else { return step };
+        let delta = to - glam::Vec3::from_array(position);
+        step.clamp_length_max(glam::Vec2::new(delta.x, delta.z).length())
+    }
+    fn finish_walk_step(&mut self, position: [f32; 3]) {
+        let Some(to) = self.walk_destination else { return };
+        let delta = to - glam::Vec3::from_array(position);
+        if glam::Vec2::new(delta.x, delta.z).length() <= 0.04 && delta.y.abs() <= 0.35 {
+            self.walk_destination = None;
+        }
+    }
+    fn advance_time(&mut self, real: f64, rate: f32) {
+        self.now += (real - self.real_seconds).max(0.) * f64::from(rate);
+        self.real_seconds = real;
+    }
+
+    /// Retail 0x559290 remaps only cover mode 5 to follow mode 1. Other
+    /// camera sources never enter this path. 0x33b970 chooses cover profile,
+    /// 0x33c0f8 builds its signed horizontal shoulder from the contact basis.
+    fn off_balance_frame(&self,player:glam::Vec3)->Option<glam::Vec3>{
+        let (id,until)=self.off_balance?;
+        if (self.now*300.).round() as i64>until{return None;}
+        let s=self.spawners.get(&id)?;
+        let placed=|s:&scene::SpawnerRecord|glam::Mat4::from_rotation_translation(glam::Quat::from_array(s.rotation).normalize(),glam::Vec3::from_array(s.position));
+        // Some spawners are pure locators, not drawable entities: their
+        // parent's current frame still carries the original stored placement.
+        let mut m=placed(s);let mut parent=s.parent.as_deref();let mut which=id;
+        for _ in 0..16{
+            if let Some(&p)=self.poses.get(&which){m=p*placed(self.spawners.get(&which)?).inverse()*m;break}
+            let Some(s)=parent.and_then(|n|self.spawners.get(&sid(n))) else{break};
+            which=sid(&s.name);parent=s.parent.as_deref();
+        }
+        // PPU 0x65bbb8: target = spawner position + 3m along its rotated +Z.
+        (m.transform_point3(glam::Vec3::Z*3.)-player).try_normalize()
+    }
+    fn cover_camera_offset(&self, active: bool, settings: &crate::camera_settings::CameraSettings) -> glam::Vec3 {
+        if !active || self.cover_camera_off_until.is_some_and(|end| (self.now*300.).round() as i64 <= end) {
+            return glam::Vec3::ZERO;
+        }
+        let Some(c)=&self.player_cover_point else {return glam::Vec3::ZERO};
+        let normal=glam::Vec3::new(c.direction.x,0.,c.direction.z).normalize_or_zero();
+        let tangent=glam::Vec3::Y.cross(normal);
+        let sign=match c.kind { 0|3=>1., 1|2=>-1., _=>return glam::Vec3::ZERO };
+        tangent*(sign*settings.cover_side[usize::from(c.kind>=2)])
+    }
+    fn follow_settings(&self, mut base: crate::camera_settings::CameraSettings) -> crate::camera_settings::CameraSettings {
+        if let Some((until, distance, fov)) = self.follow_profile
+            && (self.now * 300.).round() as i64 <= until {
+            base.distance = distance;
+            base.fov_h = fov;
+        }
+        base
+    }
+
+    fn apply_script_camera(&mut self, view: &mut serde_json::Value) {
+        // sub_353DD8 stores the locator. sub_352940 requests its application
+        // by the camera update; the lens and clipping planes stay with the camera.
+        if std::mem::take(&mut self.restore_camera_pending)
+            && let Some((eye, forward, up)) = self.saved_camera_locator
+        {
+            view["eye"] = json!(eye);
+            view["target"] = json!((glam::Vec3::from_array(eye) + glam::Vec3::from_array(forward)).to_array());
+            view["up"] = json!(up);
+        }
+        if let Some(point) = self.camera_aim_point
+            && let Ok(eye) = serde_json::from_value::<[f32; 3]>(view["eye"].clone())
+            && glam::Vec3::from_array(eye).distance_squared(glam::Vec3::from_array(point)) > f32::EPSILON
+        {
+            view["target"] = json!(point);
+        }
+    }
     fn read_pad(&mut self, input: &InputFrame) {
         self.pad = crate::pad::Pad::read(&self.pad, input);
         for (_, bit) in crate::pad::KEYS.iter().filter(|(_, v)| self.pad.pressed & v != 0) {
@@ -879,7 +1139,7 @@ impl Stage {
                 continue;
             };
             let region = s.properties.iter().find_map(|(_, v)| match v {
-                crate::ss::Property::Str(n) => self.regions.iter().find(|(r, _, _)| &r.name == n).map(|(r, _, _)| r.id),
+                crate::ss::Property::Str(n) => self.regions.iter().find(|(r, _)| &r.name == n).map(|(r, _)| r.id),
                 _ => None,
             });
             // A hint with a region holds while the player is inside; one
@@ -1018,6 +1278,20 @@ impl Stage {
         }
     }
 
+    fn vox_speaker_keys(&self, speaker: u32) -> Vec<u32> {
+        // The speaker's character keys the track: the player is Drake;
+        // other speakers by their art group (`soldier-a`, `elena`, …).
+        let mut keys = Vec::new();
+        if speaker == sid("player") {
+            keys.push(sid("drake"));
+        }
+        if let Some(art) = self.spawners.get(&self.party_actor(speaker)).and_then(|s| s.art_group.as_deref()) {
+            keys.push(sid(art));
+            keys.extend(art.rsplit_once('-').map(|(head, _)| sid(head)));
+        }
+        keys
+    }
+
     fn log(&mut self, line: String) {
         if self.log.len() >= MAX_LOG {
             self.log.remove(0);
@@ -1027,6 +1301,7 @@ impl Stage {
 }
 
 impl World for Stage {
+    fn real_seconds(&self) -> f64 { self.real_seconds }
     fn now(&self) -> f64 {
         self.now
     }
@@ -1037,28 +1312,78 @@ impl World for Stage {
         self.levels.contains(&level)
     }
     fn object_spawned(&self, name: u32) -> bool {
-        self.visible.contains(&name)
+        if name == sid("player") && self.player_locator.is_some() { return true }
+        let name = self.party_actor(name);
+        self.party_spawners.contains(&name) || self.visible.contains(&name)
     }
     fn spawn(&mut self, name: u32) -> bool {
+        let name = self.party_actor(name);
+        if self.spawners.contains_key(&name) && self.party_roles.values().any(|&s| s == name) { self.party_spawners.insert(name); }
+        if !self.visible.contains(&name) && self.detached_platforms.remove(&name) {
+            self.poses.remove(&name);
+        }
         self.set_visible(name, true);
         self.spawners.contains_key(&name)
     }
     fn kill(&mut self, name: u32) -> bool {
-        self.set_visible(name, false)
+        let name = self.party_actor(name);
+        let party = self.party_spawners.remove(&name);
+        let killed = self.set_visible(name, false) || party;
+        if killed {
+            *self.binding_generations.entry(name).or_default() += 1;
+            self.predicted_bindings.remove(&name);
+            for &id in self.entities.get(&name).into_iter().flatten(){self.ground.predict_bound_motion(id,false);}
+            self.frozen_nonphysical_bindings.remove(&name);
+            for &id in self.entities.get(&name).into_iter().flatten() {self.ground.freeze_nonphysical_binding(id,false);}
+        }
+        killed
     }
     fn npc(&self, name: u32) -> Option<bool> {
+        let name = self.party_actor(name);
         (self.npc_spawners.contains(&name) && self.visible.contains(&name)).then(|| self.npc_dead.contains(&name))
     }
     fn npc_killed(&self, name: u32) -> bool {
+        let name = self.party_actor(name);
         self.npc_dead.contains(&name)
     }
     fn npc_die(&mut self, name: u32) -> bool {
-        self.npc(name).is_some() && self.npc_dead.insert(name)
+        let name = self.party_actor(name);
+        if self.npc(name).is_some() && self.npc_dead.insert(name) {
+            self.npc_death_events.push(name);
+            true
+        } else { false }
     }
     fn npc_alive_count(&self) -> u32 {
         self.npc_spawners.iter().filter(|n| self.npc(**n) == Some(false)).count() as u32
     }
+    fn external_leg_contact(&mut self,who:u32,on:bool) {
+        let who=self.party_actor(who);
+        if let Some(ids)=self.entities.get(&who) {
+            for id in ids {if let Some(t)=self.leg_targets.get_mut(id){t.allow(on);}}
+        }
+    }
+    fn secondary_gadgetry(&mut self, who:u32, enabled:bool) {
+        let who=self.party_actor(who);
+        for (_,(_,_,g)) in self.accessories.iter_mut().filter(|(_,v)|v.0==who) {g.set_enabled(enabled);}
+    }
+    fn reset_primary_actor(&mut self) {
+        // Both 0x576428 and get-player (0x575744) check the exact same
+        // live process handle + incarnation, not its static spawn record.
+        if self.player_locator.take().is_none(){return;}
+        self.primary_destroyed=true;
+        if let Some(spawner)=self.primary_spawner.take(){
+            self.set_visible(spawner,false);
+            self.animations.remove(&spawner);
+        }
+        self.animations.remove(&sid("player"));
+        self.player_regions.clear();
+        self.player_requests.clear();
+        self.player_support=None;
+        self.player_speed=None;
+        self.walk_destination=None;
+    }
     fn joint_locator(&self, object: u32, joint: u32) -> Option<([f32; 3], [f32; 4])> {
+        let object = self.party_actor(object);
         let local = *self.joints.get(&object)?.get(&joint)?;
         let (t, q) = World::locator(self, object)?;
         let m = glam::Mat4::from_rotation_translation(glam::Quat::from_array(q).normalize(), glam::Vec3::from_array(t)) * local;
@@ -1169,15 +1494,18 @@ impl World for Stage {
         }
     }
     fn object_type(&self, name: u32) -> Option<u32> {
+        let name = self.party_actor(name);
         self.spawners.get(&name).map(|s| s.process_type)
     }
     fn player_state(&self) -> Option<u32> {
         self.player_state
     }
     fn properties(&self, spawner: u32, prop: u32) -> Vec<Property> {
+        let spawner = self.party_actor(spawner);
         self.spawners.get(&spawner).map(|s| s.properties.iter().filter(|(k, _)| *k == prop).map(|(_, v)| v.clone()).collect()).unwrap_or_default()
     }
     fn place(&mut self, name: u32, position: [f32; 3], rotation: [f32; 4]) {
+        let name = self.party_actor(name);
         let q = glam::Quat::from_array(rotation).normalize();
         let t = glam::Vec3::from_array(position);
         self.poses.insert(name, glam::Mat4::from_rotation_translation(q, t));
@@ -1191,18 +1519,19 @@ impl World for Stage {
             self.ops.push(json!({"op": "set_transform", "id": e, "transform": {"translation": position, "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]}}));
         }
     }
+    fn sync_mp_voices(&mut self, voices: crate::vox::VoxTable) {
+        self.mp_vox=Some(Arc::new(voices));
+    }
+    fn preroll_speech(&mut self, speaker: u32, id: u32) {
+        if let Some(lines) = self.mp_vox.as_ref().filter(|t| t.vox.contains_key(&id)).or(self.vox.as_ref()).and_then(|t| t.track_lines(id, &self.vox_speaker_keys(speaker))) {
+            for line in lines.iter().take(16) {
+                if self.speech_prerolls.len() < 64 && !self.speech_prerolls.contains(line) { self.speech_prerolls.push(line.clone()); }
+            }
+        }
+    }
     fn say(&mut self, speaker: u32, id: u32) -> bool {
-        let Some(table) = self.vox.clone() else { return false };
-        // The speaker's character keys the track: the player is Drake;
-        // other speakers by their art group (`soldier-a`, `elena`, …).
-        let mut keys = Vec::new();
-        if speaker == sid("player") {
-            keys.push(sid("drake"));
-        }
-        if let Some(art) = self.spawners.get(&speaker).and_then(|s| s.art_group.as_deref()) {
-            keys.push(sid(art));
-            keys.extend(art.rsplit_once('-').map(|(head, _)| sid(head)));
-        }
+        let Some(table) = self.mp_vox.as_ref().filter(|t|t.vox.contains_key(&id)).or(self.vox.as_ref()).cloned() else { return false };
+        let keys = self.vox_speaker_keys(speaker);
         self.speech_pick = self.speech_pick.wrapping_add(1);
         let Some(line) = table.line(id, &keys, self.speech_pick) else { return false };
         self.speech_requests.push((speaker, line.to_owned()));
@@ -1223,11 +1552,12 @@ impl World for Stage {
         self.sound_requests.retain(|r| r.0 != handle);
         self.sound_stops.push(handle);
     }
+    fn request_audio_rain(&mut self, level: i32) { self.audio_rain.request(level); }
     fn set_mixer(&mut self, mixer: u32) {
         self.mixer = Some(mixer);
     }
     fn speaking(&self, speaker: u32) -> bool {
-        self.speaking.get(&speaker).is_some_and(|end| self.now < *end)
+        self.speaking.get(&speaker).is_some_and(|end| self.real_seconds < *end)
     }
     fn stop_speaking(&mut self, speaker: u32) {
         self.speaking.remove(&speaker);
@@ -1250,7 +1580,7 @@ impl World for Stage {
         self.render_override = choice;
     }
     fn frame_seconds(&self) -> f32 {
-        if self.frame_seconds > 0. { self.frame_seconds } else { 1. / 30. }
+        self.frame_seconds
     }
     fn display_hud(&mut self, name: Option<u32>) {
         match name {
@@ -1349,9 +1679,11 @@ impl World for Stage {
         true
     }
     fn stop_animation(&mut self, object: u32) {
+        let object = self.party_actor(object);
         self.animations.remove(&object);
     }
     fn set_animation_speed(&mut self, object: u32, speed: f32) -> bool {
+        let object = self.party_actor(object);
         if !self.entities.contains_key(&object) && object != sid("player") {
             return false;
         }
@@ -1415,6 +1747,36 @@ impl World for Stage {
         }
         best.map(|(_, s, d)| (s, d))
     }
+    fn player_ground_snow_contacts(&self) -> Result<u32> {
+        if !self.ground.has_snow_receiver { return Ok(0); }
+        let excluded = ["WaterfallDeath", "DeadInWater", "WaterDeath", "Death", "Edge",
+                        "EdgeAim", "EdgeAimNew", "PeekOver", "Jump"];
+        if self.player_state.is_some_and(|s| excluded.iter().any(|k|sid(k)==s)) { return Ok(0); }
+        let (Some(pose),Some((pos,rot)))=(&self.foot_pose,self.player_locator) else {return Ok(0)};
+        let to_world=glam::Mat4::from_rotation_translation(glam::Quat::from_array(rot),glam::Vec3::from_array(pos));
+        let joints=pose.snow_joints();
+        let mut mask=0;
+        for (i,p) in crate::snow_contact::PROBES.iter().enumerate() {
+            let [Some(a),Some(b)]=p.joints.map(|j|joints[j]) else {continue};
+            let c=to_world.transform_point3(a.lerp(b,p.lerp));
+            if self.ground.sphere_cast(c,-glam::Vec3::Y*0.05,p.radius)?
+                    .is_some_and(|h| h.pat & crate::collision::PAT_SNOW != 0) {mask|=1<<i;}
+        }
+        Ok(mask)
+    }
+    fn player_ankles(&self) -> Option<[glam::Vec3; 2]> {
+        self.foot_pose.as_ref()?.sample()
+    }
+    fn player_clip(&self, clip: u32) -> Option<&crate::player::ClipInfo> {
+        self.player_clips.get(&clip)
+    }
+    fn stumble_clearance(&self, position: glam::Vec3, direction: glam::Vec3, distance: f32) -> Result<bool> {
+        let start = position + glam::Vec3::Y * 1.5;
+        let ahead = direction * distance;
+        if self.ground.sphere_cast(start, ahead, 0.5)?.is_some() { return Ok(false); }
+        let floor = self.ground.sphere_cast(start + ahead, -glam::Vec3::Y * 2., 0.5)?;
+        Ok(floor.is_some_and(|hit| hit.normal[1] >= 0.707 && hit.pat & (1 << 6) == 0))
+    }
     fn player_speed(&self) -> Option<f32> {
         self.player_speed
     }
@@ -1430,7 +1792,7 @@ impl World for Stage {
         (glam::Vec3::from_array(p).distance(glam::Vec3::from_array(point)) <= reach).then_some((p, q))
     }
     fn button_press_interval(&self, pad: u32, button: u32) -> f32 {
-        if pad != 0 {
+        if pad > 1 {
             return f32::MAX;
         }
         match self.pad_presses.get(&button) {
@@ -1439,7 +1801,9 @@ impl World for Stage {
         }
     }
     fn pad_buttons(&self, pad: u32) -> [u32; 3] {
-        if pad == 0 { [self.pad.held, self.pad.pressed, self.pad.released] } else { [0; 3] }
+        // Retail pad-get-info(1) reads the primary local controller at +2196.
+        // Slot zero remains available to script paths using the default pad.
+        if pad <= 1 { [self.pad.held, self.pad.pressed, self.pad.released] } else { [0; 3] }
     }
     fn camera_frame(&self) -> Option<([f32; 3], [f32; 4])> {
         let (eye, forward, _, _) = self.camera_view?;
@@ -1448,6 +1812,66 @@ impl World for Stage {
     }
     fn camera_forward(&self) -> Option<[f32; 3]> {
         self.camera_view.map(|(_, f, _, _)| f)
+    }
+    fn explosion_impulse(&mut self,object:u32,position:[f32;3],strength:f32)->Result<()> {
+        let object=self.party_actor(object);
+        for &id in self.entities.get(&object).into_iter().flatten(){self.ground.explosion_impulse(id,glam::Vec3::from_array(position),strength)?;}
+        Ok(())
+    }
+    fn predict_on_physics_driven(&mut self,object:u32,on:bool)->bool {
+        let object=self.party_actor(object);
+        if !self.object_spawned(object){return false;}
+        if on {self.predicted_bindings.insert(object);} else {self.predicted_bindings.remove(&object);}
+        for &id in self.entities.get(&object).into_iter().flatten(){self.ground.predict_bound_motion(id,on);}
+        true
+    }
+    fn freeze_nonphysical_binding(&mut self,object:u32,freeze:bool)->bool {
+        let object=self.party_actor(object);
+        if !self.object_spawned(object) {return false;}
+        if freeze {self.frozen_nonphysical_bindings.insert(object);} else {self.frozen_nonphysical_bindings.remove(&object);}
+        for &id in self.entities.get(&object).into_iter().flatten() {self.ground.freeze_nonphysical_binding(id,freeze);}
+        true
+    }
+    fn set_focusable(&mut self, object: u32, grapple: bool, enabled: bool) -> bool {
+        if object == sid("player") && self.player_locator.is_some() {
+            if grapple { self.player_grappled = enabled; } else { self.player_focus_ignored = enabled; }
+            return true;
+        }
+        let Some(agent) = self.agents.get_mut(object) else { return false };
+        if grapple { agent.grappled = enabled; } else { agent.ignored = enabled; }
+        true
+    }
+    fn set_rope_collision_timeout(&mut self, object: u32, seconds: Option<f32>) -> bool {
+        if !matches!(self.object_type(object), Some(TYPE_WALL_ROPE | TYPE_FREE_ROPE | 0xe35d_a4e7))
+            || !self.visible.contains(&object) { return false; }
+        if let Some(seconds) = seconds {
+            let duration = if seconds > 0. { seconds } else { 10. };
+            self.rope_collision_until.entry(object).or_insert(self.now + f64::from(duration));
+        } else if let Some(until) = self.rope_collision_until.get_mut(&object) {
+            *until = self.now;
+        }
+        true
+    }
+    fn detach_platform(&mut self, object: u32) -> bool {
+        if object == sid("player") && self.player_locator.is_some() {
+            self.player_request(crate::ss::player_natives::PlayerRequest::Unparent);
+            return true;
+        }
+        if !self.visible.contains(&object) { return false; }
+        // Keep the last evaluated world transform when its parent moves again.
+        self.held_frames.remove(&object);
+        self.detached_platforms.insert(object);
+        true
+    }
+    fn walk_player_to(&mut self, point: [f32; 3]) -> Option<u64> {
+        let target = glam::Vec3::from_array(point);
+        if !target.is_finite() || self.locator(sid("player")).is_none() { return None; }
+        self.walk_serial = self.walk_serial.wrapping_add(1);
+        self.walk_destination = Some(target);
+        Some(self.walk_serial)
+    }
+    fn player_walk_pending(&self, order: u64) -> bool {
+        self.walk_serial == order && self.walk_destination.is_some()
     }
     fn player_request(&mut self, request: crate::ss::player_natives::PlayerRequest) {
         self.player_requests.push(request);
@@ -1492,7 +1916,18 @@ impl World for Stage {
         let s = self.splines.get(&spline)?;
         Some(s.closest_distance(self.spline_frame(s).inverse().transform_point3(glam::Vec3::from_array(point))))
     }
+    fn binding_parent(&self, object: u32) -> Option<u32> {
+        let object = self.party_actor(object);
+        if object == sid("player") { return self.player_support(); }
+        if self.detached_platforms.contains(&object) { return None; }
+        self.spawners.get(&object)?.parent.as_deref().map(sid)
+    }
+    fn binding_generation(&self, object: u32) -> u64 {
+        let object = self.party_actor(object);
+        self.binding_generations.get(&object).copied().unwrap_or_default()
+    }
     fn locator(&self, name: u32) -> Option<([f32; 3], [f32; 4])> {
+        let name = self.party_actor(name);
         if name == sid("player") {
             return self.player_locator;
         }
@@ -1503,7 +1938,13 @@ impl World for Stage {
         self.spawners.get(&name).map(|s| (s.position, s.rotation))
     }
     fn property(&self, spawner: u32, prop: u32) -> Option<Property> {
-        self.spawners.get(&spawner)?.properties.iter().find(|(k, _)| *k == prop).map(|(_, v)| v.clone())
+        let spawner = self.party_actor(spawner);
+        let properties = if let Some(s) = self.spawners.get(&spawner) {
+            &s.properties
+        } else {
+            &self.regions.iter().find(|(region, _)| region.id == spawner)?.0.properties
+        };
+        properties.iter().find(|(k, _)| *k == prop).map(|(_, v)| v.clone())
     }
     fn fade(&mut self, color: [f32; 3], alpha: f32, seconds: f32) {
         self.fade_color = color.map(|c| (c.clamp(0., 1.) * 255.) as u8);
@@ -1517,19 +1958,45 @@ impl World for Stage {
     }
     fn camera(&mut self, name: u32, _seconds: f32) {
         self.camera = Some(name);
+        self.directed_camera = None;
         self.log(format!("camera {name:08x}{}", if self.spawners.contains_key(&name) { "" } else { " (no spawner)" }));
+    }
+    fn set_e3_loading_screen(&mut self, enabled: bool) {
+        self.e3_loading_screen = enabled;
+    }
+    fn select_balance_spawner(&mut self,name:u32){self.off_balance=Some((name,(self.now*300.).round() as i64+9));}
+    fn suppress_cover_camera(&mut self) { self.cover_camera_off_until=Some((self.now*300.).round() as i64+9); }
+    fn set_follow_profile(&mut self, distance: f32, horizontal_fov: f32) {
+        // 0x13B5C8 -> 0x15FA7C. The owner submits the profile for 30 + 9
+        // ticks of the native 300 Hz clock and can renew it on each call.
+        self.follow_profile = Some(((self.now * 300.).round() as i64 + 39, distance, horizontal_fov));
+    }
+    fn animated_camera(&mut self, owner: u32) {
+        self.camera = Some(owner);
+        self.directed_camera = Some(owner);
+        self.log(format!("animated camera owner {owner:08x}"));
+    }
+    fn store_camera_locator(&mut self) {
+        self.saved_camera_locator = self.camera_view.map(|(eye, forward, up, _)| (eye, forward, up));
+    }
+    fn restore_camera_locator(&mut self) {
+        self.restore_camera_pending = true;
+    }
+    fn set_camera_aim_point(&mut self, point: Option<[f32; 3]>) {
+        self.camera_aim_point = point;
     }
     fn camera_disable(&mut self, name: Option<u32>) {
         self.log(format!("camera release {:?}", name.map(|n| format!("{n:08x}"))));
         if name.is_none() || name == self.camera {
             self.camera = None;
+            self.directed_camera = None;
         }
     }
     fn set_visible(&mut self, object: u32, visible: bool) -> bool {
         Stage::set_visible(self, object, visible)
     }
     fn in_region(&self, object: u32, region: u32) -> bool {
-        self.regions.iter().any(|(r, _, _)| r.id == region && self.holds(r, object))
+        self.regions.iter().any(|(r, _)| r.id == region && self.holds(r, object))
     }
     fn object_on_object(&self, object: u32, support: u32) -> bool {
         object == sid("player") && self.player_support.is_some_and(|body| self.entities.get(&support).is_some_and(|ids| ids.contains(&body)))
@@ -1550,26 +2017,56 @@ impl World for Stage {
     }
     fn player_controls(&mut self, enabled: bool) {
         self.controls = Some(enabled);
+        self.blocked_buttons = 0;
+    }
+
+    fn player_control_mask(&mut self, mask: u32) {
+        // The native filter (0x5b67a8, 0x5b67c4) tests these bits separately.
+        // The train's rs-disable-circle and rs-disable-x state scripts select
+        // the corresponding actions while traversal and camera input continue.
+        const BLOCK_CIRCLE: u32 = 2;
+        const BLOCK_CROSS: u32 = 4;
+        self.player_controls(mask & !(BLOCK_CIRCLE | BLOCK_CROSS) == 0);
+        if mask & BLOCK_CIRCLE != 0 {
+            self.blocked_buttons |= crate::pad::CIRCLE;
+        }
+        if mask & BLOCK_CROSS != 0 {
+            self.blocked_buttons |= crate::pad::CROSS;
+        }
     }
     fn sticks(&self, pad: u32) -> [f32; 4] {
-        if pad == 0 { [self.pad.left[0], self.pad.left[1], self.pad.right[0], self.pad.right[1]] } else { [0.; 4] }
+        if pad <= 1 { [self.pad.left[0], self.pad.left[1], self.pad.right[0], self.pad.right[1]] } else { [0.; 4] }
     }
     fn animate(&mut self, object: u32, clip: u32, options: &crate::ss::Animate) -> bool {
+        let object = self.party_actor(object);
         if object != sid("player") && !self.entities.contains_key(&object) {
             return false;
         }
-        self.held.remove(&object);
-        self.animations.insert(object, ScriptAnimation { clip, options: options.clone(), start: self.now, duration: None, looping: false, source: None, root: None, failed: false, speed: self.animation_speeds.get(&object).copied().unwrap_or(1.), base: 0. });
+        self.held_frames.remove(&object);
+        self.animations.insert(object, ScriptAnimation { clip, options: options.clone(), start: self.now, duration: None, looping: false, source: None, collision_clip: None, root: None, clip_reference: glam::Mat4::IDENTITY, directed_clip: None, failed: false, speed: self.animation_speeds.get(&object).copied().unwrap_or(1.), base: 0. });
         true
     }
     fn animation_wait_complete(&self, object: u32) -> bool {
+        let object = self.party_actor(object);
         // SimpleAnimator::Update signals waiters on the first crossing even
         // when the clip continues looping (sub_162640 -> sub_7BF338).
         self.animations.get(&object).is_none_or(|a| {
             a.failed || a.duration.is_some_and(|d| a.elapsed(self.now) >= d)
         })
     }
+    fn update_ap_ref(&mut self, object: u32, frame: ([f32; 3], [f32; 4]), binding: Option<crate::ss::FrameBinding>) {
+        let object = self.party_actor(object);
+        if let Some(anim) = self.animations.get_mut(&object) {
+            anim.options.locator = Some(frame);
+            anim.options.binding = binding;
+            if let Some((_, _, base)) = &mut anim.root {
+                let locator = glam::Mat4::from_rotation_translation(glam::Quat::from_array(frame.1).normalize(), frame.0.into());
+                *base = locator * anim.clip_reference.inverse();
+            }
+        }
+    }
     fn animation_phase(&self, object: u32) -> Option<f32> {
+        let object = self.party_actor(object);
         let a = self.animations.get(&object)?;
         if a.failed {
             return None;
@@ -1592,6 +2089,7 @@ struct TaskPlan {
     /// Allies' continue spawners (`continue-flynn-steam-vault-1`) and the
     /// camera's.
     continue_allies: Vec<String>,
+    continue_roles: Vec<(u32, String)>,
     continue_camera: Option<String>,
     /// Level names whose packages load (subnode level, caches, world,
     /// then the displayed levels of the world's load regions).
@@ -1603,8 +2101,42 @@ struct TaskPlan {
     menu: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LoadingBackdrop { Clear, Black, DiscImage(&'static str) }
+
+impl LoadingBackdrop {
+    fn select(black: bool, loading: bool, requested: bool, language: Option<u32>) -> Self {
+        // sub_14AC78 selects German for language 3 and English for every
+        // other language, irrespective of the additional DDS files on disc.
+        if loading && requested {
+            return Self::DiscImage(if language == Some(3) { "boot1/cont.ger.dds" } else { "boot1/cont.eng.dds" });
+        }
+        if black { Self::Black } else { Self::Clear }
+    }
+
+    fn layer(self) -> serde_json::Value {
+        let paint = match self {
+            Self::DiscImage(file) => json!({"kind": "image", "asset": format!("{MAIN}/{file}")}),
+            Self::Clear | Self::Black => json!({"kind": "solid", "color": [0, 0, 0, if self == Self::Black { 255 } else { 0 }]}),
+        };
+        json!({"op": "put", "layer": {"id": BACKDROP_LAYER, "order": [-100, 0], "rect": [0, 0, SCREEN[0], SCREEN[1]], "paint": paint}})
+    }
+}
+
 /// The mounted disc data and the presented level.
+struct OpenJournal {id:u32,hero_source:VfsPath,draws:usize,scale:Option<f32>,start:f64,opening:f32,closing:f32,close_at:Option<f64>,idle:bool}
+
+#[derive(Default)]
+struct RainDraw {
+    job:Vec<u8>, table:Vec<u32>, package:Option<String>,
+    materials:HashMap<u32,crate::precipitation::draw::Material>, entities:Vec<u32>,
+    previous:Option<(glam::Vec3,glam::Mat4,f32)>, last:Option<(u32,usize)>, problem:Option<String>,
+}
 struct Session {
+    rain_draw:RainDraw,
+    journal: Option<OpenJournal>,
+    last_body_mask:Vec<u8>,
+    last_reflection_plane:Option<[f32;4]>,
     mount: ArchiveMount,
     /// Level names of `pak22.txt` in native order, with their packages.
     levels: Vec<(String, Vec<String>)>,
@@ -1615,6 +2147,13 @@ struct Session {
     start_ms: u64,
     triangles: usize,
     packages: Vec<String>,
+    /// Load-region records indexed into the live stage geometry. Schemes
+    /// run at the native query point, not on every region in a world.
+    load_volumes: Vec<(usize, crate::region::LoadRegion, Option<u32>, glam::Vec3)>,
+    task_origin: glam::Vec3,
+    active_load_volumes: Vec<usize>,
+    /// First new records/regions when streaming into an already running task.
+    stream_from: Option<(usize, usize)>,
     /// Spawned entities and their uploaded models.
     entities: Vec<(u32, VfsPath)>,
     next_model: u32,
@@ -1635,7 +2174,6 @@ struct Session {
     plan: Option<TaskPlan>,
     stage: Stage,
     records: Vec<SpawnerRecord>,
-    ground: Ground,
     player: Option<Player>,
     started: bool,
     /// Baked light probes of the loaded levels.
@@ -1651,8 +2189,7 @@ struct Session {
     /// A movie started at its task change, over the level load.
     movie_early: Option<String>,
     movie_waiting_for_sound: Option<String>,
-    /// Whether the black backdrop is up.
-    backdrop: bool,
+    backdrop: LoadingBackdrop,
     ui: Option<Ui>,
     /// The `text1.psarc` common catalog of the configured language.
     catalog: Option<Vec<u8>>,
@@ -1678,7 +2215,6 @@ struct Session {
     anim_table: Option<crate::anim_state::StateTable>,
     anim_graph: Option<crate::anim_tree::Graph>,
     /// The player rig's clips by name `StringId`.
-    player_clips: HashMap<u32, crate::player::ClipInfo>,
     /// `spawn-character.bin` package lists, and the NPC rigs loaded from
     /// them by skeleton package.
     characters: Vec<crate::characters::Character>,
@@ -1690,6 +2226,7 @@ struct Session {
     player_gun: crate::combat::Gun,
     /// The weapon `player_gun` is loaded for.
     gun_weapon: Option<u32>,
+    magazine_by_weapon: HashMap<u32,u32>,
     /// The player landed after a fatal drop; a script killed the player.
     fell: bool,
     scripted_death: bool,
@@ -1711,13 +2248,17 @@ struct Session {
     /// materials and textures, uploaded images by path and the last HUD
     /// presented.
     hud_defs: HashMap<u32, crate::hud::HudButton>,
+    reticles: HashMap<u32,crate::hud::Reticle>,
+    ammo_panels: HashMap<u32,crate::hud::AmmoPanel>,
+    ammo_quad_count: usize,
+    ammo_request: crate::hud::AmmoRequest,
     /// Follow and aim camera settings (`camera.bin`).
     camera_settings: crate::camera_settings::CameraSettings,
     /// The player's melee combo (`player-combos.bin`) and the one running.
     combo: Option<crate::combo::Combo>,
     combo_state: Option<crate::combo::ComboState>,
     hud_pak: Option<(Arc<crysirror_core::service::MemoryAssetReader>, Directory, HashMap<String, (u32, Option<u32>)>)>,
-    hud_images: HashMap<String, Option<(String, u32, u32)>>,
+    hud_images: HashMap<(String, bool), Option<(String, u32, u32)>>,
     hud_shown: String,
     /// A progress save exists (shows Continue).
     has_save: bool,
@@ -1733,6 +2274,9 @@ struct Session {
     sound_pending: Vec<u64>,
     /// Speech preparations in flight: speaker, channel, host ticket.
     speech_pending: Vec<(u32, u32, u64)>,
+    /// Bounded line cache; preparing a WAVE never opens a voice channel.
+    prepared_speech: std::collections::VecDeque<(String, Vec<u8>, f64)>,
+    preroll_hits: u64,
     /// Audio channels by speaker.
     speech_channels: HashMap<u32, u32>,
     npc_rigs: HashMap<String, Option<(crate::skeleton::Skeleton, Vec<crate::anim::Clip>)>>,
@@ -1754,6 +2298,8 @@ struct Session {
     particle_roles: HashMap<u32, String>,
     /// `particle.pak` materials, read on first use.
     particle_materials: Option<HashMap<u32, crate::particle::ParticleMaterial>>,
+    snow_trench: Option<crate::snow_surface::Trench>,
+    snow_submitted: u64,
     /// Uploaded particle textures by texture ID: path and atlas columns.
     particle_textures: HashMap<u32, Option<(String, u32)>>,
     particle_coverage: HashMap<u32, crysirror_vfx::TriplanarCoverage>,
@@ -1779,6 +2325,8 @@ struct Session {
 /// A clip uploaded as a single-clip animation library.
 #[derive(Clone, Debug)]
 struct LibraryClip {
+    directed_clip: Option<Arc<CameraClip>>,
+    collision_clip: Option<Arc<crysirror_asset::pbr::PbrModel>>,
     asset: String,
     name: String,
     seconds: f32,
@@ -1868,7 +2416,7 @@ fn npc_state(agent: &crate::npc::Agent) -> String {
 const FOLLOW_DISTANCE: f32 = 4.;
 
 /// Base movement, injured movement, wall ropes and hit reactions on the player rig.
-const PLAYER_CLIP_PACKAGES: &[&str] = &["proto.pak", "anim-proto-hurt.pak", "anim-proto-ropes.pak", "anim-sla-base.pak"];
+const PLAYER_CLIP_PACKAGES: &[&str] = &["proto.pak", "anim-proto-hurt.pak", "anim-proto-ropes.pak", "anim-sla-base.pak", "anim-warzone-rooftops-office.pak"];
 
 /// The world environment: the level's directional light and ambient term
 /// when known. Native intensities (0.9–19 on the installed levels) are
@@ -2044,6 +2592,10 @@ impl NaughtyDogVm {
             start_ms: now,
             triangles: 0,
             packages: Vec::new(),
+            load_volumes: Vec::new(),
+            task_origin: glam::Vec3::ZERO,
+            active_load_volumes: Vec::new(),
+            stream_from: None,
             entities: Vec::new(),
             next_model: 0,
             pending: Default::default(),
@@ -2055,9 +2607,10 @@ impl NaughtyDogVm {
             game: None,
             tasks: Vec::new(),
             plan: None,
-            stage: Stage::default(),
+            journal: None,last_body_mask:vec![],last_reflection_plane:None,
+            stage: Stage { rain_curve: storage.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/EBOOT.elf")?)
+                .ok().and_then(|r|crate::water::RainCurve::from_elf(r.as_ref()).ok()), ..Stage::default() },
             records: Vec::new(),
-            ground: Ground::default(),
             player: None,
             started: false,
             probes: Default::default(),
@@ -2068,7 +2621,7 @@ impl NaughtyDogVm {
             movie_video: false,
             movie_early: None,
             movie_waiting_for_sound: None,
-            backdrop: false,
+            backdrop: LoadingBackdrop::Clear,
             ui: None,
             catalog: None,
             free: false,
@@ -2082,11 +2635,12 @@ impl NaughtyDogVm {
             player_rig: None,
             anim_table: None,
             anim_graph: None,
-            player_clips: HashMap::new(),
             characters: Vec::new(),
             speech: None,
             has_save: false,
             hud_defs: HashMap::new(),
+            reticles:HashMap::new(),
+            ammo_panels: HashMap::new(), ammo_quad_count: 0, ammo_request: Default::default(),
             camera_settings: Default::default(),
             combo: None,
             combo_state: None,
@@ -2095,7 +2649,7 @@ impl NaughtyDogVm {
             hud_shown: String::new(),
             player_health: Default::default(),
             player_gun: Default::default(),
-            gun_weapon: None,
+            gun_weapon: None, magazine_by_weapon: HashMap::new(),
             fell: false,
             scripted_death: false,
             forced_fire: false,
@@ -2116,6 +2670,8 @@ impl NaughtyDogVm {
             last_motion_cue: None,
             sound_pending: Vec::new(),
             speech_pending: Vec::new(),
+            prepared_speech: Default::default(),
+            preroll_hits: 0,
             speech_channels: HashMap::new(),
             npc_rigs: HashMap::new(),
             npc_anim: None,
@@ -2128,6 +2684,8 @@ impl NaughtyDogVm {
             untextured: HashSet::new(),
             particle_roles: HashMap::new(),
             particle_materials: None,
+            snow_trench: None,rain_draw:Default::default(),
+            snow_submitted: 0,
             particle_textures: HashMap::new(),
             particle_coverage: HashMap::new(),
             effects: Vec::new(),
@@ -2148,7 +2706,10 @@ impl NaughtyDogVm {
             session.catalog = text.open(&catalog).ok().map(|r| read_all(r.as_ref(), 16 << 20)).transpose()?;
             let (_, dc) = registry.open(open("dc1.psarc")?, Some("sony/psarc"), &context)?;
             let modules = ArchiveMount::new(dc, context.clone())?;
-            let game = Game::boot(&modules, &mut session.stage)?;
+            let mut game = Game::boot(&modules, &mut session.stage)?;
+            if self.config.task.is_some() {
+                game.rt.reset_starting_weapons()?; // original chapter-select path
+            }
             match crate::game::ModuleSource::read(&modules, "vox").and_then(|b| crate::vox::VoxTable::parse(&b)) {
                 Ok(t) => session.stage.vox = Some(Arc::new(t)),
                 Err(e) => session.stage.log(format!("vox.bin: {e:#}")),
@@ -2171,7 +2732,11 @@ impl NaughtyDogVm {
                 Ok(c) => session.combo = Some(c),
                 Err(e) => session.stage.log(format!("player-combos.bin: {e:#}")),
             }
-            session.hud_defs = crate::game::ModuleSource::read(&modules, "hud-settings").and_then(|b| crate::hud::parse(&b)).unwrap_or_else(|e| {
+            session.hud_defs = crate::game::ModuleSource::read(&modules, "hud-settings").and_then(|b| {
+                session.ammo_panels=crate::hud::ammo_panels(&b)?;
+                session.reticles=crate::hud::reticles(&b)?;
+                crate::hud::parse(&b)
+            }).unwrap_or_else(|e| {
                 session.stage.log(format!("hud-settings.bin: {e:#}"));
                 HashMap::new()
             });
@@ -2256,7 +2821,7 @@ impl NaughtyDogVm {
         let s = &n.subnodes[sub];
         // A subnode without a level (most movies) loads nothing.
         if s.level.is_empty() {
-            return Ok(TaskPlan { name, level: String::new(), continue_player: None, continue_allies: Vec::new(), continue_camera: None, levels: Vec::new(), regions: Vec::new(), menu: false });
+            return Ok(TaskPlan { name, level: String::new(), continue_player: None, continue_allies: Vec::new(), continue_roles: Vec::new(), continue_camera: None, levels: Vec::new(), regions: Vec::new(), menu: false });
         }
         // The EBOOT's main-menu manager (`sub_98478`) loads `menu-temple`
         // and views it through a fixed camera (`sub_98634`,
@@ -2264,7 +2829,7 @@ impl NaughtyDogVm {
         // the localized logo board drawn as 2D art. `menu-temple`'s `cache`
         // list preloads the first story level and is not displayed.
         if matches!(s.manager, crate::task::Manager::MainMenu) {
-            return Ok(TaskPlan { name, level: MENU_LEVEL.into(), continue_player: None, continue_allies: Vec::new(), continue_camera: None, levels: vec![MENU_LEVEL.into()], regions: Vec::new(), menu: true });
+            return Ok(TaskPlan { name, level: MENU_LEVEL.into(), continue_player: None, continue_allies: Vec::new(), continue_roles: Vec::new(), continue_camera: None, levels: vec![MENU_LEVEL.into()], regions: Vec::new(), menu: true });
         }
         let mut levels = vec![s.level.clone()];
         for c in session.all_levels.get(&s.level).map(|l| l.caches.as_slice()).unwrap_or_default() {
@@ -2275,12 +2840,15 @@ impl NaughtyDogVm {
         if !n.world.is_empty() && !levels.contains(&n.world) {
             levels.push(n.world.clone());
         }
-        Ok(TaskPlan { name, level: s.level.clone(), continue_player: s.continue_player.clone(), continue_allies: s.continue_allies.clone(), continue_camera: s.continue_camera.clone(), levels, regions: Vec::new(), menu: false })
+        Ok(TaskPlan { name, level: s.level.clone(), continue_player: s.continue_player.clone(), continue_allies: s.continue_allies.clone(), continue_roles: s.continue_roles.clone(), continue_camera: s.continue_camera.clone(), levels, regions: Vec::new(), menu: false })
     }
 
     /// Unload the presented level and queue the packages of the current
     /// level (viewer) or task subnode.
     fn begin(&self, host: &mut dyn HostServices, session: &mut Session) -> Result<()> {
+        session.last_body_mask.clear();
+        session.last_reflection_plane=None;
+        if let Some(b)=session.journal.take(){host.release_model(self.client,&b.hero_source)?;}
         let mut world = vec![environment(None, None)];
         for (id, asset) in session.entities.drain(..) {
             world.push(json!({"op": "despawn", "id": id}));
@@ -2293,11 +2861,16 @@ impl NaughtyDogVm {
         }
         session.triangles = 0;
         session.packages.clear();
+        session.load_volumes.clear();
+        session.task_origin=glam::Vec3::ZERO;
+        session.active_load_volumes.clear();
+        session.stream_from = None;
+        session.stage.camera_eye = None;
         session.bounds = None;
         session.start = None;
         session.lit = false;
         session.records.clear();
-        session.ground = Ground::default();
+        session.stage.ground = Ground::default();
         session.player = None;
         session.started = false;
         session.probes = Default::default();
@@ -2316,8 +2889,23 @@ impl NaughtyDogVm {
             layers.push(json!({"op": "remove", "id": MOVIE_LAYER}));
         }
         session.ui = None;
+        session.stage.walk_destination = None;
+        if let Some(pose) = &mut session.stage.foot_pose { pose.layers = Default::default(); }
+        session.stage.detached_platforms.clear();
+        session.stage.binding_generations.clear();
+        session.stage.frozen_nonphysical_bindings.clear();
+        session.stage.predicted_bindings.clear();
+        session.stage.rope_collision_until.clear();
+        session.stage.player_grappled = false;
+        session.stage.player_focus_ignored = false;
         session.stage.spawners.clear();
         session.stage.npc_spawners.clear();
+        session.stage.party_spawners.clear();
+        session.stage.party_roles.clear();
+        session.stage.player_locator = None;
+        session.stage.follow_profile = None;
+        session.stage.cover_camera_off_until=None;
+        session.stage.player_cover_point=None;
         session.stage.npc_dead.clear();
         session.stage.agents = Default::default();
         session.stage.vehicles = Default::default();
@@ -2331,16 +2919,26 @@ impl NaughtyDogVm {
         session.stage.navigation.clear();
         session.stage.water.clear();
         session.stage.cover.clear();
+        for id in session.rain_draw.entities.drain(..){world.push(json!({"op":"despawn","id":id}));}
+        session.rain_draw.previous=None;session.rain_draw.last=None;
         session.stage.entities.clear();
+        session.stage.accessories.clear();session.stage.accessory_rigs.clear();
+        session.stage.leg_targets.clear();session.stage.leg_surfaces.clear();session.stage.leg_readers.clear();
+        session.stage.leg_libraries.clear();session.stage.leg_overrides.clear();
+        session.stage.leg_rays=0;session.stage.leg_contacts=0;
         session.stage.instance_params.clear();
         session.npcs.clear();
         session.stage.animations.clear();
-        session.stage.held.clear();
+        session.stage.held_frames.clear();
         session.stage.camera = None;
+        session.stage.directed_camera = None;
         session.stage.camera_animations.clear();
         session.stage.poses.clear();
+        session.stage.off_balance=None;
         session.stage.regions.clear();
         session.stage.player_regions.clear();
+        session.stage.camera_script_regions.clear();
+        session.stage.region_origins.clear();
         session.entity_rigs.clear();
         session.stage.visible.clear();
         session.stage.ops.clear();
@@ -2350,7 +2948,11 @@ impl NaughtyDogVm {
             // A task restarts the script runtime from the booted modules.
             if let (Some(modules), Some(game)) = (&session.modules, &mut session.game) {
                 if !game.rt.inner.procs.is_empty() {
+                    // The PPU keeps the player's saved state across level
+                    // loads; rebuilding script processes must not drop it.
+                    let progress = crate::save::Progress::capture(&game.rt);
                     *game = Game::boot(modules, &mut session.stage)?;
+                    progress.restore(&mut game.rt)?;
                 }
             }
             let plan = Self::plan(session)?;
@@ -2408,7 +3010,12 @@ impl NaughtyDogVm {
             let read_ms = started.elapsed().as_millis();
             let directory = Directory::read(package.as_ref())?;
             let loaded = crate::mesh::Loaded::read(package.as_ref(), PACKAGE_LIMIT)?;
-            let meshes = scene::meshes_of(&loaded, &directory)?;
+            let package_origin=crate::region::package_origin(&loaded)?;
+            if loaded.directory.items.iter().any(|i|i.kind=="LEVEL_OFFSET_1") &&
+                session.plan.as_ref().and_then(|p|session.all_levels.get(&p.level)).is_some_and(|l|l.packages.contains(&package_name)){
+                session.task_origin=package_origin;
+            }
+            let mut meshes = scene::meshes_of(&loaded, &directory)?;
             session.stage.log(format!("load timing {package_name}: read {read_ms} ms, decoded {} ms", started.elapsed().as_millis()));
             if session.game.is_some() {
                 if let Some(item) = directory.items.iter().find(|i| i.kind == "LIGHT_TABLE_1") {
@@ -2430,7 +3037,7 @@ impl NaughtyDogVm {
             for item in directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
                 for s in scene::spawner_records(&loaded, item.payload_offset as usize)? {
                     session.stage.spawners.insert(sid(&s.name), s.clone());
-                    if s.process_type == sid("Soldier") {
+                    if s.process_type == sid("Soldier") || s.process_type == sid("SlaBeast") {
                         session.stage.npc_spawners.insert(sid(&s.name));
                     }
                     if let Some(art) = s.art_group.clone() {
@@ -2468,11 +3075,11 @@ impl NaughtyDogVm {
                     crate::collision::Object::default()
                 });
                 if native.triangles.is_empty() {
-                    session.ground.add(&meshes);
+                    session.stage.ground.add(&meshes);
                 } else {
-                    session.ground.add_collision(&native.triangles);
+                    session.stage.ground.add_collision(&native.triangles);
                 }
-                session.ground.add_edges(&native.features.edges);
+                session.stage.ground.add_edges(&native.features.edges);
                 session.stage.cover.extend(native.features.corners.iter().filter_map(crate::nav::cover));
                 match crate::nav::nav_meshes(&loaded, &directory) {
                     Ok(meshes) => meshes.into_iter().for_each(|m| session.stage.navigation.add(m)),
@@ -2492,13 +3099,17 @@ impl NaughtyDogVm {
                             // Their enter/exit lambdas run in the script VM
                             // with the package mapped.
                             let base = match session.game.as_mut() {
-                                Some(game) if regions.iter().any(|r| r.enter.is_some() || r.exit.is_some()) => game.rt.dc.map_package(sid(&package_name), &loaded.data, loaded.pointers()).ok(),
+                                Some(game) if regions.iter().any(|r| r.enter.is_some() || r.exit.is_some() || r.inside.is_some()) => Some(game.rt.dc.map_package(sid(&package_name), &loaded.data, loaded.pointers())?),
                                 _ => None,
                             };
                             let at = |o: Option<usize>| base.zip(o).and_then(|(b, o)| u32::try_from(o).ok().map(|o| b + o));
+                            let first=session.stage.regions.len();
+                            for (i,r) in regions.iter().enumerate(){
+                                if r.categories.contains(&0x7f9f90df){session.stage.region_origins.insert(first+i,package_origin);}
+                            }
                             session.stage.regions.extend(regions.into_iter().map(|r| {
-                                let (enter, exit) = (at(r.enter), at(r.exit));
-                                (r, enter, exit)
+                                let callbacks = [at(r.enter), at(r.inside), at(r.exit)];
+                                (r, callbacks)
                             }));
                         }
                         Err(e) => session.stage.log(format!("{package_name}: trigger regions: {e:#}")),
@@ -2507,9 +3118,23 @@ impl NaughtyDogVm {
                 if let Some(item) = directory.items.iter().find(|i| i.kind == "REGION_TREE") {
                     let regions = crate::region::load_regions(&loaded, item.payload_offset as usize)?;
                     if !regions.is_empty() {
-                        self.apply_load_regions(session, &package_name, &loaded, &regions)?;
+                        let game = session.game.as_mut().context("load-region runtime")?;
+                        let base = game.rt.dc.map_package(sid(&package_name), &loaded.data, loaded.pointers())?;
+                        for region in regions {
+                            let id = sid(&region.name);
+                            if let Some(i) = session.stage.regions.iter().rposition(|(r, _)| r.id == id && r.categories.contains(&sid("camera"))) {
+                                let scheme = region.scheme.map(|off| u32::try_from(off).map(|offset| base + offset)).transpose()?;
+                                session.load_volumes.push((i, region, scheme,package_origin));
+                            }
+                        }
                     }
                 }
+            }
+            // Water has its own 40-byte vertex stream, NOT PM_COLLECTION.
+            // Append only after deriving ground/cover from solid geometry.
+            match crate::water::reflection_receivers(&loaded,&directory) {
+                Ok(receivers)=>meshes.extend(receivers),
+                Err(e)=>session.stage.log(format!("{package_name}: water receivers: {e:#}")),
             }
             let sky = if package_name.starts_with("sky-") { scene::sky_texture(&meshes, package.as_ref(), &directory)? } else { None };
             if let Some(image) = sky {
@@ -2535,7 +3160,27 @@ impl NaughtyDogVm {
             }
         }
         session.stage.log(format!("load timing {what}: {} ms", started.elapsed().as_millis()));
-        if session.pending.is_empty() {
+        // Wait for the checkpoint's spawners before selecting a start
+        // point. World packages are not guaranteed to arrive last.
+        if session.pending.is_empty() && !session.started && !session.load_volumes.is_empty() {
+            let start = session.plan.as_ref().and_then(|plan| {
+                plan.continue_camera.iter().chain(plan.continue_player.iter())
+                    .find_map(|name| session.stage.spawners.get(&sid(name)).map(|s| s.position))
+            }).or_else(|| session.start.as_ref().map(|cam| cam.position));
+            if let Some(point) = start { self.update_load_regions(session, point)?; }
+        }
+        if session.pending.is_empty() && session.started {
+            // Entering a new volume must not respawn the player, reset the
+            // current VM or replay this checkpoint's on-start callback.
+            if let Some((records, regions)) = session.stream_from.take() {
+                session.stage.ground.prepare();
+                if let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) {
+                    game.start(modules, &mut session.stage, &session.records[records..])?;
+                    Self::start_region_scripts_from(game, &session.stage, regions)?;
+                }
+                world.append(&mut session.stage.ops);
+            }
+        } else if session.pending.is_empty() {
             let (lo, hi) = session.bounds.unwrap_or(([-5.; 3], [5.; 3]));
             let (center, size): ([f32; 3], f32) = (std::array::from_fn(|k| (lo[k] + hi[k]) * 0.5), (0..3).map(|k| hi[k] - lo[k]).fold(0., f32::max));
             session.camera.speed = (size * 0.05).clamp(2., 50.);
@@ -2568,7 +3213,12 @@ impl NaughtyDogVm {
     fn upload_meshes(&self, host: &mut dyn HostServices, session: &mut Session, name: &str, path: &str, mut meshes: Vec<crate::mesh::Mesh>, package: &dyn AssetReader, directory: &Directory, world: &mut Vec<serde_json::Value>) -> Result<()> {
         // `to_glb` refuses a model over the import limit; split on either.
         let probes = (!session.probes.is_empty()).then_some(&session.probes);
-        let glb = scene::document_lit(name, &meshes, package, directory, MAX_TEXTURE, probes, None)?.to_glb().ok().filter(|g| g.len() <= MODEL_LIMIT);
+        let encoded=scene::document_lit(name, &meshes, package, directory, MAX_TEXTURE, probes, None)?.to_glb();
+        let glb=match encoded {
+            Ok(glb) if glb.len()<=MODEL_LIMIT=>Some(glb),
+            Err(e) if meshes.len()<=1=>return Err(e).with_context(|| format!("{name}: single mesh export")),
+            _=>None,
+        };
         let Some(glb) = glb else {
             ensure!(meshes.len() > 1, "{name}: one mesh exceeds the model limit");
             let second = meshes.split_off(meshes.len() / 2);
@@ -2599,9 +3249,12 @@ impl NaughtyDogVm {
         if let Some((a, b)) = session.stage.render_override {
             return Some(a ^ b.map_or(0, |(b, t)| b.rotate_left(7) ^ t.to_bits()));
         }
-        let regions = &session.stage.regions;
-        let eye = session.stage.camera_eye?;
-        regions.iter().find(|(r, _, _)| r.render_settings.is_some() && session.stage.holds_point(r, eye)).and_then(|(r, _, _)| r.render_settings)
+        Self::camera_region_settings(&session.stage)
+    }
+
+    fn camera_region_settings(stage: &Stage) -> Option<u32> {
+        let eye = stage.camera_eye?;
+        stage.regions.iter().find(|(r, _)| r.render_settings.is_some() && stage.holds_point(r, eye)).and_then(|(r, _)| r.render_settings)
     }
 
     fn render_settings(session: &Session) -> Option<crate::render_settings::RenderSettings> {
@@ -2617,10 +3270,10 @@ impl NaughtyDogVm {
         let regions = &session.stage.regions;
         // Render-settings regions are `camera` regions: tested at the
         // camera (the eye of the last presented camera).
-        let held = regions.iter().filter(|(r, _, _)| r.render_settings.is_some()).find(|(r, _, _)| session.player.is_some() && session.stage.camera_eye.is_some_and(|eye| session.stage.holds_point(r, eye)));
+        let held = regions.iter().filter(|(r, _)| r.render_settings.is_some()).find(|(r, _)| session.player.is_some() && session.stage.camera_eye.is_some_and(|eye| session.stage.holds_point(r, eye)));
         // Without a player (the menu) the level's first record applies;
         // with one, only a region holding it selects a record.
-        let region = held.or_else(|| if session.player.is_none() { regions.iter().find(|(r, _, _)| r.render_settings.is_some()) } else { None })?;
+        let region = held.or_else(|| if session.player.is_none() { regions.iter().find(|(r, _)| r.render_settings.is_some()) } else { None })?;
         let name = region.0.render_settings?;
         let settings = crate::render_settings::read(dc, name).ok().flatten();
         settings
@@ -2643,12 +3296,7 @@ impl NaughtyDogVm {
         let ambient_scale = settings.map_or(1., |s| s.ambient_scale) * UNBAKED_AMBIENT;
         let mut env = json!({"op": "set_environment", "environment": {"show_sky": session.sky.is_some(), "intensity": if session.sky.is_some() || session.probe_environment.is_some() { 1. } else { (lum * 4.).clamp(0.02, 1.) }, "ambient": e.map(|v| (v * ambient_scale).clamp(0., 16.)), "sun": sun, "tonemap": "filmic"}});
         match settings {
-            // The area's tonemap: Hable's curve with its constants and
-            // bias; the camera adapts (`tonemap-adaption-time`, light range
-            // ±4 stops) with a constant compensation calibrated against the
-            // original title screen. The record's key (`tonemap-manual-
-            // exposure-value`) and the native exposure modes (`sub_ABB33C`
-            // caller) are not applied.
+            // Each area supplies the Hable curve and its own exposure method.
             Some(s) => {
                 let t = s.tonemap;
                 if s.sun_shadow_distance > 0. {
@@ -2656,7 +3304,15 @@ impl NaughtyDogVm {
                 }
                 env["environment"]["baked_vertex_scale"] = json!(s.baked_vertex_scale.max(0.));
                 env["environment"]["filmic_curve"] = json!({"shoulder": t.shoulder, "linear": t.linear, "angle": t.angle, "toe": t.toe, "toe_numerator": t.toe_numerator, "toe_denominator": t.toe_denominator, "white": t.white, "exposure_bias": t.exposure_bias});
-                env["environment"]["auto_exposure"] = json!({"min_log2": -8.0, "max_log2": 8.0, "speed_up": 3.0, "speed_down": 1.0, "compensation": EXPOSURE_CALIBRATION});
+                // Native mode zero (PPU 0x7BB020) computes 2^manualEV and
+                // never samples luminance for its gain. The shared exposure
+                // setting is already expressed in stops. Other native modes
+                // still use the adapter's approximate metering.
+                if t.exposure_method == Some(0) {
+                    env["environment"]["exposure"] = json!(t.manual_exposure);
+                } else {
+                    env["environment"]["auto_exposure"] = json!({"min_log2": -8.0, "max_log2": 8.0, "speed_up": 3.0, "speed_down": 1.0, "compensation": EXPOSURE_CALIBRATION});
+                }
                 env["environment"]["grading"] = json!({"color_filter": s.tint.map(|v| v.clamp(0., 4.))});
                 // The record's fog as the fog writer (`sub_7587F8`) sets it
                 // up: opacity `density·(1 − e^(−(a·b)²))` with
@@ -2808,9 +3464,28 @@ impl NaughtyDogVm {
         }
     }
 
+    fn start_region_scripts(game: &mut crate::game::Game, stage: &Stage) -> Result<()> {
+        Self::start_region_scripts_from(game, stage, 0)
+    }
+
+    fn start_region_scripts_from(game: &mut crate::game::Game, stage: &Stage, first: usize) -> Result<()> {
+        for (region, _) in &stage.regions[first..] {
+            if let Some(script) = region.state_script && game.rt.process_by_name(region.id).is_none() {
+                // Region processes are independent, like spawner processes in Game::start.
+                // Retain the diagnostic without freezing all unrelated script tracks.
+                if !game.rt.dc.symbols.contains_key(&script) {
+                    game.rt.inner.error(format!("region {} state script {script:#010x} is not loaded", region.name));
+                    continue;
+                }
+                game.rt.spawn(region.id, script, Some(region.id)).with_context(|| format!("region {} state script {script:#010x}", region.name))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Place the player and start the level's state-script processes.
     fn start_task(&self, session: &mut Session, world: &mut Vec<serde_json::Value>) -> Result<()> {
-        session.ground.prepare();
+        session.stage.ground.prepare();
         // The environment follows the player's render-settings region, so
         // it is set once the player stands (the menu has none).
         session.player = None;
@@ -2829,7 +3504,7 @@ impl NaughtyDogVm {
             Self::update_effects(session, world);
             session.stage.log(line);
             let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) else { return Ok(()) };
-            if let Err(e) = game.start(modules, &mut session.stage, &session.records) {
+            if let Err(e) = game.start(modules, &mut session.stage, &session.records).and_then(|n| { Self::start_region_scripts(game, &session.stage)?; Ok(n) }) {
                 session.script_error = Some(format!("{e:#}"));
             }
             world.append(&mut session.stage.ops);
@@ -2847,9 +3522,20 @@ impl NaughtyDogVm {
         }
         // The task's allies (Flynn in the museum) appear at their continue
         // spawners.
+        for (role, spawner) in &plan.continue_roles {
+            let source = sid(spawner);
+            if session.stage.spawners.contains_key(&source) {
+                session.stage.party_roles.insert(*role, source);
+            }
+        }
         for ally in &plan.continue_allies {
             if session.stage.spawners.contains_key(&sid(ally)) {
-                session.stage.set_visible(sid(ally), true);
+                let name = sid(ally);
+                session.stage.party_spawners.insert(name);
+                if let Some(agent) = session.stage.agents.get_mut(name) {
+                    agent.faction = Some(0);
+                }
+                session.stage.set_visible(name, true);
                 session.stage.log(format!("ally {ally}"));
             }
         }
@@ -2859,7 +3545,7 @@ impl NaughtyDogVm {
         let anim = session.anim_table.as_ref().filter(|_| entity.is_some()).map(|t| crate::player::Controller::new(t, yaw));
         // The camera starts behind the player (eye offset `(-sin, cos)` of
         // the view yaw opposite the facing `(sin, cos)` of the yaw).
-        let mut player = Player { entity, position, yaw, fall: 0., view_yaw: std::f32::consts::PI - yaw, view_pitch: -0.25, controls: true, anim, air_top: None, view_distance: FOLLOW_DISTANCE, aiming: None, aim_blend: 0., platform: None, grip: None, leap: None, regrab: 0., rope: None, wall_rope: None, transfer_from: None, wall_flight: None };
+        let mut player = Player { entity, position, yaw, fall: 0., view_yaw: std::f32::consts::PI - yaw, view_pitch: -0.25, controls: true, blocked_buttons: 0, anim, air_top: None, view_distance: FOLLOW_DISTANCE, aiming: None, aim_blend: 0., platform: None, grip: None, leap: None, pipe: None, regrab: 0., rope: None, wall_rope: None, transfer_from: None, wall_flight: None };
         // The continue camera spawner sets the starting view direction
         // (eye offset `(-sin y · cos p, -sin p, cos y · cos p)` from the head).
         if let Some(c) = camera {
@@ -2874,15 +3560,15 @@ impl NaughtyDogVm {
         // on the hanging car's rail) starts hanging from it: the spawner
         // marks the grab point.
         let at = glam::Vec3::from_array(position);
-        let edge = session.ground.edges_near(at, 0.3).into_iter().min_by(|a, b| crate::ground::segment_distance(at, a.1.p0, a.1.p1).total_cmp(&crate::ground::segment_distance(at, b.1.p0, b.1.p1)));
+        let edge = session.stage.ground.edges_near(at, 0.3).into_iter().min_by(|a, b| crate::ground::segment_distance(at, a.1.p0, a.1.p1).total_cmp(&crate::ground::segment_distance(at, b.1.p0, b.1.p1)));
         match (edge, player.anim.as_mut()) {
             (Some((index, e, body)), Some(c)) => {
-                player.grip = Some(Grip { body, edge: index, s: (at - e.p0).dot((e.p1 - e.p0).normalize_or_zero()).clamp(0., (e.p1 - e.p0).length()), climb: None });
+                player.grip = Some(Grip { body, edge: index, s: (at - e.p0).dot((e.p1 - e.p0).normalize_or_zero()).clamp(0., (e.p1 - e.p0).length()) });
                 c.hang(0.);
                 session.stage.log(format!("player hangs from edge {index} of {body:?}"));
             }
             _ => {
-                let below = session.ground.height(position[0], position[2], position[1] + 1.);
+                let below = session.stage.ground.height(position[0], position[2], position[1] + 1.);
                 // A spawn more than 8 m above the next surface keeps its
                 // height.
                 if let Some(h) = below.filter(|h| position[1] - h <= 8.) {
@@ -2893,17 +3579,30 @@ impl NaughtyDogVm {
         session.stage.player_locator = Some((player.position, glam::Quat::from_rotation_y(player.yaw).to_array()));
         session.stage.camera_eye = Some([player.position[0], player.position[1] + 1.5, player.position[2]]);
         session.player = Some(player);
+        // Player constructor 0x5106c4 selects the resident SP profile.
+        let r=&mut session.combat_rng;
+        *r^=*r<<13;*r^=*r>>17;*r^=*r<<5;
+        let roll=(*r>>8) as f32 / 16777216.;
+        session.stage.primary_destroyed=false;
+        session.stage.primary_spawner=spawner.as_ref().map(|s|sid(&s.name));
+        if let Some(g)=session.game.as_mut() {
+            use crate::grenade_director::{SINGLE_PLAYER,Director,Profile};
+            let mut d=Director::default();
+            d.select(SINGLE_PLAYER,Profile::read(&g.rt.dc,SINGLE_PLAYER,5.)?);
+            d.enable(roll);
+            g.rt.inner.game.grenade_director=d;
+        }
         if let Some(env) = Self::level_environment(session) {
             world.push(env);
         }
         session.stage.log(format!("task {} level {}: player at {:?}", plan.name, plan.level, position));
         let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) else { return Ok(()) };
-        match game.start(modules, &mut session.stage, &session.records) {
+        match game.start(modules, &mut session.stage, &session.records).and_then(|n| { Self::start_region_scripts(game, &session.stage)?; Ok(n) }) {
             Ok(n) => session.stage.log(format!("{n} state-script processes")),
             Err(e) => session.script_error = Some(format!("{e:#}")),
         }
         world.append(&mut session.stage.ops);
-        world.push(Self::follow(session.player.as_mut().expect("player"), &session.ground, &session.camera_settings, 0.));
+        world.push(Self::follow(session.player.as_mut().expect("player"), &session.stage.ground, &session.stage.follow_settings(session.camera_settings), 0.));
         session.started = true;
         Ok(())
     }
@@ -2921,14 +3620,14 @@ impl NaughtyDogVm {
         // a longer movie is skipped and its task completes.
         if reader.len()? > MAX_WORLD_VIDEO {
             session.soundtrack.stop_movie(host, self.client)?;
-            session.movie = Some(session.stage.now);
+            session.movie = Some(session.stage.real_seconds);
             session.stage.log(format!("movie {name}.m2v exceeds the {} MiB world-video read limit; skipped", MAX_WORLD_VIDEO >> 20));
             return Ok(None);
         }
         let seconds = movie_seconds(reader.as_ref())?;
         session.soundtrack.start_movie(host, self.client, name)?;
         let picture_ms = session.soundtrack.picture_time(host, self.client)?;
-        session.movie = Some(session.stage.now + seconds - picture_ms as f64 / 1000.);
+        session.movie = Some(session.stage.real_seconds + seconds - picture_ms as f64 / 1000.);
         session.movie_waiting_for_sound = (picture_ms < 0).then(|| path.clone());
         session.movie_video = true;
         session.stage.log(format!("movie {name}.m2v {seconds:.1} s"));
@@ -2945,8 +3644,16 @@ impl NaughtyDogVm {
         let Some(game) = session.game.as_mut() else { return Ok(()) };
         let Some(at) = game.rt.inner.task else { return Ok(()) };
         let sub = game.rt.inner.tasks.nodes[at.0].subnodes[at.1].clone();
+        if let Some(index) = game.rt.start_task_process(at)? {
+            session.stage.log(format!("task script {} {:#010x} process {index}", sub.name, sub.state_script.unwrap_or_default()));
+        }
+        for side in game.rt.inner.tasks.parallel_scripts(at) {
+            if let Some(i) = game.rt.start_task_process(side)? {
+                session.stage.log(format!("parallel task {} process {i}", game.rt.inner.tasks.nodes[side.0].subnodes[side.1].name));
+            }
+        }
         if let Some(l) = sub.on_start {
-            if let Err(e) = game.rt.run_lambda(&mut session.stage, l, &[]) {
+            if let Err(e) = game.rt.run_lambda(&mut session.stage, l, &[sub.address]) {
                 session.stage.log(format!("start lambda of {}: {e:#}", sub.name));
             }
             if game.rt.inner.task_change.is_some() {
@@ -2962,7 +3669,7 @@ impl NaughtyDogVm {
                     world.push(video);
                     layers.push(layer);
                 }
-                None if session.movie.is_none() => session.movie = Some(session.stage.now),
+                None if session.movie.is_none() => session.movie = Some(session.stage.real_seconds),
                 None => {}
             },
             Manager::MessageDialog(key) => {
@@ -2975,10 +3682,11 @@ impl NaughtyDogVm {
                 session.ui = Some(Ui::Menu { stack: root.into_iter().collect(), selected: 0 });
             }
             Manager::None | Manager::Other(_) => {
-                if sub.level.is_empty() {
+                if sub.level.is_empty() && sub.state_script.is_none() {
                     let next = game_next(session, at);
                     if let Some(game) = session.game.as_mut() {
-                        game.rt.inner.task_change = next;
+                        game.rt.finish_task(&mut session.stage, at, true)?;
+                        game.rt.inner.task_change = game.rt.inner.task_change.or(next);
                     }
                 }
             }
@@ -3068,7 +3776,7 @@ impl NaughtyDogVm {
     /// emitter of each spawner's `particle-group` (see `crate::particle`).
     fn load_particles(&self, host: &mut dyn HostServices, session: &mut Session, spawners: &[SpawnerRecord], world: &mut Vec<serde_json::Value>) -> Result<()> {
         let globals = GLOBAL_PART_MODULES.iter().map(|n| sid(n)).filter(|_| session.game.is_some());
-        let wanted: Vec<u32> = session.stage.regions.iter().filter_map(|(r, _, _)| r.part_module).chain(globals).filter(|m| !session.part_modules.contains(m)).collect();
+        let wanted: Vec<u32> = session.stage.regions.iter().filter_map(|(r, _)| r.part_module).chain(globals).filter(|m| !session.part_modules.contains(m)).collect();
         if let Some(modules) = &session.modules {
             for module in wanted {
                 session.part_modules.insert(module);
@@ -3288,6 +3996,100 @@ impl NaughtyDogVm {
     /// Serve the scripts' particle requests (`spawn-particles-at-…`,
     /// `kill-particles`): effects are placed under their handle at the
     /// requested frame; attached effects do not follow the joint.
+    fn update_precipitation(&self,host:&mut dyn HostServices,session:&mut Session,camera:&serde_json::Value,world:&mut Vec<serde_json::Value>)->Result<()> {
+        use crate::precipitation::{self as rain, draw};
+        let g=session.game.as_ref().context("precipitation needs a game")?;
+        let gate=g.rt.inner.game.precipitation.enabled[0];
+        let area=session.stage.render_override.map(|(a,b)|b.filter(|(_,w)| *w>=0.5).map_or(a,|(bb,_)|bb)).or_else(||Self::camera_region_settings(&session.stage));
+        let profile=area.map(|id|rain::Profile::read(&g.rt.dc,id)).transpose()?.flatten();
+        let state=&mut session.rain_draw;
+        let Some(p)=profile.filter(|p|p.enabled&&gate) else {
+            for id in state.entities.drain(..){world.push(json!({"op":"despawn","id":id}));}
+            if state.last.take().is_some(){session.stage.log(format!("precipitation off gate={gate} area={area:x?}"));}
+            if std::env::var_os("ND_TRACE_PRECIP").is_some()&&g.rt.inner.frame%60==0{eprintln!("precipitation gate={gate} area={area:x?} area_enabled={:?}",profile.map(|p|p.enabled));}
+            state.previous=None;return Ok(())
+        };
+        if state.job.is_empty(){
+            let r=host.storage(self.client)?.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/EBOOT.elf")?)?;
+            let mut bytes=vec![0;0x6bf0];let mut n=0;
+            while n<bytes.len(){let k=r.read_at(0xc5e600+n as u64,&mut bytes[n..])?;ensure!(k!=0,"truncated precipitation job");n+=k;}
+            crate::precip_spu::Spu::from_job(&bytes)?;
+            let src=session.modules.as_ref().context("precipitation DC modules")?;
+            state.table=rain::materials(&crate::game::ModuleSource::read(src,"rain-snow")?)?;state.job=bytes;
+        }
+        let mid=*state.table.get(p.material_index as usize).context("precipitation material index")?;
+        if !state.materials.contains_key(&mid){
+            let path=package_path(&session.mount,"particle").context("original particle.pak")?;let reader=session.mount.open(&path)?;
+            let (image,sparkle,mut m)=draw::original_material(reader.as_ref(),PACKAGE_LIMIT,mid)?;
+            let tex=crysirror_scene::program::encode_texture(&crysirror_image::encode_png(&image)?)?;
+            session.next_model+=1; m.path=host.upload_model(self.client,0x4e44_0000+session.next_model,&tex)?.relative().into();
+            if let Some(sparkle)=sparkle{let tex=crysirror_scene::program::encode_texture(&crysirror_image::encode_png(&sparkle)?)?;session.next_model+=1;m.sparkle=Some(host.upload_model(self.client,0x4e44_0000+session.next_model,&tex)?.relative().into());}
+            if std::env::var_os("ND_TRACE_PRECIP").is_some(){eprintln!("precipitation atlas={mid:x} {}x{} alpha={} exponent={} colour={:?} shadow={:?}",image.width,image.height,m.alpha,m.exponent,m.color,m.shadow);}
+            state.materials.insert(mid,m);
+        }
+        if state.package.is_none(){session.next_model+=1;state.package=Some(host.upload_model(self.client,0x4e44_0000+session.next_model,&draw::package()?)?.relative().into());}
+        let cam:crysirror_scene::model::Camera=serde_json::from_value(camera.clone())?;
+        let e=glam::Vec3::from_array(cam.eye);let f=(glam::Vec3::from_array(cam.target)-e).normalize_or_zero();let up=glam::Vec3::from_array(cam.up);
+        let right=f.cross(up).normalize_or_zero();
+        let view=glam::Mat4::look_to_rh(e,f,up);let projection=cam.projection(SCREEN[0]as f32/SCREEN[1]as f32);
+        let vp=projection*view;let rel=projection*glam::Mat4::look_to_rh(glam::Vec3::ZERO,f,up);
+        let t=session.stage.now as f32;let (pe,pm,pt)=state.previous.unwrap_or((e,vp,t));
+        let mut packet=p.packet(e,pe,f,right,t,pt);
+        for(offset,m)in [(128,view),(192,pm),(256,vp)]{for(j,x)in m.to_cols_array().into_iter().enumerate(){packet[offset+4*j..offset+4*j+4].copy_from_slice(&x.to_be_bytes());}}
+        let points=session.stage.rain_curve.as_ref().context("installed precipitation curve")?.job_points();
+        let quads=crate::precip_spu::geometry(&state.job,&points,&packet)?;
+        state.previous=Some((e,vp,t));let a=area.unwrap();
+        if state.last.is_none_or(|(old,_)|old!=a) || std::env::var_os("ND_TRACE_PRECIP").is_some()&&g.rt.inner.frame%30==0 {
+            session.stage.log(format!("original precipitation area={a:#x} material={mid:#x} kind={} quads={} time={t:.3}",p.kind,quads.len()));
+            if std::env::var_os("ND_TRACE_PRECIP").is_some(){eprintln!("original precipitation area={a:#x} material={mid:#x} kind={} quads={} time={t:.3}",p.kind,quads.len());}
+        }
+        state.last=Some((a,quads.len()));let omit=std::env::var_os("ND_DIAG_OMIT_PRECIPITATION_DRAW").is_some();
+        let batches=if omit {0}else{quads.len().div_ceil(draw::BATCH)};
+        while state.entities.len()>batches{world.push(json!({"op":"despawn","id":state.entities.pop().unwrap()}));}
+        for(idx,b)in quads.chunks(draw::BATCH).take(batches).enumerate(){
+            let spec=draw::spec(state.package.as_ref().unwrap(),&state.materials[&mid],rel,e,b);
+            if let Some(&id)=state.entities.get(idx){world.push(json!({"op":"set_program","id":id,"program":spec}));}
+            else{session.next_model+=1;let id=0x100+session.next_model;world.push(json!({"op":"spawn","entity":{"id":id,"name":"original primary precipitation","geometry":crysirror_scene::model::Geometry::Program(spec)}}));state.entities.push(id);}
+        }
+        Ok(())
+    }
+
+    fn update_snow_surface(session: &mut Session, world: &mut Vec<serde_json::Value>, force: bool) -> Result<()> {
+        let Some(game)=session.game.as_ref() else {return Ok(())};
+        let prints=&game.rt.inner.game.ground_prints;
+        if prints.submitted==0 {
+            if session.snow_submitted!=0 {
+                world.push(json!({"op":"set_projected_normals","field":null}));
+                session.snow_submitted=0;
+            }
+            return Ok(());
+        }
+        if !force && prints.submitted==session.snow_submitted { return Ok(()); }
+        if session.snow_trench.is_none() {
+            let modules=session.modules.as_ref().context("snow print DC modules")?;
+            let rain=crate::game::ModuleSource::read(modules,"rain-snow")?;
+            let path=package_path(&session.mount,"particle").context("missing original particle.pak")?;
+            let reader=session.mount.open(&path)?;
+            session.snow_trench=Some(crate::snow_surface::load(&rain,reader.as_ref(),PACKAGE_LIMIT)?);
+        }
+        let trench=session.snow_trench.as_ref().unwrap();
+        let stamps=prints.entries.iter().filter(|p|p.material_kind==2).map(|p|
+            crysirror_scene::surface_print::Stamp {
+                center:p.center,forward:p.direction,
+                // The stored footprint scales multiply the data definition.
+                // Exact console SPU clip bounds are tracked separately.
+                half_extents:[p.scales[0]*trench.authored[0],trench.authored[2],p.scales[1]*trench.authored[1]],
+            }).collect();
+        let field=crysirror_scene::surface_print::ProjectedNormals{kernel:trench.kernel.clone(),stamps};
+        field.validate()?;
+        // Paired diagnostic: remove only the receiver normal contribution,
+        // without changing the original process, stamp ring, input, or camera.
+        let field=std::env::var_os("ND_DIAG_OMIT_GROUND_PRINT_DRAW").is_none().then_some(field);
+        world.push(json!({"op":"set_projected_normals","field":field}));
+        session.snow_submitted=prints.submitted;
+        Ok(())
+    }
+
     fn serve_particle_requests(session: &mut Session, world: &mut Vec<serde_json::Value>) {
         for request in std::mem::take(&mut session.stage.particle_requests) {
             match request {
@@ -3322,7 +4124,15 @@ impl NaughtyDogVm {
         let Some(eye) = session.stage.camera_eye.map(glam::Vec3::from_array).or_else(|| session.start.as_ref().map(|c| glam::Vec3::from_array(c.position))) else { return };
         let mut order: Vec<(f32, usize)> = session.effects.iter().enumerate().filter(|(_, e)| session.stage.visible.contains(&e.spawner)).map(|(i, e)| (e.at.distance(eye), i)).filter(|(d, _)| *d <= EFFECT_RANGE).collect();
         order.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let wanted: HashSet<usize> = order.into_iter().take(MAX_EFFECTS).map(|(_, i)| i).collect();
+        // Diagnostic render isolation only. Keep ordinary culling/selection and
+        // the script-visible owners intact; don't backfill masked effects
+        // with emitters that did not appear in the unfiltered frame.
+        static EXCLUDED: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        let excluded = EXCLUDED.get_or_init(|| std::env::var("ND_DIAGNOSTIC_EXCLUDE_VFX_MATCH").ok().filter(|s| !s.is_empty()));
+        let wanted: HashSet<usize> = order.into_iter().take(MAX_EFFECTS).map(|(_, i)| i).filter(|&i|
+            !excluded.as_deref().is_some_and(|pattern| pattern=="*" ||
+                session.effects[i].entity["name"].as_str().is_some_and(|name|name.contains(pattern)))
+        ).collect();
         for (i, e) in session.effects.iter_mut().enumerate() {
             match (e.live, wanted.contains(&i)) {
                 (false, true) => world.push(json!({"op": "spawn", "entity": e.entity})),
@@ -3380,7 +4190,7 @@ impl NaughtyDogVm {
     /// Whether the segment between two points is free of level and prop
     /// collision.
     fn clear_line(session: &Session, from: glam::Vec3, to: glam::Vec3) -> bool {
-        session.ground.raycast(from.to_array(), to.to_array()).is_none_or(|t| t >= 0.98)
+        session.stage.ground.raycast(from.to_array(), to.to_array()).is_none_or(|t| t >= 0.98)
     }
 
     /// NPC perception and fire, the player's shots, health and death
@@ -3388,8 +4198,8 @@ impl NaughtyDogVm {
     fn step_combat(&self, session: &mut Session, dt: f32) {
         use crate::combat::{CHARACTER_HEIGHT, CHARACTER_RADIUS, aim_point, hit_chance, ray_capsule};
         let Some(data) = session.stage.combat.clone() else { return };
-        let pad = session.stage.pad;
         let Some(player) = session.player.as_ref() else { return };
+        let pad = session.stage.pad.filtered(player.controls, player.blocked_buttons);
         let (foot, controls) = (glam::Vec3::from_array(player.position), player.controls);
         let exposed = player.anim.as_ref().zip(session.anim_table.as_ref()).is_none_or(|(a, t)| a.mode(t) == crate::player::Mode::Ground);
         let invincible = session.game.as_ref().and_then(|g| g.rt.setting(crate::ss::player_natives::SETTING_INVINCIBLE)).is_some();
@@ -3409,20 +4219,39 @@ impl NaughtyDogVm {
         // NPCs: see the player, turn and fire bursts.
         let names: Vec<u32> = session.stage.agents.agents.keys().copied().collect();
         let chest = aim_point(foot);
+        let mut hostile_contact=false;
+        let mut grenade_candidates=Vec::new();
         let mut damage = 0.;
         for name in names {
             let Some(agent) = session.stage.agents.get(name).cloned() else { continue };
+            // A full-body, locator-bound scripted performance owns this NPC.
+            // Do not overlay autonomous aim, cover and weapon fire. Explicit
+            // script shots below still run; ordinary combat resumes afterwards.
+            if agent.faction == Some(0) || session.stage.animations.get(&name).is_some_and(|a| !a.failed && a.options.locator.is_some()
+                && a.duration.is_none_or(|d| a.sample_time(a.elapsed(session.stage.now), d).is_some())) {
+                continue;
+            }
             let eye = glam::Vec3::from_array(agent.position) + glam::Vec3::Y * CHARACTER_HEIGHT * 0.9;
             let (archetype, skill, weapon) = data.npc_weapon(agent.archetype).map_or((None, None, None), |(a, s, w)| (Some(a), s, w));
             let vision = archetype.map_or(30., |a| a.vision);
             let distance = eye.distance(chest);
-            let sees = distance < vision && !agent.ignored && Self::clear_line(session, eye, chest) && {
+            let sees = distance < vision && !session.stage.player_focus_ignored && Self::clear_line(session, eye, chest) && {
                 let to = chest - eye;
                 let forward = glam::Quat::from_rotation_y(agent.yaw) * glam::Vec3::Z;
                 agent.in_combat() || distance < 5. || glam::Vec3::new(to.x, 0., to.z).normalize_or_zero().dot(forward) > 0.5
             };
             let mut shot = false;
             if sees {
+                if !agent.defunct && agent.health>0. && agent.prefer_target.is_none_or(|n|n==sid("player")) {
+                    hostile_contact=true;
+                    if archetype.is_some_and(|a|a.grenade_skill!=0)
+                        && crate::grenade_director::Director::has_throw_capability(agent.config.skills)
+                        && agent.bound.is_none() && agent.ap.is_none()
+                        && agent.weapon_visible && !agent.weapon_lowered && !agent.grappled
+                        && !agent.config.shooting_disabled && crate::grenade_director::Director::in_range(foot.distance_squared(glam::Vec3::from_array(agent.position))) {
+                        grenade_candidates.push((name,eye.to_array()));
+                    }
+                }
                 let r = Self::combat_random(session);
                 let mut draw = || r;
                 // On first sight, cover within 15 m that faces the player.
@@ -3444,7 +4273,7 @@ impl NaughtyDogVm {
                         let to = chest - eye;
                         a.yaw = to.x.atan2(to.z);
                     }
-                    if !a.config.shooting_disabled && !a.weapon_lowered && a.bound.is_none() {
+                    if weapon.is_some() && !a.config.shooting_disabled && !a.weapon_lowered && a.bound.is_none() {
                         shot = a.gun.step(dt, weapon, skill, &mut draw);
                         if shot {
                             a.last_shot = session.stage.now;
@@ -3470,8 +4299,30 @@ impl NaughtyDogVm {
                 Self::bullet_effects(&mut session.stage, bullet, muzzle, impact, true);
             }
             if landed {
+                static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                if *TRACE.get_or_init(|| std::env::var_os("ND_TRACE_COMBAT").is_some()) {
+                    let actor = session.stage.spawners.get(&name).map(|s| s.name.as_str()).unwrap_or("?");
+                    eprintln!("combat t={:.2} shot={} actor={actor} scripted-clip={:?} lower={} controls={controls} invincible={invincible}", session.stage.now, data.player_damage[1] * agent.config.shot_damage_multiplier, session.stage.animations.get(&name).map(|a| a.clip), agent.weapon_lowered);
+                }
                 damage += data.player_damage[1] * agent.config.shot_damage_multiplier;
             }
+        }
+        let tick=(300.*session.stage.now).round() as i64;
+        // Only a live opposing contact can start this interval. Do not
+        // emit a projectile just because the profile was changed.
+        if session.game.as_mut().is_some_and(|g|g.rt.inner.game.grenade_director.opportunity(tick,foot,hostile_contact,false)) && !grenade_candidates.is_empty() {
+            let roll=Self::combat_random(session);
+            let count=session.game.as_ref().unwrap().rt.inner.game.grenade_director.requests(roll);
+            grenade_candidates.sort_by_key(|(name,_)|*name);
+            for (owner,from) in grenade_candidates.into_iter().take(count) {
+                if std::env::var_os("ND_TRACE_DIRECTOR").is_some() && let Some(agent)=session.stage.agents.get(owner) {
+                    eprintln!("nd-grenade-request now={:.3} actor={owner:08x} arch={:08x} grenade-slot={:08x} skills={:016x} behavior={:08x} from={from:?} to={foot:?}",
+                        session.stage.now,agent.archetype,data.archetypes.get(&agent.archetype).map_or(0,|a|a.grenade_skill),agent.config.skills,agent.combat_behavior);
+                }
+                World::throw_grenade(&mut session.stage,from,foot.to_array());
+            }
+            let roll=Self::combat_random(session);
+            session.game.as_mut().unwrap().rt.inner.game.grenade_director.accepted(tick,roll);
         }
         // Scripted shots hit their target: the player takes an NPC
         // bullet, an NPC a pistol bullet of its damage class.
@@ -3532,7 +4383,7 @@ impl NaughtyDogVm {
         session.hurt_now = damage > 0. && !invincible;
         let blasted = !session.stage.blasts.is_empty();
         if session.player_health.hurt(damage, invincible) || (fell && !invincible) || scripted {
-            session.stage.log("player killed".into());
+            session.stage.log(format!("player killed: damage={damage:.2}, falling={fell}, scripted={scripted}, controls={controls}"));
             session.death_state = Some(if fell {
                 "fall-death"
             } else if blasted {
@@ -3560,24 +4411,60 @@ impl NaughtyDogVm {
             });
             Self::npc_hit(session, target, foot + glam::Vec3::Y, killed, crate::npc::Hit::Bullet);
         }
-        // The player fires the held weapon along the camera's view: left
-        // button (held for automatic weapons), R reloads.
+        // Narrow physical-contact path for installed WeaponPickup spawners.
+        // PPU 0x8a0318 checks explicit weapon, then definition name, then
+        // the original art-group map; ammo-amount is an authored integer.
+        // This handles touching known-count items, not the larger retail
+        // contextual prompt/reach animation or unknown default quantities.
+        let mut collected = false;
+        if controls && pad.hit(crate::pad::TRIANGLE) {
+            let held = session.stage.spawners.values().filter(|s| s.process_type == sid("WeaponPickup"))
+                .filter(|s| session.stage.visible.contains(&sid(&s.name)))
+                .filter_map(|s| {
+                    let d = glam::Vec3::from_array(s.position) - foot;
+                    let r2 = d.x*d.x+d.z*d.z;
+                    if r2 > CHARACTER_RADIUS*CHARACTER_RADIUS || d.y < -CHARACTER_RADIUS || d.y > CHARACTER_HEIGHT { return None; }
+                    let prop = |k| s.properties.iter().find(|(key,_)| *key==k).map(|(_,v)|v);
+                    let name = sid(&s.name);
+                    let w = match prop(sid("weapon")) {
+                        Some(Property::Str(w)) => sid(w), Some(Property::Sid(id)) if *id!=0 => *id,
+                        _ if data.weapons.contains_key(&name) => name,
+                        _ => *data.pickup_models.get(&sid(s.art_group.as_deref()?))?,
+                    };
+                    let Some(Property::Int(qty)) = prop(sid("ammo-amount")) else { return None };
+                    (data.weapons.contains_key(&w) && *qty>0).then_some((r2,name,w,*qty))
+                }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            if let Some((_,name,w,qty)) = held && let Some(g) = session.game.as_mut() {
+                let have = g.rt.inner.weapons.entry(w).or_insert(0);
+                if *have>=0 { *have = have.saturating_add(qty); }
+                g.rt.inner.current_weapon=Some(w);
+                g.rt.inner.holstered=false;
+                World::kill(&mut session.stage,name);
+                session.stage.log(format!("weapon pickup {name:08x} weapon {w:08x} ammo +{qty}"));
+                collected=true;
+            }
+        }
+        // The normal PS3 profile in text1.psarc/2.common assigns R1 to fire,
+        // R2 to reload, and triangle to contextual pickup.
         let forced = std::mem::take(&mut session.forced_fire);
         let Some(weapon_id) = session.game.as_ref().and_then(|g| g.rt.inner.current_weapon) else { return };
         let weapon = data.weapons.get(&weapon_id).cloned();
         let clip = weapon.as_ref().map_or(12, |w| w.clip.max(1));
-        // A newly drawn weapon arrives loaded.
+        // The magazine belongs to the weapon, not the HUD's selected slot.
         if session.gun_weapon != Some(weapon_id) {
-            session.gun_weapon = Some(weapon_id);
-            session.player_gun = crate::combat::Gun { ammo: clip, ..Default::default() };
+            if let Some(previous)=session.gun_weapon.replace(weapon_id) {
+                session.magazine_by_weapon.insert(previous,session.player_gun.ammo);
+            }
+            let ammo=session.magazine_by_weapon.remove(&weapon_id).unwrap_or(clip).min(clip);
+            session.player_gun = crate::combat::Gun { ammo, ..Default::default() };
         }
         let chest = foot + glam::Vec3::Y * 1.3;
+        let remaining = session.game.as_ref().and_then(|g|g.rt.inner.weapons.get(&weapon_id)).copied();
+        let loaded = remaining.filter(|n| *n>=0).map_or(clip,|n|clip.min(n as u32));
+        session.player_gun.ammo = session.player_gun.ammo.min(loaded);
         let gun = &mut session.player_gun;
-        let mut reload_started = false;
-        if gun.ammo == 0 && gun.reloading <= 0. && gun.cooldown <= 0. && pad.hit(crate::pad::TRIANGLE) {
-            gun.reloading = 1.5;
-            reload_started = true;
-        }
+        let reload_started = controls && session.journal.is_none() && session.movie.is_none() && !collected
+            && pad.hit(crate::pad::R2) && gun.request_player_reload(loaded);
         if reload_started {
             if let Some(s) = weapon.as_ref().map(|w| w.reload_sound).filter(|s| *s != 0) {
                 World::play_sound(&mut session.stage, s, crate::ss::sound_natives::SoundAt::Point(chest.to_array()), 1., 0.);
@@ -3587,7 +4474,7 @@ impl NaughtyDogVm {
         if gun.reloading > 0. {
             gun.reloading -= dt;
             if gun.reloading <= 0. {
-                gun.ammo = clip;
+                gun.ammo = loaded;
             }
         }
         gun.cooldown -= dt;
@@ -3596,6 +4483,7 @@ impl NaughtyDogVm {
             return;
         }
         if gun.ammo == 0 {
+            if loaded == 0 { return; }
             gun.reloading = 1.5;
             for s in weapon.as_ref().map(|w| [w.empty_sound, w.reload_sound]).into_iter().flatten().filter(|s| *s != 0) {
                 World::play_sound(&mut session.stage, s, crate::ss::sound_natives::SoundAt::Point(chest.to_array()), 1., 0.);
@@ -3606,6 +4494,8 @@ impl NaughtyDogVm {
         let gun = &mut session.player_gun;
         if !no_reload {
             gun.ammo -= 1;
+            if let Some(n) = session.game.as_mut().and_then(|g|g.rt.inner.weapons.get_mut(&weapon_id))
+                && *n>0 { *n -= 1; }
         }
         gun.cooldown = weapon.as_ref().map_or(0.25, |w| w.interval.max(0.05));
         let Some((eye, forward, up, _)) = session.stage.camera_view else { return };
@@ -3621,10 +4511,19 @@ impl NaughtyDogVm {
         for k in 0..pellets {
             let (u, v) = if pellets > 1 { (Self::combat_random(session) * 2. - 1., Self::combat_random(session) * 2. - 1.) } else { (0., 0.) };
             let dir = (forward + right * (u * spread.tan()) + up * (v * spread.tan())).normalize();
-            let wall = session.ground.raycast(eye.to_array(), (eye + dir * RANGE).to_array()).map_or(RANGE, |t| t * RANGE);
+            let wall = session.stage.ground.raycast(eye.to_array(), (eye + dir * RANGE).to_array()).map_or(RANGE, |t| t * RANGE);
             let hit = session.stage.agents.agents.iter()
                 .filter_map(|(n, a)| ray_capsule(eye, dir, glam::Vec3::from_array(a.position), CHARACTER_RADIUS, CHARACTER_HEIGHT, wall).map(|t| (t, *n)))
                 .min_by(|a, b| a.0.total_cmp(&b.0));
+            if std::env::var_os("ND_TRACE_SHOT_RAY").is_some() && k == 0 {
+                let actor = |n: &u32| session.stage.spawners.get(n).map(|s| s.name.as_str()).unwrap_or("?");
+                let mut ahead: Vec<_> = session.stage.agents.agents.iter().filter_map(|(n,a)| {
+                    let foot = glam::Vec3::from_array(a.position);
+                    ray_capsule(eye,dir,foot,CHARACTER_RADIUS,CHARACTER_HEIGHT,RANGE).map(|t| (actor(n),t))
+                }).collect();
+                ahead.sort_by(|a,b| a.1.total_cmp(&b.1));
+                eprintln!("nd-shot {} origin={eye:.3?} dir={dir:.3?} wall={wall:.3} pass={ahead:.3?} winner={:?}", session.stage.now, hit.map(|(_,n)| actor(&n)));
+            }
             // Impacts for every pellet, one tracer per shot.
             let impact = Self::bullet_impact(session, eye, dir, RANGE, hit.map(|(t, _)| eye + dir * t));
             Self::bullet_effects(&mut session.stage, bullet, muzzle, impact, k == 0);
@@ -3655,7 +4554,7 @@ impl NaughtyDogVm {
         if let Some(at) = character {
             return Impact::Character(at);
         }
-        let solid = session.ground.raycast_hit(from.to_array(), (from + dir * range).to_array());
+        let solid = session.stage.ground.raycast_hit(from.to_array(), (from + dir * range).to_array());
         let wall = solid.map_or(range, |h| h.t * range);
         if let Some(t) = crate::water::ray_hit(&session.stage.water, from, dir, wall) {
             return Impact::Water(from + dir * t);
@@ -3746,6 +4645,13 @@ impl NaughtyDogVm {
         use crysirror_core::service::{AudioParameters, AudioPreparePhase, AudioRequest, EncodedAudio, PcmBus};
         let client = self.client;
         let channel = |handle: u32| SOUND_CHANNEL + (handle & 0x00ff_ffff) % SOUND_CHANNELS;
+        let area_level = crate::sound::RainRegister::area_level(Self::camera_region_settings(&session.stage));
+        let rain = session.stage.audio_rain.next(area_level);
+        let wind=session.game.as_ref().and_then(|g|g.rt.inner.game.wind).and_then(|w|session.stage.camera_view
+            .map(|(eye,_,_,_)|w.listener_gain(glam::Vec3::from_array(eye),session.stage.now as f32)));
+        let strength=session.game.as_ref().and_then(|g| g.rt.inner.game.precipitation.override_values)
+            .and_then(|v|session.stage.rain_curve.as_ref().map(|c|c.sound_register(v,session.stage.now as f32)));
+
         for handle in std::mem::take(&mut session.stage.sound_stops) {
             if handle >> 24 == 0x53 {
                 let _ = host.submit_audio(client, AudioRequest::Stop { channel: channel(handle), fade_ms: 30. });
@@ -3774,7 +4680,7 @@ impl NaughtyDogVm {
                     let (pan, falloff) = local.map_or((0.5, 1.), |d| (0.5 + 0.5 * d.x / d.length().max(1e-3), (5. / d.length().max(5.))));
                     let parameters = AudioParameters {
                         bus: PcmBus::Sfx,
-                        gain: (volume.max(0.) * f32::from(sound.volume) / 127. * falloff).min(4.),
+                        gain: (volume.max(0.) * f32::from(sound.volume) / 127. * tone.weather_gain(rain,strength,wind) * falloff).min(4.),
                         rate: 2f32.powf(pitch.clamp(-48., 48.) / 12.),
                         pan,
                         looping: looping.is_some(),
@@ -3807,6 +4713,26 @@ impl NaughtyDogVm {
     fn serve_speech(&self, host: &mut dyn HostServices, session: &mut Session) {
         use crysirror_core::service::{AudioParameters, AudioPreparePhase, AudioRequest, EncodedAudio, PcmBus};
         let client = self.client;
+        let read_line = |line: &str| -> Result<(Vec<u8>, f64)> {
+            let speech = session.speech.as_ref().context("no speech archive")?;
+            let bytes = read_all(speech.open(&format!("{line}.xvag"))?.as_ref(), MAX_LINE)?;
+            let header = crysirror_audio::xvag::Header::parse(&bytes)?;
+            Ok((crysirror_audio::xvag::to_wave(&bytes)?, header.frames as f64 / f64::from(header.rate)))
+        };
+        // Original pre-roll requests can precede speech by several seconds.
+        // Bound resident decoded lines by both bytes and count. An evicted
+        // variant simply uses the normal read on demand, never skips speech.
+        const CACHE_BYTES: usize = 16 << 20;
+        for line in std::mem::take(&mut session.stage.speech_prerolls) {
+            if session.prepared_speech.iter().any(|(name, _, _)| name == &line) { continue; }
+            if let Ok((wave, secs)) = read_line(&line) {
+                if wave.len() > CACHE_BYTES { continue; }
+                while session.prepared_speech.len() >= 16 || session.prepared_speech.iter().map(|(_, b, _)| b.len()).sum::<usize>() + wave.len() > CACHE_BYTES {
+                    session.prepared_speech.pop_front();
+                }
+                session.prepared_speech.push_back((line, wave, secs));
+            }
+        }
         for speaker in std::mem::take(&mut session.stage.speech_stops) {
             if let Some(&channel) = session.speech_channels.get(&speaker) {
                 for (_, _, ticket) in session.speech_pending.iter().filter(|(s, _, _)| *s == speaker) {
@@ -3819,23 +4745,22 @@ impl NaughtyDogVm {
         for (speaker, line) in std::mem::take(&mut session.stage.speech_requests) {
             let next = SPEECH_CHANNEL + session.speech_channels.len() as u32;
             let channel = *session.speech_channels.entry(speaker).or_insert(next);
-            let wave = (|| -> Result<(Vec<u8>, f64)> {
-                let speech = session.speech.as_ref().context("no speech archive")?;
-                let bytes = read_all(speech.open(&format!("{line}.xvag"))?.as_ref(), MAX_LINE)?;
-                let header = crysirror_audio::xvag::Header::parse(&bytes)?;
-                Ok((crysirror_audio::xvag::to_wave(&bytes)?, header.frames as f64 / f64::from(header.rate)))
-            })();
+            let wave = if let Some((_, bytes, secs)) = session.prepared_speech.iter().position(|(name, _, _)| name == &line)
+                .and_then(|i| session.prepared_speech.remove(i)) {
+                session.preroll_hits += 1;
+                Ok((bytes, secs))
+            } else { read_line(&line) };
             match wave {
                 Ok((wave, seconds)) => {
                     let parameters = AudioParameters { bus: PcmBus::Voice, ..Default::default() };
                     match host.begin_audio(client, AudioRequest::Play { channel, source: EncodedAudio { bytes: wave.into(), frame_limit: None }, intro: None, parameters }) {
                         Ok(ticket) => {
                             session.speech_pending.push((speaker, channel, ticket));
-                            session.stage.speaking.insert(speaker, session.stage.now + seconds);
+                            session.stage.speaking.insert(speaker, session.stage.real_seconds + seconds);
                         }
                         Err(e) => {
                             session.stage.log(format!("vox {line}: {e}"));
-                            session.stage.speaking.insert(speaker, session.stage.now + seconds);
+                            session.stage.speaking.insert(speaker, session.stage.real_seconds + seconds);
                         }
                     }
                 }
@@ -3859,7 +4784,7 @@ impl NaughtyDogVm {
             }
         }
         session.speech_pending = keep;
-        let now = session.stage.now;
+        let now = session.stage.real_seconds;
         session.stage.speaking.retain(|_, end| now < *end);
     }
 
@@ -3873,15 +4798,22 @@ impl NaughtyDogVm {
                 Some(rig) => self.animation_library(host, session, &rig, clip),
                 None => Err(anyhow::anyhow!("object has no skinned entity")),
             };
-            // The entity's transform now: the player's, else its spawner's.
+            // A reaction takes over from the current animated/controller
+            // root, not the placement record. Otherwise the first hit sends
+            // a guardian back to the upper ledge it jumped off in its intro.
             let current = if object == sid("player") {
                 session.player.as_ref().map(|p| glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(p.yaw), glam::Vec3::from_array(p.position)))
+            } else if let Some(agent) = session.stage.agents.get(object) {
+                Some(glam::Mat4::from_rotation_translation(glam::Quat::from_rotation_y(agent.yaw),glam::Vec3::from_array(agent.position)))
             } else {
-                session.stage.spawners.get(&object).map(|s| glam::Mat4::from_rotation_translation(glam::Quat::from_array(s.rotation).normalize(), glam::Vec3::from_array(s.position)))
+                session.stage.poses.get(&object).copied().or_else(|| session.stage.spawners.get(&object)
+                    .map(|s| glam::Mat4::from_rotation_translation(glam::Quat::from_array(s.rotation).normalize(), glam::Vec3::from_array(s.position))))
             };
             let a = session.stage.animations.get_mut(&object).expect("animation");
             match loaded {
                 Ok(lib) => {
+                    a.collision_clip = lib.collision_clip;
+                    a.directed_clip = lib.directed_clip;
                     a.duration = Some(lib.seconds);
                     a.looping = lib.seconds > 0. && (lib.looping || a.options.force_loop);
                     a.source = Some((lib.asset.clone(), lib.name.clone()));
@@ -3891,9 +4823,15 @@ impl NaughtyDogVm {
                     // clip's `apReference` starts; without one, the root
                     // starts where the entity stands.
                     let frame = |(t, r): (glam::Vec3, glam::Quat)| glam::Mat4::from_rotation_translation(r, t);
-                    let base = match (a.options.locator, lib.ap_reference.first(), lib.align.first(), current) {
-                        (Some((pos, rot)), ap, _, _) => Some(glam::Mat4::from_rotation_translation(glam::Quat::from_array(rot).normalize(), glam::Vec3::from_array(pos)) * ap.map_or(glam::Mat4::IDENTITY, |a| frame(*a).inverse())),
-                        (None, _, Some(first), Some(now)) => Some(now * frame(*first).inverse()),
+                    a.clip_reference = lib.ap_reference.first().map_or(glam::Mat4::IDENTITY, |ap| {
+                        lib.align.first().copied().map_or(glam::Mat4::IDENTITY, frame) * frame(*ap)
+                    });
+                    let base = match (a.options.locator, lib.align.first(), current) {
+                        (Some((pos, rot)), _, _) => {
+                            let locator = glam::Mat4::from_rotation_translation(glam::Quat::from_array(rot).normalize(), glam::Vec3::from_array(pos));
+                            Some(locator * a.clip_reference.inverse())
+                        }
+                        (None, Some(first), Some(now)) => Some(now * frame(*first).inverse()),
                         _ => None,
                     };
                     if let Some(base) = base {
@@ -3909,6 +4847,17 @@ impl NaughtyDogVm {
             }
         }
         let now = session.stage.now;
+        // The same frame must continue to follow its binding even when
+        // the owning script is suspended for the duration of the clip.
+        let bindings: Vec<_> = session.stage.animations.iter().filter_map(|(&object, a)| Some((object, a.options.binding?))).collect();
+        for (object, binding) in bindings {
+            if let Some(pose) = binding.resolve(&session.stage) {
+                let (_, q, p) = pose.to_scale_rotation_translation();
+                session.stage.update_ap_ref(object, (p.to_array(), q.to_array()), Some(binding));
+            } else if let Some(anim) = session.stage.animations.get_mut(&object) {
+                anim.options.binding = None;
+            }
+        }
         let mut finished = Vec::new();
         let mut held = Vec::new();
         let mut moves = Vec::new();
@@ -3920,7 +4869,31 @@ impl NaughtyDogVm {
                 continue;
             };
             let elapsed = a.elapsed(now);
-            let Some(t) = a.sample_time(elapsed, d) else {
+            let sample = a.sample_time(elapsed, d);
+            if let Some(model) = &a.collision_clip && let Some(clip) = model.animations.first() && !model.skins.is_empty() {
+                let t = sample.unwrap_or(d);
+                let t = if a.looping && clip.duration > 0. { t.rem_euclid(clip.duration) } else { t };
+                let mut local: Vec<_> = model.nodes.iter().map(|node| node.rest).collect();
+                crysirror_asset::anim::sample_clip(model, clip, t, &mut local);
+                let global = crysirror_asset::anim::global_pose(model, &local);
+                let palette: Vec<_> = model.skins.iter().flat_map(|skin| skin.joints.iter().zip(&skin.inverse_bind)).map(|(&j, inverse)| global[j] * *inverse).collect();
+                if let [rigid] = palette.as_slice() {
+                    session.stage.spline_parent_joint.insert(*object, *rigid);
+                }
+                for entity in Self::animation_entities(session, *object) {
+                    session.stage.ground.pose_body(entity, &palette);
+                }
+            }
+            if let Some((align, fps, base)) = &a.root {
+                let x = (sample.unwrap_or(d) * fps).clamp(0., (align.len() - 1) as f32);
+                let (i, f) = (x.floor() as usize, x.fract());
+                let (t0, r0) = align[i];
+                let (t1, r1) = align[(i + 1).min(align.len() - 1)];
+                let m = *base * glam::Mat4::from_rotation_translation(r0.slerp(r1, f), t0.lerp(t1, f));
+                let (_, r, pos) = m.to_scale_rotation_translation();
+                moves.push((*object, pos.to_array(), r));
+            }
+            let Some(t) = sample else {
                 finished.push(*object);
                 let entities = Self::animation_entities(session, *object);
                 let controlled = entities.iter().any(|e| session.player.as_ref().is_some_and(|p| p.entity == Some(*e)) || session.npcs.iter().any(|n| n.entity == *e));
@@ -3934,15 +4907,6 @@ impl NaughtyDogVm {
             let w_out = if !a.looping && bout > 0. { (d - t) / bout } else { 1. };
             let w = w_in.min(w_out).clamp(0., 1.);
             let layer = json!({"clip": name, "source": asset, "time": t, "speed": 0.0, "weight": w.max(1e-3), "target_weight": w.max(1e-3), "looping": a.looping});
-            if let Some((align, fps, base)) = &a.root {
-                let x = (t * fps).clamp(0., (align.len() - 1) as f32);
-                let (i, f) = (x.floor() as usize, x.fract());
-                let (t0, r0) = align[i];
-                let (t1, r1) = align[(i + 1).min(align.len() - 1)];
-                let m = *base * glam::Mat4::from_rotation_translation(r0.slerp(r1, f), t0.lerp(t1, f));
-                let (_, r, pos) = m.to_scale_rotation_translation();
-                moves.push((*object, pos.to_array(), r));
-            }
             for e in Self::animation_entities(session, *object) {
                 let found = world.iter_mut().rev().find(|op| op["op"] == "set_animation" && op["id"] == e);
                 match found {
@@ -3968,8 +4932,17 @@ impl NaughtyDogVm {
             let yaw = yaw_of(r.to_array());
             if object == sid("player") {
                 if let Some(p) = session.player.as_mut() {
+                    if finished.contains(&object) {
+                        let floor = session.stage.ground.height(pos[0], pos[2], pos[1] + 0.35);
+                        session.stage.log(format!("player cinematic handoff at {pos:.2?}, controller at {:.2?}, floor {floor:.2?}", p.position));
+                    }
                     p.position = pos;
                     p.yaw = yaw;
+                    // Script locomotion supplies the root for this frame.
+                    // Falling velocity accumulated by the ordinary controller
+                    // must not be carried out of the cinematic.
+                    p.fall = 0.;
+                    p.air_top = None;
                     if let Some(c) = p.anim.as_mut() {
                         c.yaw = yaw;
                     }
@@ -3977,11 +4950,17 @@ impl NaughtyDogVm {
             }
             let (x, y, z) = r.to_euler(glam::EulerRot::XYZ);
             if object != sid("player") {
+                // The controller resumes from the visibly animated root,
+                // not the pre-intro spawn locator (also used for hit tests).
+                if let Some(agent) = session.stage.agents.get_mut(object) {
+                    agent.position = pos;
+                    agent.yaw = yaw;
+                }
                 session.stage.poses.insert(object, glam::Mat4::from_rotation_translation(r, glam::Vec3::from_array(pos)));
             }
             let m = glam::Mat4::from_rotation_translation(r, glam::Vec3::from_array(pos)).to_cols_array();
             for e in Self::animation_entities(session, object) {
-                session.ground.move_body(e, m);
+                session.stage.ground.move_body(e, m);
                 world.push(json!({"op": "set_transform", "id": e, "transform": {"translation": pos, "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]}}));
             }
         }
@@ -4000,7 +4979,15 @@ impl NaughtyDogVm {
             for e in Self::animation_entities(session, object) {
                 world.push(json!({"op": "set_animation", "id": e, "animation": {"layers": [{"clip": name, "source": asset, "time": t, "speed": 0.0, "weight": 1.0, "target_weight": 1.0, "looping": false}]}}));
             }
-            session.stage.held.insert(object, (asset, name, t));
+            if !session.stage.detached_platforms.contains(&object)
+                && let Some(child) = session.stage.spawners.get(&object)
+                && let Some(parent) = child.parent.as_deref()
+                && let Some((pos, rot)) = session.stage.locator(sid(parent))
+                && let Some(&child_frame) = session.stage.poses.get(&object)
+            {
+                let parent_frame = glam::Mat4::from_rotation_translation(glam::Quat::from_array(rot), glam::Vec3::from_array(pos));
+                session.stage.held_frames.insert(object, parent_frame.inverse() * child_frame);
+            }
         }
     }
 
@@ -4050,9 +5037,8 @@ impl NaughtyDogVm {
         };
         let ap = |r: Option<&crate::player::Root>| r.and_then(|r| r.ap).map_or(glam::Mat4::from_translation(HANG_REACH), |(t, q)| glam::Mat4::from_rotation_translation(q, t));
         match mode {
-            crate::player::Mode::Rope | crate::player::Mode::RopeTransfer | crate::player::Mode::WallRope => return,
+            crate::player::Mode::Pipe | crate::player::Mode::Rope | crate::player::Mode::RopeTransfer | crate::player::Mode::WallRope => return,
             crate::player::Mode::Hang => {
-                grip.climb = None;
                 if let Some(r) = root {
                     let delta = r.align.0 - r.before.0;
                     if !r.clip.starts_with("wall-vine-jump-right^ledge-grab") && delta.length() < 0.2 {
@@ -4064,7 +5050,7 @@ impl NaughtyDogVm {
                 for _ in 0..4 {
                     let len = (edge.p1 - edge.p0).length();
                     let link = if grip.s < 0. { edge.prev } else if grip.s > len { edge.next } else { None };
-                    let Some(next) = link.and_then(|i| ground.edge(grip.body, usize::from(i)).map(|e| (usize::from(i), e))) else {
+                    let Some(next) = link.and_then(|i| ground.edge(grip.body, i).map(|e| (i, e))) else {
                         grip.s = grip.s.clamp(0., len);
                         break;
                     };
@@ -4079,7 +5065,7 @@ impl NaughtyDogVm {
                 p.position = t.to_array();
             }
             crate::player::Mode::Climb => {
-                let start = *grip.climb.get_or_insert_with(|| edge_frame(&edge, grip.s));
+                let start = edge_frame(&edge, grip.s);
                 match root {
                     Some(r) if r.ap.is_some() => {
                         let m = start * ap(Some(r)).inverse() * glam::Mat4::from_rotation_translation(r.align.1, r.align.0);
@@ -4130,7 +5116,7 @@ impl NaughtyDogVm {
                 let flat = glam::Vec3::new(d.x, 0., d.z);
                 let hold = e.flags & (crate::collision::EDGE_CAN_HANG | crate::collision::EDGE_LADDER) != 0 || e.flags == 0;
                 let ok = hold && if up { (0.2..=2.5).contains(&d.y) && flat.length() < 0.8 } else if down { (-2.5..=-0.2).contains(&d.y) && flat.length() < 0.8 } else { d.y.abs() < 1. && (0.5..=2.5).contains(&flat.dot(toward)) };
-                ok.then_some((d.length(), Grip { body, edge: i, s, climb: None }))
+                ok.then_some((d.length(), Grip { body, edge: i, s }))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))
             .map(|(_, g)| g)
@@ -4147,13 +5133,16 @@ impl NaughtyDogVm {
         let frame = |s: &SpawnerRecord| glam::Mat4::from_rotation_translation(glam::Quat::from_array(s.rotation).normalize(), glam::Vec3::from_array(s.position));
         let delta = now * frame(spawned).inverse();
         let name = spawned.name.clone();
-        let children: Vec<(u32, glam::Mat4)> = session.stage.spawners.iter().filter(|(c, s)| s.parent.as_deref() == Some(name.as_str()) && !session.stage.animations.contains_key(c)).map(|(c, s)| (*c, delta * frame(s))).collect();
+        let children: Vec<(u32, glam::Mat4)> = session.stage.spawners.iter().filter(|(c, s)| s.parent.as_deref() == Some(name.as_str()) && !session.stage.animations.contains_key(c) && !session.stage.detached_platforms.contains(c)).map(|(c, s)| (*c, session.stage.held_frames.get(c).map_or_else(|| delta * frame(s), |local| now * *local))).collect();
         for (child, m) in children {
             session.stage.poses.insert(child, m);
             let (_, r, t) = m.to_scale_rotation_translation();
             let (x, y, z) = r.to_euler(glam::EulerRot::XYZ);
             for e in session.stage.entities.get(&child).cloned().unwrap_or_default() {
-                session.ground.move_body(e, m.to_cols_array());
+                // A continue locator follows the train. Once spawned, the
+                // player's entity follows its controller or cinematic instead.
+                if session.player.as_ref().is_some_and(|p| p.entity == Some(e)) { continue; }
+                session.stage.ground.move_body(e, m.to_cols_array());
                 world.push(json!({"op": "set_transform", "id": e, "transform": {"translation": t.to_array(), "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]}}));
             }
             Self::move_children(session, child, world, depth + 1);
@@ -4209,6 +5198,7 @@ impl NaughtyDogVm {
                 RigRef::Own(art) => session.own_rigs.get(art),
             }
             .context("rig skeleton not loaded")?;
+            let same_rig = skeleton.hash == crate::anim::hierarchy(&loaded, at)?;
             let mut skeleton = skeleton.clone();
             // A clip authored on another rig (the story's player clips name
             // the `npc-normal-base` hierarchy, the player models the
@@ -4230,7 +5220,20 @@ impl NaughtyDogVm {
             let glb = scene::animation_library(&scene::Rig { skeleton, clips: std::slice::from_ref(&decoded) }).to_glb()?;
             session.next_model += 1;
             let asset = host.upload_model(self.client, 0x4e44_0000 + session.next_model, &glb)?;
-            result = Some(LibraryClip { asset: asset.relative().to_string(), name: decoded.name.clone(), seconds, fps: decoded.fps.max(1.), looping, align: decoded.align.clone(), ap_reference: decoded.ap_reference.clone() });
+            if let Some(lib)=session.stage.leg_libraries.get_mut(&format!("{rig:?}")){
+                let source=crysirror_asset::pbr::load_geometry(&glb,|_|anyhow::bail!("external animation library"))?;
+                lib.add_external(asset.relative(),&source);
+            }
+            if let RigRef::Npc(k)=rig && let Some(lib)=session.stage.accessory_rigs.get_mut(k) {
+                // The skin renderer rebinds a directed clip on another rig
+                // by name. Use that same transform chain for its hair anchor.
+                let source=crysirror_asset::pbr::load_geometry(&glb,|_|anyhow::bail!("external animation library"))?;
+                lib.add_external(asset.relative(),&source);
+            }
+            let collision_clip = if matches!(rig, RigRef::Own(_)) && same_rig {
+                Some(Arc::new(crysirror_asset::pbr::load_geometry(&glb, |_| anyhow::bail!("external asset in internal animation library"))?))
+            } else { None };
+            result = Some(LibraryClip { directed_clip: CameraClip::read(&loaded, at, decoded.fps).map(Arc::new), collision_clip, asset: asset.relative().to_string(), name: decoded.name.clone(), seconds, fps: decoded.fps.max(1.), looping, align: decoded.align.clone(), ap_reference: decoded.ap_reference.clone() });
             break;
         }
         session.libraries.insert(key, result.clone());
@@ -4326,10 +5329,19 @@ impl NaughtyDogVm {
         let name = game.rt.inner.tasks.nodes[at.0].subnodes[at.1].name.clone();
         session.stage.log(format!("task change to {name}"));
         let Some(index) = session.tasks.iter().position(|t| *t == name) else { return Ok(()) };
+        if let Some(previous) = game.rt.inner.task {
+            game.rt.finish_task(&mut session.stage, previous, false)?;
+        }
+        session.stage.walk_destination = None;
         session.current = index;
-        let plan = Self::plan(session)?;
-        if session.plan.as_ref().is_some_and(|p| p.levels == plan.levels) {
+        let mut plan = Self::plan(session)?;
+        // Spatial streaming appends levels to the original load list. A
+        // natural advance to a checkpoint in the same base level is not a
+        // restart: keep the live player, cast, active regions and their poses.
+        if session.plan.as_ref().is_some_and(|p| p.level == plan.level &&
+            (p.levels == plan.levels || (p.name != plan.name && p.levels.starts_with(&plan.levels)))) {
             self.leave_soundtrack(host, session)?;
+            if let Some(old) = session.plan.take() { plan.levels = old.levels; plan.regions = old.regions; }
             session.plan = Some(plan);
             session.ui = None;
             return self.enter_task(host, session);
@@ -4347,15 +5359,23 @@ impl NaughtyDogVm {
         Ok(())
     }
 
-    /// Evaluate load regions for the current task: each region's scheme
-    /// lambda runs in the script VM (the package is mapped into its address
-    /// space) and the scheme's displayed levels are queued.
-    fn apply_load_regions(&self, session: &mut Session, package: &str, loaded: &crate::mesh::Loaded, regions: &[crate::region::LoadRegion]) -> Result<()> {
+    /// The retail level manager queries the camera bucket (0xBF890) and
+    /// tests the point against each region (0x114D60) *before* evaluating
+    /// its scheme. Keep displayed levels resident until the task unloads.
+    fn update_load_regions(&self, session: &mut Session, point: [f32; 3]) -> Result<()> {
         let Some(game) = session.game.as_mut() else { return Ok(()) };
-        let base = game.rt.dc.map_package(sid(package), &loaded.data, loaded.pointers())?;
-        for region in regions {
-            let scheme = match region.scheme {
-                Some(off) => game.rt.run_lambda(&mut session.stage, base + u32::try_from(off)?, &[])?,
+        let active: Vec<_> = session.load_volumes.iter().enumerate().filter_map(|(i, (r, _, _,origin))| {
+            // Our task simulation uses its stored level frame. A world or
+            // neighbouring level volume may have a different authored origin.
+            let local=glam::Vec3::from(point)+session.task_origin-*origin;
+            session.stage.holds_point(&session.stage.regions[*r].0, local.to_array()).then_some(i)
+        }).collect();
+        if active == session.active_load_volumes { return Ok(()); }
+        let old = std::mem::replace(&mut session.active_load_volumes, active);
+        for &i in session.active_load_volumes.iter().filter(|i| !old.contains(i)) {
+            let (_, region, lambda, _) = &session.load_volumes[i];
+            let scheme = match lambda {
+                Some(at) => game.rt.run_lambda(&mut session.stage, *at, &[])?,
                 None => 1,
             };
             let (shown, hidden) = crate::region::levels(region, scheme);
@@ -4376,7 +5396,12 @@ impl NaughtyDogVm {
                 }
             }
             session.stage.log(format!("load region {} scheme {scheme}: displayed {shown:?}, not displayed {hidden:?}", region.name));
+            // Retain only the most recent evaluation per region.
+            plan.regions.retain(|entry| entry.0 != region.name);
             plan.regions.push((region.name.clone(), scheme, shown, hidden));
+        }
+        if session.started && !session.pending.is_empty() {
+            session.stream_from.get_or_insert((session.records.len(), session.stage.regions.len()));
         }
         Ok(())
     }
@@ -4385,7 +5410,13 @@ impl NaughtyDogVm {
     /// the first surface between the player's head and the camera at once
     /// and easing back out (2 m/s).
     fn follow(p: &mut Player, ground: &Ground, settings: &crate::camera_settings::CameraSettings, seconds: f32) -> serde_json::Value {
-        let target = [p.position[0], p.position[1] + 1.5, p.position[2]];
+        Self::follow_at(p,ground,settings,seconds,glam::Vec3::ZERO)
+    }
+    fn follow_at(p: &mut Player, ground: &Ground, settings: &crate::camera_settings::CameraSettings, seconds: f32, cover:glam::Vec3) -> serde_json::Value {
+        let center=glam::Vec3::from_array(p.position)+glam::Vec3::Y*1.5;
+        // Pull the selected shoulder in if a wall occupies that offset.
+        let fraction=ground.raycast(center.to_array(),(center+cover).to_array()).unwrap_or(1.);
+        let target=(center+cover*fraction).to_array();
         let far = settings.distance;
         // Blocked closer than 2.5 m (inside rooms or the hanging car), the
         // camera rises over the player toward the clearest pitch.
@@ -4398,7 +5429,10 @@ impl NaughtyDogVm {
         let (mut dir, mut free) = free_at(p.view_yaw, p.view_pitch);
         // Then over the shoulders, then rising; the view yaw follows a
         // sideways choice so the camera does not swing back next frame.
-        if free < 2.5 {
+        // The shoulder camera has its own shorter collision ray below.
+        // A wall behind that eye but inside the long follow orbit must not
+        // steer the held aim away from the player's right-stick input.
+        if free < 2.5 && p.aiming.is_none() {
             let mut best = (0., p.view_pitch);
             'search: for k in 0..=4 {
                 let pitch = (p.view_pitch - 0.3 * k as f32).max(-1.4);
@@ -4440,11 +5474,17 @@ impl NaughtyDogVm {
     fn play(&self, host: &mut dyn HostServices, session: &mut Session, input: &InputFrame, seconds: f32) -> Result<()> {
         let mut world = Vec::new();
         let mut layers = Vec::new();
-        session.stage.now = (host.now_ms().saturating_sub(session.start_ms)) as f64 / 1000.;
+        let real = host.now_ms().saturating_sub(session.start_ms) as f64 / 1000.;
+        let rate = session.game.as_mut().map_or(1., |g| g.rt.clock_rate_at(real));
+        session.stage.advance_time(real, rate);
+        session.stage.update_rope_collision();
+        let wall_step = seconds;
+        let seconds = seconds * rate;
         session.stage.read_pad(input);
         if let Some(c) = session.stage.controls.take() {
             if let Some(p) = &mut session.player {
                 p.controls = c;
+                p.blocked_buttons = session.stage.blocked_buttons;
             }
         }
         if input.buttons_pressed & b::F1 != 0 && session.player.is_some() {
@@ -4455,7 +5495,7 @@ impl NaughtyDogVm {
             }
         }
         if session.free {
-            session.camera.step(input, seconds);
+            session.camera.step(input, wall_step);
             world.push(session.camera.op());
         } else if let Some(p) = &mut session.player {
             // Script requests (`crate::ss::player_natives::PlayerRequest`).
@@ -4497,7 +5537,7 @@ impl NaughtyDogVm {
             // The PS3 pad (`crate::pad`): the right stick turns the
             // camera, the left stick moves relative to it.
             use crate::pad as pb;
-            let pad = session.stage.pad;
+            let pad = session.stage.pad.filtered(p.controls, p.blocked_buttons);
             let turn = 1.8 * seconds;
             p.view_yaw += pad.right[0] * turn;
             p.view_pitch = (p.view_pitch - pad.right[1] * turn).clamp(-1.2, 0.6);
@@ -4507,8 +5547,23 @@ impl NaughtyDogVm {
                 let [lx, ly] = pad.left;
                 mv = [fx * ly - fz * lx, fz * ly + fx * lx];
             }
+            // The state script drives the regular walk, including while pad input is disabled.
+            let scripted_walk = session.stage.walk_destination;
+            if let Some(to) = scripted_walk {
+                let delta = to - glam::Vec3::from_array(p.position);
+                let dir = glam::Vec2::new(delta.x, delta.z).normalize_or_zero();
+                mv = dir.to_array();
+            }
+            // Taking a weapon into the hand is distinct from the selected
+            // inventory slot. An actual aim/fire input draws the selected gun;
+            // a forced scene, journal or menu doesn't consume that button.
+            let gun_input = p.controls && session.journal.is_none() && session.movie.is_none() && session.ui.is_none();
+            if gun_input && (pad.down(pb::L1) || pad.down(pb::R1)) && let Some(g)=session.game.as_mut()
+                && g.rt.inner.current_weapon.is_some_and(|w|session.stage.combat.as_ref().is_some_and(|c|c.weapons.contains_key(&w))) {
+                g.rt.inner.holstered = false;
+            }
             // The d-pad picks a weapon: left a pistol, right a long gun.
-            if p.controls && (pad.hit(pb::LEFT) || pad.hit(pb::RIGHT)) {
+            if gun_input && (pad.hit(pb::LEFT) || pad.hit(pb::RIGHT)) {
                 let want_pistol = pad.hit(pb::LEFT);
                 if let (Some(g), Some(c)) = (session.game.as_mut(), session.stage.combat.as_ref()) {
                     let pick = g.rt.inner.weapons.keys().copied().find(|w| c.weapons.get(w).is_some_and(|d| (d.class == 0) == want_pistol && !GRENADES.iter().any(|n| sid(n) == *w)));
@@ -4522,7 +5577,7 @@ impl NaughtyDogVm {
             let heading = (len > 0.).then(|| mv[0].atan2(mv[1]));
             // Ride the platform's motion since the last frame.
             if let Some((id, before)) = p.platform {
-                if let Some(now) = session.ground.body_transform(id) {
+                if let Some(now) = session.stage.ground.support_transform(id) {
                     let delta = now * before.inverse();
                     p.position = delta.transform_point3(glam::Vec3::from_array(p.position)).to_array();
                     let f = delta.transform_vector3(glam::Vec3::new(p.yaw.sin(), 0., p.yaw.cos()));
@@ -4538,12 +5593,12 @@ impl NaughtyDogVm {
                 }
             }
             let movement = session.game.as_ref().map_or([0; 2], |g| g.rt.inner.movement);
-            let below = session.ground.height(p.position[0], p.position[2], p.position[1] + 0.6);
+            let below = session.stage.ground.height(p.position[0], p.position[2], p.position[1] + 0.6);
             let in_arc = p.wall_flight.and_then(|w| w.arc);
-            let arc_grip = in_arc.filter(|a| a.elapsed >= a.seconds && session.ground.edge(a.grip.body, a.grip.edge).is_some()).map(|a| a.grip);
+            let arc_grip = in_arc.filter(|a| a.elapsed >= a.seconds && session.stage.ground.edge(a.grip.body, a.grip.edge).is_some()).map(|a| a.grip);
             let grounded = in_arc.is_none() && p.fall >= 0. && below.is_some_and(|h| h >= p.position[1] - p.fall.max(0.) * seconds - 0.05);
             let dropped = p.air_top.map_or(0., |top| top - p.position[1]);
-            let ahead = |d: f32| session.ground.height(p.position[0] + p.yaw.sin() * d, p.position[2] + p.yaw.cos() * d, p.position[1] + 0.6);
+            let ahead = |d: f32| session.stage.ground.height(p.position[0] + p.yaw.sin() * d, p.position[2] + p.yaw.cos() * d, p.position[1] + 0.6);
             let slope = match (below, ahead(0.5)) {
                 (Some(h0), Some(h1)) if grounded => (h1 - h0) / 0.5,
                 _ => 0.,
@@ -4561,18 +5616,20 @@ impl NaughtyDogVm {
             let mut corner = None;
             p.regrab = (p.regrab - seconds).max(0.);
             if mode == crate::player::Mode::Hang {
-                if let Some(edge) = p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| (g, e))).map(|(g, e)| edge_frame(&e, g.s)) {
+                if let Some(edge) = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| (g, e))).map(|(g, e)| edge_frame(&e, g.s)) {
                     let probe = edge.transform_point3(glam::Vec3::new(0., 0., 0.45));
-                    let top = session.ground.height(probe.x, probe.z, probe.y + 0.35).filter(|h| (h - probe.y).abs() < 0.35);
+                    let top = session.stage.ground.height(probe.x, probe.z, probe.y + 0.35).filter(|h| (h - probe.y).abs() < 0.35);
                     lateral = stick.dot(right);
                     climb = stick.dot(facing) > 0.7 && top.is_some();
                     // Jump: to an edge above, or to the side the stick
                     // points.
                     if pad.hit(pb::CROSS) {
                         let toward = if lateral.abs() > 0.5 { right * lateral.signum() } else { glam::Vec3::Y };
-                        leap_to = p.grip.and_then(|g| Self::leap_target(&session.ground, g, toward));
+                        let aim = right * lateral + glam::Vec3::Y * stick.dot(facing);
+                        leap_to = p.grip.and_then(|g| Self::leap_target(&session.stage.ground, g, toward)
+                            .or_else(|| aimed_ledge(&session.stage.ground, g, aim.normalize_or(glam::Vec3::Y))));
                     } else if lateral.abs() > 0.5 && !climb {
-                        if let Some((target, request)) = p.grip.and_then(|g| corner_target(&session.ground, g, lateral)) {
+                        if let Some((target, request)) = p.grip.and_then(|g| corner_target(&session.stage.ground, g, lateral)) {
                             leap_to = Some(target);
                             corner = Some(request);
                         }
@@ -4581,14 +5638,14 @@ impl NaughtyDogVm {
                         // immediately behind it. Climb to the next hold ahead of
                         // mantling across that collision unless the authored edge
                         // explicitly offers a standing surface.
-                        let stand_edge = p.grip.and_then(|g| session.ground.edge(g.body, g.edge))
+                        let stand_edge = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge))
                             .is_some_and(|e| e.flags & crate::collision::EDGE_CAN_STAND != 0);
                         // Wall and ladder climbing: the hold above or below
                         // within a hand's reach (1 m).
                         let toward = if stick.dot(facing) > 0. { glam::Vec3::Y } else { -glam::Vec3::Y };
-                        let here = p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO)));
-                        let target = p.grip.and_then(|g| Self::leap_target(&session.ground, g, toward)).filter(|g| {
-                            let there = session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO));
+                        let here = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO)));
+                        let target = p.grip.and_then(|g| Self::leap_target(&session.stage.ground, g, toward)).filter(|g| {
+                            let there = session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO));
                             here.zip(there).is_some_and(|(a, b)| (b.y - a.y).abs() <= 1.)
                         });
                         if target.is_some() && !(climb && stand_edge) {
@@ -4598,22 +5655,22 @@ impl NaughtyDogVm {
                         }
                     }
                 }
-                release = pad.hit(pb::CIRCLE) || p.grip.is_some_and(|g| session.ground.edge(g.body, g.edge).is_none());
+                release = pad.hit(pb::CIRCLE) || p.grip.is_some_and(|g| session.stage.ground.edge(g.body, g.edge).is_none());
             }
             climb |= forced_climb && mode == crate::player::Mode::Hang;
             release |= forced_drop && mode == crate::player::Mode::Hang;
             // On a bar: no climbing onto it or wall steps; the stick ahead
             // reaches for the next bar (level within 0.4 m, 1.5 m away).
-            let on_bar = mode == crate::player::Mode::Hang && p.grip.is_some_and(|g| is_bar(&session.ground, &g));
+            let on_bar = mode == crate::player::Mode::Hang && p.grip.is_some_and(|g| is_bar(&session.stage.ground, &g));
             if on_bar {
                 climb = false;
                 step = 0;
                 leap_to = None;
                 corner = None;
                 if stick.dot(facing) > 0.7 {
-                    let here = p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO)));
-                    leap_to = p.grip.and_then(|g| Self::leap_target(&session.ground, g, facing)).filter(|g| {
-                        let there = session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO));
+                    let here = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO)));
+                    leap_to = p.grip.and_then(|g| Self::leap_target(&session.stage.ground, g, facing)).filter(|g| {
+                        let there = session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(glam::Vec3::ZERO));
                         here.zip(there).is_some_and(|(a, b)| (b.y - a.y).abs() < 0.4 && (b - a).length() < 1.5)
                     });
                 }
@@ -4624,7 +5681,7 @@ impl NaughtyDogVm {
             let grab_facing = glam::Quat::from_rotation_y(grab_yaw) * glam::Vec3::Z;
             let reach = glam::Vec3::from_array(p.position) + glam::Quat::from_rotation_y(grab_yaw) * HANG_REACH;
             let candidate = if in_arc.is_none() && mode == crate::player::Mode::Ground && p.regrab <= 0. && p.fall > -1. && (p.air_top.is_some() || p.fall > 0.) {
-                session
+                session.stage
                     .ground
                     .edges_near(reach, 0.45)
                     .into_iter()
@@ -4639,7 +5696,9 @@ impl NaughtyDogVm {
             // native control scheme (SATD-nd-retail-runtime).
             use crate::ss::player_natives as pn;
             let setting = |id: u32| session.game.as_ref().and_then(|g| g.rt.setting(id));
-            let (no_jump, no_cover) = (setting(pn::SETTING_DISABLE_JUMP).is_some(), setting(pn::SETTING_DISABLE_COVER).is_some());
+            let no_jump = setting(pn::SETTING_DISABLE_JUMP).is_some()
+                || (mode == crate::player::Mode::Hang && pad.hit(pb::CROSS) && setting(pn::SETTING_DISABLE_EDGE_JUMP).is_some());
+            let no_cover = setting(pn::SETTING_DISABLE_COVER).is_some();
             let max_fall = setting(pn::SETTING_MAX_FALL_HEIGHT).map_or(pn::DEFAULT_MAX_FALL_HEIGHT, f32::from_bits);
             let ctrl = pad.hit(pb::CIRCLE) && p.controls && !no_cover;
             let mut take_cover = None;
@@ -4654,6 +5713,7 @@ impl NaughtyDogVm {
                         a.yaw = p.yaw;
                     }
                     take_cover = Some(c.kind.min(3));
+                    session.stage.player_cover_point=Some(c);
                 }
             }
             // The held weapon's animation set (`pistol` for class 0,
@@ -4670,6 +5730,7 @@ impl NaughtyDogVm {
             let grenade = session.game.as_ref().and_then(|g| GRENADES.iter().map(|n| sid(n)).find(|w| g.rt.inner.weapons.get(w).is_some_and(|a| *a != 0)));
             let throw = pad.hit(pb::L2) && p.controls && grenade.is_some() && aim.is_none();
             if let (true, Some(w)) = (throw, grenade) {
+                session.ammo_request.grenade_active(session.stage.now);
                 if let Some(g) = session.game.as_mut() {
                     if let Some(a) = g.rt.inner.weapons.get_mut(&w) {
                         if *a > 0 {
@@ -4679,15 +5740,15 @@ impl NaughtyDogVm {
                 }
                 let from = glam::Vec3::from_array(p.position) + glam::Vec3::Y * 1.7;
                 let to = from + glam::Vec3::new(fx, 0., fz) * GRENADE_RANGE;
-                let to = session.ground.height(to.x, to.z, to.y + 5.).map_or(to, |h| glam::Vec3::new(to.x, h, to.z));
+                let to = session.stage.ground.height(to.x, to.z, to.y + 5.).map_or(to, |h| glam::Vec3::new(to.x, h, to.z));
                 World::throw_grenade(&mut session.stage, from.to_array(), to.to_array());
             }
-            let melee_target = (pad.hit(pb::SQUARE) && p.controls).then(|| {
+            let melee_target = (pad.hit(pb::SQUARE) && p.controls && !session.stage.player_grappled).then(|| {
                 let here = glam::Vec3::from_array(p.position);
                 let ahead = glam::Quat::from_rotation_y(p.yaw) * glam::Vec3::Z;
                 session.stage.agents.agents.iter().filter(|(_, a)| {
                     let d = glam::Vec3::from_array(a.position) - here;
-                    d.length() < 1.6 && d.dot(ahead) > 0.
+                    !a.ignored && !a.grappled && d.length() < 1.6 && d.dot(ahead) > 0.
                 }).min_by(|a, b| glam::Vec3::from_array(a.1.position).distance(here).total_cmp(&glam::Vec3::from_array(b.1.position).distance(here))).map(|(n, _)| *n)
             }).flatten();
             let melee = pad.hit(pb::SQUARE) && p.controls;
@@ -4721,6 +5782,44 @@ impl NaughtyDogVm {
                 ((session.stage.now * 7.) as i64 % 3 - 1) as i8
             });
             let death = session.death_state.take();
+            let mut pipe_request = None;
+            let mut pipe_entry = None;
+            let mut new_hold = None;
+            if mode == crate::player::Mode::Hang && p.controls && pad.hit(pb::CROSS) && !no_jump
+                && leap_to.is_none() && len > 0. && !release
+                && let Some(g) = p.grip && let Some(edge) = session.stage.ground.edge(g.body, g.edge) {
+                let hands = edge_frame(&edge, g.s).w_axis.truncate();
+                if let Some((id, distance, at)) = session.stage.nearest_pipe(hands, 0.75) {
+                    let offset = at - hands;
+                    if stick.dot(offset) > 0.03 || (offset.length() < 0.55 && pad.left[1] > 0.5) {
+                        let frame = session.stage.spline_frame(&session.stage.splines[&id]);
+                        pipe_entry = Some((id, distance, frame.inverse().transform_vector3(facing)));
+                        pipe_request = Some(if offset.dot(right) > 0. { 0x4b11_14e2 } else { 0x34de_7305 });
+                    }
+                }
+            }
+            if mode == crate::player::Mode::Pipe {
+                release = pad.hit(pb::CIRCLE) || p.pipe.is_none();
+                if let Some(hold) = p.pipe.as_mut() && session.stage.inactive_splines.contains(&hold.id) {
+                    let old = World::spline_at(&session.stage, hold.id, hold.distance).map(|(at, _)| glam::Vec3::from_array(at));
+                    if let Some((id, d, _)) = old.and_then(|at| session.stage.nearest_pipe(at, 0.75)) {
+                        let world_dir = session.stage.spline_frame(&session.stage.splines[&hold.id]).transform_vector3(hold.local_facing);
+                        hold.local_facing = session.stage.spline_frame(&session.stage.splines[&id]).inverse().transform_vector3(world_dir);
+                        hold.id = id;
+                        hold.distance = d;
+                    } else { release = true; }
+                }
+                if !release {
+                    let state = p.anim.as_ref().map(|a| a.anim.machine.state);
+                    let up = pad.left[1];
+                    pipe_request = match state {
+                        Some(n) if n == sid("stiff-vine-idle") && up > 0.45 => Some(0xfbc9_d5e6),
+                        Some(n) if n == sid("stiff-vine-idle") && up < -0.45 => Some(0x3e0d_0961),
+                        Some(n) if n == sid("stiff-vine-climb") && up < 0.45 || n == sid("stiff-vine-slide") && up > -0.45 => Some(0x41c8_4248),
+                        _ => None,
+                    };
+                }
+            }
             // A free rope within reach of the hands while airborne.
             let hands = glam::Vec3::from_array(p.position) + glam::Vec3::Y * ROPE_HANDS;
             let rope_found = if p.rope.is_none() && p.wall_rope.is_none() && p.wall_flight.is_none() && p.regrab <= 0. && (p.air_top.is_some() || p.fall != 0.) {
@@ -4742,7 +5841,7 @@ impl NaughtyDogVm {
             let side_input = len.min(1.) * stick.dot(p.wall_rope.map_or(right, |w| w.facing().cross(glam::Vec3::Y)));
             let from_edge = mode == crate::player::Mode::Hang && side_input.abs() > 0.5;
             let wall_found = if (mode == crate::player::Mode::Ground || from_edge) && p.wall_flight.is_none() && p.wall_rope.is_none() && p.rope.is_none() && p.regrab <= 0. {
-                let grip_point = p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).w_axis.truncate()));
+                let grip_point = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).w_axis.truncate()));
                 session.stage.spawners.iter().filter(|(n, s)| s.process_type == TYPE_WALL_ROPE && session.stage.visible.contains(n)).filter_map(|(id, s)| {
                     let top = session.stage.poses.get(id).map_or_else(|| glam::Vec3::from_array(s.position), |m| m.w_axis.truncate());
                     let length = s.properties.iter().find(|(k, _)| *k == TAG_ROPE_LENGTH).and_then(|(_, v)| match v {
@@ -4771,7 +5870,7 @@ impl NaughtyDogVm {
             };
             let wall_rope_grab = wall_found.filter(|_| !from_edge).map(|(_, _, _, air)| air);
             let to_edge = p.wall_rope.filter(|w| mode == crate::player::Mode::WallRope && w.swing_speed() < 0.6 && side_input.abs() > 0.5)
-                .and_then(|w| wall_rope_edge(&session.ground, w, side_input));
+                .and_then(|w| wall_rope_edge(&session.stage.ground, w, side_input));
             let rope_transfer = if from_edge && wall_found.is_some() {
                 Some(crate::player::RopeTransfer::ToRope { right: side_input > 0. })
             } else {
@@ -4781,20 +5880,20 @@ impl NaughtyDogVm {
             let wall_rope_swing = p.wall_rope.map_or(0., |w| w.swing_speed() * if w.left { -1. } else { 1. });
             let wall_rope_turn = p.wall_rope.is_some_and(|w| w.turned);
             let wall_rope_top = p.wall_rope.is_some_and(|w| w.below <= 0.35);
-            let wall_rope_bottom = p.wall_rope.is_some_and(|w| w.below >= w.length - 0.2 || session.ground.height(p.position[0], p.position[2], p.position[1] + 0.1).is_some_and(|h| p.position[1] - h < 0.3));
+            let wall_rope_bottom = p.wall_rope.is_some_and(|w| w.below >= w.length - 0.2 || session.stage.ground.height(p.position[0], p.position[2], p.position[1] + 0.1).is_some_and(|h| p.position[1] - h < 0.3));
             let rope_grab = rope_found.is_some();
             if let Some(hold) = rope_found {
                 p.rope = Some(hold);
             }
             let rope_swing = p.rope.map_or(0., |r| r.rate);
             let wall_jump = p.wall_rope.filter(|_| mode == crate::player::Mode::WallRope && pad.hit(pb::CROSS) && p.controls && !no_jump)
-                .and_then(|w| wall_jump_target(&session.ground, &session.player_clips, w));
-            let bar = p.grip.is_some_and(|g| is_bar(&session.ground, &g));
+                .and_then(|w| wall_jump_target(&session.stage.ground, &session.stage.player_clips, w));
+            let bar = p.grip.is_some_and(|g| is_bar(&session.stage.ground, &g));
             // A wall 0.6 m ahead at chest height.
             let wall_ahead = {
                 let chest = glam::Vec3::from_array(p.position) + glam::Vec3::Y * 1.2;
                 let ahead = glam::Quat::from_rotation_y(p.yaw) * glam::Vec3::Z;
-                session.ground.raycast(chest.to_array(), (chest + ahead * 0.6).to_array()).is_some()
+                session.stage.ground.character_ray(chest.to_array(), (chest + ahead * 0.6).to_array()).is_some()
             };
             let weapon_set = match held {
                 Some(0) => "pistol",
@@ -4813,11 +5912,11 @@ impl NaughtyDogVm {
             let mut step_root = None;
             if let (Some(anim), Some(table), Some(graph), Some(id)) = (p.anim.as_mut(), session.anim_table.as_ref(), session.anim_graph.as_mut(), p.entity) {
                 // The keyboard stick is fully deflected: run.
-                let running = true;
+                let running = scripted_walk.is_none();
                 let wanted = movement[usize::from(running)];
                 let wanted = if wanted == 0 { sid(if running { "run" } else { "walk" }) } else { wanted };
-                let frame = crate::player::Frame {
-                    heading,
+                let mut frame = crate::player::Frame {
+                    off_balance:session.stage.off_balance_frame(glam::Vec3::from_array(p.position)),heading,
                     jump: (pad.hit(pb::CROSS) && p.controls && !no_jump) || forced_jump,
                     grounded,
                     dropped,
@@ -4828,7 +5927,13 @@ impl NaughtyDogVm {
                     lateral,
                     climb,
                     drop: release,
-                    leap: leap_to.is_some() && step == 0,
+                    leap: leap_to.is_some() && step == 0 && (!no_jump || (on_bar && !pad.hit(pb::CROSS)) || forced_jump),
+                    pipe_request,
+                    ledge_jump_offset: p.grip.zip(leap_to).and_then(|(from, to)| {
+                        let start = edge_frame(&session.stage.ground.edge(from.body, from.edge)?, from.s);
+                        let end = edge_frame(&session.stage.ground.edge(to.body, to.edge)?, to.s);
+                        Some(start.inverse().transform_point3(end.w_axis.truncate()))
+                    }),
                     step,
                     corner,
                     seconds,
@@ -4855,9 +5960,18 @@ impl NaughtyDogVm {
                     wall_rope_left: p.wall_rope.map_or_else(|| p.wall_flight.is_some_and(|w| w.left), |w| w.left),
                     rope_transfer,
                     bar,
+                    ground_speed: session.stage.player_speed.unwrap_or(0.),
                     wall_ahead,
                 };
-                match anim.step(graph, table, &session.player_clips, &frame) {
+                if let Some((id, distance, local_facing)) = pipe_entry {
+                    if let Some(reference) = crate::player::Controller::pipe_reference(graph, table, &session.stage.player_clips, &frame)? {
+                        new_hold = Some(PipeHold { id, distance, local_facing, reference, from: glam::Vec3::from_array(p.position) });
+                    } else {
+                        frame.pipe_request = None;
+                    }
+                }
+                graph.foot_pose.clone_from(&session.stage.foot_pose);
+                match anim.step(graph, table, &session.stage.player_clips, &frame) {
                     Ok(step) => {
                         step_mode = step.mode;
                         step_root = step.root.clone();
@@ -4868,25 +5982,25 @@ impl NaughtyDogVm {
                             p.fall = -lift;
                         }
                         if let Some(root) = &step.root {
-                            let clip = session.player_clips.get(&sid(&root.clip));
+                            let clip = session.stage.player_clips.get(&sid(&root.clip));
                             let layer = step.layers.iter().rev().find(|l| l.clip == root.clip);
                             if let (Some(clip), Some(layer)) = (clip, layer) {
                                 let profile = session.motion_mesh.and_then(|k| session.motion_profiles.get(&k));
                                 let pos = glam::Vec3::from_array(p.position);
                                 session.motion_clock.advance(&session.motion_tracks, anim.anim.machine.state,
                                     &root.clip, layer.time, clip.duration, seconds, depth > 0., |cue| {
-                                    let anchor = p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| {
+                                    let anchor = p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| {
                                         let at = edge_frame(&e, g.s).w_axis.truncate();
                                         (at, e.n1.normalize_or_zero())
                                     }));
                                     let hit = cue.needs_contact().then(|| {
                                         if let Some((at, normal)) = anchor {
                                             let below = at - glam::Vec3::Y * 0.05;
-                                            if let Some(hit) = session.ground.raycast_hit((below + normal * 0.3).to_array(), (below - normal * 0.3).to_array()) {
+                                            if let Some(hit) = session.stage.ground.character_ray((below + normal * 0.3).to_array(), (below - normal * 0.3).to_array()) {
                                                 return Some(hit);
                                             }
                                         }
-                                        session.ground.raycast_hit((pos + glam::Vec3::Y * 0.4).to_array(), (pos - glam::Vec3::Y * 0.5).to_array())
+                                        session.stage.ground.character_ray((pos + glam::Vec3::Y * 0.4).to_array(), (pos - glam::Vec3::Y * 0.5).to_array())
                                     }).flatten();
                                     let Some(sound) = cue.sound(profile, hit.map(|h| h.pat)) else { return };
                                     let at = if cue.hand() && let Some((edge, _)) = anchor {
@@ -4907,6 +6021,7 @@ impl NaughtyDogVm {
                         let source = session.rig_libraries.get(&format!("{:?}", RigRef::Player));
                         let layers: Vec<_> = step.layers.iter().map(|l| json!({"clip": l.clip, "source": source, "time": l.time, "speed": 0.0, "weight": l.weight, "target_weight": l.weight, "looping": true, "additive": l.additive})).collect();
                         world.push(json!({"op": "set_animation", "id": id, "animation": {"layers": layers}}));
+                        if let Some(pose) = &mut session.stage.foot_pose { pose.layers = step.layers.into(); }
                     }
                     Err(e) => session.stage.log(format!("player animation: {e:#}")),
                 }
@@ -4932,16 +6047,56 @@ impl NaughtyDogVm {
             }
             // A jump between edges eases the root from where it started
             // to the target edge's hang (over `LEAP_SECONDS`).
+            if step_mode == crate::player::Mode::Pipe {
+                if let Some(enter) = new_hold { p.pipe = Some(enter); }
+                if let Some(hold) = p.pipe.as_mut() {
+                    let path = &session.stage.splines[&hold.id];
+                    let frame = session.stage.spline_frame(path);
+                    let forward = frame.transform_vector3(hold.local_facing);
+                    p.yaw = forward.x.atan2(forward.z);
+                    let turn = glam::Quat::from_rotation_y(p.yaw);
+                    let state = p.anim.as_ref().map(|a| a.anim.machine.state);
+                    if state == Some(sid("stiff-vine-climb")) && let Some(root) = &step_root {
+                        hold.distance += (root.align.0.y - root.before.0.y).max(0.);
+                    } else if state == Some(sid("stiff-vine-slide")) {
+                        p.fall = (p.fall + 9.8 * seconds).min(6.);
+                        hold.distance -= p.fall * seconds;
+                    }
+                    hold.distance = hold.distance.clamp(0., path.length());
+                    let anchor = frame.transform_point3(path.at(hold.distance).0);
+                    let to = anchor - turn * hold.reference;
+                    let entry_pose = step_root.as_ref().and_then(|root| {
+                        let name = root.clip.strip_suffix(crate::anim::MIRROR_SUFFIX).unwrap_or(&root.clip);
+                        if !name.starts_with("ledge-grab^wall-pipe") { return None; }
+                        let m = if name.len() != root.clip.len() { crate::anim::MIRROR_SUFFIX } else { "" };
+                        let first = session.stage.player_clips.get(&sid(&format!("ledge-grab^wall-pipe{m}")))?.align.first()?.0;
+                        let last = session.stage.player_clips.get(&sid(&format!("ledge-grab^wall-pipe-idle{m}")))?.align.last()?.0;
+                        Some(fit_rail_motion(first, last, root, p.yaw, hold.from, to).0)
+                    });
+                    p.position = entry_pose.unwrap_or(to).to_array();
+                    if state != Some(sid("stiff-vine-slide")) { p.fall = 0.; }
+                    p.platform = None;
+                    p.air_top = None;
+                    if let Some(anim) = &mut p.anim { anim.yaw = p.yaw; }
+                }
+            } else if p.pipe.take().is_some() && release {
+                p.regrab = 0.4;
+                p.air_top = Some(p.position[1]);
+            }
             if step_mode == crate::player::Mode::Leap {
                 if p.leap.is_none() {
-                    p.leap = leap_to.map(|target| EdgeLeap { from: glam::Vec3::from_array(p.position), target, elapsed: 0., corner_yaw: corner.map(|_| p.yaw) });
+                    p.leap = leap_to.map(|target| EdgeLeap { from: glam::Vec3::from_array(p.position), target, elapsed: 0., departure_yaw: p.yaw, corner: corner.is_some() });
                 }
                 if let Some(leap) = p.leap.as_mut() {
                     leap.elapsed += seconds;
-                    if let Some(edge) = session.ground.edge(leap.target.body, leap.target.edge) {
+                    if let Some(edge) = session.stage.ground.edge(leap.target.body, leap.target.edge) {
                         let target = edge_frame(&edge, leap.target.s).transform_point3(-HANG_REACH);
-                        let pose = leap.corner_yaw.zip(step_root.as_ref()).and_then(|(yaw, root)| {
-                            corner_pose(&session.player_clips, root, yaw, leap.from, target)
+                        let pose = step_root.as_ref().and_then(|root| {
+                            if leap.corner {
+                                corner_pose(&session.stage.player_clips, root, leap.departure_yaw, leap.from, target)
+                            } else {
+                                ledge_jump_pose(&session.stage.player_clips, root, leap.departure_yaw, leap.from, target)
+                            }
                         });
                         if let Some((position, yaw)) = pose {
                             p.position = position.to_array();
@@ -4968,14 +6123,14 @@ impl NaughtyDogVm {
                 if p.grip.is_none() {
                     // A grab (or a hang without a grip): the nearest edge
                     // in reach.
-                    let found = candidate.or_else(|| session.ground.edges_near(reach, 0.6).into_iter().min_by(|a, b| crate::ground::segment_distance(reach, a.1.p0, a.1.p1).total_cmp(&crate::ground::segment_distance(reach, b.1.p0, b.1.p1))));
-                    p.grip = found.map(|(edge, e, body)| Grip { body, edge, s: (reach - e.p0).dot((e.p1 - e.p0).normalize_or_zero()).clamp(0., (e.p1 - e.p0).length()), climb: None });
+                    let found = candidate.or_else(|| session.stage.ground.edges_near(reach, 0.6).into_iter().min_by(|a, b| crate::ground::segment_distance(reach, a.1.p0, a.1.p1).total_cmp(&crate::ground::segment_distance(reach, b.1.p0, b.1.p1))));
+                    p.grip = found.map(|(edge, e, body)| Grip { body, edge, s: (reach - e.p0).dot((e.p1 - e.p0).normalize_or_zero()).clamp(0., (e.p1 - e.p0).length()) });
                 }
-                Self::follow_grip(p, &session.ground, step_mode, step_root.as_ref());
+                Self::follow_grip(p, &session.stage.ground, step_mode, step_root.as_ref());
             } else if step_mode != crate::player::Mode::RopeTransfer && p.grip.take().is_some() {
                 p.air_top = (step_mode == crate::player::Mode::Ground && mode == crate::player::Mode::Hang).then_some(p.position[1]);
             }
-            let on_edge = step_mode != crate::player::Mode::Ground && (p.grip.is_some() || p.leap.is_some());
+            let on_edge = step_mode != crate::player::Mode::Ground && (p.grip.is_some() || p.leap.is_some() || p.pipe.is_some());
             let speed = match ground_speed {
                 _ if on_edge || step_mode == crate::player::Mode::Cover => 0.,
                 _ if step_mode == crate::player::Mode::Swim => {
@@ -4994,32 +6149,21 @@ impl NaughtyDogVm {
             }
             let carried = p.wall_flight.filter(|_| step_mode == crate::player::Mode::Ground);
             let in_flight = step_mode == crate::player::Mode::Ground && !swim && (p.air_top.is_some() || p.fall != 0. || carried.is_some());
-            let travel = (glam::Vec3::new(p.yaw.sin(), 0., p.yaw.cos()) * speed + carried.map_or(glam::Vec3::ZERO, |w| w.velocity)) * seconds;
+            // The authored aim locomotion keeps the torso on the reticle even
+            // while playing aim-run-backward. A clip's scalar root speed is
+            // not a direction: translating along the torso made both sticks
+            // move forward and let idle aim drift after a blend.
+            let aim_locomotion = aim.is_some() && p.anim.as_ref().is_some_and(|a| {
+                let st = a.anim.machine.state;
+                st == sid("aim-idle") || st == sid("aim-run-forward") || st == sid("aim-run-backward")
+            });
+            let travel = (ground_travel_velocity(p.yaw, heading, speed, aim_locomotion)
+                + carried.map_or(glam::Vec3::ZERO, |w| w.velocity)) * seconds;
             if in_arc.is_none() && travel.length_squared() > 0. {
-                let (dx, dz) = (travel.x, travel.z);
-                // Walls stop the player (rays at knee and chest height,
-                // 0.3 m ahead); blocked moves slide along one axis. Step up
-                // at most 0.6 m; a missing surface ahead blocks.
-                for (mx, mz) in [(dx, dz), (dx, 0.), (0., dz)] {
-                    if mx == 0. && mz == 0. {
-                        continue;
-                    }
-                    let next = [p.position[0] + mx, p.position[2] + mz];
-                    let len = (mx * mx + mz * mz).sqrt();
-                    let reach = (len + 0.3) / len;
-                    let wall = [0.4, 1.2].iter().any(|h| {
-                        let from = [p.position[0], p.position[1] + h, p.position[2]];
-                        session.ground.raycast(from, [from[0] + mx * reach, from[1], from[2] + mz * reach]).is_some()
-                    });
-                    let floor = session.ground.height(next[0], next[1], p.position[1] + 0.6);
-                    if !wall && (floor.is_some_and(|h| h > p.position[1] - 3. || !grounded) || session.ground.is_empty() || in_flight) {
-                        p.position[0] = next[0];
-                        p.position[2] = next[1];
-                        break;
-                    }
-                }
+                let travel = session.stage.limit_walk_step(p.position, travel);
+                session.stage.ground.move_character(&mut p.position, travel, grounded, in_flight);
             }
-            let support = if on_edge || in_arc.is_some() { None } else { session.ground.support(p.position[0], p.position[2], p.position[1] + 0.6) };
+            let support = if on_edge || in_arc.is_some() { None } else { session.stage.ground.contact_at(p.position[0], p.position[2], p.position[1] + 0.6) };
             // Swimming holds the body 1.3 m under the surface, no fall.
             if let (true, Some(h)) = (swim, surface) {
                 p.position[1] = h - 1.3;
@@ -5037,7 +6181,7 @@ impl NaughtyDogVm {
                     p.position[1] = h;
                     p.fall = 0.;
                     p.air_top = None;
-                    p.platform = support.and_then(|(_, body)| body).and_then(|b| session.ground.body_transform(b).map(|m| (b, m)));
+                    p.platform = support.and_then(|(_, body)| body).and_then(|b| session.stage.ground.support_transform(b).map(|m| (b, m)));
                 }
                 // Climbing and hanging are not implemented: standing still
                 // above a drop of more than 8 m (the hanging car at the
@@ -5053,6 +6197,7 @@ impl NaughtyDogVm {
                 }
                 _ => {}
             }
+            session.stage.finish_walk_step(p.position);
             // On a free rope: a pendulum about the anchor pushed by the
             // forward/back stick; leaving the rope states lets go.
             if step_mode == crate::player::Mode::Rope {
@@ -5087,10 +6232,10 @@ impl NaughtyDogVm {
                     let target = if root.clip.starts_with("ledge-grab^wall-rope") {
                         Some(hold.root())
                     } else {
-                        p.grip.and_then(|g| session.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(-HANG_REACH)))
+                        p.grip.and_then(|g| session.stage.ground.edge(g.body, g.edge).map(|e| edge_frame(&e, g.s).transform_point3(-HANG_REACH)))
                     };
                     if let Some(target) = target {
-                        if let Some(position) = transfer_root(&session.player_clips, root, from, target, hold.yaw) {
+                        if let Some(position) = transfer_root(&session.stage.player_clips, root, from, target, hold.yaw) {
                             p.position = position.to_array();
                         }
                     }
@@ -5106,7 +6251,7 @@ impl NaughtyDogVm {
                 if !jumped && !release && w.below <= 0.35 && wall_rope_climb > 0 {
                     let facing = glam::Vec3::new(w.yaw.sin(), 0., w.yaw.cos());
                     let onto = w.top + facing * 0.6;
-                    let h = session.ground.height(onto.x, onto.z, onto.y + 1.).unwrap_or(w.top.y);
+                    let h = session.stage.ground.height(onto.x, onto.z, onto.y + 1.).unwrap_or(w.top.y);
                     p.position = [onto.x, h, onto.z];
                     p.fall = 0.;
                     p.air_top = None;
@@ -5122,7 +6267,7 @@ impl NaughtyDogVm {
             }
             if let Some(flight) = p.wall_flight.as_mut() {
                 if let Some(arc) = flight.arc.as_mut() {
-                    if step_mode != crate::player::Mode::Ground || session.ground.edge(arc.grip.body, arc.grip.edge).is_none() {
+                    if step_mode != crate::player::Mode::Ground || session.stage.ground.edge(arc.grip.body, arc.grip.edge).is_none() {
                         flight.arc = None;
                     } else {
                         arc.elapsed = (arc.elapsed + seconds).min(arc.seconds);
@@ -5169,9 +6314,23 @@ impl NaughtyDogVm {
             });
             let mut camera = match scripted.as_ref() {
                 Some(cam) => Self::spawner_camera(cam),
-                None => Self::follow(p, &session.ground, &session.camera_settings, seconds),
+                None => {
+                    let settings=session.stage.follow_settings(session.camera_settings);
+                    let cover=session.stage.cover_camera_offset(step_mode == crate::player::Mode::Cover && p.aiming.is_none(),&settings);
+                    Self::follow_at(p,&session.stage.ground,&settings,seconds,cover)
+                },
             };
+            // Region-owned cinematic processes select the shot embedded in
+            // the player's full-body clip; named actors can own their own shot.
+            if let Some(owner) = session.stage.directed_camera {
+                let animations = &session.stage.animations;
+                if let Some(shot) = animations.get(&session.stage.party_actor(owner)).or_else(|| animations.get(&sid("player")))
+                    .and_then(|a| a.directed_shot(session.stage.now)) {
+                    camera = shot;
+                }
+            }
             Self::animate_camera(session, &mut camera);
+            session.stage.apply_script_camera(&mut camera["camera"]);
             Self::shake_camera(session, &mut camera);
             // `ND_FACE_CAMERA=<radians>`: 1 m from the head at that angle
             // off the facing, looking at it (diagnostic close-ups).
@@ -5195,10 +6354,51 @@ impl NaughtyDogVm {
             };
             Self::serve_particle_requests(session, &mut world);
             Self::update_effects(session, &mut world);
+            // Lighting transitions can replace the environment even when the
+            // same persistent ground prints are still resident.
+
             if Self::render_settings_name(session) != before {
                 if let Some(env) = Self::level_environment(session) {
                     world.push(env);
                 }
+            }
+            let reset_prints=world.iter().any(|op|op.get("op").and_then(|v|v.as_str())==Some("set_environment"));
+            Self::update_snow_surface(session,&mut world,reset_prints)?;
+            if let Err(err)=self.update_precipitation(host,session,&camera["camera"],&mut world){
+                let msg=format!("{err:#}");if session.rain_draw.problem.as_ref()!=Some(&msg){eprintln!("precipitation unavailable: {msg}");session.stage.log(format!("precipitation unavailable: {msg}"));session.rain_draw.problem=Some(msg);}
+                for id in session.rain_draw.entities.drain(..){world.push(json!({"op":"despawn","id":id}));}
+            }
+            if let Some(g)=&session.game{
+                let plane=g.rt.inner.game.water_reflection.resolve(&session.stage.water,|_|glam::Vec3::ZERO).map(|r|r.plane.to_array());
+                if (reset_prints && plane.is_some()) || plane!=session.last_reflection_plane {
+                    // Diagnostic control: keep the live camera trigger, VM and plane
+                    // telemetry intact; freeze only the renderer on the first unit.
+                    let draw_plane=match g.rt.inner.game.water_reflection {
+                        crate::water::ReflectionChoice::Between(a,_,_) if std::env::var_os("ND_DIAG_PLANAR_FIRST_ENDPOINT").is_some() =>
+                            crate::water::ReflectionChoice::Unit(a).resolve(&session.stage.water,|_|glam::Vec3::ZERO).map(|r|r.plane.to_array()),
+                        _=>plane,
+                    }.filter(|_|std::env::var_os("ND_DIAG_OMIT_PLANAR_CAPTURE").is_none());
+                    session.stage.log(format!("water reflection {:?} -> {:?}",g.rt.inner.game.water_reflection,plane));
+                    world.push(json!({"op":"set_planar_reflection","plane":draw_plane}));
+                    session.last_reflection_plane=plane;
+                }
+                let field=g.rt.inner.game.wet_masks.player_draw_mask(g.rt.inner.frame as usize);
+                if (reset_prints || session.last_body_mask.as_slice()!=field) && (!field.is_empty() || !session.last_body_mask.is_empty()){
+                    let data=if field.iter().any(|v|*v!=0) && std::env::var_os("ND_DIAG_OMIT_BODY_WET_DRAW").is_none(){
+                        Some(field.chunks_exact(4).map(|c|u32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<_>>())
+                    }else{None};
+                    world.push(json!({"op":"set_drawable_uv_mask","field":data}));
+                    session.last_body_mask.clear();session.last_body_mask.extend_from_slice(field);
+                }
+            }
+
+            // Re-use an earlier capture's world-space camera for a single
+            // rendered frame. Keep input, culling policy and game state live.
+            static REPLAY_CAMERA: std::sync::OnceLock<Option<(u64, crysirror_scene::Camera)>> = std::sync::OnceLock::new();
+            if let Some((time, view)) = REPLAY_CAMERA.get_or_init(|| serde_json::from_str(&std::env::var("ND_CAPTURE_CAMERA").ok()?).ok())
+                && *time == host.now_ms()
+            {
+                camera = json!({"op": "set_camera", "camera": view});
             }
             world.push(camera);
         }
@@ -5214,13 +6414,36 @@ impl NaughtyDogVm {
                 crate::player::Mode::Swim => "Swimming",
                 crate::player::Mode::Rope => "Rope",
                 crate::player::Mode::WallRope => "WallRope",
+                crate::player::Mode::Pipe => "StiffVine",
                 crate::player::Mode::RopeTransfer => "RopeTransfer",
             };
             sid(class)
         });
+        // Optional retail traversal trace. Each positive plane distance
+        // identifies a face the player is outside, in world metres.
+        static TRACED_REGION: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+        if let Some(name) = TRACED_REGION.get_or_init(|| std::env::var("ND_TRACE_REGION").ok())
+            && host.now_ms() / 16 % 12 == 0
+            && let Some(player) = &session.player
+            && let Some((region, _)) = session.stage.regions.iter().find(|(r, _)| &r.name == name)
+            && let Some((origin, rotation)) = session.stage.region_frame(region)
+            && let Some(crate::trigger::Shape::Planes(planes)) = region.shapes.first()
+        {
+            let local = rotation.inverse() * (glam::Vec3::from_array(player.position) - origin);
+            let outside = planes.iter().map(|(n, d)| {
+                let normal = rotation * n.normalize_or_zero();
+                ((n.dot(local) + d) / n.length().max(1e-6), normal)
+            }).max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((distance, normal)) = outside {
+                eprintln!("region {name} frame={} pos={:.2?} view={:.2} gap={distance:.3} normal={:.2?}", host.now_ms()/16, player.position, player.view_yaw, normal.to_array());
+            }
+        }
+        if let Some(eye) = session.stage.camera_eye && !session.load_volumes.is_empty() {
+            self.update_load_regions(session, eye)?;
+        }
         let before = session.stage.player_locator.map(|(p, _)| glam::Vec3::from_array(p));
         session.stage.player_locator = session.player.as_ref().map(|p| (p.position, glam::Quat::from_rotation_y(p.yaw).to_array()));
-        session.stage.player_support = session.player.as_ref().and_then(|p| p.platform.map(|(b, _)| b).or(p.grip.and_then(|g| g.body)));
+        session.stage.player_support = session.player.as_ref().and_then(|p| p.platform.map(|(contact, _)| contact.entity).or(p.grip.and_then(|g| g.body)));
         session.stage.player_speed = session.player.as_ref().map(|p| {
             let d = before.map_or(glam::Vec3::ZERO, |b| glam::Vec3::from_array(p.position) - b);
             if seconds > 0. { glam::Vec2::new(d.x, d.z).length() / seconds as f32 } else { 0. }
@@ -5230,7 +6453,7 @@ impl NaughtyDogVm {
         // locator`), facing out of the wall.
         session.stage.player_edge = session.player.as_ref().and_then(|p| {
             let here = glam::Vec3::from_array(p.position) + glam::Vec3::Y;
-            session.ground.edges_near(here, 3.).into_iter()
+            session.stage.ground.edges_near(here, 3.).into_iter()
                 .filter(|(_, e, _)| e.flags == 0 || e.flags & (crate::collision::EDGE_CAN_HANG | crate::collision::EDGE_LADDER) != 0)
                 .map(|(_, e, _)| {
                     let (a, b) = (e.p0, e.p1);
@@ -5306,30 +6529,52 @@ impl NaughtyDogVm {
             for (target, source, damage) in attacks {
                 game.rt.post_attack(target, source, damage)?;
             }
+            for name in std::mem::take(&mut session.stage.npc_death_events) {
+                let listeners = game.rt.post_npc_death(name)?;
+                session.stage.log(format!("npc-death {name:#010x}, {listeners} active script listeners"));
+            }
         }
-        // Region enter/exit scripts for the player (`sub_115828`).
-        if session.player.is_some() {
+        // The object cache dispatches enter, inside and exit to both tag
+        // lambdas and the region's own process (0x115500..0x115824).
+        if session.player.is_some() && let Some(game) = session.game.as_mut() {
             let player = sid("player");
-            let now: HashSet<usize> = (0..session.stage.regions.len()).filter(|i| session.stage.holds(&session.stage.regions[*i].0, player)).collect();
-            let mut runs = Vec::new();
-            for i in now.difference(&session.stage.player_regions) {
-                let (r, enter, _) = &session.stage.regions[*i];
-                runs.push((format!("enter {}", r.name), *enter));
-            }
-            for i in session.stage.player_regions.difference(&now) {
-                let (r, _, exit) = &session.stage.regions[*i];
-                runs.push((format!("exit {}", r.name), *exit));
-            }
-            session.stage.player_regions = now;
-            if let Some(game) = session.game.as_mut() {
-                for (what, lambda) in runs {
-                    session.stage.log(format!("region {what}"));
-                    if let Some(lambda) = lambda {
-                        if let Err(e) = game.rt.run_lambda(&mut session.stage, lambda, &[]) {
-                            session.stage.log(format!("region {what}: {e:#}"));
+            // CameraManager constructs a separate event-emitting region cache
+            // at +152 (0x35b534 → 0x1168f4). No actor is passed for that
+            // cache: its category is the original event argument (0x1155cc).
+            const CAMERA_SCRIPT:u32=0x7f9f90df;
+            for subject in [player,CAMERA_SCRIPT] {
+            for i in 0..session.stage.regions.len() {
+                let (region, callbacks) = &session.stage.regions[i];
+                let camera=subject==CAMERA_SCRIPT;
+                let (held,previous)=if camera {
+                    let Some(origin)=session.stage.region_origins.get(&i) else{continue;};
+                    let held=session.stage.camera_eye.is_some_and(|p|session.stage.holds_point(region,(glam::Vec3::from(p)+session.task_origin-*origin).to_array()));
+                    (held,session.stage.camera_script_regions.contains(&i))
+                } else {(session.stage.holds(region,player),session.stage.player_regions.contains(&i))};
+                if !held && !previous { continue; }
+                let id = region.id;
+                let bound = region.state_script.is_some();
+                let callbacks = *callbacks;
+                if held != previous {
+                    let action = if held { "enter" } else { "exit" };
+                    let line = format!("region {action} {}", region.name);
+                    session.stage.log(line);
+                    let cache=if camera{&mut session.stage.camera_script_regions}else{&mut session.stage.player_regions};
+                    if held {cache.insert(i);}else{cache.remove(&i);}
+                }
+                for (fire, callback, event) in [
+                    (held && !previous, callbacks[0], sid("enter")),
+                    (held, callbacks[1], sid("inside")),
+                    (!held && previous, callbacks[2], sid("exit")),
+                ] {
+                    if fire {
+                        if let Some(lambda) = callback {
+                            game.rt.run_lambda(&mut session.stage, lambda, &[]).with_context(|| format!("region {id:#010x} event {event:#010x}"))?;
                         }
+                        if bound { game.rt.post_region_event(id, event, subject); }
                     }
                 }
+            }
             }
         }
         if let (Some(game), Some(modules)) = (session.game.as_mut(), session.modules.as_ref()) {
@@ -5340,7 +6585,25 @@ impl NaughtyDogVm {
                 }
             }
         }
+        if std::mem::take(&mut session.stage.primary_destroyed) {
+            session.player=None; // not death: do not run the two-second respawn timer
+            session.death=None;
+        }
         self.script_animations(host, session, &mut world);
+        if !session.stage.predicted_bindings.is_empty() {
+            session.stage.ground.sample_bound_motion(seconds);
+        }
+        for (id,joint,m) in session.stage.ground.step_prop_motion(seconds)? {
+            if let Some(name)=joint {
+                let (_,r,t)=m.to_scale_rotation_translation();
+                world.push(json!({"op":"set_node_pose","id":id,"name":name,"pose":{"translation":t.to_array(),"rotation":r.normalize().to_array()}}));
+                continue;
+            }
+            let (_,q,p)=m.to_scale_rotation_translation();let (x,y,z)=q.to_euler(glam::EulerRot::XYZ);
+            if let Some((&who,_))=session.stage.entities.iter().find(|(_,ids)|ids.contains(&id)) {session.stage.poses.insert(who,m);}
+            world.push(json!({"op":"set_transform","id":id,"transform":{"translation":p.to_array(),
+                "rotation_degrees":[x.to_degrees(),y.to_degrees(),z.to_degrees()],"scale":[1.,1.,1.]}}));
+        }
         self.serve_speech(host, session);
         if let Some(game) = &mut session.game {
             if let Some((name, offset)) = game.rt.inner.game.movie_sound.take() {
@@ -5360,8 +6623,8 @@ impl NaughtyDogVm {
             let on = session.stage.visible.contains(name) && !session.stage.inert.contains(name);
             let features = !session.stage.featureless.contains(name);
             for id in ids {
-                session.ground.enable_body(*id, on);
-                session.ground.enable_features(*id, features);
+                session.stage.ground.enable_body(*id, on);
+                session.stage.ground.enable_features(*id, features);
             }
         }
         world.append(&mut session.stage.ops);
@@ -5378,6 +6641,9 @@ impl NaughtyDogVm {
                 session.ui = None;
                 ui_changed = true;
                 let at = session.game.as_ref().and_then(|g| g.rt.inner.task);
+                if let (Some(at), Some(game)) = (at, session.game.as_mut()) {
+                    game.rt.finish_task(&mut session.stage, at, true)?;
+                }
                 change = change.or_else(|| at.and_then(|at| game_next(session, at)));
             }
             Some(Ui::Menu { stack, selected }) => {
@@ -5411,6 +6677,7 @@ impl NaughtyDogVm {
                             session.ui = None;
                             ui_changed = true;
                             if let Some(game) = session.game.as_mut() {
+                                game.rt.reset_starting_weapons()?;
                                 game.rt.inner.difficulty = difficulty;
                                 change = game.story_task().and_then(|t| game.rt.inner.tasks.find(sid(&t)));
                             }
@@ -5442,7 +6709,7 @@ impl NaughtyDogVm {
             layers.extend(Self::ui_layers(session));
         }
         if let Some(end) = session.movie {
-            if skip || session.stage.now >= end {
+            if skip || session.stage.real_seconds >= end {
                 session.movie = None;
                 session.movie_waiting_for_sound = None;
                 session.soundtrack.stop_movie(host, self.client)?;
@@ -5452,10 +6719,7 @@ impl NaughtyDogVm {
                 }
                 if let Some(game) = session.game.as_mut() {
                     if let Some(at) = game.rt.inner.task {
-                        let record = game.rt.dc.mem.u32(game.rt.inner.tasks.nodes[at.0].subnodes[at.1].address + 0x1c)?;
-                        if record != 0 {
-                            game.rt.dc.mem.write_u32(record, 3)?;
-                        }
+                        game.rt.finish_task(&mut session.stage, at, true)?;
                         change = change.or(game.rt.inner.tasks.next(at));
                     }
                 }
@@ -5469,7 +6733,23 @@ impl NaughtyDogVm {
             layers.push(json!({"op": "set_solid_color", "id": FADE_LAYER, "color": [r, g, b, (st.fade * 255.).round() as u8]}));
         }
         self.hud_layers(host, session, &mut layers);
+        // Draw-ownership A/B: suppress a single placed entity only at the
+        // requested host time (ms,id); no change to AI, VM, physics or pose.
+        // Restore its actual stage visibility on the immediately following tick.
+        static HIDE_AT: std::sync::OnceLock<Option<(u64,u32)>> = std::sync::OnceLock::new();
+        if let Some(&(time,id)) = HIDE_AT.get_or_init(|| {
+            let s = std::env::var("ND_CAPTURE_HIDE_ENTITY").ok()?;
+            let (a,b) = s.split_once(',')?; Some((a.parse().ok()?,b.parse().ok()?))
+        }).as_ref() {
+            let now = host.now_ms();
+            if (now == time || now == time.saturating_add(FRAME_MS))
+                && let Some((actor, _)) = session.stage.entities.iter().find(|(_, v)| v.contains(&id)) {
+                world.push(json!({"op":"set_visible", "id":id, "visible":now != time && session.stage.visible.contains(actor)}));
+            }
+        }
         limit_animation_layers(&mut world);
+        session.stage.step_accessories(seconds as f32,&mut world)?;
+        self.serve_journal(host,session,&mut world)?;
         host.submit_engine(self.client, 1, &serde_json::to_vec(&json!({"layers": layers, "world": world}))?)?;
         if let Some(at) = change {
             self.change_task(host, session, at)?;
@@ -5491,8 +6771,9 @@ impl NaughtyDogVm {
 
     /// A HUD image (material path `…/Default`) from `hud.pak`: the colour
     /// texture with the material's second texture as alpha.
-    fn hud_image(&self, host: &mut dyn HostServices, session: &mut Session, path: &str) -> Option<(String, u32, u32)> {
-        if let Some(found) = session.hud_images.get(path) {
+    fn hud_image(&self, host: &mut dyn HostServices, session: &mut Session, path: &str, ammo_quad: bool) -> Option<(String, u32, u32)> {
+        let key = (path.to_owned(), ammo_quad);
+        if let Some(found) = session.hud_images.get(&key) {
             return found.clone();
         }
         if session.hud_pak.is_none() {
@@ -5508,7 +6789,7 @@ impl NaughtyDogVm {
                 Ok(h) => session.hud_pak = Some(h),
                 Err(e) => {
                     session.stage.log(format!("hud.pak: {e:#}"));
-                    session.hud_images.insert(path.to_owned(), None);
+                    session.hud_images.insert(key, None);
                     return None;
                 }
             }
@@ -5526,6 +6807,7 @@ impl NaughtyDogVm {
                     }
                 }
             }
+            if ammo_quad { crate::hud::ammo_quad_uv(&mut img); }
             session.next_model += 1;
             let asset = host.upload_rgba(self.client, 0x4e48_0000 + session.next_model, img.width, img.height, &img.rgba)?;
             Ok(Some((asset.relative().to_string(), img.width, img.height)))
@@ -5534,7 +6816,7 @@ impl NaughtyDogVm {
             session.stage.log(format!("hud image {path}: {e:#}"));
             None
         });
-        session.hud_images.insert(path.to_owned(), image.clone());
+        session.hud_images.insert(key, image.clone());
         image
     }
 
@@ -5543,17 +6825,31 @@ impl NaughtyDogVm {
     fn hud_layers(&self, host: &mut dyn HostServices, session: &mut Session, layers: &mut Vec<serde_json::Value>) {
         let now = session.stage.now;
         session.stage.hud_active.retain(|_, until| *until >= now);
-        let hidden = session.game.as_ref().is_some_and(|g| g.rt.inner.game.hud_hidden) || session.player.is_none();
+        let hidden = session.game.as_ref().is_some_and(|g| g.rt.inner.game.hud_hidden(g.rt.inner.frame)) || session.player.is_none();
         let health = session.player_health.value / crate::combat::PLAYER_HEALTH;
         // The ammo count needs a player in a level (boot subnodes set a
         // weapon before any level).
         let in_level = session.player.is_some() && session.plan.as_ref().is_some_and(|p| !p.menu && !p.level.is_empty());
-        let ammo = session.game.as_ref().filter(|g| in_level && !g.rt.inner.holstered).and_then(|g| g.rt.inner.current_weapon).map(|_| session.player_gun.ammo);
+        // Restrict the two-handed cutscene exclusion to an authored player
+        // full-body performance with its directed shot, not every locked pad.
+        let directed_performance=session.stage.directed_camera.is_some() && session.stage.animations.contains_key(&sid("player"));
+        let ammo_masked=hidden || !in_level || session.movie.is_some() || session.ui.is_some()
+            || session.journal.is_some() || directed_performance;
+        let ammo = session.game.as_ref().filter(|g|session.ammo_request.visible(now,!g.rt.inner.holstered,
+                ammo_masked || g.rt.setting(0x00f5_0498).is_some_and(|v|v!=0)))
+            .and_then(|g| g.rt.inner.current_weapon).and_then(|w| {
+                let cap=session.stage.combat.as_ref()?.weapons.get(&w)?.clip;
+                let left=session.game.as_ref()?.rt.inner.weapons.get(&w).copied();
+                let loaded=left.filter(|v|*v>=0).map_or(session.player_gun.ammo,|n|session.player_gun.ammo.min(n as u32));
+                Some((w,loaded.min(cap),cap))
+            });
         let mut active: Vec<u32> = if hidden { Vec::new() } else { session.stage.hud_active.keys().copied().filter(|k| session.hud_defs.contains_key(k)).collect() };
         active.sort_unstable();
         active.truncate(HUD_ELEMENTS as usize);
         let tint = if hidden { 0 } else { ((1. - health).clamp(0., 1.) * 140.) as u8 };
-        let signature = format!("{hidden} {tint} {ammo:?} {active:?}");
+        let reticle=session.game.as_ref().filter(|g|in_level&&!hidden&&g.rt.inner.game.reticle_frame==Some(g.rt.inner.frame))
+            .and_then(|g|g.rt.inner.current_weapon).filter(|w|!matches!(*w,0x84713f65|0x515243b6));
+        let signature = format!("{hidden} {tint} {ammo:?} {active:?} {reticle:?}");
         if signature == session.hud_shown {
             return;
         }
@@ -5561,10 +6857,30 @@ impl NaughtyDogVm {
         let clear = |id: u32| json!({"op": "put", "layer": {"id": id, "rect": [0, 0, 1, 1], "paint": {"kind": "solid", "color": [0, 0, 0, 0]}}});
         let text = |id: u32, rect: [i32; 4], line: &str, color: [u8; 4], size: u16| json!({"op": "put", "layer": {"id": id, "rect": rect, "paint": {"kind": "text", "text": line, "font": "default", "size": size, "color": color, "layout": crysirror_core::service::SIMPLE_TEXT_LAYOUT}}});
         layers.push(json!({"op": "put", "layer": {"id": HUD_LAYER, "rect": [0, 0, SCREEN[0], SCREEN[1]], "paint": {"kind": "solid", "color": [150, 0, 0, tint]}}}));
-        layers.push(match ammo.filter(|_| !hidden) {
-            Some(a) => text(HUD_LAYER + 1, [SCREEN[0] as i32 - 220, SCREEN[1] as i32 - 80, 180, 50], &format!("{a}"), [240, 235, 220, 255], 32),
-            None => clear(HUD_LAYER + 1),
-        });
+        // Native ammo quad layout, in 1280x720 HUD units. Never substitute
+        // a text counter when an original weapon has no authored profile.
+        let panel=ammo.and_then(|(w,n,cap)|Some((session.ammo_panels.get(&w)?.clone(),n,cap)));
+        let mut count=0;
+        if let Some((panel,n,cap))=panel {
+            for q in panel.quads(n,cap) {
+                let id=HUD_LAYER+0x100+count as u32;
+                let layer=self.hud_image(host,session,q.material,true).map(|(asset,_,_)|
+                    json!({"op":"put","layer":{"id":id,"rect":q.rect,"paint":{"kind":"image","asset":asset,"tint":q.color}}}));
+                layers.push(layer.unwrap_or_else(||clear(id)));
+                count+=1;
+            }
+        }
+        for i in count..session.ammo_quad_count {layers.push(clear(HUD_LAYER+0x100+i as u32));}
+        session.ammo_quad_count=count;
+        let p=reticle.and_then(|key|session.reticles.get(&key)).cloned();
+        for i in 0..2 {
+            let id=HUD_LAYER+2+2*HUD_ELEMENTS+i;
+            let layer=p.as_ref().and_then(|p|{
+                let asset=self.hud_image(host,session,&p.layers[i as usize],false)?.0;
+                Some(p.command(id,asset,SCREEN))
+            });
+            layers.push(layer.unwrap_or_else(||clear(id)));
+        }
         for k in 0..HUD_ELEMENTS {
             let (img_id, text_id) = (HUD_LAYER + 2 + 2 * k, HUD_LAYER + 3 + 2 * k);
             let Some(def) = active.get(k as usize).and_then(|n| session.hud_defs.get(n)).cloned() else {
@@ -5573,7 +6889,7 @@ impl NaughtyDogVm {
                 continue;
             };
             let rect = def.rect.map(|v| v.round() as i32);
-            let image = def.images.first().and_then(|p| self.hud_image(host, session, p));
+            let image = def.images.first().and_then(|p| self.hud_image(host, session, p, false));
             layers.push(match image {
                 Some((asset, _, _)) => json!({"op": "put", "layer": {"id": img_id, "rect": rect, "paint": {"kind": "image", "asset": asset}}}),
                 None => clear(img_id),
@@ -5612,6 +6928,64 @@ impl NaughtyDogVm {
     /// Upload an art group's meshes once and spawn an entity per spawner.
     /// An art group without an installed package or render meshes is
     /// skipped. In task mode no-auto-birth spawners start hidden.
+
+    /// The book is a separate skinned drawable, not a full-screen grading
+    /// filter. 2.common supplies the Select prompt. Snapshot the per-drawable
+    /// scale at process birth just like +0x1f20 in 0x625408.
+    fn serve_journal(&self,host:&mut dyn HostServices,s:&mut Session,w:&mut Vec<serde_json::Value>)->Result<()> {
+        use crate::{journal as j,pad as pb};
+        let Some(g)=s.game.as_ref() else{return Ok(())};
+        let Some(p)=s.player.as_ref() else{return Ok(())};
+        let Some(leader)=p.entity else{return Ok(())};
+        let pad=s.stage.pad.filtered(p.controls,p.blocked_buttons);
+        let toggled=pad.hit(pb::SELECT);
+        let allowed=g.rt.setting(0x00f5_0538).is_none() && s.ui.is_none() && s.movie.is_none();
+        let now=s.stage.now;
+        let animation=|id,clip:&str,looping|json!({"op":"set_animation","id":id,"animation":{"follow":leader,
+                "attach":j::SOCKET,"layers":[{"clip":clip,"looping":looping}]}});
+        let initial=s.journal.is_none();
+        if initial {
+            if !toggled || !allowed {return Ok(())}
+            let Some(Some((hero,_)))=s.player_rig.as_ref() else{return Ok(())};
+            let scale=g.rt.inner.game.journal_ambient;
+            let pkg=s.actors.open("u2-journal-lod0.pak")?;
+            // Measurement only: remove just the journal indirect override from the birth.
+            let drawn=if std::env::var_os("ND_DIAG_OMIT_JOURNAL_AMBIENT").is_some(){None}else{scale};
+            let book=j::build(pkg.as_ref(),PACKAGE_LIMIT,MAX_TEXTURE,hero,drawn)?;
+            let glb=book.model.to_glb()?; anyhow::ensure!(glb.len()<=MODEL_LIMIT,"journal GLB exceeds asset limit");
+            s.next_model+=1;let id=0x100+s.next_model;
+            let asset=host.upload_model(self.client,0x4e44_0000+s.next_model,&glb)?;
+            s.next_model+=1;let hero_source=host.upload_model(self.client,0x4e44_0000+s.next_model,&book.hero.to_glb()?)?;
+            w.push(json!({"op":"spawn","entity":{"id":id,"name":"ProcessJournal:u2-journal-lod0","geometry":{"kind":"scene","asset":asset.relative()}}}));
+            w.push(animation(id,"open",false));s.entities.push((id,asset));
+            s.journal=Some(OpenJournal{id,hero_source,draws:book.draws,scale,start:now,opening:book.opening,closing:book.closing,close_at:None,idle:false});
+            s.game.as_mut().unwrap().rt.inner.game.journal_open=true;
+        }
+        let book=s.journal.as_mut().unwrap();let id=book.id;
+        if let Some(at)=book.close_at {
+            if now>=at {
+                w.push(json!({"op":"despawn","id":id}));
+                if let Some(index)=s.entities.iter().position(|(e,_)|*e==id){let (_,asset)=s.entities.swap_remove(index);host.release_model(self.client,&asset)?;}
+                let closed=s.journal.take().unwrap();host.release_model(self.client,&closed.hero_source)?; s.game.as_mut().unwrap().rt.inner.game.journal_open=false;return Ok(());
+            }
+        }else if !initial && (toggled || pad.hit(pb::CIRCLE) || !allowed){
+            w.push(animation(id,"page-close",false));book.close_at=Some(now+f64::from(book.closing));
+        }else if !book.idle && now>=book.start+f64::from(book.opening) {
+            w.push(animation(id,"idle",true));book.idle=true;
+        }
+        // These are NOT book clips. The same original PAK carries a separate
+        // 0xef94465d proto rig and its matching opening/reading/closing poses.
+        let (clip,t,looping)=if let Some(at)=book.close_at {("hero-close",(now-at+f64::from(book.closing)).max(0.),false)}
+            else if book.idle {("hero-read-journal-idle",(now-book.start-f64::from(book.opening)).max(0.),true)}
+            else {("hero-read-journal",(now-book.start).max(0.),false)};
+        w.push(json!({"op":"set_animation","id":leader,"animation":{"layers":[{"clip":clip,"source":book.hero_source.relative(),"time":t,"looping":looping}]}}));
+        // The absolute entity frame follows the animated leader root; its
+        // socket delta itself is evaluated by the renderer after animation.
+        let transform=w.iter().rev().find(|op|op["id"]==leader && op["op"]=="set_transform").map(|op|op["transform"].clone())
+            .unwrap_or_else(||json!({"translation":p.position,"rotation_degrees":[0.,p.yaw.to_degrees(),0.],"scale":[1.,1.,1.]}));
+        w.push(json!({"op":"set_transform","id":id,"transform":transform}));Ok(())
+    }
+
     fn load_actor(&self, host: &mut dyn HostServices, session: &mut Session, art: &str, spawners: &[SpawnerRecord], world: &mut Vec<serde_json::Value>) -> Result<()> {
         let path = format!("{art}.pak");
         if !session.actors.exists(&path) {
@@ -5640,19 +7014,23 @@ impl NaughtyDogVm {
                 for state in crate::player::STATES {
                     if let Some(s) = table.get(sid(state)) {
                         wanted.extend(graph.clips(s.tree));
+                        wanted.extend(&s.phase_clips);
                         if graph.mirrored(s.mirror) || matches!(*state, "wall-rope-swing" | "wall-rope-jump" | "wall-rope-jump-miss" | "wall-rope-swing-180" | "wall-rope-jump-ledge-end") {
                             mirrored.extend(graph.clips(s.tree));
                         }
                     }
                 }
             }
+            wanted.insert(sid("wall-pipe-idle"));
+            crate::player::ledge_jump_clips(&mut wanted, &mut mirrored);
             session.player_rig = Some(Self::player_rig(&session.actors, &wanted, &mirrored).unwrap_or_else(|e| {
                 session.stage.log(format!("player rig: {e:#}"));
                 None
             }));
             if let Some(Some((skeleton, clips))) = &session.player_rig {
                 session.stage.joints.insert(sid("player"), joint_frames(skeleton));
-                session.player_clips = clip_infos(clips, Some(skeleton));
+                session.stage.foot_pose = scene::ankle_library(&scene::Rig { skeleton, clips })?;
+                session.stage.player_clips = clip_infos(clips);
                 session.stage.log(format!("player rig: {} of {} blend-tree clips", clips.len(), wanted.len()));
             }
         }
@@ -5678,7 +7056,7 @@ impl NaughtyDogVm {
                     None
                 });
                 if let Some((_, clips)) = &rig {
-                    session.npc_clips.insert(key.clone(), clip_infos(clips, None));
+                    session.npc_clips.insert(key.clone(), clip_infos(clips));
                 }
                 session.npc_packages.insert(key.clone(), std::iter::once(format!("{base}.pak")).chain(anims.iter().map(|a| format!("{a}.pak"))).collect());
                 session.npc_rigs.insert(key.clone(), rig);
@@ -5730,6 +7108,36 @@ impl NaughtyDogVm {
             }
             _ => None,
         };
+        // BCAS20097 rescuer actor virtual 0x1fb51c supplies the ponytail
+        // package (StringId 0x623ba3a8), distinct from the body's physics.
+        let accessory_key=match (&binding,&npc_key,&rig) {
+            (Some((Some(base),_)),Some(key),Some(r)) if base=="rescuer-base" && character.as_deref()==Some("Rescuer") => {
+                if !session.stage.accessory_rigs.contains_key(key) {
+                    let reader=session.actors.open("rescuer-havok-ponytail.pak")?;
+                    let p=crate::mesh::Loaded::read(reader.as_ref(),PACKAGE_LIMIT)?;
+                    let d=crate::collision::jointed_accessory(&p,r.skeleton)?;
+                    let lib=crate::gadget::Library::new(r,d)?;
+                    session.stage.accessory_rigs.insert(key.clone(),lib);
+                }
+                Some(key.clone())
+            }
+            _=>None
+        };
+        if accessory_key.is_some() && !session.stage.leg_surfaces.contains_key(art) && let Some(r)=rig.as_ref(){
+            let inv=r.skeleton.inverse_bind.iter().map(glam::Mat4::from_cols_array).collect::<Vec<_>>();
+            session.stage.leg_surfaces.insert(art.to_owned(),Arc::new(crate::external_legs::Surface::read(&meshes,&inv)));
+        }
+        // The three retail script uses all name the Rescuer in the ice
+        // cave. Register its checkpoint's other animated characters as
+        // leg-ray sources, independently of whether a given foot touches.
+        let leg_key=if session.plan.as_ref().is_some_and(|p|p.name.starts_with("ice-cave"))
+            && accessory_key.is_none() && let (Some(r),Some(rr))=(&rig,&rig_ref)
+            && let Some(keep)=crate::external_legs::tracked(r.skeleton) {
+            let k=format!("{rr:?}");
+            if !session.stage.leg_libraries.contains_key(&k){
+                session.stage.leg_libraries.insert(k.clone(),crate::gadget::PoseLibrary::new(r,Some(&keep))?);
+            }Some(k)
+        }else{None};
         let rig = rig.map(|r| scene::Rig { skeleton: r.skeleton, clips: &[] });
         if skinned && own.is_none() {
             session.stage.log(format!("art {art}: rig {:?}, {} clips, anim set {:?}", binding.as_ref().map(|b| b.0.clone().unwrap_or_else(|| "proto".into())), rig.as_ref().map_or(0, |r| r.clips.len()), npc_sets.iter().map(|s| format!("{s:08x}")).collect::<Vec<_>>()));
@@ -5750,8 +7158,7 @@ impl NaughtyDogVm {
         } else {
             Vec::new()
         };
-        let collision_triangles: Vec<_> = collision.iter().flat_map(|o| o.triangles.iter().copied()).collect();
-        let collision_edges: Vec<_> = collision.iter().flat_map(|o| o.features.edges.iter().copied()).collect();
+        let has_collision = collision.iter().any(|o| !o.triangles.is_empty() || !o.features.edges.is_empty());
         for s in spawners {
             session.next_model += 1;
             let id = 0x100 + session.next_model;
@@ -5761,14 +7168,17 @@ impl NaughtyDogVm {
             // Props collide (as movable bodies); characters do not.
             if task && binding.is_none() {
                 let m = glam::Mat4::from_rotation_translation(q, glam::Vec3::from_array(s.position));
-                if collision_triangles.is_empty() {
-                    session.ground.add_body(id, &meshes, m.to_cols_array(), visible);
+                if !has_collision {
+                    session.stage.ground.add_body(id, &meshes, m.to_cols_array(), visible);
                 } else {
-                    session.ground.add_body_collision(id, &collision_triangles, &collision_edges, m.to_cols_array(), visible);
+                    session.stage.ground.add_art_collision(id, &collision, m.to_cols_array(), visible);
+                    if session.stage.predicted_bindings.contains(&sid(&s.name)) {session.stage.ground.predict_bound_motion(id,true);}
+                    if session.stage.frozen_nonphysical_bindings.contains(&sid(&s.name)) {session.stage.ground.freeze_nonphysical_binding(id,true);}
                 }
             }
             world.push(json!({"op": "spawn", "entity": {"id": id, "name": format!("{art}:{}", s.name), "visible": visible, "transform": {"translation": s.position, "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]}, "geometry": {"kind": "scene", "asset": asset.relative()}}}));
-            let driven = npc_key.as_ref().filter(|k| session.npc_clips.get(*k).is_some_and(|c| !c.is_empty()) && session.npc_anim.is_some());
+            // Weapon pickups have a rig for their moving parts, not a live NPC.
+            let driven = npc_key.as_ref().filter(|k| s.process_type != sid("WeaponPickup") && session.npc_clips.get(*k).is_some_and(|c| !c.is_empty()) && session.npc_anim.is_some());
             if let Some(key) = driven {
                 let machine = crate::anim_state::Machine { state: sid(NPC_STATES[0]), time: 0., previous: None, fade: 0. };
                 session.npcs.push(Npc { entity: id, name: sid(&s.name), animator: crate::player::Animator::new(machine), sets: npc_sets.clone(), rig: key.clone() });
@@ -5784,6 +7194,12 @@ impl NaughtyDogVm {
                 session.entity_rigs.insert(id, r.clone());
             }
             let name = sid(&s.name);
+            if let Some(key)=&leg_key {session.stage.leg_readers.insert(id,(name,key.clone(),vec![]));}
+            if let Some(key)=&accessory_key {
+                session.stage.leg_targets.insert(id,session.stage.leg_surfaces[art].new_target());
+                let def=session.stage.accessory_rigs[key].def.clone();
+                session.stage.accessories.insert(id,(name,key.clone(),crate::gadget::Instance::new(def)));
+            }
             if let Some(r) = &rig {
                 session.stage.joints.insert(name, joint_frames(r.skeleton));
             }
@@ -5813,6 +7229,40 @@ impl VmAdapter for NaughtyDogVm {
             return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
         }
         let mut session = self.state.take().expect("booted");
+        // Optional deterministic boundary trace, sampled before this tick's
+        // input/update. The same host clock spans the movie, package loading
+        // and new script VM (whose local frame count restarts at the load).
+        static TASK_TRACE: std::sync::OnceLock<Option<(u64,u64)>> = std::sync::OnceLock::new();
+        let tick = host.now_ms() / FRAME_MS;
+        if let Some(&(lo,hi)) = TASK_TRACE.get_or_init(|| {
+            let v = std::env::var("ND_TRACE_TASK_WINDOW").ok()?;
+            let (a,b) = v.split_once(':')?; Some((a.parse().ok()?,b.parse().ok()?))
+        }).as_ref() && (lo..=hi).contains(&tick) && let Some(game) = &session.game &&
+            let Some(at) = game.rt.inner.task {
+            let rt = &game.rt;
+            let side: Vec<_> = rt.inner.tasks.parallel_scripts(at).into_iter().filter_map(|(n,j)| {
+                let sub = &rt.inner.tasks.nodes[n].subnodes[j];
+                let i = rt.process_by_name(sub.state_script?)?;
+                Some(format!("{}:{i}:{:08x}",sub.name,rt.state_name(i).unwrap_or(0)))
+            }).collect();
+            eprintln!("nd-boundary tick={tick} ms={} vm={} task={} started={} loads={} movie={} end_ms={:?} side={side:?} keys={:x} pos={:.3?}",
+                host.now_ms(),rt.inner.frame,rt.inner.tasks.nodes[at.0].subnodes[at.1].name,session.started,session.pending.len(),
+                session.movie_video,session.movie.map(|s|(s*1000.).round() as u64),input.buttons_down,session.player.as_ref().map(|p|p.position));
+        }
+        // Optional sampled gameplay telemetry: does not mutate state or input.
+        static COMBAT_TRACE: std::sync::OnceLock<Option<(u64,u64)>> = std::sync::OnceLock::new();
+        if let Some(&(lo,hi)) = COMBAT_TRACE.get_or_init(|| {
+            let v = std::env::var("ND_TRACE_ENCOUNTER").ok()?;
+            let (a,b) = v.split_once(':')?; Some((a.parse().ok()?,b.parse().ok()?))
+        }).as_ref() && (lo..=hi).contains(&tick) && tick % 24 == 0 {
+            let mut npcs: Vec<_> = session.stage.agents.agents.iter().filter(|(_,a)|a.faction!=Some(0)).map(|(n,a)| {
+                (session.stage.spawners.get(n).map_or("?",|r|r.name.as_str()), a.position, a.hit_points, a.faction, a.can_be_hit, a.can_die)
+            }).collect();
+            npcs.sort_by(|a,b|a.0.cmp(b.0));
+            eprintln!("nd-encounter {tick} hp={:.1} player={:.2?} view={:.2?} gun={:x?} ammo={} guardians={npcs:.2?}",
+                session.player_health.value,session.player.as_ref().map(|p|p.position),session.stage.camera_view.map(|(e,f,_,_)|(e,f)),
+                session.gun_weapon,session.player_gun.ammo);
+        }
         // Page Down / Page Up: next / previous level or task subnode.
         let step = i32::from(input.buttons_pressed & b::PAGE_DOWN != 0) - i32::from(input.buttons_pressed & b::PAGE_UP != 0);
         if step != 0 {
@@ -5832,15 +7282,24 @@ impl VmAdapter for NaughtyDogVm {
                 host.submit_engine(self.client, 1, &serde_json::to_vec(&play).map_err(|e| fail(e.into()))?)?;
             }
         }
-        let backdrop = Self::needs_backdrop(&session);
+        // The kiosk loading subnode can have no level packages of its own.
+        // The movie's on-end callback clears the request, even if its queue
+        // drained earlier.
+        let loading = !session.pending.is_empty()
+            || session.plan.as_ref().is_some_and(|p| p.level.is_empty() && !p.menu);
+        let backdrop = LoadingBackdrop::select(Self::needs_backdrop(&session), loading, session.stage.e3_loading_screen, self.config.language);
         if backdrop != session.backdrop {
             session.backdrop = backdrop;
-            let layer = json!({"op": "put", "layer": {"id": BACKDROP_LAYER, "order": [-100, 0], "rect": [0, 0, SCREEN[0], SCREEN[1]], "paint": {"kind": "solid", "color": [0, 0, 0, if backdrop { 255 } else { 0 }]}}});
-            let bytes = serde_json::to_vec(&json!({"layers": [layer], "world": []})).map_err(|e| fail(e.into()))?;
+            let bytes = serde_json::to_vec(&json!({"layers": [backdrop.layer()], "world": []})).map_err(|e| fail(e.into()))?;
             host.submit_engine(self.client, 1, &bytes)?;
         }
         if !session.pending.is_empty() {
-            let loaded = self.load_next(host, &mut session);
+            let resource = match session.pending.front() {
+                Some(Load::Package(n) | Load::Part(n,_,_) | Load::Actor(n,_)) => n.clone(),
+                Some(Load::Particles(_)) => "resident particle resources".into(),
+                None => String::new(),
+            };
+            let loaded = self.load_next(host, &mut session).with_context(||format!("loading {resource}"));
             self.state = Some(session);
             loaded.map_err(fail)?;
             return Ok(VmYield::WaitUntil(host.now_ms() + FRAME_MS));
@@ -5893,6 +7352,24 @@ impl VmAdapter for NaughtyDogVm {
                         v["level"] = json!(plan.level);
                         v["levels"] = json!(plan.levels);
                         v["load_regions"] = json!(plan.regions);
+                        if let Some((eye, forward, up, fov)) = s.stage.camera_view {
+                            v["presented_camera"] = json!({"eye":eye, "forward":forward, "up":up, "vertical_fov":fov});
+                        }
+                        v["animated_camera_owner"] = json!(s.stage.directed_camera.map(|owner| format!("{owner:08x}")));
+
+                        v["parallel_task_scripts"] = json!(rt.inner.task.into_iter().flat_map(|at|rt.inner.tasks.parallel_scripts(at)).filter_map(|(node,sub)| {
+                            let task = &rt.inner.tasks.nodes[node].subnodes[sub];
+                            let i = rt.process_by_name(task.state_script?)?;
+                            Some(json!({"task":task.name,"process":i,"state":rt.state_name(i).map(|id|format!("{id:08x}"))}))
+                        }).collect::<Vec<_>>());
+                        v["preroll_cache"] = json!({"ready":s.prepared_speech.len(), "played_from_cache":s.preroll_hits});
+                        v["cast_tracks"] = json!(["player","chloe","elena"].iter().filter_map(|role| {
+                            let actor = s.stage.party_actor(sid(role));
+                            let a = s.stage.animations.get(&actor)?;
+                            Some(json!({"actor":role, "clip":a.source.as_ref().map(|(_, n)|n), "id":a.clip,
+                                "elapsed":a.elapsed(s.stage.now), "duration":a.duration, "locator":a.options.locator.map(|l|l.0),
+                                "failed":a.failed}))
+                        }).collect::<Vec<_>>());
                         v["modules"] = json!(game.loaded.len());
                         v["processes"] = json!(rt.inner.procs.iter().filter(|p| !p.dead).count());
                         v["states"] = json!(states);
@@ -5901,6 +7378,9 @@ impl VmAdapter for NaughtyDogVm {
                         v["script_error"] = json!(s.script_error);
                         v["log"] = json!(s.stage.log);
                         v["player"] = json!(s.player.as_ref().map(|p| p.position));
+                        v["fixed_pipe"] = json!(s.player.as_ref().and_then(|p| p.pipe.as_ref()).map(|hold| {
+                            (hold.id, hold.distance, s.stage.splines.get(&hold.id).map(|path| path.length()))
+                        }));
                         v["player_state"] = json!(s.player.as_ref().map(|p| {
                             let state = p.anim.as_ref().zip(s.anim_table.as_ref()).map_or_else(String::new, |(a, t)| a.name(t));
                             format!("{state} yaw {:.2} view {:.2} grip {} fall {:.2}", p.yaw, p.view_yaw, p.grip.as_ref().map_or("-".into(), |g| format!("{:?}#{} s{:.2}", g.body, g.edge, g.s)), p.fall)
@@ -5911,7 +7391,7 @@ impl VmAdapter for NaughtyDogVm {
                         // the centre of the grid samples (0.5 m) inside.
                         v["region_probe"] = json!(s.player.as_ref().map(|p| {
                             let feet = glam::Vec3::from_array(p.position);
-                            s.stage.regions.iter().filter(|(r, _, _)| r.name.contains("hint") || r.name.contains("jump")).filter_map(|(r, _, _)| {
+                            s.stage.regions.iter().filter(|(r, _)| r.name.contains("hint") || r.name.contains("jump") || r.name.starts_with("rs-shift-")).filter_map(|(r, _)| {
                                 let (mut sum, mut n) = (glam::Vec3::ZERO, 0u32);
                                 for i in -16..=16 {
                                     for k in -16..=16 {
@@ -5932,11 +7412,11 @@ impl VmAdapter for NaughtyDogVm {
                         }));
                         v["edges_dump"] = json!(s.player.as_ref().map(|p| {
                             let feet = glam::Vec3::from_array(p.position);
-                            s.ground.edges_near(feet + glam::Vec3::Y, 5.).into_iter().map(|(_, e, body)| json!({"p0": e.p0.to_array(), "p1": e.p1.to_array(), "n0": e.n0.to_array(), "n1": e.n1.to_array(), "flags": e.flags, "body": body})).collect::<Vec<_>>()
+                            s.stage.ground.edges_near(feet + glam::Vec3::Y, 5.).into_iter().map(|(_, e, body)| json!({"p0": e.p0.to_array(), "p1": e.p1.to_array(), "n0": e.n0.to_array(), "n1": e.n1.to_array(), "flags": e.flags, "body": body})).collect::<Vec<_>>()
                         }));
                         v["edges_near_player"] = json!(s.player.as_ref().map(|p| {
                             let feet = glam::Vec3::from_array(p.position);
-                            let mut out: Vec<String> = s.ground.edges_near(feet + glam::Vec3::Y, 3.).into_iter().map(|(_, e, _)| {
+                            let mut out: Vec<String> = s.stage.ground.edges_near(feet + glam::Vec3::Y, 3.).into_iter().map(|(_, e, _)| {
                                 let mid = (e.p0 + e.p1) * 0.5;
                                 let d = mid - feet;
                                 // Bearing in the player's yaw convention (atan2(x, z)).
@@ -5946,13 +7426,33 @@ impl VmAdapter for NaughtyDogVm {
                             out.truncate(24);
                             out
                         }));
-                        v["ground_triangles"] = json!(s.ground.len());
+                        if let Some(game)=&s.game {
+                            v["planar_water"]=json!({"choice":format!("{:?}",game.rt.inner.game.water_reflection),"mirror":s.last_reflection_plane,"resident_units":s.stage.water.iter().map(|w|w.id).collect::<Vec<_>>(),"camera_trigger_count":s.stage.camera_script_regions.len()});
+                            let prints=&game.rt.inner.game.ground_prints;
+                            let masks=&game.rt.inner.game.wet_masks;
+                            v["character_ground_snow"]=json!({"enabled":masks.ground_enabled,
+                                "contact_writes":masks.ground_writes,"pending":masks.pending_contacts,
+                                "body_nonzero":masks.mask_nonzero(0,game.rt.inner.frame as usize),
+                                "head_nonzero":masks.mask_nonzero(1,game.rt.inner.frame as usize)});
+                            v["ground_prints"]=json!({"submitted":prints.submitted,"live":prints.entries.len(),
+                                "submitted_to_renderer":if std::env::var_os("ND_DIAG_OMIT_GROUND_PRINT_DRAW").is_none(){s.snow_submitted}else{0},
+                                "last":prints.entries.back().map(|p|json!({"center":p.center,"kind":p.material_kind}))});
+                        }
+                        v["journal"]=s.journal.as_ref().map(|b|json!({"entity":b.id,"draws":b.draws,"ambient_override":b.scale,"attached":"l_hand_prop_attachment","open_elapsed":s.stage.now-b.start,"closing":b.close_at.is_some()})).unwrap_or(serde_json::Value::Null);
+                        v["external_leg_mesh_rays"]=json!({"enabled_drawables":s.stage.leg_targets.values().filter(|t|t.enabled()).count(),
+                            "rays":s.stage.leg_rays,"contacts":s.stage.leg_contacts,"current_node_overrides":s.stage.leg_overrides.len()});
+                        v["jointed_accessories"]=json!(s.stage.accessories.iter().map(|(id,(who,rig,g))|json!({
+                            "id":id,"spawner":format!("{who:08x}"),"rig":rig,"enabled":g.enabled,
+                            "physics_steps":g.steps,"live_node_updates":g.updates,
+                            "bodies":g.def.bodies.len(),"constraints":g.def.cones.len()
+                        })).collect::<Vec<_>>());
+                        v["ground_triangles"] = json!(s.stage.ground.len());
                         v["movie"] = json!(s.movie);
                         v["soundtrack"] = s.soundtrack.diagnostics();
                         v["player_motion_audio"] = json!({"requests": s.motion_cue_count, "last": s.last_motion_cue});
                         v["ui"] = json!(format!("{:?}", s.ui));
                         v["has_save"] = json!(s.has_save);
-                        v["hud"] = json!({"active": s.stage.hud_active.iter().map(|(k, t)| format!("{k:08x}@{t:.1}")).collect::<Vec<_>>(), "now": s.stage.now, "hidden": s.game.as_ref().is_some_and(|g| g.rt.inner.game.hud_hidden), "known": s.hud_defs.len(), "shown": s.hud_shown});
+                        v["hud"] = json!({"active": s.stage.hud_active.iter().map(|(k, t)| format!("{k:08x}@{t:.1}")).collect::<Vec<_>>(), "now": s.stage.now, "hidden": s.game.as_ref().is_some_and(|g| g.rt.inner.game.hud_hidden(g.rt.inner.frame)), "known": s.hud_defs.len(), "ammo_quads":s.ammo_quad_count, "gun":s.gun_weapon.map(|w|format!("{w:08x}")), "clip":s.player_gun.ammo, "reload_seconds":s.player_gun.reloading, "drawn":s.game.as_ref().is_some_and(|g|!g.rt.inner.holstered), "journal":s.journal.is_some(), "movie":s.movie.is_some(), "shown": s.hud_shown});
                         let eye = s.stage.camera_eye.map(glam::Vec3::from_array);
                         let mut near: Vec<(f32, String)> = s.effects.iter().filter(|e| e.live).map(|e| (eye.map_or(0., |c| c.distance(e.at)), e.entity["name"].as_str().unwrap_or("").to_string())).collect();
                         near.sort_by(|a, b| a.0.total_cmp(&b.0));
@@ -5998,36 +7498,9 @@ fn limit_animation_layers(world: &mut [serde_json::Value]) {
     }
 }
 
-/// The midpoint of the wrists in a clip's first frame (clip space).
-fn hand_point(skeleton: &crate::skeleton::Skeleton, clip: &crate::anim::Clip) -> Option<glam::Vec3> {
-    let mut world = vec![glam::Mat4::IDENTITY; skeleton.names.len()];
-    for j in skeleton.order() {
-        let (mut t, mut r, mut sc) = skeleton.rest[j];
-        if let Some(track) = clip.joints.get(j) {
-            t = track.translation.as_ref().and_then(|v| v.first().copied()).unwrap_or(t);
-            r = track.rotation.as_ref().and_then(|v| v.first().copied()).unwrap_or(r);
-            sc = track.scale.as_ref().and_then(|v| v.first().copied()).unwrap_or(sc);
-        }
-        let local = glam::Mat4::from_scale_rotation_translation(sc, r, t);
-        world[j] = skeleton.parents[j].map_or(local, |p| world[p] * local);
-    }
-    let at = |n: &str| skeleton.names.iter().position(|x| x == n).map(|j| world[j].transform_point3(glam::Vec3::ZERO));
-    Some((at("l_wrist")? + at("r_wrist")?) * 0.5)
-}
-
-/// How far short of the edge the hands of a hanging pose close their
-/// grip, along the reference's into-the-wall axis (the regular hang
-/// clips: 0.43–0.44 m of the reference's 0.5 m).
-const HAND_GRIP: f32 = 0.07;
-
-/// What the animation controllers need of decoded clips, by name `StringId`.
-/// With the rig's skeleton, a clip whose hands end more than 0.15 m short
-/// of its action-pack reference has the reference moved back to
-/// [`HAND_GRIP`] ahead of them: the hurt hang clips
-/// (`ledge-grab-idle-hurt`) keep a 0.5 m reference while their hands end
-/// 0.25–0.5 m behind it, so they hung in the air in front of the edge. The
-/// original's handling of this is not decoded.
-fn clip_infos(clips: &[crate::anim::Clip], skeleton: Option<&crate::skeleton::Skeleton>) -> HashMap<u32, crate::player::ClipInfo> {
+/// The animation controller uses the authored action-pack reference, independent
+/// of the visible hand pose or which skeleton is bound to the clip.
+fn clip_infos(clips: &[crate::anim::Clip]) -> HashMap<u32, crate::player::ClipInfo> {
     clips
         .iter()
         .map(|c| {
@@ -6037,34 +7510,55 @@ fn clip_infos(clips: &[crate::anim::Clip], skeleton: Option<&crate::skeleton::Sk
                 (Some(&(at, ar)), Some(&(pt, pr))) if pt.length_squared() > 1e-8 => Some((at + ar * pt, ar * pr)),
                 _ => None,
             };
-            let ap = ap.map(|(t, q)| {
-                let into = q * glam::Vec3::Z;
-                match skeleton.and_then(|s| hand_point(s, c)) {
-                    Some(h) if (t - h).dot(into) > 0.15 => (t - into * ((t - h).dot(into) - HAND_GRIP), q),
-                    _ => (t, q),
-                }
-            });
-            let info = crate::player::ClipInfo { name: c.name.clone(), duration: if c.frames > 1 { c.frames as f32 / c.fps.max(1.) } else { 0. }, speed: c.root_speed, additive: is_additive(&c.name), fps: c.fps, align: c.align.clone(), ap };
+            let info = crate::player::ClipInfo { name: c.name.clone(), duration: if c.frames > 1 { c.frames as f32 / c.fps.max(1.) } else { 0. }, speed: c.root_speed, additive: is_additive(&c.name), fps: c.fps, phase_per_frame: c.phase_per_frame, ankles: c.ankles.clone(), phase_frames: c.phase_frames, align: c.align.clone(), ap };
             (sid(&c.name), info)
         })
         .collect()
 }
 
 /// A grip on a climb edge: the edge (a body's or the level's), the grab
-/// point's distance from `p0`, and the edge frame a climb began from.
+/// point's distance from `p0` in the edge’s current frame.
 #[derive(Clone, Copy, Debug)]
 struct Grip {
     body: Option<u32>,
     edge: usize,
     s: f32,
-    climb: Option<glam::Mat4>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct PipeHold {
+    id: u32,
+    distance: f32,
+    local_facing: glam::Vec3,
+    reference: glam::Vec3,
+    from: glam::Vec3,
 }
 
 struct EdgeLeap {
     from: glam::Vec3,
     target: Grip,
     elapsed: f32,
-    corner_yaw: Option<f32>,
+    departure_yaw: f32,
+    corner: bool,
+}
+
+/// The controller owns translation direction separately from the sight line.
+fn ground_travel_velocity(facing: f32, stick_heading: Option<f32>, speed: f32, aim_locomotion: bool) -> glam::Vec3 {
+    let Some(direction) = (if aim_locomotion { stick_heading } else { Some(facing) }) else {
+        return glam::Vec3::ZERO;
+    };
+    glam::Vec3::new(direction.sin(), 0., direction.cos()) * speed
+}
+
+/// The three ledge-jump parts use a continuous align track. Keep the
+/// authored take-off and catch, correcting the travel for the receiving rail.
+fn ledge_jump_pose(clips: &HashMap<u32, crate::player::ClipInfo>, root: &crate::player::Root, yaw: f32, from: glam::Vec3, to: glam::Vec3) -> Option<(glam::Vec3, f32)> {
+    let (name, mirror) = root.clip.strip_suffix(crate::anim::MIRROR_SUFFIX).map_or((root.clip.as_str(), ""), |c| (c, crate::anim::MIRROR_SUFFIX));
+    if !name.starts_with("ledge-jump-") { return None; }
+    let base = name.strip_suffix("--end").or_else(|| name.strip_suffix("--mid")).unwrap_or(name);
+    let start = clips.get(&sid(&format!("{base}{mirror}")))?.align.first()?.0;
+    let end = clips.get(&sid(&format!("{base}--end{mirror}")))?.align.last()?.0;
+    Some(fit_rail_motion(start, end, root, yaw, from, to))
 }
 
 /// The begin and settle clips share a continuous root track. Preserve its
@@ -6074,12 +7568,57 @@ fn corner_pose(clips: &HashMap<u32, crate::player::ClipInfo>, root: &crate::play
     let base = name.strip_suffix("-begin").or_else(|| name.strip_suffix("^idle"))?;
     let start = clips.get(&sid(&format!("{base}-begin{mirror}")))?.align.first()?.0;
     let end = clips.get(&sid(&format!("{base}^idle{mirror}")))?.align.last()?.0;
+    Some(fit_rail_motion(start, end, root, yaw, from, to))
+}
+
+fn fit_rail_motion(start: glam::Vec3, end: glam::Vec3, root: &crate::player::Root, yaw: f32, from: glam::Vec3, to: glam::Vec3) -> (glam::Vec3, f32) {
     let total = end - start;
     let offset = root.align.0 - start;
     let progress = (offset.dot(total) / total.length_squared().max(1e-8)).clamp(0., 1.);
     let turn = glam::Quat::from_rotation_y(yaw);
     let heading = turn * root.align.1 * glam::Vec3::Z;
-    Some((from + turn * offset + (to - from - turn * total) * progress, heading.x.atan2(heading.z)))
+    (from + turn * offset + (to - from - turn * total) * progress, heading.x.atan2(heading.z))
+}
+
+/// Explicit dyno-jump only. sub_508030 compares the stick's aim segment
+/// with the candidate edge segment. sub_504830 checks hang/ladder bits
+/// and approach relative to the receiving face. The cone and range used
+/// here are bounded by the horizontal/diagonal clips supported above.
+fn aimed_ledge(ground: &Ground, grip: Grip, aim: glam::Vec3) -> Option<Grip> {
+    let source = ground.edge(grip.body, grip.edge)?;
+    let from = edge_frame(&source, grip.s).w_axis.truncate();
+    let reach = 2.8;
+    ground.feature_edges_near(from, reach, |e| {
+        e.flags & (crate::collision::EDGE_CAN_HANG | crate::collision::EDGE_LADDER) != 0
+            && e.n1.y.abs() < 0.7 && e.n0.y > 0.
+    }).into_iter().filter_map(|(index, edge, body)| {
+        if index == grip.edge && body == grip.body { return None; }
+        let span = edge.p1 - edge.p0;
+        let axis = span.try_normalize()?;
+        // This controller catches horizontal handholds. A vertical pipe
+        // needs a different hand attachment and climb animation.
+        if axis.y.abs() > 0.7 { return None; }
+        let base = edge.p0 - from;
+        let across = axis - aim * axis.dot(aim);
+        let s = if across.length_squared() > 1e-6 {
+            -base.dot(across) / across.length_squared()
+        } else {
+            (aim * reach - base).dot(axis)
+        }.clamp(0., span.length());
+        let at = edge.p0 + axis * s;
+        let delta = at - from;
+        let forward = delta.dot(aim);
+        let distance = delta.length();
+        if forward < 0.5 || distance > reach || forward < 0.83 * distance
+            || delta.dot(edge.n1) > 0.5 * distance { return None; }
+        // Check the open space on the hand side, not the steel surface
+        // that owns either edge.
+        let departure = from + source.n1 * 0.15;
+        let arrival = at + edge.n1 * 0.15;
+        if ground.raycast(departure.to_array(), arrival.to_array()).is_some() { return None; }
+        let miss = (delta - aim * forward).length_squared();
+        Some((miss, distance, Grip { body, edge: index, s }))
+    }).min_by(|a,b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)).then(a.2.body.cmp(&b.2.body)).then(a.2.edge.cmp(&b.2.edge))).map(|(_,_,g)| g)
 }
 
 /// Cross the small seam between two rails on adjacent faces of the same
@@ -6127,7 +7666,7 @@ fn corner_target(ground: &Ground, grip: Grip, lateral: f32) -> Option<(Grip, u32
         // Complete the turn one hand into the receiving rail.
         let inset = (length * 0.5).min(0.22);
         let s = if near == other.p0 { inset } else { length - inset };
-        Some((distance, Grip { body, edge: index, s, climb: None }, request))
+        Some((distance, Grip { body, edge: index, s }, request))
     }).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, target, request)| (target, request))
 }
 
@@ -6156,7 +7695,7 @@ fn wall_jump_target(ground: &Ground, clips: &HashMap<u32, crate::player::ClipInf
             || flat.normalize().dot(edge.n1).abs() > 0.3 || delta.y > 1. - 3. * ((distance - 2.5) * 0.25).powi(2) {
             return None;
         }
-        let grip = Grip { body, edge: index, s, climb: None };
+        let grip = Grip { body, edge: index, s };
         // sub_4F6BD8 measures clearance below the candidate, out from
         // its front face (-10 up + 2.68 normal). It does not set a 2 m
         // minimum on the horizontal jump distance.
@@ -6196,7 +7735,7 @@ fn wall_rope_edge(ground: &Ground, rope: WallRopeHold, side_input: f32) -> Optio
         let frame = edge_frame(&edge, s);
         let point = frame.w_axis.truncate();
         (frame.z_axis.truncate().dot(facing) > 0.7 && (point - hands).dot(side) > 0.1)
-            .then_some((point.distance_squared(probe), Grip { body, edge: index, s, climb: None }))
+            .then_some((point.distance_squared(probe), Grip { body, edge: index, s }))
     }).min_by(|a,b| a.0.total_cmp(&b.0).then_with(|| a.1.body.cmp(&b.1.body)).then_with(|| a.1.edge.cmp(&b.1.edge))).map(|(_, g)| g)
 }
 
@@ -6237,7 +7776,7 @@ fn is_bar(ground: &Ground, g: &Grip) -> bool {
         let mut segment = e;
         for _ in 0..32 {
             if span >= 0.67 { break; }
-            let Some(next) = (if forward { segment.next } else { segment.prev }).map(usize::from) else { break };
+            let Some(next) = (if forward { segment.next } else { segment.prev }) else { break };
             let Some(rail) = ground.edge(g.body, next).filter(|_| next != g.edge) else { break };
             let delta = rail.p1 - rail.p0;
             if rail.flags & crate::collision::EDGE_CAN_HANG == 0 || delta.normalize_or_zero().dot(axis) < 0.94 {
@@ -6308,11 +7847,1735 @@ fn npc_inputs() -> crate::anim_tree::Inputs {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore = "requires installed BCAS20097 via UNCHARTED2_ROOT"]
+    fn installed_director_requests_require_a_granted_native_receiver() -> Result<()> {
+        let data = installed_archive("director-npc-skills", "dc1.psarc")?;
+        let ai = read_all(data.open("ai.bin")?.as_ref(), PACKAGE_LIMIT)?;
+        let combat = crate::combat::CombatData::parse(&[("ai", &ai)])?;
+        let eligible = crate::grenade_director::Director::has_throw_capability;
+        let guard = &combat.archetypes[&sid("sla-grenade")];
+        assert_eq!(guard.grenade_skill, 1, "the nonzero archetype field alone is insufficient");
+        assert_eq!(guard.granted_skills, (1<<2)|(1<<22)|(1<<23)|(1<<25));
+        assert!(!eligible(guard.granted_skills));
+        assert!(combat.archetypes.values().any(|a| a.grenade_skill != 0 && eligible(a.granted_skills)));
+        assert!(eligible(1<<9) && eligible(1<<16) && eligible(1<<18));
+        Ok(())
+    }
+
+    #[test]
+    fn aim_strafes_relative_to_the_stick_without_rotating_the_torso() {
+        let face = 0.67_f32;
+        let velocity = |axis: Option<f32>| super::ground_travel_velocity(face, axis, 2., true);
+        let forward = velocity(Some(face));
+        assert!((forward + velocity(Some(face + std::f32::consts::PI))).length() < 1e-6);
+        assert!(forward.dot(velocity(Some(face + std::f32::consts::FRAC_PI_2))).abs() < 1e-6);
+        assert_eq!(velocity(None), glam::Vec3::ZERO);
+        // One-shot hit/performance root motion is still directed by the body.
+        assert_eq!(super::ground_travel_velocity(face, None, 2., false), forward);
+    }
     use super::*;
     use crate::{dc::Dc, ss::Runtime};
     use crysirror_scene::world::{World as Scene, WorldCommand};
 
     const CLIENT: ClientId = ClientId(1);
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_shambhala_actor_camera_matches_separate_platform_export() -> Result<()> {
+        use glam::{Mat4, Vec3};
+        let archive = installed_archive("shambhala-camera", "actor27.psarc")?;
+        let bytes = read_all(archive.open("anim-sham-vista.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let pak = crate::mesh::Loaded::read(&crysirror_core::service::MemoryAssetReader(bytes.into()), PACKAGE_LIMIT)?;
+        let inputs = installed_archive("shambhala-camera-anchor", "pak22.psarc")?;
+        let bytes = read_all(inputs.open("sham-vista-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let level = crate::mesh::Loaded::read(&crysirror_core::service::MemoryAssetReader(bytes.into()), PACKAGE_LIMIT)?;
+        let anchor = level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP")
+            .flat_map(|i| scene::spawner_records(&level, i.payload_offset as usize).unwrap()).find(|s| s.name == "ap-pos-13").context("director anchor")?;
+        let anchor = Mat4::from_rotation_translation(glam::Quat::from_array(anchor.rotation).normalize(), Vec3::from_array(anchor.position));
+        let load = |name: &str| -> Result<_> {
+            let (_, at) = crate::anim::items(&pak).find(|(n,_)| *n == name).context("authored clip")?;
+            let anim = crate::anim::decode(&pak, at, name, 2)?;
+            let cam = CameraClip::read(&pak, at, anim.fps).context("camera channel")?;
+            Ok((anim,cam))
+        };
+        let (_, world) = load("platform-building-begin-collapse")?;
+        assert_eq!(world.samples.len(), 97);
+        for name in ["drake-building-begin-collapse", "chloe-building-begin-collapse"] {
+            let (anim, camera) = load(name)?;
+            let m = |(t,q)| Mat4::from_rotation_translation(q,t);
+            let root = anchor * (m(anim.align[0]) * m(anim.ap_reference[0])).inverse();
+            for (i,(_,q,p)) in world.samples.iter().enumerate() {
+                let t = i as f32 / anim.fps;
+                let shot = camera.shot_at(t,root*m(anim.align[i])).context("presented camera")?;
+                let v = |key:&str| Vec3::from_array(std::array::from_fn(|j| shot["camera"][key][j].as_f64().unwrap() as f32));
+                assert!(v("eye").distance(*p) < 0.02, "{name} frame {i}");
+                assert!((v("target")-v("eye")).normalize().dot(*q * -Vec3::Z) > 0.999, "{name} direction {i}");
+                assert!(v("up").normalize().dot(*q * Vec3::Y) > 0.999, "{name} roll {i}");
+            }
+        }
+        let wide = world.shot_at(0.,Mat4::IDENTITY).unwrap();
+        let tight = world.shot_at(64./world.fps,Mat4::IDENTITY).unwrap();
+        assert!(tight["camera"]["fov_y_degrees"].as_f64() < wide["camera"]["fov_y_degrees"].as_f64());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_window_uses_one_foreground_mesh_at_each_original_distance() -> Result<()> {
+        let a=installed_archive("warzone-window-distance","actor27.psarc")?;
+        let src=crysirror_core::service::MemoryAssetReader(read_all(a.open("wz-bldng-bigwindow-break.pak")?.as_ref(),PACKAGE_LIMIT)?.into());
+        let p=crate::mesh::Loaded::read(&src,PACKAGE_LIMIT)?;let mut meshes=scene::meshes_of(&p,&p.directory)?;
+        assert_eq!(meshes.len(),2);assert_eq!(meshes[0].distance_lod,Some([25.,f32::MAX]));assert_eq!(meshes[1].distance_lod,Some([0.,25.]));
+        assert!(meshes[0].groups.iter().any(|g|g.material.name.contains("collapse-unbroken")));
+        assert!(meshes[1].groups.iter().any(|g|g.material.name.ends_with("/default-copy")));
+        scene::place_art_group(&mut meshes);
+        let doc=scene::document_lit("window",&meshes,&src,&p.directory,32,None,None)?;
+        let model=crysirror_asset::pbr::load_pbr(&doc.to_glb()?,|_|anyhow::bail!("unexpected external resource"))?;
+        assert_eq!(model.mesh_distance_lods.len(),2);
+        for(d,near)in [(0.,true),(2.,true),(24.999,true),(25.,false),(25.001,false),(200.,false)]{
+            assert_eq!(model.mesh_visible_at(1,d),near);
+            assert_eq!(model.mesh_visible_at(0,d),!near);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_warzone_stairwell_window_blends_authored_trans_map_and_cube_only_on_glass() -> Result<()> {
+        let a=installed_archive("warzone-window","actor27.psarc")?;
+        let src=crysirror_core::service::MemoryAssetReader(read_all(a.open("wz-bldng-bigwindow-break.pak")?.as_ref(),PACKAGE_LIMIT)?.into());
+        let p=crate::mesh::Loaded::read(&src,PACKAGE_LIMIT)?;let meshes=scene::meshes_of(&p,&p.directory)?;
+        let doc=scene::document_lit("window",&meshes,&src,&p.directory,32,None,None)?;
+        let gpu=crysirror_asset::pbr::load_pbr(&doc.to_glb()?,|_|anyhow::bail!("unexpected external resource"))?;
+        let(mut glass,mut frames)=(0,0);
+        for g in meshes.iter().flat_map(|m|&m.groups){
+            let m=&g.material;let mat=&gpu.materials[doc.materials.iter().position(|q|q.name==m.name).context("installed window group")?];
+            if !m.name.contains("/transparency/"){
+                assert!(m.window_glass.is_none());assert_ne!(mat.alpha_mode,crysirror_asset::pbr::AlphaMode::Blend);
+                frames+=1;continue
+            }
+            let([mask,norm,color,cube],key)=m.window_glass.context("native alpha/texture units not bound")?;
+            let cracked=m.name.ends_with("/default-copy");
+            assert_eq!(m.samplers[mask],if cracked{0x0d4dc605}else{0x0e43b4f5});
+            assert_eq!(m.samplers[norm],if cracked{0x19a8bc8e}else{0x60489b95});
+            assert_eq!(m.samplers[color],if cracked{0xc30bebdc}else{0x9f62c491});
+            assert_eq!(m.samplers[cube],0xfe907126);
+            assert_eq!(key,!m.name.contains("unbroken"));assert_eq!(mat.alpha_mode,crysirror_asset::pbr::AlphaMode::Blend);
+            let Some(crysirror_scene::effect::ShaderEffect::WindowGlass{env,sun,incidence,..})=mat.effect else{anyhow::bail!("missing glass effect")};
+            assert_eq!(key,sun);assert!((env-if key{0.3}else{0.25}).abs()<0.001);
+            assert!((incidence[0]-if key{1.}else{0.872}).abs()<0.001 && incidence[1]==0.);
+            assert!(!gpu.images[mat.occlusion_texture.context("green trans mask")?].srgb);
+            assert!(gpu.images[mat.base_color_texture.context("window colour")?].srgb);
+            assert!(mat.emissive_texture.is_some() && !mat.raster_queue.as_ref().unwrap().depth_write);
+            glass+=1;
+        }
+        assert_eq!((glass,frames),(3,2));Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_title_willow_resolves_authored_screen_light_and_probe_blinn() -> Result<()> {
+        let archive=installed_archive("title-vine","actor27.psarc")?;
+        let src=crysirror_core::service::MemoryAssetReader(read_all(archive.open("title-vine-d.pak")?.as_ref(),PACKAGE_LIMIT)?.into());
+        let p=crate::mesh::Loaded::read(&src,PACKAGE_LIMIT)?;
+        let meshes=scene::meshes_of(&p,&p.directory)?;
+        let groups:Vec<_>=meshes.iter().flat_map(|m|&m.groups).filter(|g|g.material.directional_probe_blinn).collect();
+        assert_eq!(groups.len(),1);
+        let m=&groups[0].material;
+        assert_eq!(m.name,"objects/vines/fma-willow-leaf/default");
+        assert_eq!(m.samplers.get(2),Some(&0x838b4197));
+        let doc=scene::document_lit("title-vine",&meshes,&src,&p.directory,16,None,None)?;
+        let gpu=crysirror_asset::pbr::load_pbr(&doc.to_glb()?,|_|anyhow::bail!("unexpected external resource"))?;
+        let mat=&gpu.materials[doc.materials.iter().position(|q|q.name==m.name).context("authored title leaf")?];
+        let Some(crysirror_scene::effect::ShaderEffect::DirectionalProbeBlinn{strength,exponent})=mat.effect else{anyhow::bail!("lost title leaf light resolve")};
+        assert!((strength-4.68).abs()<0.001 && (exponent-104.).abs()<0.001);
+        assert!(gpu.images[mat.base_color_texture.context("willow base")?].srgb);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_title_mask_paint_uses_bound_colour_mask_uv_and_linear_data() -> Result<()> {
+        let archive=installed_archive("title-material-colour","pak22.psarc")?;
+        let source=crysirror_core::service::MemoryAssetReader(read_all(archive.open("menu-temple.pak")?.as_ref(),PACKAGE_LIMIT)?.into());
+        let loaded=crate::mesh::Loaded::read(&source,PACKAGE_LIMIT)?;
+        let meshes=scene::meshes_of(&loaded,&loaded.directory)?;
+        let doc=scene::document_lit("menu-temple",&meshes,&source,&loaded.directory,16,None,None)?;
+        let pbr=crysirror_asset::pbr::load_pbr(&doc.to_glb()?,|_|anyhow::bail!("unexpected external resource"))?;
+        let mut matched=0;
+        for (i,m) in doc.materials.iter().enumerate(){
+            if m.name.ends_with("/tmp-pillar-stone") {
+                let mat=&pbr.materials[i];
+                let Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance{mask_layer:Some(k),..})=&mat.effect else{anyhow::bail!("pillar lost original 2nd tint")};
+                assert_eq!(mat.base_color_texture,mat.emissive_texture);
+                assert_eq!(k.mask_uv_scale,1.);assert_eq!(k.mix_tint,[1.;3]);
+                for (v,want) in k.tint.iter().zip([0.477,0.459,0.421]){assert!((v-want).abs()<0.001);}
+                assert!(!pbr.images[mat.occlusion_texture.context("pillar mask")?].srgb);matched+=1;continue;
+            }
+            if !m.name.contains("tmp-stone-crumpled-blend-cheaper/"){continue}
+            let mat=&pbr.materials[i];
+            let Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance{mask_layer:Some(mask),..})=&mat.effect else{anyhow::bail!("{} lost its authored mask",m.name)};
+            assert_eq!(mask.mask_uv_scale,2.0);
+            for (c,want) in mask.mix_tint.iter().zip([0.223,0.220,0.212]){assert!((c-want).abs()<0.001);}
+            assert!(pbr.images[mat.base_color_texture.context("paint base")?].srgb);
+            assert!(pbr.images[mat.emissive_texture.context("paint top")?].srgb);
+            assert!(!pbr.images[mat.occlusion_texture.context("paint mask")?].srgb);
+            matched+=1;
+        }
+        assert_eq!(matched,3); Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_courtyard_spawn_is_not_submerged_in_remote_water_geometry() -> Result<()> {
+        let a=installed_archive("courtyard-water","pak22.psarc")?;
+        let source=crysirror_core::service::MemoryAssetReader(read_all(a.open("sham-courtyard.pak")?.as_ref(),PACKAGE_LIMIT)?.into());
+        let directory=Directory::read(&source)?;
+        let pak=crate::mesh::Loaded::read(&source,PACKAGE_LIMIT)?;
+        let water=crate::water::bodies(&pak,&directory)?;
+        assert_eq!(water.len(),3);
+        let spawn=glam::vec3(3.824161,-5.099148,-14.805710);
+        assert!(water.iter().all(|w|w.max.y < -27.));
+        assert!(water.iter().all(|w|w.surface(spawn.x,spawn.z).is_none()));
+        // Tile corner in the original, flat third basin (not the bounding box corner).
+        assert!((water[2].surface(3.56545,-18.05530).context("basin vertex")?+27.1422).abs()<0.01);
+        assert!(crate::water::surface_at(&water,spawn).is_none());
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_clothing_and_skin_are_not_metal_surfaces() -> Result<()> {
+        let archive = installed_archive("hero-cloth", "actor27.psarc")?;
+        let source = crysirror_core::service::MemoryAssetReader(read_all(archive.open("hero-parka.pak")?.as_ref(), PACKAGE_LIMIT)?.into());
+        let directory = Directory::read(&source)?;
+        let pak = crate::mesh::Loaded::read(&source, PACKAGE_LIMIT)?;
+        let meshes = scene::meshes_of(&pak,&directory)?;
+        let doc = scene::document_lit("hero-parka", &meshes,&source,&directory,32,None,None)?;
+        for (part,metal) in [("hero-parka-cloth/",0.),("hero-parka-cloth-jeans/",0.),("hero-parka-cloth-pants/",0.),
+                            ("hero-head/",0.),("hero-arms/",0.),("hero-parka-metal/",0.45)] {
+            let m = doc.materials.iter().find(|m| m.name.contains(part)).context("authored surface")?.engine.as_ref().context("engine surface")?;
+            assert!((m.metallic_factor-metal).abs() < 1e-4, "{part}: {}",m.metallic_factor);
+            if metal==0. {
+                let local = matches!(m.effect, Some(crysirror_scene::effect::ShaderEffect::MaskedLocalGloss { strength, .. }) if strength > 0.);
+                assert!((local || m.specular_factor > 0.) && m.specular_texture.is_some(), "lost masked highlight: {part}");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn joint_bodies_keep_their_own_climb_links_and_follow_the_mesh_pose() {
+        use crate::collision::{Edge, FeatureDb, Object, Triangle, EDGE_CAN_HANG};
+        use glam::{Mat4, Vec3};
+        let edge = Edge { p0: Vec3::ZERO, p1: Vec3::X, n0: Vec3::Y, n1: Vec3::Z, prev: None, next: Some(1), flags: EDGE_CAN_HANG };
+        let triangle = Triangle { vertices: [Vec3::ZERO, Vec3::Z, Vec3::X], pat: 0 };
+        let object = |joint| Object { attachments:vec![],render_joint:None,mass_frame:None, motion_type:None, joint, triangles: vec![triangle], features: FeatureDb { edges: vec![edge, Edge { prev: Some(0), next: None, ..edge }], corners: Vec::new() } };
+        let mut ground = Ground::default();
+        let entity = Mat4::from_translation(Vec3::new(4., 0., 1.));
+        ground.add_art_collision(17, &[object(None), object(Some(0))], entity.to_cols_array(), true);
+        let joint = Mat4::from_rotation_translation(glam::Quat::from_rotation_y(0.5), Vec3::Y * 2.);
+        ground.pose_body(17, &[joint]);
+        let fixed = ground.edge(Some(17), 0).unwrap();
+        let moving = ground.edge(Some(17), 2).unwrap();
+        assert_eq!((fixed.next, moving.next, ground.edge(Some(17), 3).unwrap().prev), (Some(1), Some(3), Some(2)));
+        assert_eq!(fixed.p0, entity.transform_point3(Vec3::ZERO));
+        assert!(moving.p1.distance((entity * joint).transform_point3(Vec3::X)) < 1e-5);
+        assert!(moving.n1.distance(joint.transform_vector3(Vec3::Z)) < 1e-5);
+        let probe = (entity * joint).transform_point3(Vec3::new(0.2, 0., 0.2));
+        let (height, Some(contact)) = ground.contact_at(probe.x, probe.z, 3.).unwrap() else { panic!("expected moving platform") };
+        assert_eq!(height, 2.);
+        assert_eq!(contact.entity, 17);
+        let previous = ground.support_transform(contact).unwrap();
+        let fixed_contact = ground.contact_at(4.1, 1.1, 1.).unwrap().1.unwrap();
+        let offset = Mat4::from_translation(Vec3::X * 0.75);
+        ground.pose_body(17, &[offset * joint]);
+        let carried = (ground.support_transform(contact).unwrap() * previous.inverse()).transform_point3(probe);
+        assert!(carried.distance(probe + Vec3::X * 0.75) < 1e-5);
+        assert_eq!(ground.support_transform(fixed_contact), Some(entity));
+        ground.pose_body(17, &[joint]);
+        assert_eq!(ground.edge(Some(17), 2), Some(moving));
+        ground.move_body(17, Mat4::IDENTITY.to_cols_array());
+        assert_eq!(ground.edge(Some(17), 2).unwrap().p0, Vec3::Y * 2.);
+    }
+
+    #[cfg(feature = "runtime")]
+    fn installed_archive(name: &str, archive: &str) -> Result<ArchiveMount> {
+        let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
+        let dir = std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main");
+        let writable = std::env::temp_dir().join(format!("crysirror-actor-{name}-{}", std::process::id()));
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&dir, &writable)?;
+        vfs.register(CLIENT, "naughty-dog", name)?;
+        let mut ctx = DecodeContext::new(CLIENT);
+        ctx.limits.max_entry_size = PACKAGE_LIMIT;
+        let mut registry = FormatRegistry::default();
+        crysirror_formats_arc::register(&mut registry)?;
+        let reader = vfs.storage(CLIENT)?.open_asset(&VfsPath::new(Mount::Asset, archive)?)?;
+        let (_, archive) = registry.open(reader, Some("sony/psarc"), &ctx)?;
+        ArchiveMount::new(archive, ctx)
+    }
+
+    #[test]
+    fn live_cast_names_resolve_independently_of_render_visibility() {
+        let mut stage = Stage::default();
+        let (role, actor) = (sid("chloe"), sid("continue-ally-example"));
+        stage.entities.insert(actor, vec![17]);
+        stage.party_roles.insert(role, actor);
+        stage.party_spawners.insert(actor);
+        assert!(stage.object_spawned(role));
+        assert!(!stage.object_spawned(sid("elena")));
+        assert!(!stage.object_spawned(sid("player")));
+        stage.player_locator = Some(([0.; 3], glam::Quat::IDENTITY.to_array()));
+        assert!(stage.object_spawned(sid("player")));
+        stage.set_visible(role, true);
+        stage.set_visible(role, false);
+        assert!(stage.object_spawned(role));
+        assert!(stage.kill(role));
+        assert!(!stage.object_spawned(role));
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_gompa_and_stairwell_camera_regions_request_original_sky() -> Result<()>{
+        let a=installed_archive("weather-sky-regions","pak22.psarc")?;
+        let load=|n:&str|crate::mesh::Loaded::read(a.open(n)?.as_ref(),PACKAGE_LIMIT);
+        for (world,start,eye,region,sky) in [
+            ("world-gompa-ingame10.pak","gompa-main-b-3-ingame10.pak",[149.950,59.233,-255.732],"level-load-gompa-main-6","sky-gompa-main"),
+            ("world-warzone-ingame10.pak","war-rooftops-stairwell-ingame10.pak",[-48.181,2.935,-275.623],"regionshape-3687","sky-warzone-wide")
+        ]{
+            let (world,start)=(load(world)?,load(start)?);
+            let at=world.directory.items.iter().find(|i|i.kind=="REGION_TREE").context("world region tree")?.payload_offset as usize;
+            let r=crate::trigger::regions(&world,at)?.into_iter().find(|r|r.name==region).context("target region")?;
+            let p=glam::Vec3::from(eye)+crate::region::package_origin(&start)?-crate::region::package_origin(&world)?;
+            assert!(r.categories.contains(&sid("camera"))&&r.contains_local(p));
+            let plan=crate::region::load_regions(&world,at)?.into_iter().find(|q|q.name==region).context("streaming metadata")?;
+            assert!(crate::region::levels(&plan,2).0.iter().any(|n|n==sky));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires installed Uncharted 2 disc"]
+    fn installed_shambhala_checkpoints_select_distinct_spatial_load_regions() -> Result<()> {
+        let modules = installed_archive("shambhala-cast", "dc1.psarc")?;
+        let mut game = crate::game::Game::boot(&modules, &mut Stage::default())?;
+        let (node, sub) = game.select("sham-vista-intro")?;
+        let cast = &game.rt.inner.tasks.nodes[node].subnodes[sub].continue_roles;
+        assert_eq!(cast, &[(sid("elena"), "continue-elena-sham-1".into()), (sid("chloe"), "continue-chloe-sham-1".into())]);
+        let archive = installed_archive("spatial-load-regions", "pak22.psarc")?;
+        let read = |name: &str| crate::mesh::Loaded::read(archive.open(name)?.as_ref(), PACKAGE_LIMIT);
+        let world = read("world-sham-ingame10.pak")?;
+        let tree = world.directory.items.iter().find(|item| item.kind == "REGION_TREE").context("world regions")?;
+        let volumes = crate::trigger::regions(&world, tree.payload_offset as usize)?;
+        let loads = crate::region::load_regions(&world, tree.payload_offset as usize)?;
+        assert_eq!(loads.len(), 6);
+        let stage = Stage::default();
+        for (level, player, wanted) in [
+            ("sham-vista", "continue-player-sham-1", "level-load-region-9"),
+            ("sham-courtyard", "continue-player-sham-3", "level-load-region-10"),
+            ("sham-stormdrain", "continue-player-sham-8", "level-load-region-12"),
+        ] {
+            let package = read(&format!("{level}-ingame10.pak"))?;
+            let mut origin = None;
+            for group in package.directory.items.iter().filter(|item| item.kind == "SPAWNER_GROUP") {
+                if let Some(record) = scene::spawner_records(&package, group.payload_offset as usize)?.into_iter().find(|s| s.name == player) {
+                    origin = Some(record.position);
+                    break;
+                }
+            }
+            let point = origin.context("authored continue spawner")?;
+            let found: Vec<_> = volumes.iter().filter(|v| v.categories.contains(&sid("camera")) && stage.holds_point(v, point))
+                .map(|v| v.name.as_str()).collect();
+            assert_eq!(found, [wanted], "{player}");
+            assert!(loads.iter().any(|load| load.name == wanted));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_walk_matches_live_ankles_and_advances_by_travelled_distance() -> Result<()> {
+        let actors = installed_archive("locomotion", "actor27.psarc")?;
+        let packages = crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let skeleton = crate::skeleton::of_package(&packages)?.context("player rig")?;
+        let (name, at) = crate::anim::items(&packages).find(|(n, _)| *n == "walk").context("walk")?;
+        let walk = crate::anim::decode(&packages, at, name, skeleton.animated)?;
+        assert_eq!((walk.phase_frames, walk.ankles.len()), (31, 31));
+        let mut stage = Stage::default();
+        let clips = std::slice::from_ref(&walk);
+        stage.foot_pose = scene::ankle_library(&scene::Rig { skeleton: &skeleton, clips })?;
+        stage.player_clips = clip_infos(clips);
+        let mut rt = Runtime::new(Dc::default());
+        let id = sid(name);
+        for key in [4usize, 12, 24] {
+            let time = key as f32 / 30.;
+            stage.foot_pose.as_mut().context("ankle rig")?.layers = vec![crate::player::Layer {
+                clip: name.into(), time, weight: 1., additive: false,
+            }].into();
+            let feet = stage.player_ankles().context("live feet")?;
+            for (joint, sample) in feet.iter().zip(walk.ankles[key]) {
+                assert!(joint.distance(sample) < 0.01, "walk key {key}: rendered {joint:?} / raw {sample:?}");
+            }
+            let start = f32::from_bits(rt.call_for_test(&mut stage, "calc-start-phase", &[id])?);
+            assert!((start - time).abs() < 0.04, "walk key {key}: phase {start}");
+            let capped = f32::from_bits(rt.call_for_test(&mut stage, "calc-start-phase-max-frames", &[id, 4])?);
+            assert!(capped <= 0.1 || capped >= 29./30.);
+            let range = f32::from_bits(rt.call_for_test(&mut stage, "calc-start-phase-range", &[id, 0.3f32.to_bits(), 0.6f32.to_bits()])?);
+            assert!((0.3..=0.6).contains(&range));
+        }
+        let scripts = installed_archive("phase-script", "dc1.psarc")?;
+        let bytes = crate::game::ModuleSource::read(&scripts, "anim-player")?;
+        let mut graph = crate::anim_tree::Graph::new(&bytes)?;
+        let table = crate::anim_state::parse_loaded(&graph.dc)?;
+        let run = table.get(sid("run")).context("run state")?;
+        assert_ne!((run.entry_phase, run.update_phase), (0, 0));
+        graph.foot_pose = stage.foot_pose.clone();
+        let movement = graph.movement_index(sid("walk")).context("walk movement")?;
+        let dt = 1. / 30.;
+        graph.set_inputs(&crate::anim_tree::Inputs { info: vec![(60, walk.root_speed)], instance: vec![(48, movement)], phase: 0. })?;
+        assert!((graph.state_phase(run, true, &stage.player_clips, 0., 1., dt)? - 0.8).abs() < 0.04);
+        let next = graph.state_phase(run, false, &stage.player_clips, 0.5, 1., dt)?;
+        assert!((next - (0.5 + dt)).abs() < 0.002, "run state bytecode returned {next}");
+        let crossed = f32::from_bits(rt.call_for_test(&mut stage, "calc-new-phase-from-speed", &[
+            0.99f32.to_bits(), walk.root_speed.to_bits(), id, dt.to_bits(),
+        ])?);
+        assert!((crossed - (0.99 + dt)).abs() < 0.002);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_injured_grip_matches_native_joint_rotations() -> Result<()> {
+        let actors = installed_archive("grip", "actor27.psarc")?;
+        let rig = crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let skeleton = crate::skeleton::of_package(&rig)?.context("player rig")?;
+        let animations = crate::mesh::Loaded::read(actors.open("anim-proto-hurt.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let (name, at) = crate::anim::items(&animations).find(|(name, _)| *name == "ledge-grab-idle-hurt").context("hurt hang")?;
+        let clip = crate::anim::decode(&animations, at, name, skeleton.animated)?;
+        // CalcInfluences output for frame 16 of the retail clip, XYZW.
+        for (joint, expected) in [
+            ("l_shoulder", [0.17098, -0.47036, -0.74206, 0.44594]),
+            ("r_shoulder", [0.22998, -0.37215, -0.76987, 0.46464]),
+            ("l_elbow", [-0.00741, 0.29722, -0.03278, -0.95423]),
+            ("r_elbow", [-0.00965, 0.36223, -0.03219, -0.93150]),
+            ("l_wrist", [-0.12759, 0.16616, 0.39971, 0.89239]),
+            ("r_wrist", [-0.10053, 0.05481, 0.37152, 0.92135]),
+            ("l_indexa", [0.23394, -0.052394, -0.114024, 0.964119]),
+        ] {
+            let index = skeleton.names.iter().position(|name| name == joint).context(joint)?;
+            let keys = clip.joints[index].rotation.as_ref().context(joint)?;
+            let actual = keys.get(16).or_else(|| keys.first().filter(|_| keys.len() == 1)).context(joint)?;
+            assert!(actual.to_array().into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.0001), "{joint}: {actual:?}");
+        }
+        let group = actors.open("hero-dirty-beatup.pak")?;
+        let meshes = scene::package_meshes(group.as_ref(), &Directory::read(group.as_ref())?, PACKAGE_LIMIT)?;
+        for joint in ["l_wrist", "r_wrist", "l_indexc", "r_indexc"] {
+            let index = skeleton.names.iter().position(|name| name == joint).context(joint)? as u16;
+            assert!(meshes.iter().flat_map(|m| &m.fragments).any(|f| f.skin.iter().flatten().any(|&(j, w)| j == index && w > 0.)), "{joint} weights");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_animation_reference_keeps_unkeyed_transforms() -> Result<()> {
+        let actors = installed_archive("channels", "actor27.psarc")?;
+        let rig = crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let skel = crate::skeleton::of_package(&rig)?.context("proto rig")?;
+        let shifts = crate::mesh::Loaded::read(actors.open("anim-train-wreck-climb.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        for name in ["shift-01-drake", "shift-02-drake"] {
+            let (_, offset) = crate::anim::items(&shifts).find(|(clip, _)| *clip == name).context("train shift clip")?;
+            let clip = crate::anim::decode(&shifts, offset, name, skel.animated)?;
+            assert_eq!(clip.ap_reference.len(), clip.frames);
+            let forward = glam::Vec3::new(-0.333, 0., 0.943);
+            for (_, rotation) in clip.ap_reference {
+                assert!((rotation * glam::Vec3::Z).distance(forward) < 0.003, "{name} lost its constant reference yaw");
+            }
+        }
+
+        let (_, at) = crate::anim::items(&shifts).find(|(n, _)| *n == "idle-03-car-a").context("idle car")?;
+        let reference = crate::anim::decode(&shifts, at, "idle-03-car-a", 18)?.ap_reference;
+        assert_eq!(reference.len(), 151);
+        assert!(reference.iter().all(|pose| *pose == reference[0]));
+        assert!(reference[0].0.distance(glam::Vec3::new(-13.2, -4., 7.7)) < 0.12);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_injured_face_keeps_its_eyes_hair_coverage_and_joint_identities() -> Result<()> {
+        let actors = installed_archive("face", "actor27.psarc")?;
+        let rig = crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let skel = crate::skeleton::of_package(&rig)?.context("proto rig")?;
+        for (target, source) in [(204, 23), (211, 5), (216, 67), (221, 3), (226, 24), (227, 6), (228, 68), (229, 4)] {
+            assert_eq!(skel.parents[target], Some(source));
+        }
+        let group = actors.open("hero-dirty-beatup.pak")?;
+        let directory = Directory::read(group.as_ref())?;
+        let mut meshes = scene::package_meshes(group.as_ref(), &directory, PACKAGE_LIMIT)?;
+        scene::place_art_group(&mut meshes);
+        let rig = scene::Rig { skeleton: &skel, clips: &[] };
+        let model = scene::document_lit("injured", &meshes, group.as_ref(), &directory, 512, None, Some(&rig))?;
+        let library = scene::animation_library(&rig);
+        for j in [194, 201] {
+            assert_eq!(skel.names[j], "l_front_hair_b_dynamic");
+            let name = &library.nodes[j].name;
+            assert_eq!(model.nodes.iter().filter(|node| &node.name == name).count(), 1);
+        }
+        assert_ne!(library.nodes[194].name, library.nodes[201].name);
+        let mat = |suffix: &str| model.materials.iter().find(|m| m.name.ends_with(suffix)).context("missing material");
+        let img = |suffix| -> Result<crysirror_image::ImageSurface> {
+            let i = mat(suffix)?.base_color_texture.context("missing base map")?;
+            Ok(crysirror_image::decode_standard(&model.images[i].0)?)
+        };
+        assert_eq!(mat("/eyes/default")?.alpha_mode, "OPAQUE");
+        assert!(img("/eyes/default")?.rgba.chunks_exact(4).any(|p| p[0] != p[1]));
+        assert_eq!(mat("/new-hair-frost-no-alpha/default")?.alpha_mode, "OPAQUE");
+        for suffix in ["/new-hair-frost/default", "/eyelashes/default"] {
+            assert_eq!(mat(suffix)?.alpha_mode, "BLEND");
+            let image = img(suffix)?;
+            assert!(image.rgba.chunks_exact(4).any(|p| p[3] == 0));
+            assert!(image.rgba.chunks_exact(4).any(|p| p[3] > 200));
+            if suffix == "/eyelashes/default" {
+                assert_eq!((image.width, image.height), (256, 256));
+                assert!(image.rgba.chunks_exact(4).all(|p| p[..3] == [252, 208, 170]));
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_courtyard_foreground_bush_keeps_its_authored_depth_cutout() -> Result<()> {
+        let arc = installed_archive("courtyard-foreground-bush", "pak22.psarc")?;
+        let src = arc.open("sham-courtyard.pak")?;
+        let dir = Directory::read(src.as_ref())?;
+        let meshes = scene::package_meshes(src.as_ref(), &dir, PACKAGE_LIMIT)?;
+        let mesh = &meshes[148];
+        let group = mesh.groups.iter().find(|g| g.material.name.ends_with("dig-plant-leaf-no-normal/type-bush")).context("bush leaf draw")?;
+        assert_eq!(group.material.depth_cutout, Some((0x5e87ac38, 127)));
+        let doc = scene::document_lit("foreground-bush", std::slice::from_ref(mesh), src.as_ref(), &dir, 512, None, None)?;
+        let m = doc.materials.iter().find(|m|m.name == group.material.name).unwrap();
+        assert_eq!(m.alpha_mode, "MASK");
+        let params = m.engine.as_ref().unwrap();
+        assert!(params.alpha_cutoff > 127./255. && params.alpha_cutoff < 128./255.);
+        assert!(matches!(params.effect, Some(crysirror_scene::effect::ShaderEffect::LeafBlinn { exponent: 500., strength, .. }) if (strength-1.31).abs()<1e-4));
+        assert_eq!(params.specular_factor, 0.);
+        assert!(params.specular_texture.is_some());
+        params.validate()?;
+        let surface = crysirror_image::decode_standard(&doc.images[m.base_color_texture.unwrap()].0)?;
+        let cut = surface.rgba.chunks_exact(4).filter(|p|p[3] <= 127).count();
+        assert!(cut > surface.rgba.len()/4/3 && cut < surface.rgba.len()/4*3/4, "discarded {cut} texels");
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_task_reset_invalidates_player_without_death_and_resets_weather() -> Result<()> {
+        let data=installed_archive("task-reset21","dc1.psarc")?;
+        let mut stage=Stage::default();
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let module=rt.dc.load(sid("tasks"),&read_all(data.open("tasks.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let actor=sid("continue-player");
+        stage.entities.insert(actor,vec![17,19]);stage.visible.insert(actor);
+        stage.primary_spawner=Some(actor);
+        stage.player_locator=Some(([1.,2.,3.],[0.,0.,0.,1.]));
+        rt.inner.game.wet_masks.period=0.33;
+        rt.inner.game.wet_masks.slots[4].fill(1.);
+        rt.inner.game.wet_masks.slots[4].enable(false);
+        rt.inner.game.precipitation.enabled=[true,true];rt.inner.game.water_reflection=crate::water::ReflectionChoice::Unit(5);
+        rt.inner.disc=Some(0x8efe50cd); // guard in the original task lambda
+        rt.run_lambda(&mut stage,module+0x162b8,&[])?;
+        assert!(stage.primary_destroyed && stage.player_locator.is_none() && !stage.visible.contains(&actor));
+        assert!(stage.player_killed.is_none());assert_eq!(stage.ops.iter().filter(|a|a["op"]=="set_visible" && a["visible"]==false).count(),2);
+        assert!(rt.inner.game.wet_masks.slots_cleared());assert_eq!(rt.inner.game.wet_masks.period,0.33);
+        assert_eq!(rt.inner.game.precipitation.enabled,[false;2]);assert_eq!(rt.inner.game.water_reflection,Default::default());
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_gompa_well_uses_original_predecessors_not_ai_shortcut() -> Result<()> {
+        let modules=installed_archive("gompa-well-progress","dc1.psarc")?;
+        let mut stage=Stage::default();let mut g=crate::game::Game::boot(&modules,&mut stage)?;
+        let mid=g.select("gompa-main-buddha-base-mid")?;
+        let find=|s|g.rt.inner.tasks.find(sid(s)).unwrap();
+        let start=find("gompa-main-buddha-base-start");let well=find("gompa-main-buddha-base-inspect-well");
+        let movie=find("movie-gom-tunnel-entrance-revealed");let ai=find("gompa-main-buddha-base-ai");
+        let read=|rt:&crate::ss::Runtime, at:(usize,usize)|->Result<u32>{
+            rt.dc.mem.u32(rt.dc.mem.u32(rt.inner.tasks.nodes[at.0].subnodes[at.1].address+0x1c)?)
+        };
+        assert_eq!((read(&g.rt,start)?,read(&g.rt,mid)?,read(&g.rt,ai)?,read(&g.rt,well)?,read(&g.rt,movie)?),(3,2,2,0,0));
+        g.rt.select_task(well)?;
+        assert_eq!((read(&g.rt,mid)?,read(&g.rt,ai)?,read(&g.rt,well)?,read(&g.rt,movie)?),(3,3,2,0));
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_guardian_calls_toggle_foreign_mesh_foot_contact_without_disabling_own_animation() -> Result<()> {
+        use glam::{Mat4,Vec3};
+        let arc=installed_archive("leg-actor","actor27.psarc")?;
+        let read=|p:&str|crate::mesh::Loaded::read(arc.open(p)?.as_ref(),PACKAGE_LIMIT);
+        let sk=crate::skeleton::of_package(&read("rescuer-base.pak")?)?.context("rescuer rig")?;
+        let art=read("rescuer-frosty.pak")?;
+        let meshes=scene::meshes_of(&art,&art.directory)?;
+        let inv=sk.inverse_bind.iter().map(Mat4::from_cols_array).collect::<Vec<_>>();
+        let surf=Arc::new(crate::external_legs::Surface::read(&meshes,&inv));
+        let source=installed_archive("leg-ss","dc1.psarc")?;let mut rt=Runtime::new(Dc::default());
+        let module=rt.dc.load(sid("ss-ice-cave"),&read_all(source.open("ss-ice-cave.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let who=sid("rescuer");let mut st=Stage::default();
+        st.leg_targets.insert(42,surf.new_target()); st.entities.insert(who,vec![42]);st.visible.insert(who);
+        let bind=inv.iter().map(|m|m.inverse()).collect::<Vec<_>>();
+        let o=Vec3::new(0.,2.2,0.);let end=o-Vec3::Y*2.3;
+        st.leg_targets.get_mut(&42).unwrap().pose(Mat4::IDENTITY,&bind,&inv);
+        assert!(st.leg_targets[&42].cast(o,end).is_none());
+        rt.run_lambda(&mut st,module+0x17bd4,&[])?;
+        st.leg_targets.get_mut(&42).unwrap().pose(Mat4::IDENTITY,&bind,&inv);
+        let h=st.leg_targets[&42].cast(o,end).context("authored skinned rescuer mesh hit")?;let contact=o.lerp(end,h.0);
+        let actor=read("proto.pak")?;let rig=crate::skeleton::of_package(&actor)?.context("player rig")?;
+        let (name,at)=crate::anim::items(&actor).find(|(n,_)|*n=="walk").context("original player walk")?;
+        let walk=crate::anim::decode(&actor,at,name,rig.animated)?;
+        let lib=crate::gadget::PoseLibrary::new(&scene::Rig{skeleton:&rig,clips:&[walk]},Some(&crate::external_legs::tracked(&rig).unwrap()))?;
+        let cmd=json!({"op":"set_animation","id":7,"animation":{"layers":[{"clip":name,"time":0.133,"speed":0,"weight":1.0}]}});
+        let mut track=vec![];let pose=lib.evaluate(&mut track,Some(&cmd),0.)?;
+        let leg=crate::external_legs::legs(&lib.base,&pose,Mat4::IDENTITY)[0].take().context("left foot")?;
+        let shift=contact-leg.global[2].w_axis.truncate()+Vec3::Y*0.015;
+        let hero=sid("player");st.leg_libraries.insert("proto".into(),lib);
+        st.leg_readers.insert(7,(hero,"proto".into(),vec![]));st.visible.insert(hero);
+        st.player_locator=Some((shift.to_array(),[0.,0.,0.,1.]));
+        let mut w=vec![cmd.clone()];st.step_external_legs(1./30.,&mut w)?;
+        assert!(st.leg_contacts>0);assert!(w.iter().any(|w|w["id"]==7 && w["name"]=="l_knee" && !w["pose"].is_null()));
+        assert!(!w.iter().any(|w|w["id"]==42 && w["op"]=="set_node_pose"));
+        rt.run_lambda(&mut st,module+0x17c24,&[])?;
+        let mut off=vec![cmd];st.step_external_legs(1./30.,&mut off)?;
+        assert!(!st.leg_targets[&42].enabled());assert!(off.iter().any(|w|w["id"]==7 && w["name"]=="l_knee" && w["pose"].is_null()));
+        println!("guardian encounter 17bd4/17c24: actual Rescuer triangle hit {:?}, normal {:?}; {} real rig leg contacts -> release",contact,h.1,st.leg_contacts);
+        Ok(())
+    }
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore = "requires UNCHARTED2_ROOT original disc"]
+    fn installed_body_wetmask_sampler_is_scoped_to_matching_uv_and_rsx_program() -> Result<()>{
+        let a=installed_archive("contact-mask-shader","actor27.psarc")?;
+        for n in ["hero-parka-frosty","hero-parka","elena-winter-beatup-wet"]{
+            let src=a.open(&format!("{n}.pak"))?;let p=crate::mesh::Loaded::read(src.as_ref(),PACKAGE_LIMIT)?;
+            let d=Directory::read(src.as_ref())?;let meshes=scene::meshes_of(&p,&d)?;
+            let model=scene::document_lit(n,&meshes,src.as_ref(),&d,32,None,None)?;
+            let applied=model.materials.iter().filter_map(|m|m.engine.as_ref()?.uv_mask_diffuse.map(|v|(&m.name,v))).collect::<Vec<_>>();
+            println!("{n} authored TEX0 player wet albedo binding: {applied:?}");
+            if n.contains("frosty"){assert!(applied.iter().any(|(m,v)|m.contains("cloth-pants") && *v==0.25));}
+            else if n=="hero-parka" {assert!(applied.iter().any(|(m,v)|m.contains("cloth-jeans") && *v==0.25));}
+            else {assert!(applied.is_empty(),"never send Drake's mask to Elena");}
+            assert!(applied.iter().all(|(m,_)|!m.contains("hair")&&!m.contains("eyes")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires UNCHARTED2_ROOT original disc"]
+    fn installed_actor_frost_carries_second_uv_from_original_mesh_through_glb() -> Result<()> {
+        let a=installed_archive("contact-secondary","actor27.psarc")?;
+        let src=a.open("hero-parka-frosty.pak")?;
+        let p=crate::mesh::Loaded::read(src.as_ref(),PACKAGE_LIMIT)?;
+        let d=Directory::read(src.as_ref())?;let mut meshes=scene::meshes_of(&p,&d)?;scene::place_art_group(&mut meshes);
+        let group=meshes.iter().flat_map(|m| m.groups.iter().map(move|g|(m,g))).find(|(m,g)| g.material.actor_frost_slots.is_some() && m.fragments[g.fragments.clone()].iter().any(|f|f.secondary_uvs.iter().any(|uv|uv[1]>0.9))).unwrap();
+        let (mesh,g)=group;
+        assert!(g.material.name.ends_with("hero-parka-cloth-frost/default"));
+        let fragments=&mesh.fragments[g.fragments.clone()];
+        assert!(fragments.iter().any(|f|f.positions.len()==f.secondary_uvs.len() && f.uvs != f.secondary_uvs));
+        let mut extremes=([0.0f32,0.0f32],[0usize;2]);
+        for f in fragments {for (xyz,uv) in f.positions.iter().zip(&f.secondary_uvs) {
+            let k=if uv[1]<0.1 {0}else if uv[1]>0.9{1}else{continue};
+            extremes.0[k]+=xyz[1];extremes.1[k]+=1;
+        }}
+        assert!(extremes.1.iter().all(|&n|n>0));
+        assert!(extremes.0[0]/(extremes.1[0] as f32) < extremes.0[1]/(extremes.1[1] as f32)-0.5,"lower atlas band maps to ankle, not collar");
+        println!("original actor color VP v12 secondary UV: lower/upper strips {:?}, mean model Y {:?}",extremes.1,[0,1].map(|k|extremes.0[k]/extremes.1[k] as f32));
+        let rig_source=crate::mesh::Loaded::read(a.open("proto.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let skel=crate::skeleton::of_package(&rig_source)?.expect("installed hero skeleton");
+        let model=scene::document_lit("hero-parka-frosty",&meshes,src.as_ref(),&d,32,None,Some(&scene::Rig{skeleton:&skel,clips:&[]}))?;
+        let mat=model.materials.iter().position(|m|m.engine.as_ref().is_some_and(|e|matches!(e.effect,Some(crysirror_scene::effect::ShaderEffect::ActorContactFrost{..})))).expect("source color shader and its three real sampler slots");
+        assert!(model.meshes.iter().flat_map(|(_,prims)|prims).any(|p|p.material==Some(mat) && !p.joints.is_empty() && p.aux.len()==p.positions.len() && p.aux.iter().zip(&p.uvs).any(|(a,u)|a[..2]!=u[..])));
+        let public=crysirror_asset::pbr::load_geometry(&model.to_glb()?,|_|anyhow::bail!("unexpected external asset"))?;
+        assert!(public.materials.iter().any(|m|matches!(m.effect,Some(crysirror_scene::effect::ShaderEffect::ActorContactFrost{..}))));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires UNCHARTED2_ROOT original disc"]
+    fn installed_temple_journal_indirect_is_scoped_to_original_held_book() -> Result<()>{
+        let actors=installed_archive("journal-draw","actor27.psarc")?;
+        let hero=crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let hero=crate::skeleton::of_package(&hero)?.unwrap();
+        let src=actors.open("u2-journal-lod0.pak")?;
+        let dc=installed_archive("journal-calls","dc1.psarc")?;let mut rt=Runtime::new(Dc::default());
+        let m=rt.dc.load(sid("ss-temple"),&read_all(dc.open("ss-temple.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let mut stage=Stage::default();
+        rt.run_lambda(&mut stage,m+0x15014,&[])?;assert_eq!(rt.inner.game.journal_ambient,Some(4.));
+        let four=crate::journal::build(src.as_ref(),PACKAGE_LIMIT,48,&hero,rt.inner.game.journal_ambient)?;
+        rt.run_lambda(&mut stage,m+0x149d4,&[])?;assert_eq!(rt.inner.game.journal_ambient,None);
+        let base=crate::journal::build(src.as_ref(),PACKAGE_LIMIT,48,&hero,rt.inner.game.journal_ambient)?;
+        assert!(four.draws>0 && four.draws==base.draws && four.model.materials.len()==base.model.materials.len());
+        assert!(four.opening>0. && four.closing>0.);
+        for (a,b) in four.model.materials.iter().zip(&base.model.materials){
+            let mut mat=a.engine.clone().unwrap();assert_eq!(mat.indirect_light_scale,4.);mat.indirect_light_scale=1.;
+            assert_eq!(&mat,b.engine.as_ref().unwrap(),"no direct light, texture or alpha changes");
+        }
+        let public=crysirror_asset::pbr::load_geometry(&four.model.to_glb()?,|_|anyhow::bail!("unexpected external asset"))?;
+        assert!(public.materials.iter().any(|m|m.indirect_light_scale==4.));
+        println!("ss-temple 0x15014→0x149d4: 4.0→default, {} book draws/{} materials. Opening {}, closing {}, source turns L{} R{}",four.draws,base.model.materials.len(),four.opening,four.closing,four.left,four.right);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_rescuer_gadgetry_preserves_main_skeleton_and_releases_secondary_joints() -> Result<()> {
+        let arc=installed_archive("gadget-actor","actor27.psarc")?;
+        let read=|p:&str|crate::mesh::Loaded::read(arc.open(p)?.as_ref(),PACKAGE_LIMIT);
+        let sk=crate::skeleton::of_package(&read("rescuer-base.pak")?)?.context("rescuer skeleton")?;
+        let def=crate::collision::jointed_accessory(&read("rescuer-havok-ponytail.pak")?,&sk)?;
+        assert_eq!(def.bodies.iter().map(|b|b.joint).collect::<Vec<_>>(),[181,182,186,187,18,18,84]);
+        assert_eq!(def.cones.len(),3);let dynamic:Vec<_>=def.bodies.iter().filter(|b|b.mass.is_some()).map(|b|def.names[b.joint].clone()).collect();
+        assert_eq!(dynamic,["hair_b","hair_f","hair_g"]);
+        let lib=crate::gadget::Library::new(&scene::Rig{skeleton:&sk,clips:&[]},def)?;
+        let mut st=Stage::default();let who=sid("rescuer");let id=101;
+        st.accessories.insert(id,(who,"t".into(),crate::gadget::Instance::new(lib.def.clone())));st.accessory_rigs.insert("t".into(),lib);
+        st.poses.insert(who,glam::Mat4::IDENTITY);st.visible.insert(who);st.entities.insert(who,vec![id]);
+        let source=installed_archive("gadget-off-on","dc1.psarc")?;let mut rt=Runtime::new(Dc::default());
+        let m=rt.dc.load(sid("ss-ice-cave"),&read_all(source.open("ss-ice-cave.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let mut boot=crate::game::Game::boot(&source,&mut Stage::default())?;
+        let (node,sub)=boot.select("ice-cave-2-guardian-fight-mid")?;
+        assert!(boot.rt.inner.tasks.nodes[node].subnodes[sub].continue_roles.contains(&(who,"continue-rescuer-ice-cave-2-guardian-mid-1".into())));
+        let frame=|st:&mut Stage|->Result<Vec<serde_json::Value>>{let mut w=vec![];st.step_accessories(1./30.,&mut w)?;Ok(w)};
+        let driven=frame(&mut st)?;assert_eq!(driven.len(),3);
+        // A real position change drives the kinematic anchor but neither a
+        // script nor the secondary solver is allowed to move the body root.
+        st.poses.insert(who,glam::Mat4::from_translation(glam::Vec3::X*0.12));
+        assert_ne!(driven, frame(&mut st)?);
+        rt.run_lambda(&mut st,m+0x159c4,&[])?;let released=frame(&mut st)?;
+        assert_eq!(released.len(),3);assert!(released.iter().all(|c|c["pose"].is_null() && c["op"]=="set_node_pose"));
+        assert!(frame(&mut st)?.is_empty());
+        rt.run_lambda(&mut st,m+0x159f4,&[])?;assert_eq!(frame(&mut st)?.len(),3);
+        assert_eq!(st.poses[&who].w_axis.x,0.12);
+        println!("Ice-cave owner 12755341 original 159c4→159f4: 7 capsules 3 cones, {dynamic:?} drive→release→drive.");
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_train_ground_accumulation_changes_contact_mask_not_airborne_skin() -> Result<()> {
+        let data=installed_archive("ground-contact-dc","dc1.psarc")?;
+        let actors=installed_archive("ground-contact-player","actor27.psarc")?;
+        let pak=crate::mesh::Loaded::read(actors.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let skel=crate::skeleton::of_package(&pak)?.context("player rig")?;
+        let (name,at)=crate::anim::items(&pak).find(|(n,_)|*n=="walk").context("walk")?;
+        let walk=crate::anim::decode(&pak,at,name,skel.animated)?;
+        let mut stage=Stage::default(); let mut runtime=Runtime::new(Dc::default());
+        let module=runtime.dc.load(sid("ss-train-wreck"),&read_all(data.open("ss-train-wreck.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let p=scene::ankle_library(&scene::Rig{skeleton:&skel,clips:std::slice::from_ref(&walk)})?.context("pose")?;
+        stage.foot_pose=Some(p);
+        stage.foot_pose.as_mut().unwrap().layers=vec![crate::player::Layer{clip:name.into(),time:4./30.,weight:1.,additive:false}].into();
+        let j=stage.foot_pose.as_ref().unwrap().snow_joints();assert!(j.iter().all(Option::is_some));
+        let j=j.map(Option::unwrap);
+        // Mid-stance ankle just touching a retail-tagged collision triangle
+        // in this controlled placement, face and upper body in free air.
+        let at=j[0].lerp(j[1],0.1); let y=at.y-0.10;
+        let v=|x,z|glam::Vec3::new(x,y,z);
+        let tri=crate::collision::Triangle{vertices:[v(-4.,-3.),v(0.,4.),v(4.,-3.)],pat:crate::collision::PAT_SNOW|27};
+        stage.ground.add_collision(&[tri]);stage.ground.prepare();
+        stage.player_locator=Some(([0.;3],[0.,0.,0.,1.]));
+        runtime.inner.game.wet_masks.ground_enabled=false;
+        runtime.tick(&mut stage)?;
+        assert_eq!(runtime.inner.game.wet_masks.pending_contacts,0);
+        // SS train wreck's own setup calls object-spawned?(player), enables
+        // ground accumulation with integer 1, then configures sky separately.
+        runtime.run_lambda(&mut stage,module+0x176e8,&[])?;
+        assert!(runtime.inner.game.wet_masks.ground_enabled);
+        assert_eq!(runtime.inner.game.wet_masks.ground_writes,0);
+        runtime.tick(&mut stage)?;
+        assert_ne!(runtime.inner.game.wet_masks.pending_contacts&1,0,"left ankle at {at:?}");
+        runtime.tick(&mut stage)?;
+        assert!(runtime.inner.game.wet_masks.ground_writes>0);
+        assert!(runtime.inner.game.wet_masks.mask_nonzero(0,0)>0);
+        assert_eq!(runtime.inner.game.wet_masks.mask_nonzero(1,0),0);
+        let hits=runtime.inner.game.wet_masks.ground_writes;
+        runtime.inner.game.wet_masks.ground_enabled=false;
+        runtime.tick(&mut stage)?;
+        assert_eq!(runtime.inner.game.wet_masks.ground_writes,hits);
+        assert!(runtime.inner.game.wet_masks.mask_nonzero(0,1)>0); // disabling does not erase snow.
+        stage.player_locator=Some(([0.,10.,0.],[0.,0.,0.,1.]));
+        assert_eq!(World::player_ground_snow_contacts(&stage)?,0);
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_gompa_c6_placed_uv_before_lighting_does_not_skip_mesh() -> Result<()> {
+        let lv=installed_archive("test-gompa-c6-mesh", "pak22.psarc")?;
+        let source=lv.open("gompa-main-c-6.pak")?;
+        let pak=crate::mesh::Loaded::read(source.as_ref(),PACKAGE_LIMIT)?;
+        let item=pak.directory.items.iter().find(|i|i.kind=="PM_COLLECTION_2" && pak.u32(i.payload_offset as usize).is_ok_and(|x|x<4096)).context("Gompa C6 prototype")?;
+        let meshes=crate::mesh::prototype_meshes(&pak,item.payload_offset as usize)?;
+        let f=&meshes[0].fragments[30];
+        assert_eq!((f.positions.len(),f.placed_light.len()),(200,200));
+        assert!(f.placed_light.iter().any(|v|v!=&f.placed_light[0]));
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_gompa_snow_disturb_submits_original_trench_kind() -> Result<()> {
+        let dc = installed_archive("script21-gompa-snow-dc", "dc1.psarc")?;
+        let b = read_all(dc.open("ss-gompa.bin")?.as_ref(), PACKAGE_LIMIT)?;
+        let mut rt = crate::ss::Runtime::new(crate::dc::Dc::default());
+        let base = rt.dc.load(sid("ss-gompa"), &b)?.base;
+        let owner = rt.spawn(sid("Gompa script test"), 0x6923788f, None)?;
+        let mut stage = Stage::default();
+        // Preserve original placed locator rather than supplying a synthetic
+        // spot on the floor. The owner process controls whether it is used.
+        let lv = installed_archive("script21-gompa-snow-pak", "pak22.psarc")?;
+        let level = crate::mesh::Loaded::read(lv.open("gompa-main-b-3-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        for group in level.directory.items.iter().filter(|i| i.kind == "SPAWNER_GROUP") {
+            for spawner in scene::spawner_records(&level, group.payload_offset as usize)? {
+                stage.spawners.insert(sid(&spawner.name), spawner);
+            }
+        }
+        let target = sid("ap-ref-dharma-wheel-floor-1");
+        assert_eq!(target, 0xa934f30b);
+        let center = glam::Vec3::from_array(stage.spawners[&target].position);
+        assert!((center - glam::Vec3::new(147.27, 56., -252.5)).length() < 0.02);
+        rt.run_owned_lambda_for_test(&mut stage, owner, base + 0x2fa14)?;
+        assert!(rt.inner.game.ground_prints.entries.is_empty());
+        rt.inner.procs[owner].vars.insert(0x52a5457d, 1);
+        rt.run_owned_lambda_for_test(&mut stage, owner, base + 0x2fa14)?;
+        let p = rt.inner.game.ground_prints.entries.back().expect("authored ground print");
+        let d = glam::Vec3::from_array(p.center) - center;
+        assert!((d.y - 0.2).abs() < 1e-5 && (glam::Vec2::new(d.x, d.z).length() - 1.45).abs() < 3e-5);
+        assert_eq!((p.material_kind, p.scales), (2, [0.8; 2]));
+        assert_eq!(rt.inner.game.ground_prints.submitted, 1);
+        let rain=read_all(dc.open("rain-snow.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let particle=lv.open("particle.pak")?;
+        let trench=crate::snow_surface::load(&rain,particle.as_ref(),PACKAGE_LIMIT)?;
+        assert_eq!(trench.authored,[0.45,0.5,0.25]);
+        assert_eq!(trench.kernel.size,[128,128]);assert_eq!(trench.kernel.texels.len(),16384);
+        assert!(trench.kernel.texels.iter().any(|p|((p>>8)&255)>165));
+
+        assert!(!rt.inner.game.flags.contains_key(&sid("spawn-snow-disturb")));
+        let mut w = rt.inner.game.ground_prints.clone();
+        for i in 0..2600 { w.snow_disturb([i as f32,0.,0.], 0., 0.); }
+        assert_eq!(w.entries.len(), 2559);
+        assert_eq!(w.entries.front().unwrap().center[0], 41.);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_warzone_original_moving_spawner_drives_balance_clips()->Result<()> {
+        use glam::{Mat4,Vec3,Quat};
+        let data=installed_archive("script21-bal-dc","dc1.psarc")?;
+        let lv=installed_archive("script21-bal-pak","pak22.psarc")?;
+        let a=installed_archive("script21-bal-actor","actor27.psarc")?;
+        let area=crate::mesh::Loaded::read(lv.open("war-rooftops-stairwell-ingame10.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let mut stage=Stage::default();let rtdata=read_all(data.open("ss-warzone.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());let b=rt.dc.load(sid("ss-warzone"),&rtdata)?.base;
+        let own=rt.spawn(sid("balance fixture"),0xa5704c76,None)?;
+        rt.run_owned_lambda_for_test(&mut stage,own,b+0x2c26c)?;
+        assert_eq!(stage.off_balance,Some((0xfedbf19e,9)));assert!(stage.off_balance_frame(Vec3::ZERO).is_none());
+        for group in area.directory.items.iter().filter(|i|i.kind=="SPAWNER_GROUP"){
+            for s in scene::spawner_records(&area,group.payload_offset as usize)?{stage.spawners.insert(sid(&s.name),s);}
+        }
+        let sp=&stage.spawners[&0xfedbf19e];
+        assert_eq!(sp.name,"current-spawner-3");assert_eq!(sp.parent.as_deref(),Some("wz-bldng-collapse-floor-1"));
+        let at=Vec3::from_array(sp.position);
+        let target=stage.off_balance_frame(at).unwrap();
+        let p=&stage.spawners[&sid("wz-bldng-collapse-floor-1")];
+        let pose=Mat4::from_rotation_translation(Quat::from_array(p.rotation).normalize(),Vec3::from_array(p.position));
+        stage.poses.insert(sid(&p.name),Mat4::from_translation(Vec3::X*2.)*pose);
+        let after=stage.off_balance_frame(at).unwrap();assert!(target.distance(after)>0.3,"child locator follows actually moving parent");
+        let bytes=read_all(data.open("anim-player.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let mut graph=crate::anim_tree::Graph::new(&bytes)?;let table=crate::anim_state::parse_loaded(&graph.dc)?;
+        let ids=["off-balance-enter","off-balance","idle"].map(sid);
+        assert_eq!(ids[0],0xfeaa73d1);assert_eq!(ids[1],0xdb1142dc);
+        let wanted=ids.into_iter().flat_map(|id|graph.clips(table.get(id).unwrap().tree)).collect();
+        let (_,clips)=NaughtyDogVm::player_rig(&a,&wanted,&HashSet::new())?.context("player rig")?;
+        let clips=clip_infos(&clips);let mut c=crate::player::Controller::new(&table,0.);
+        let frame=crate::player::Frame{seconds:1./60.,grounded:true,weapon:1,off_balance:Some(after),..Default::default()};
+        let begin=c.step(&mut graph,&table,&clips,&frame)?;
+        assert_eq!(c.anim.machine.state,ids[0]);assert!(begin.layers.iter().any(|l|sid(&l.clip)==0x29c6bc07));
+        let mut weighted=std::collections::BTreeMap::new();
+        for step in 0..480{
+            let f=crate::player::Frame{heading:Some(c.yaw+if step<240{1.5}else{-1.5}),..frame.clone()};
+            let pose=c.step(&mut graph,&table,&clips,&f)?;
+            if step==215 || step==455 {
+                weighted.insert(step,pose.layers.iter().filter(|l|l.weight>0.02).map(|l|(l.clip.clone(),(l.weight*100.)as i32)).collect::<Vec<_>>());
+            }
+        }
+        assert_eq!(c.anim.machine.state,ids[1]);assert_ne!(weighted[&215],weighted[&455],"opposite stick directions must change authored pose weights");
+        eprintln!("retail warzone off-balance layers: {weighted:?}");
+        stage.now=9./300.;assert!(stage.off_balance_frame(at).is_some());stage.now=10./300.;assert!(stage.off_balance_frame(at).is_none());
+        c.step(&mut graph,&table,&clips,&crate::player::Frame{off_balance:None,..frame})?;assert_eq!(c.anim.machine.state,ids[2]);Ok(())
+    }
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires BCAS20097 retail installation"]
+    fn installed_warzone_five_suspended_lights_and_predicted_prop_release()->Result<()> {
+        use glam::{Mat4,Quat,Vec3};
+        let actor=installed_archive("script21-pendulum","actor27.psarc")?;
+        let level=installed_archive("script21-war-level","pak22.psarc")?;
+        let data=installed_archive("script21-motion-dc","dc1.psarc")?;
+        let lamp=crate::mesh::Loaded::read(actor.open("wz-hanging-light-a-hk.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let objects=crate::collision::prop_objects(&lamp,&|_|None)?;
+        assert_eq!(objects.len(),2);
+        let body=&objects[1];
+        assert_eq!(body.render_joint.as_ref().unwrap().name,"lamp");
+        assert_eq!(body.attachments.len(),2);
+        let m=body.mass_frame.unwrap();
+        assert!((m.inverse_mass.recip()-21.488).abs()<0.01);
+        assert!((body.attachments[0].rest-1.1170).abs()<0.0001 && (body.attachments[1].rest-1.1162).abs()<0.0001);
+        assert_eq!(body.triangles.len(),12);
+        let area=crate::mesh::Loaded::read(level.open("war-rooftops-stairwell-ingame10.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());let mut stage=Stage::default();
+        let war=rt.dc.load(sid("ss-warzone"),&read_all(data.open("ss-warzone.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let temple=rt.dc.load(sid("ss-temple"),&read_all(data.open("ss-temple.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        for gr in area.directory.items.iter().filter(|i|i.kind=="SPAWNER_GROUP") {
+            for s in scene::spawner_records(&area,gr.payload_offset as usize)? {stage.spawners.insert(sid(&s.name),s);}
+        }
+        let owner_name=sid("ss-hk-light-collapse-controller-1");
+        let owner=rt.spawn(owner_name,0xec6d80c4,Some(owner_name))?;
+        let mut key=vec![];
+        for lamp in 9..=13 {
+            let name=sid(&format!("hk-light-{lamp}"));let s=&stage.spawners[&name];
+            assert_eq!(s.art_group.as_deref(),Some("wz-hanging-light-a-hk"));
+            let world=Mat4::from_rotation_translation(Quat::from_array(s.rotation).normalize(),Vec3::from_array(s.position));
+            stage.entities.insert(name,vec![lamp]);stage.visible.insert(name);
+            stage.ground.add_art_collision(lamp,&objects,world.to_cols_array(),true);key.push((name,lamp,world));
+        }
+        assert!(stage.spawners.contains_key(&0x5d779c99));
+        rt.run_owned_lambda_for_test(&mut stage,owner,war+0x30acc)?;
+        let mut furthest=0f32;let mut worst=0f32;
+        for _ in 0..180 {
+            let poses=stage.ground.step_prop_motion(1./60.)?;
+            assert_eq!(poses.len(),5,"all original for-group members receive impulses");
+            for (_id,j,q) in poses {
+                assert_eq!(j.as_deref(),Some("lamp"));
+                furthest=furthest.max(q.transform_point3(m.local_center).distance(m.bind.transform_point3(m.local_center)));
+                for a in &body.attachments {worst=worst.max((q.transform_point3(a.at).distance(a.fixed)-a.rest).abs());}
+            }
+        }
+        eprintln!("retail lamps: max center displacement {furthest:.4}m, max spring error {worst:.5}m");
+        assert!(furthest>0.04,"actual swing, not a registered event");
+        assert!(worst<0.025,"two authored attachment distances remain enforced");
+        // A second independent fixture runs the actual temple process entry,
+        // then releases its moving body with zero extra impulse. Difference
+        // in its first simulated pose comes only from the predicted velocity.
+        let mut slices=vec![];
+        for predict in [false,true] {
+            let name=sid(if predict{"predict-enabled"}else{"predict-disabled"});
+            let id=if predict{89}else{88};
+            stage.entities.insert(name,vec![id]);stage.visible.insert(name);
+            let mut free=body.clone();free.attachments.clear();
+            stage.ground.add_art_collision(id,&[free],Mat4::IDENTITY.to_cols_array(),true);
+            if predict{let own=rt.spawn(name,0xd27cf87c,Some(name))?;
+                rt.run_owned_lambda_for_test(&mut stage,own,temple+0x1a0d4)?;
+                assert!(stage.predicted_bindings.contains(&name));}
+            stage.ground.move_body(id,Mat4::from_translation(Vec3::X*0.3).to_cols_array());
+            stage.ground.sample_bound_motion(0.1); // measured 3 m/s parallel to X
+            assert_eq!(stage.ground.explosion_impulse(id,Vec3::NEG_Z*5.,0.)?,1);
+            let start=stage.ground.step_prop_motion(1./60.)?.into_iter().find(|p|p.0==id).unwrap().2;
+            slices.push(start.w_axis.x);
+            stage.ground.enable_body(id,false);
+            assert!(!stage.ground.step_prop_motion(1./60.)?.iter().any(|p|p.0==id));
+        }
+        assert!((slices[1]-slices[0]-0.05).abs()<0.005,"predicted velocity affects actual released prop: {slices:?}");
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_dig_freeze_binding_leaves_live_motion6_and_other_processes_alone() -> Result<()> {
+        use crate::collision::{Object,Triangle}; use glam::{Mat4,Vec3};
+        let data=installed_archive("dig-freeze21","dc1.psarc")?;
+        let mut stage=Stage::default();let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let m=rt.dc.load(sid("ss-dig"),&read_all(data.open("ss-dig.bin")?.as_ref(),PACKAGE_LIMIT)?)?.base;
+        let name=sid("dig-freeze-fixture"); let owner=rt.spawn(name,0x2952e867,Some(name))?;
+        stage.visible.insert(name);stage.entities.insert(name,vec![17]);
+        let other=sid("other-prop");stage.visible.insert(other);stage.entities.insert(other,vec![18]);
+        let setup=|kind,dx|Object{attachments:vec![],render_joint:None,mass_frame:None,joint:Some(0),motion_type:Some(kind),triangles:vec![Triangle{
+            vertices:[Vec3::ZERO,Vec3::Z,Vec3::X].map(|p|p+Vec3::X*dx),pat:0
+        }],features:Default::default()};
+        stage.ground.add_art_collision(17,&[setup(0,0.),setup(6,3.)],Mat4::IDENTITY.to_cols_array(),true);
+        stage.ground.add_art_collision(18,&[setup(0,6.)],Mat4::IDENTITY.to_cols_array(),true);
+        rt.run_owned_lambda_for_test(&mut stage,owner,m+0x11f10)?;
+        assert!(stage.frozen_nonphysical_bindings.contains(&name));
+        let pose=Mat4::from_translation(Vec3::Y*2.);
+        for id in [17,18] {stage.ground.pose_body(id,&[pose]);}
+        let height=|s:&Stage,x|s.ground.height(x,0.1,8.);
+        assert_eq!(height(&stage,0.1),Some(0.),"type zero frozen");
+        assert_eq!(height(&stage,3.1),Some(2.),"resident type 6 still poses");
+        assert_eq!(height(&stage,6.1),Some(2.),"separate process");
+        stage.ground.enable_body(17,false);
+        let move_=Mat4::from_translation(Vec3::Y);
+        stage.ground.move_body(17,move_.to_cols_array());
+        assert_eq!(height(&stage,3.1),None,"removed from collision world");
+        stage.ground.enable_body(17,true);
+        assert!((height(&stage,3.1).unwrap()-3.).abs()<1e-5);
+        assert_eq!(height(&stage,0.1),Some(0.));
+        rt.call_for_test(&mut stage,"freeze-binding-when-non-physical",&[name])?;
+        assert!((height(&stage,0.1).unwrap()-3.).abs()<1e-5,"one arg clears process flag and resamples current pose");
+        assert!(!stage.frozen_nonphysical_bindings.contains(&name));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_train_cover_camera_suppression_expires_without_removing_cover() -> Result<()> {
+        let data=installed_archive("train-cover21","dc1.psarc")?;
+        let read=|name:&str|read_all(data.open(&format!("{name}.bin"))?.as_ref(),PACKAGE_LIMIT);
+        let settings=crate::camera_settings::CameraSettings::parse(&read("camera")?)?;
+        assert_eq!(settings.cover_side,[0.6,0.8]);
+        let mut stage=Stage::default();
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let m=rt.dc.load(sid("ss-train-wreck"),&read("ss-train-wreck")?)?.base;
+        let owner=rt.spawn(sid("train-cover-fixture"),0x0d02b9b3,None)?;
+        for (kind,value) in [(0,0.6),(1,-0.6),(2,-0.8),(3,0.8)] {
+            stage.player_cover_point=Some(crate::nav::Cover{position:glam::Vec3::ZERO,direction:glam::Vec3::Z,height:1.,kind,player:true});
+            assert_eq!(stage.cover_camera_offset(true,&settings),glam::Vec3::X*value);
+        }
+        stage.now=10.;
+        rt.run_owned_lambda_for_test(&mut stage,owner,m+0x13498)?;
+        assert!(stage.cover_camera_off_until.is_none(),"original process guard");
+        rt.inner.procs[owner].vars.insert(0xbe6cadc3,1);
+        rt.run_owned_lambda_for_test(&mut stage,owner,m+0x13498)?;
+        assert_eq!(stage.cover_camera_off_until,Some(3009));
+        assert_eq!(stage.cover_camera_offset(true,&settings),glam::Vec3::ZERO);
+        stage.now=3009./300.;
+        assert_eq!(stage.cover_camera_offset(true,&settings),glam::Vec3::ZERO);
+        stage.now=3010./300.;
+        assert_eq!(stage.cover_camera_offset(true,&settings),glam::Vec3::X*0.8);
+        assert_eq!(stage.cover_camera_offset(false,&settings),glam::Vec3::ZERO);
+        assert_eq!(stage.player_cover_point.as_ref().unwrap().kind,3);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_proto_turn_scratch_is_not_a_mouth_joint_but_real_facial_clip_is() -> Result<()> {
+        let ar=installed_archive("proto-turn-joint-groups","actor27.psarc")?;
+        let pak=crate::mesh::Loaded::read(ar.open("proto.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let sk=crate::skeleton::of_package(&pak)?.context("proto rig")?;
+        let j=sk.names.iter().position(|n|n=="l_lip_corner").context("left lip corner")?;
+        let clip=|n:&str| -> Result<_> {
+            let (_,at)=crate::anim::items(&pak).find(|(s,_)| *s==n).context("original clip")?;
+            crate::anim::decode(&pak,at,n,sk.animated)
+        };
+        assert_eq!(j,111);
+        for n in ["idle^run-tense-90-l","run-tense^run-0-5-10-add"] {
+            let c=clip(n)?;
+            let t=&c.joints[j];
+            assert!(t.scale.is_none() && t.rotation.is_none() && t.translation.is_none(),"{n}: discard slot wrote to mouth");
+        }
+        let c=clip("facial-run-really-stressed")?;
+        let t=&c.joints[j];
+        assert!(t.rotation.is_some() || t.translation.is_some(),"second group's genuine left mouth channel lost");
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_hud_ammo_resolves_weapon_art_and_magazine_layout() -> Result<()> {
+        let dc=installed_archive("ammo-hud-real","dc1.psarc")?;
+        let settings=read_all(dc.open("hud-settings.bin")?.as_ref(), PACKAGE_LIMIT)?;
+        let panels=crate::hud::ammo_panels(&settings)?;
+        let pistol=panels.get(&sid("pistol-semi-a")).context("original pistol ammo panel")?;
+        let shown=pistol.quads(4,8);
+        assert_eq!(shown.len(),10);
+        assert_eq!((shown[0].material,shown[0].rect),("general/hud/ammo-background/default",[86,52,256,128]));
+        assert_eq!((shown[1].material,shown[1].rect),("general/hud/guns/defender/default",[150,64,102,54]));
+        assert_eq!((shown[2].material,shown[2].rect),("general/hud/bullets/marakov/default",[102,118,8,16]));
+        assert_eq!(shown[5].rect,[120,116,14,22]);
+        assert!(shown[6].color[0]<shown[5].color[0]);
+        let pak=installed_archive("ammo-art-real","pak22.psarc")?;
+        let file=pak.open("hud.pak")?;let directory=Directory::read(file.as_ref())?;
+        let model=crate::mesh::Loaded::read(file.as_ref(),PACKAGE_LIMIT)?;
+        let materials=crate::hud::materials(&model,&directory)?;
+        for q in &shown[..3]{
+            let (id,mask)=materials.get(q.material).context("actual HUD material")?;
+            let id=mask.unwrap_or(*id);
+            let desc=directory.items.iter().filter(|i|i.kind=="VRAM_DESC")
+                .filter_map(|i|crate::texture::VramDesc::read(file.as_ref(),i.payload_offset).ok()).find(|d|d.id==id).context("retail HUD pixels")?;
+            let src=desc.decode(file.as_ref(),directory.texture_base)?;
+            assert!(src.rgba.chunks_exact(4).any(|a|a[0]!=src.rgba[0]));
+            if q.material == "general/hud/guns/defender/default" {
+                assert_eq!((desc.id,src.width,src.height),(0x00c1d355,128,64));
+                let mut mapped=src.clone();
+                crate::hud::ammo_quad_uv(&mut mapped);
+                let red=|a:&crysirror_image::ImageSurface,x:usize,y:usize|a.rgba[(y*128+x)*4];
+                assert_eq!((red(&src,92,15),red(&src,92,48)),(0,255));
+                assert_eq!((red(&mapped,92,15),red(&mapped,92,48)),(255,0));
+                assert_eq!(red(&mapped,48,51),255); // grip below slide, not above
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_shambhala_hide_hud_is_a_per_frame_request() -> Result<()> {
+        let data=installed_archive("hide-hud-sham-disc","dc1.psarc")?;
+        let bytes=read_all(data.open("ss-sham.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let mut stage=Stage::default();
+        let base=rt.dc.load(sid("ss-sham"),&bytes)?.base;
+        for fun in [0x157dc,0x159bc] {
+            assert!(!rt.inner.game.hud_hidden(rt.inner.frame));
+            rt.run_lambda(&mut stage,base+fun,&[])?;
+            assert!(rt.inner.game.hud_hidden(rt.inner.frame));
+            rt.tick(&mut stage)?;
+        }
+        assert!(!rt.inner.game.hud_hidden(rt.inner.frame));
+        let mut ammo=crate::hud::AmmoRequest::default(); assert!(!ammo.visible(0.,false,false));
+        assert!(ammo.visible(0.,true,false)); assert!(!ammo.visible(0.,true,true));
+        ammo.grenade_active(10.);assert!(ammo.visible(11.99,false,false));assert!(!ammo.visible(12.,false,false));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_ice_cave_draw_reticle_reads_weapon_layers() -> Result<()> {
+        let data=installed_archive("ice-reticle21","dc1.psarc")?;
+        let mut stage=Stage::default();
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let read=|name:&str|read_all(data.open(&format!("{name}.bin"))?.as_ref(),PACKAGE_LIMIT);
+        let m=rt.dc.load(sid("ss-ice-cave"),&read("ss-ice-cave")?)?.base;
+        rt.inner.frame=41;
+        rt.run_lambda(&mut stage,m+0x15b84,&[])?;
+        assert_eq!(rt.inner.game.reticle_frame,None,"requires the original process Boolean");
+        let owner=rt.spawn(sid("ice-reticle-fixture"),0x12755341,None)?;
+        rt.inner.procs[owner].vars.insert(0x22447039,1);
+        rt.run_owned_lambda_for_test(&mut stage,owner,m+0x15b84)?;
+        assert_eq!(rt.inner.game.reticle_frame,Some(41));
+        assert!(!rt.inner.game.flags.contains_key(&sid("draw-reticle")));
+        let hud=crate::hud::reticles(&read("hud-settings")?)?;
+        let pak=installed_archive("ice-hud-pak21","pak22.psarc")?;
+        let reader=pak.open("hud.pak")?;
+        let dir=Directory::read(reader.as_ref())?;
+        let loaded=crate::mesh::Loaded::read(reader.as_ref(),PACKAGE_LIMIT)?;
+        let materials=crate::hud::materials(&loaded,&dir)?;
+        for (w,rect) in [(sid("pistol-semi-a"),[624,344,32,32]),(0x559126b0,[629,350,21,21])] {
+            let p=hud.get(&w).context("original weapon reticle profile")?;
+            for (i,layer) in p.layers.iter().enumerate() {
+                let &(tex,mask)=materials.get(&layer.to_lowercase()).context("original HUD texture material")?;
+                let desc=|id:u32|dir.items.iter().filter(|i|i.kind=="VRAM_DESC").filter_map(|i|crate::texture::VramDesc::read(reader.as_ref(),i.payload_offset).ok()).find(|d|d.id==id);
+                let pixels=desc(mask.unwrap_or(tex)).context("reticle texture")?.decode(reader.as_ref(),dir.texture_base)?;
+                assert!(pixels.rgba.chunks_exact(4).any(|px|px.iter().any(|v|*v>0)), "empty original layer");
+                let draw=p.command(i as u32,layer.clone(),SCREEN);
+                assert_eq!(draw["layer"]["rect"],json!(rect));assert_eq!(draw["layer"]["paint"]["asset"],json!(layer));
+            }
+        }
+        rt.tick(&mut stage)?;assert_ne!(rt.inner.game.reticle_frame,Some(rt.inner.frame),"no permanent crosshair");
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_train_director_switch_changes_real_cooldown() -> Result<()> {
+        use crate::grenade_director::{Director, SINGLE_PLAYER};
+        let data=installed_archive("train-director21","dc1.psarc")?;
+        let mut stage=Stage::default();
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        for m in ["dda-settings","grenade-magnet","ss-train"] {
+            rt.dc.load(sid(m), &read_all(data.open(&format!("{m}.bin"))?.as_ref(),PACKAGE_LIMIT)?)?;
+        }
+        let m=rt.dc.module(sid("ss-train")).unwrap().base;
+        rt.run_lambda(&mut stage,m+0x1c178,&[])?;
+        assert_eq!(rt.inner.game.grenade_director.name,SINGLE_PLAYER,"no player process");
+        let pos=glam::Vec3::new(12.,0.,5.);
+        stage.player_locator=Some((pos.to_array(),glam::Quat::IDENTITY.to_array()));
+        rt.run_lambda(&mut stage,m+0x1c178,&[])?;
+        let d=&mut rt.inner.game.grenade_director;
+        assert_eq!(d.name,0x482710f5);
+        assert_eq!(d.profile.as_ref().unwrap().interval,[10000.,10000.]);
+        d.enable(0.); assert!(!d.opportunity(300,pos,true,false));
+        rt.run_lambda(&mut stage,m+0x1c618,&[])?;
+        let d=&mut rt.inner.game.grenade_director;
+        assert_eq!(d.name,SINGLE_PLAYER);assert_eq!(d.profile.as_ref().unwrap().interval,[8.,18.]);
+        assert!(!d.opportunity(10000,pos,true,false),"changing a profile must not reset pending 10,000s cooldown");
+        d.enabled=false; d.enable(0.);
+        assert!(!d.opportunity(300,pos,true,false));assert!(!d.opportunity(2699,pos,true,false));
+        assert!(d.opportunity(2700,pos,true,false));assert_eq!(d.requests(0.5),1);
+        d.accepted(2700,0.5);assert!(!d.opportunity(6599,pos,true,false));assert!(d.opportunity(6600,pos,true,false));
+        assert!(!d.opportunity(6700,pos,false,false));assert!(!d.opportunity(6701,pos,true,false));
+        assert!(!Director::in_range(80.99)&&Director::in_range(81.)&&Director::in_range(625.)&&!Director::in_range(625.01));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_precipitation_type_and_area_packet_are_independent() -> Result<()> {
+        let source=installed_archive("precip-unit21","dc1.psarc")?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());let mut stage=Stage::default();
+        for name in ["ss-train-wreck","render-settings"] {
+            rt.dc.load(sid(name),&read_all(source.open(&format!("{name}.bin"))?.as_ref(),PACKAGE_LIMIT)?)?;
+        }
+        let base=rt.dc.module(sid("ss-train-wreck")).unwrap().base;
+        rt.run_lambda(&mut stage,base+0x17748,&[])?;
+        assert_eq!(rt.inner.game.precipitation.enabled,[true,false]);
+        let table=crate::precipitation::materials(&read_all(source.open("rain-snow.bin")?.as_ref(),PACKAGE_LIMIT)?)?;
+        let r=crate::precipitation::Profile::read(&rt.dc,sid("*war-temple-courtyard-rainy-render-settings-01*"))?.context("rainy temple")?;
+        assert!(r.enabled);assert_eq!((r.cells,r.quads_per_cell,r.texture_slots),(4,11,32));assert_eq!(r.quad,[0.04,0.02]);
+        assert_eq!(r.direction,glam::Vec3::new(0.3,-2.,0.5));assert_eq!(r.speed,13.0000095);
+        assert_eq!(r.material_index,7);assert_eq!(table[7],sid("general/particles/rain-03/default"));
+        assert_eq!(table[0],sid("general/particles/snowflake/default"));
+        // Actual presented camera/area at frame 150 of sham-alley-intro.
+        // The six native cull planes live in a third DMA buffer, not the
+        // particle input packet or executable text.
+        let p=crate::precipitation::Profile::read(&rt.dc,0x2f38d0ae)?.context("Shambhala weather area")?;
+        let eye=glam::Vec3::new(99.57436,8.655443,60.61154);let forward=glam::Vec3::new(2.5922394,-1.0908537,2.844349).normalize();
+        let view=glam::Mat4::look_to_rh(eye,forward,glam::Vec3::Y);
+        let vp=glam::Mat4::perspective_rh(58.71551f32.to_radians(),16./9.,0.05,20000.)*view;
+        let mut packet=p.packet(eye,eye,forward,forward.cross(glam::Vec3::Y).normalize(),2.384,2.368);
+        for(offset,mat)in [(128,view),(192,vp),(256,vp)]{for(i,x)in mat.to_cols_array().into_iter().enumerate(){packet[offset+4*i..offset+4*i+4].copy_from_slice(&x.to_be_bytes());}}
+        let root=std::path::PathBuf::from(std::env::var_os("UNCHARTED2_ROOT").context("game root")?);
+        let r=crysirror_core::service::MemoryAssetReader(std::fs::read(root.join("PS3_GAME/USRDIR/EBOOT.elf"))?.into());
+        let points=crate::water::RainCurve::from_elf(&r)?.job_points();
+        let mut job=vec![0;0x6bf0];crysirror_resource::read_exact_at(&r,0xc5e600,&mut job)?;
+        let quads=crate::precip_spu::geometry(&job,&points,&packet)?;
+        println!("real alley camera: {p:?}: {} visible-cell quads",quads.len());assert!(!quads.is_empty());
+        let half=|b:&[u8]|{
+            let h=u16::from_be_bytes([b[0],b[1]]);let sign=if h&0x8000!=0{-1.0}else{1.0};let e=(h>>10)&31;let frac=(h&1023)as f32;
+            if e==0{sign*frac*2f32.powi(-24)}else if e==31{f32::NAN}else{sign*(1.+frac/1024.)*2f32.powi(i32::from(e)-15)}
+        };
+        let mut screen=0;let mut subpixel_area=0.;for q in &quads {
+            let project=|j|{let v=&q[j..j+8];let pos=eye+glam::Vec3::new(half(&v[0..2]),half(&v[2..4]),half(&v[4..6]));let c=vp*pos.extend(1.);(c.truncate()/c.w,c.w)};
+            let (a,w)=project(0);if w>0.&&a.x.abs()<1.&&a.y.abs()<1.&&a.z>0.&&a.z<1. {
+                screen+=1; let(b,_)=project(8);let(c,_)=project(16);subpixel_area+=((b-a).x*(c-a).y-(b-a).y*(c-a).x).abs()*640.*360.;
+            }
+        }
+        println!("alley actual in-frustum anchors {screen}, projected polygon area {subpixel_area:.1} pixels"); assert!(screen>0&&subpixel_area>1.);
+        let archive=installed_archive("rain-live-material","pak22.psarc")?;let r=archive.open("particle.pak")?;
+        let (atlas,sparkle,m)=crate::precipitation::draw::original_material(r.as_ref(),PACKAGE_LIMIT,table[p.material_index as usize])?;
+        assert_eq!((atlas.width,atlas.height),(1024,128));assert!(sparkle.is_some());
+        assert!(atlas.rgba.chunks_exact(4).map(|c|c[1]).min()<atlas.rgba.chunks_exact(4).map(|c|c[1]).max());
+        assert!((m.alpha-0.43).abs()<1e-5&&m.exponent==7.);
+        rt.run_lambda(&mut stage,base+0x176c8,&[])?;assert_eq!(rt.inner.game.precipitation.enabled,[false,false]);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_temple_weather_and_physical_reflection_units() -> Result<()> {
+        use crate::water::ReflectionChoice;
+        use glam::Vec3;
+        let source=installed_archive("temple-script21","dc1.psarc")?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let mut stage=Stage::default();
+        let bytes=read_all(source.open("ss-temple.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let module=rt.dc.load(sid("ss-temple"),&bytes)?.clone();
+        let levels=installed_archive("temple-reflection21","pak22.psarc")?;
+        let pak=crate::mesh::Loaded::read(levels.open("war-temple-1-entrance-sunny.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let units=crate::water::bodies(&pak,&pak.directory)?;
+        assert_eq!(units.iter().map(|w|w.id).collect::<Vec<_>>(),[0x3b,0x3a]);
+        let temple=crate::mesh::Loaded::read(levels.open("war-temple-1-entrance-ingame10.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let world=crate::mesh::Loaded::read(levels.open("world-warzone-ingame10.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let origin=crate::region::package_origin(&temple)?;
+        let at=world.directory.items.iter().find(|i|i.kind=="REGION_TREE").context("Warzone world regions")?.payload_offset as usize;
+        let vols=crate::trigger::regions(&world,at)?;
+        let eye=glam::Vec3::new(-78.9539,17.4243,-29.4404);
+        let r=vols.iter().find(|r|r.name=="regionshape-6539").context("temple pool volume")?;
+        assert!(r.categories.contains(&sid("camera")));assert!(!r.contains_local(eye));assert!(r.contains_local(eye+origin-crate::region::package_origin(&world)?));
+        let loads=crate::region::load_regions(&world,at)?;
+        let lr=loads.iter().find(|r|r.name=="regionshape-6539").context("temple pool streaming entry")?;
+        assert!(crate::region::levels(lr,1).0.iter().any(|x|x=="war-temple-1-entrance-sunny"));
+        let receivers=crate::water::reflection_receivers(&pak,&pak.directory)?;
+        assert_eq!(receivers.len(),2);
+        assert_eq!(receivers.iter().map(|m|m.fragments[0].triangles.len()).collect::<Vec<_>>(),[128,128]);
+        assert!(receivers.iter().all(|m|m.groups[0].material.name.ends_with("surface-puddlemtl")));
+        let rainy=crate::mesh::Loaded::read(levels.open("war-temple-courtyard-rainy.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let r=crate::water::reflection_receivers(&rainy,&rainy.directory)?;
+        assert!(r.iter().all(|m|m.groups[0].material.name.contains("puddle-reflect")),"adjacent nonreflective water must not receive the mirror");
+        let corridor=crate::mesh::Loaded::read(levels.open("war-temple-1-hallways-entrance-water.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        assert!(scene::meshes_of(&corridor,&corridor.directory)?.is_empty(),"separate WATER_DATA receiver is absent from PM_COLLECTION");
+        assert_eq!(crate::water::reflection_receivers(&corridor,&corridor.directory)?.len(),1);
+
+        for path in ["war-temple-1-hallways-entrance.pak","war-temple-1-entrance-sunny.pak","museum-sewer-start.pak"]{
+            let rd=levels.open(path)?;let lp=crate::mesh::Loaded::read(rd.as_ref(),PACKAGE_LIMIT)?;
+            for m in crate::water::reflection_receivers(&lp,&lp.directory)?{
+                let key=m.groups[0].material.name.clone();
+                let doc=scene::document_lit(path,&[m],rd.as_ref(),&lp.directory,MAX_TEXTURE,None,None)?;
+                assert!(!doc.meshes.is_empty(),"{path} {key} has no submitted mesh");
+                doc.to_glb().with_context(||format!("{path}: {key}"))?;
+            }
+        }
+
+        for (offset,id,height) in [(0x15874,0x3b,17.0535f32)] {
+            rt.run_lambda(&mut stage,module.base+offset,&[])?;
+            let choice=rt.inner.game.water_reflection;
+            assert_eq!(choice,ReflectionChoice::Unit(id));
+            let volume=choice.resolve(&units,|_| Vec3::ZERO).context("retail reflection unit")?;
+            let [eye,_,up]=volume.reflected_view(Vec3::Y*(height+2.),Vec3::ZERO,Vec3::Y).unwrap();
+            assert!((eye.y-(height-2.)).abs()<0.0001 && up==Vec3::NEG_Y);
+            assert!(choice.resolve(&[],|_| Vec3::ZERO).is_none());
+        }
+        assert_eq!(rt.call_for_test(&mut stage,"lerp-reflection-plane-of-water-units",&[1,0x3b,0x3a,0.25f32.to_bits()])?,1);
+        let both=rt.inner.game.water_reflection;
+        let volume=both.resolve(&units,|_|Vec3::ZERO).context("interpolated volume")?;
+        assert!((-volume.plane.w-(-7.946625)).abs()<0.001);
+        assert_eq!(rt.call_for_test(&mut stage,"use-water-unit-for-reflection",&[0x3a,0])?,1);
+        assert_eq!(rt.inner.game.water_reflection,both);
+        assert_eq!(rt.call_for_test(&mut stage,"set-rain-state",&[])?,0);
+        assert_eq!(rt.call_for_test(&mut stage,"set-rain-state",&[1])?,1);
+        assert_eq!(rt.inner.game.precipitation.enabled,[true,false]);
+        for rel in [0x1a604u32,0x1a614] { rt.run_lambda(&mut stage,module.base+rel,&[])?; }
+        let rain=rt.inner.game.precipitation.override_values.context("temple rain")?;
+        let wind=rt.inner.game.wind.context("temple wind")?;
+        assert_eq!(rain.scalars,[0.5,4.,11.,3.,13.0000095,0.1]);
+        assert!(rain.direction.is_finite() && wind.direction.is_finite());
+        assert_eq!(rain.direction,Vec3::new(0.3,-2.,0.5));
+        assert_eq!(wind.scalars,[0.,0.3,3.,11.,2.,0.02,6.,0.2,3.]);
+        assert_eq!(wind.direction,Vec3::new(-0.7,0.1,1.));
+        let root=std::path::PathBuf::from(std::env::var_os("UNCHARTED2_ROOT").unwrap());
+        let file=crysirror_core::service::MemoryAssetReader(std::fs::read(root.join("PS3_GAME/USRDIR/EBOOT.elf"))?.into());
+        let curve=crate::water::RainCurve::from_elf(&file)?;
+        let volume=crate::sound::Tone {volume:-66,offset:0,size:0};
+        let samples=[0.,10.,20.,30.].map(|t|curve.sound_register(rain,t));
+        assert!(samples.iter().any(|v|*v!=samples[0]));
+        for &v in &samples { assert_eq!(volume.weather_gain(3,Some(v),None), f32::from(v)/127.); }
+        let wind_tone=crate::sound::Tone{volume:-65, ..volume};
+        let windy=[0.,10.,20.,30.].map(|t|wind.listener_gain(Vec3::new(1.,2.,3.),t));
+        assert_eq!(samples,[127,117,102,125]);assert!(windy.iter().any(|v|*v!=windy[0]));
+        assert_eq!(wind_tone.weather_gain(3,Some(0),Some(windy[0])),f32::from(windy[0])/127.);
+        println!("Temple rain {rain:?} wind {wind:?} Scream61={samples:?} Scream60={windy:?}");
+        Ok(())
+    }
+
+    #[cfg(feature="runtime")]
+    #[test]
+    #[ignore="requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_museum_camera_spline_runs_the_reflection_process() -> Result<()> {
+        let levels=installed_archive("museum-water21","pak22.psarc")?;
+        let modules=installed_archive("museum-water21","dc1.psarc")?;
+        let mut stage=Stage::default();
+        let mut game=crate::game::Game::boot(&modules,&mut stage)?;
+        game.load(&modules,&mut stage,"ss-global")?;
+        let src=crate::mesh::Loaded::read(levels.open("museum-sewer-start-ingame10.pak")?.as_ref(),PACKAGE_LIMIT)?;
+        let tree=src.directory.items.iter().find(|i|i.kind=="REGION_TREE").context("museum regions")?;
+        let region=crate::trigger::regions(&src,tree.payload_offset as usize)?.into_iter().find(|r|r.name=="rs-302-to-303-refl-3").context("museum reflection rig")?;
+        assert_eq!(region.state_script,Some(0xfb06e328));
+        let id=region.id;
+        stage.regions.push((region,[None;3]));
+        let spline=sid("lerp-12-to-11-spline-1");
+        assert_eq!(World::property(&stage,id,sid("spline-name")),Some(crate::ss::Property::Sid(spline)));
+        stage.splines.extend(crate::nav::splines(&src,&src.directory)?.into_iter().map(|s|(s.id,s)));
+        let len=stage.splines[&spline].length();
+        NaughtyDogVm::start_region_scripts(&mut game,&stage)?;
+        game.rt.tick(&mut stage)?;
+        for t in [0.2,0.5,0.8]{
+            let eye=stage.splines[&spline].at(t*len).0;
+            stage.camera_view=Some((eye.to_array(),[0.,0.,1.],[0.,1.,0.],55.));
+            game.rt.post_region_event(id,sid("inside"),sid("player"));
+            game.rt.tick(&mut stage)?;
+            let crate::water::ReflectionChoice::Between(a,b,actual)=game.rt.inner.game.water_reflection else{anyhow::bail!("retail process never selected the blend: {:?} errors {:?}",game.rt.inner.game.water_reflection,game.rt.inner.errors);};
+            assert_eq!((a,b),(12,11));assert!((actual-t).abs()<0.035,"{actual} vs {t}");
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_vox_mp_top_level_sync_rebinds_live_stage_speech() -> Result<()> {
+        let source=installed_archive("vox-mp-sync","dc1.psarc")?;
+        let mut rt=crate::ss::Runtime::new(crate::dc::Dc::default());
+        let mut stage=Stage::default();
+        let id=0x007a_0d5d;
+        assert!(!World::say(&mut stage,sid("player"),id));
+        let bytes=read_all(source.open("vox-mp.bin")?.as_ref(),PACKAGE_LIMIT)?;
+        let module=rt.dc.load(sid("vox-mp"),&bytes)?.clone();
+        let top=module.entries.iter().find(|(k,_)| *k==sid("top-level")).context("original module top-level")?.1;
+        rt.run_lambda(&mut stage, top,&[])?;
+        assert_eq!(stage.mp_vox.as_ref().context("voice sync")?.vox.len(),129);
+        World::preroll_speech(&mut stage,sid("player"),id);
+        assert!(stage.speech_prerolls.iter().any(|line|line=="coop-vil-sold-t3-001"));
+        assert!(World::say(&mut stage,sid("player"),id));
+        assert!(stage.speech_requests.last().unwrap().1.starts_with("coop-vil-sold"));
+        let speech=installed_archive("vox-mp-sync-english","sound1/speech/english.psarc")?;
+        let line=&stage.speech_requests.last().unwrap().1;
+        let xvag=read_all(speech.open(&format!("{line}.xvag"))?.as_ref(), MAX_LINE)?;
+        let header=crysirror_audio::xvag::Header::parse(&xvag)?;
+        assert!(header.rate>0 && header.frames>0);
+        let wave=crysirror_audio::xvag::to_wave(&xvag)?;
+        assert!(wave.starts_with(b"RIFF") && wave.len()>44);
+        // A second native sync rebinds instead of appending stale resident records.
+        rt.dc.modules.clear();
+        assert_eq!(rt.call_for_test(&mut stage,"sync-vox-mp-meta-data",&[])?,0);
+        assert!(!World::say(&mut stage,sid("player"),id));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_recovery_fringe_and_hair_use_original_transparency_not_transparent_scalp() -> Result<()> {
+        let actors = installed_archive("recovery-hair-cards","actor27.psarc")?;
+        for (art,stroke,mask) in [("hero-parka","/new-hair-2/default",0xf86d3077u32),
+                                    ("elena-winter-beatup-wet","/new_elena_hair/default",0xd79dd5b1u32)] {
+            let src=actors.open(&format!("{art}.pak"))?;
+            let dir=Directory::read(src.as_ref())?;
+            let meshes=scene::package_meshes(src.as_ref(),&dir,PACKAGE_LIMIT)?;
+            let groups=meshes.iter().flat_map(|m|&m.groups).filter(|g|g.material.name.ends_with(stroke)).collect::<Vec<_>>();
+            assert!(!groups.is_empty());
+            assert!(groups.iter().all(|g|g.material.hair_coverage==Some((mask,0.5))));
+            let doc=scene::document_lit(art,&meshes,src.as_ref(),&dir,512,None,None)?;
+            let mat=doc.materials.iter().find(|m|m.name.ends_with(stroke)).unwrap();
+            assert_eq!(mat.alpha_mode,"BLEND");
+            let draw=mat.engine.as_ref().unwrap();
+            let Some(crysirror_scene::effect::ShaderEffect::HairStrands { env_scale,exponent,shift,.. })=draw.effect else {panic!("missing strand shader for {art}")};
+            assert_eq!(draw.specular_factor,0.);
+            assert!(draw.specular_texture.is_some(),"missing hair noise");
+            assert!(draw.raster_queue.is_some_and(|q|!q.depth_write && q.order>2500),"no raster shadow submission for the masked strands");
+            if art=="hero-parka" {assert_eq!(env_scale,0.);assert_eq!(exponent,[68.,146.]);assert_eq!(shift,[-0.19,-1.08]);}
+            else {
+                assert_eq!(env_scale,10.);assert_eq!(exponent,[29.,113.]);
+                let cube=crysirror_image::decode_standard(&doc.images[draw.emissive_texture.context("local hair cubemap")?].0)?;
+                assert_eq!([cube.width,cube.height],[96,64]);
+                for (a,b) in draw.base_color_factor.iter().zip([0.19475798,0.1883121,0.17008445]) {assert!((*a-b).abs()<1e-4);}
+            }
+            draw.validate()?;
+            let rgba=crysirror_image::decode_standard(&doc.images[mat.base_color_texture.unwrap()].0)?;
+            if art=="elena-winter-beatup-wet" {assert_eq!([rgba.width,rgba.height],[256,512]);}
+            for test in [0,1,2] {assert!(rgba.rgba.chunks_exact(4).any(|v| match test {0=>v[3]==0,1=>v[3]>0 && v[3]<250,_=>v[3]==255}));}
+            if art=="hero-parka" {
+                assert_eq!(doc.materials.iter().find(|m|m.name.ends_with("/new-hair-no-alpha/default")).unwrap().alpha_mode,"OPAQUE");
+                assert_eq!(doc.materials.iter().find(|m|m.name.ends_with("/hero-head/default")).unwrap().alpha_mode,"OPAQUE","rear hair cannot overwrite the original head depth pass");
+                let backing=doc.materials.iter().find(|m|m.name.ends_with("/shambala-creature/base/black/default")).context("head backing insert")?;
+                let g=meshes.iter().flat_map(|m|&m.groups).find(|g|g.material.name==backing.name).context("original insert material")?;
+                assert_eq!(g.material.parameter("g_cDiffuse"),Some([0.;4]));
+                let p=backing.engine.as_ref().unwrap();
+                assert_eq!(p.base_color_factor,[0.,0.,0.,1.]);assert_eq!(p.specular_factor,0.);
+
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_recovery_cast_separates_local_green_mask_gloss_from_environment_reflections() -> Result<()> {
+        use crysirror_scene::effect::ShaderEffect;
+        let actors = installed_archive("recovery-cast-gloss", "actor27.psarc")?;
+        for (art, surfaces) in [
+            ("hero-parka", &[("/hero-head/default", 0.23, 16.), ("/hero-parka-cloth/dirty-low", 0.35, 67.)][..]),
+            ("chloe-winter", &[("/jacket/default", 2., 42.)][..]),
+        ] {
+            let src = actors.open(&format!("{art}.pak"))?;
+            let dir = Directory::read(src.as_ref())?;
+            let meshes = scene::package_meshes(src.as_ref(), &dir, PACKAGE_LIMIT)?;
+            let doc = scene::document_lit(art, &meshes, src.as_ref(), &dir, 512, None, None)?;
+            for &(suffix, scale, power) in surfaces {
+                let mat = doc.materials.iter().find(|m|m.name.ends_with(suffix)).context("retail surface")?;
+                let p = mat.engine.as_ref().context("runtime surface")?;
+                assert!(matches!(p.effect, Some(ShaderEffect::MaskedLocalGloss { strength, exponent, .. }) if
+                    (strength - scale).abs() < 1e-4 && exponent == power), "{art} {suffix}: {:?}",p.effect);
+                assert_eq!((p.specular_factor, p.metallic_factor), (0., 0.), "{suffix} must not sample generic scene reflection");
+                let mask = crysirror_image::decode_standard(&doc.images[p.specular_texture.context("green spec mask")?].0)?;
+                assert!(mask.rgba.chunks_exact(4).any(|px|px[1]<16));
+                assert!(mask.rgba.chunks_exact(4).any(|px|px[1]>90));
+                p.validate()?;
+            }
+            assert!(doc.materials.iter().any(|m| m.engine.as_ref().is_some_and(|e|matches!(e.effect, Some(ShaderEffect::AuthoredEyeReflection { .. })))));
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_recovery_cast_binds_authored_eye_reflection_lash_tint_and_separate_eyeballs() -> Result<()> {
+        let actors = installed_archive("recovery-eye-material", "actor27.psarc")?;
+        for (art, rig, scale, env, lash) in [
+            ("hero-parka", "proto", 0.35, 1.65, [0.02; 3]),
+            ("chloe-winter", "chloe-base", 0.3, 2.0, [0.024132326, 0.011816084, 0.0045278976]),
+            ("elena-winter-beatup-wet", "elena-base", 0.3, 2.0, [0.05; 3]),
+        ] {
+            let bind = crate::mesh::Loaded::read(actors.open(&format!("{rig}.pak"))?.as_ref(), PACKAGE_LIMIT)?;
+            let skel = crate::skeleton::of_package(&bind)?.context("missing cast skeleton")?;
+            let src = actors.open(&format!("{art}.pak"))?;
+            let dir = Directory::read(src.as_ref())?;
+            if art == "chloe-winter" {
+                let package = crate::mesh::Loaded::read(src.as_ref(), PACKAGE_LIMIT)?;
+                let code = crate::rsx::shader_program(&package, 16)?;
+                // The old record-end calculation dropped the last two
+                // multiply-adds (lighting * local cube, then corneal gate).
+                let code_at = |i: usize| code.iter().scan(0, |pc, ins| {
+                    let at=*pc; *pc += 16 + usize::from(ins.constant.is_some()) * 16;
+                    Some((at, ins))
+                }).find_map(|(at, ins)| (at == i).then_some(ins));
+                for (pc,src,dst) in [(0x810, [1,2,0],0), (0x820,[0,0,4],0)] {
+                    let ins = code_at(pc).context("original eye modulation instruction")?;
+                    assert_eq!((ins.op,ins.dst,ins.mask), (crate::rsx::MAD,dst,[true,true,true,false]));
+                    assert!(ins.sources.iter().zip(src).all(|(s,n)|s.operand==crate::rsx::Operand::Temp{half:true,index:n}));
+                }
+                assert_eq!(code_at(0x890).context("original HDR output")?.op, crate::rsx::MUL);
+            }
+            let mut meshes = scene::package_meshes(src.as_ref(), &dir, PACKAGE_LIMIT)?;
+            scene::place_art_group(&mut meshes);
+            let mut joints = std::collections::BTreeSet::new();
+            for mesh in &meshes {
+                for g in mesh.groups.iter().filter(|g|g.material.parameter("g_fPupilSize").is_some()) {
+                    for f in &mesh.fragments[g.fragments.clone()] {
+                        assert_eq!(f.uvs.len(), f.positions.len());
+                        for vertex in &f.skin {
+                            assert_eq!(vertex.len(), 1);
+                            assert!((vertex[0].1 - 1.).abs() < 1e-5);
+                            joints.insert(skel.names[vertex[0].0 as usize].as_str());
+                        }
+                    }
+                }
+            }
+            assert_eq!(joints.into_iter().collect::<Vec<_>>(), ["l_eyeball", "r_eyeball"]);
+            let model = scene::document_lit(art, &meshes, src.as_ref(), &dir, 512, None, None)?;
+            let eye = model.materials.iter().find_map(|m|m.engine.as_ref().filter(|e|matches!(e.effect, Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection { .. })))).context("authored eye material")?;
+            eye.validate()?;
+            assert!(matches!(eye.effect, Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection { diffuse_scale, .. }) if diffuse_scale == scale));
+            assert_eq!(eye.specular_factor, 0.);
+            assert!(matches!(eye.effect, Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection { env_scale, highlight_exponent: 1582., .. }) if env_scale==env));
+            let iris = eye.base_color_texture.context("original eye color and height")?;
+            let image = crysirror_image::decode_standard(&model.images[iris].0)?;
+            assert_eq!([image.width, image.height], [256, 256], "{art} iris texture");
+            let center = ((image.height / 2 * image.width + image.width / 2) * 4) as usize;
+            let rgba = &image.rgba[center..center+4];
+            assert!(rgba[..3].iter().all(|v| *v <= 8) && rgba[3] <= 12, "{art} center {rgba:?}");
+            let at = eye.emissive_texture.context("local eye reflection")?;
+            let atlas = crysirror_image::decode_standard(&model.images[at].0)?;
+            assert_eq!((atlas.width, atlas.height), (192, 128));
+            let lash_mat = model.materials.iter().find(|m|m.name.contains("eyelash")).context("authored lashes")?;
+            assert_eq!(lash_mat.alpha_mode, "BLEND");
+            assert_eq!(&lash_mat.engine.as_ref().unwrap().base_color_factor[..3], &lash);
+            let mask = crysirror_image::decode_standard(&model.images[lash_mat.base_color_texture.unwrap()].0)?;
+            assert!(mask.rgba.chunks_exact(4).any(|px|px[3]==0));
+            assert!(mask.rgba.chunks_exact(4).any(|px|px[3]>200));
+        }
+        // The courtyard guardian uses the same eye program but has an
+        // HDR diffuse gain; do not clamp it or put it in a glTF tint.
+        let src = actors.open("sla.pak")?;
+        let dir = Directory::read(src.as_ref())?;
+        let meshes = scene::package_meshes(src.as_ref(), &dir, PACKAGE_LIMIT)?;
+        let model = scene::document_lit("sla", &meshes, src.as_ref(), &dir, 512, None, None)?;
+        let eye = model.materials.iter().filter_map(|m|m.engine.as_ref()).find(|e|
+            matches!(e.effect, Some(crysirror_scene::effect::ShaderEffect::AuthoredEyeReflection { diffuse_scale: 1.45, .. }))
+        ).context("guardian HDR eye scale")?;
+        eye.validate()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_train_shift_delivers_both_completions_and_resolves_task_by_chapter() -> Result<()> {
+        let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
+        let dir = std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main");
+        let writable = std::env::temp_dir().join(format!("crysirror-train-dispatch-{}", std::process::id()));
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&dir, &writable)?;
+        vfs.register(CLIENT, "naughty-dog", "train-test")?;
+        let ctx = DecodeContext::new(CLIENT);
+        let mut registry = FormatRegistry::default();
+        crysirror_formats_arc::register(&mut registry)?;
+        let reader = vfs.storage(CLIENT)?.open_asset(&VfsPath::new(Mount::Asset, "dc1.psarc")?)?;
+        let (_, archive) = registry.open(reader, Some("sony/psarc"), &ctx)?;
+        let modules = ArchiveMount::new(archive, ctx)?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        game.load(&modules, &mut stage, "ss-train-wreck")?;
+        let rt = &mut game.rt;
+        let climb = sid("train-wreck-climb");
+        let task = rt.call_for_test(&mut stage, "task-find", &[sid("train-wreck"), climb])?;
+        assert_ne!(task, 0);
+        let other_chapter = rt.call_for_test(&mut stage, "task-find", &[0x658d80e9, climb])?;
+        assert_ne!(other_chapter, 0);
+        assert_ne!(task, other_chapter);
+        assert_eq!(rt.call_for_test(&mut stage, "task-find", &[sid("no-such-chapter"), climb])?, 0);
+        let process = rt.spawn(sid("ss-shift-00-1"), 0x25606b89, None)?;
+        let boulder = sid("shift-00-boulder-sml-2");
+        let car = sid("train-wreck-car-b-1");
+        stage.entities.insert(car, vec![1]);
+        stage.entities.insert(boulder, vec![2]);
+        rt.call_in_process_for_test(&mut stage, Some(process), "go", &[0xb5efbdc1])?;
+        rt.tick(&mut stage)?;
+        for object in [car, boulder] {
+            let a = stage.animations.get_mut(&object).context("original wait-animate missing")?;
+            a.duration = Some(6.7);
+        }
+        let done = |rt: &Runtime| rt.inner.native_events.iter().filter(|(to, ev, _)| *to == sid("ss-train-wreck-cliff-climb-1") && *ev == sid("done")).count();
+        stage.now = 6.6;
+        rt.tick(&mut stage)?;
+        assert_eq!(done(rt), 0);
+        stage.now = 6.8;
+        rt.tick(&mut stage)?;
+        assert_eq!(done(rt), 1);
+        let state = rt.inner.procs[process].state.context("shift state")?;
+        assert_eq!(rt.dc.mem.u32(state)?, sid("done"));
+        rt.tick(&mut stage)?;
+        assert_eq!(done(rt), 1);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_region_runs_inside_tag_and_original_death_state_script() -> Result<()> {
+        let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
+        let dir = std::path::Path::new(&root).join("PS3_GAME/USRDIR/build/main");
+        let writable = std::env::temp_dir().join(format!("crysirror-region-fixture-{}", std::process::id()));
+        let mut vfs = crysirror_runtime::vfs::DiskVfs::new(&dir, &writable)?;
+        vfs.register(CLIENT, "naughty-dog", "region-test")?;
+        let mut ctx = DecodeContext::new(CLIENT);
+        ctx.limits.max_entry_size = PACKAGE_LIMIT;
+        let mut registry = FormatRegistry::default();
+        crysirror_formats_arc::register(&mut registry)?;
+        let mount = |name: &str| -> Result<ArchiveMount> {
+            let source = vfs.storage(CLIENT)?.open_asset(&VfsPath::new(Mount::Asset, name)?)?;
+            let (_, archive) = registry.open(source, Some("sony/psarc"), &ctx)?;
+            Ok(ArchiveMount::new(archive, ctx.clone())?)
+        };
+        let modules = mount("dc1.psarc")?;
+        let levels = mount("pak22.psarc")?;
+        let pak = crate::mesh::Loaded::read(levels.open("train-wreck-climb-fg-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let item = pak.directory.items.iter().find(|i| i.kind == "REGION_TREE").context("train region tree")?;
+        let regions = crate::trigger::regions(&pak, item.payload_offset as usize)?;
+        let mut stage = Stage::default();
+        let paths = crate::nav::splines(&pak, &pak.directory)?;
+        let pipes = paths.iter().filter(|path| path.fixed_pipe()).count();
+        assert_eq!(pipes, 4);
+        stage.splines.extend(paths.into_iter().map(|p| (p.id, p)));
+        let pipe = 0xf850_ab99;
+        let sample = stage.splines[&pipe].at(3.25).0;
+        let (id, distance, position) = stage.nearest_pipe(sample, 0.01).context("installed pipe")?;
+        assert_eq!(id, pipe);
+        assert!((distance - 3.25).abs() < 0.001 && position.distance(sample) < 0.001);
+        assert!(World::activate_spline(&mut stage, pipe, false));
+        assert!(stage.nearest_pipe(sample, 0.01).is_none());
+        assert!(World::activate_spline(&mut stage, pipe, true));
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        game.load(&modules, &mut stage, "ss-train-wreck")?;
+        let defaults = crate::camera_settings::CameraSettings::parse(&crate::game::ModuleSource::read(&modules, "camera")?)?;
+        stage.now = 10.;
+        game.rt.call_for_test(&mut stage, "camera-set-default-follow", &[0x5e2f_3167])?;
+        assert_eq!(stage.follow_settings(defaults).distance, 2.5);
+        stage.now += 38. / 300.;
+        assert_eq!(stage.follow_settings(defaults).fov_h, 90.);
+        assert_eq!(stage.follow_settings(defaults).distance, 2.5);
+        stage.now += 2. / 300.;
+        assert_eq!(stage.follow_settings(defaults), defaults);
+        stage.now = 0.;
+        let base = game.rt.dc.map_package(sid("regions"), &pak.data, pak.pointers())?;
+        let hang = regions.iter().find(|r| r.name == "rs-force-hang-2").context("force hang region")?;
+        game.rt.run_lambda(&mut stage, base + hang.inside.context("inside tag")? as u32, &[])?;
+        assert_eq!(game.rt.setting(crate::ss::player_natives::SETTING_FORCE_HANG), Some(1));
+        game.rt.call_for_test(&mut stage, "player-disable-jump-from-edge", &[])?;
+        assert_eq!(game.rt.setting(crate::ss::player_natives::SETTING_DISABLE_EDGE_JUMP), Some(1));
+        assert_eq!(game.rt.setting(crate::ss::player_natives::SETTING_DISABLE_JUMP), None);
+        let death = regions.into_iter().find(|r| r.name == "rgn-fall-to-death-treadmill-1").context("death region")?;
+        let id = death.id;
+        let mut unresolved = death.clone();
+        unresolved.id = sid("unresolved-test-region");
+        unresolved.state_script = Some(0x1e38_235a);
+        stage.regions.push((unresolved, [None; 3]));
+        stage.regions.push((death, [None; 3]));
+        NaughtyDogVm::start_region_scripts(&mut game, &stage)?;
+        assert!(game.rt.inner.errors.iter().any(|e| e.contains("0x1e38235a")));
+        assert!(game.rt.process_by_name(id).is_some());
+        let sound_pak = crate::mesh::Loaded::read(levels.open("sham-sound-const-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let tree = sound_pak.directory.items.iter().find(|i| i.kind == "REGION_TREE").context("Shambhala sound regions")?;
+        let transition = crate::trigger::regions(&sound_pak, tree.payload_offset as usize)?.into_iter()
+            .find(|r| r.name == "sham-courtyard-trans-1").context("Shambhala courtyard transition")?;
+        let transition_id = transition.id;
+        stage.regions.push((transition, [None; 3]));
+        assert_eq!(World::property(&stage, transition_id, 0x36cc_a78a), Some(Property::Sid(0xe872_b627)));
+        assert_eq!(World::property(&stage, transition_id, 0x10a2_8888), Some(Property::Sid(0x151d_9b3e)));
+        let player = sid("player");
+        game.rt.post_region_event(id, sid("enter"), player);
+        game.rt.tick(&mut stage)?;
+        assert!(stage.player_requests.is_empty());
+        game.rt.call_for_test(&mut stage, "send-event", &[0x971e51ca, id])?;
+        game.rt.tick(&mut stage)?;
+        game.rt.post_region_event(id, sid("enter"), player);
+        game.rt.tick(&mut stage)?;
+        assert!(stage.player_requests.iter().any(|r| matches!(r, crate::ss::player_natives::PlayerRequest::Kill { fall: true })));
+        Ok(())
+    }
+
+    #[test]
+    fn rail_tutorial_filters_individual_actions_and_preserves_sticks() -> Result<()> {
+        use crate::pad::{CIRCLE, CROSS, Pad};
+        let mut stage = Stage::default();
+        let mut rt = Runtime::new(Dc::default());
+        let buttons = CIRCLE | CROSS;
+        let physical = Pad { pressed: buttons, held: buttons, released: buttons, left: [-1., 0.], right: [0., 1.] };
+        for (native, argument, expected) in [
+            ("player-disable-controls", 0, Pad::default()),
+            ("player-disable-controls-explicit", 2, Pad { pressed: CROSS, held: CROSS, released: CROSS, ..physical }),
+            ("player-disable-controls-explicit", 4, Pad { pressed: CIRCLE, held: CIRCLE, released: CIRCLE, ..physical }),
+            ("player-disable-controls-explicit", 6, Pad { pressed: 0, held: 0, released: 0, ..physical }),
+            ("player-disable-controls", 5, physical),
+        ] {
+            rt.call_for_test(&mut stage, native, &[argument])?;
+            assert_eq!(physical.filtered(stage.controls.unwrap(), stage.blocked_buttons), expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn directed_jump_reaches_a_diagonal_rail_and_respects_the_intervening_wall() {
+        use crate::collision::{Edge, EDGE_CAN_HANG};
+        use glam::Vec3;
+        let rail = |p0, p1, n1, flags| Edge { p0, p1, n0: Vec3::Y, n1, prev: None, next: None, flags };
+        let mut ground = Ground::default();
+        ground.add_edges(&[
+            rail(Vec3::NEG_X, Vec3::ZERO, Vec3::Z, EDGE_CAN_HANG),
+            rail(Vec3::new(1.8, 1.2, 0.), Vec3::new(2.3, 1.2, 0.), Vec3::NEG_X, EDGE_CAN_HANG),
+            rail(Vec3::new(1., 0.6, 0.), Vec3::new(1.5, 0.6, 0.), Vec3::Z, 0),
+        ]);
+        let grip = Grip { body: None, edge: 0, s: 1. };
+        let aim = Vec3::new(1.8, 1.2, 0.).normalize();
+        assert_eq!(aimed_ledge(&ground, grip, aim).unwrap().edge, 1);
+        assert!(aimed_ledge(&ground, grip, -aim).is_none());
+        ground.add_body_collision(1, &[crate::collision::Triangle {
+            vertices: [Vec3::new(1., -2., -2.), Vec3::new(1., 3., -2.), Vec3::new(1., 0., 3.)], pat: 0,
+        }], &[], glam::Mat4::IDENTITY.to_cols_array(), true);
+        assert!(aimed_ledge(&ground, grip, aim).is_none());
+    }
 
     #[test]
     fn handoff_only_at_matching_rail_ends() {
@@ -6324,7 +9587,7 @@ mod tests {
             rail(Vec3::X, Vec3::ZERO, Vec3::Z),
             rail(Vec3::new(-0.1, 0., -0.02), Vec3::new(-0.1, 0., -1.), Vec3::NEG_X),
         ]);
-        let grip = Grip { body: None, edge: 0, s: 1., climb: None };
+        let grip = Grip { body: None, edge: 0, s: 1. };
         let (next, request) = corner_target(&ground, grip, -1.).unwrap();
         assert_eq!((next.edge, request), (1, 0x4a90_1f95));
         assert!(next.s > 0. && next.s < 0.5);
@@ -6406,6 +9669,16 @@ mod tests {
         assert_eq!(settings.sun_colour, [1.24, 1.11, 0.92]);
         assert_eq!(settings.tint, [1.; 3]);
         assert_eq!(settings.fog.colour, [2.6, 2.75, 1.5]);
+        let courtyard=crate::render_settings::read(&dc,sid("*sham-courtyard-render-settings-01*"))?.context("original courtyard exposure")?;
+        let vista=crate::render_settings::read(&dc,sid("*sham-vista-render-settings-01*"))?.context("original vista exposure")?;
+        assert_eq!(courtyard.tonemap.exposure_method,Some(0));
+        assert_eq!(2f32.powf(courtyard.tonemap.manual_exposure),8.);
+        assert_eq!(vista.blend(&courtyard,0.37).tonemap.exposure_method,Some(0));
+        let mut auto=courtyard;
+        auto.tonemap.exposure_method=Some(1);
+        assert_eq!(courtyard.blend(&auto,0.).tonemap.exposure_method,Some(0));
+        assert_eq!(courtyard.blend(&auto,0.5).tonemap.exposure_method,None);
+        assert_eq!(courtyard.blend(&auto,1.).tonemap.exposure_method,Some(1));
         assert!((settings.sun_intensity - 6.20830).abs() < 1e-5);
         assert_eq!(settings.sun_shadow_distance, 20.);
         let menu = crate::game::ModuleSource::read(&mounted("dc1.psarc")?, "menu")?;
@@ -6464,7 +9737,7 @@ mod tests {
     #[cfg(feature = "runtime")]
     #[test]
     #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
-    fn installed_wall_rope_controls_play_native_clips() -> Result<()> {
+    fn installed_wall_rope_and_hurt_jump_play_native_clips() -> Result<()> {
         use crate::player::{Controller, Frame, Mode, RopeTransfer};
         use glam::Vec3;
         let root = std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?;
@@ -6487,17 +9760,54 @@ mod tests {
         let table = crate::anim_state::parse_loaded(&graph.dc)?;
         let mut wanted = HashSet::new();
         let mut mirrored = HashSet::new();
-        for name in crate::player::STATES.iter().filter(|s| s.contains("wall-rope") || **s == "ledge-grab") {
+        for name in crate::player::STATES.iter().filter(|s| s.contains("wall-rope") || s.contains("stiff-vine") || matches!(**s, "ledge-grab" | "ledge-jump-begin" | "ledge-jump-mid" | "ledge-jump-end" | "jump-in-place" | "jump-in-place-land" | "idle")) {
             let state = table.get(sid(name)).context("missing native rope state")?;
             wanted.extend(graph.clips(state.tree));
             if state.mirror != 0 {
                 mirrored.extend(graph.clips(state.tree));
             }
         }
-        let (skeleton, decoded) = NaughtyDogVm::player_rig(&mount("actor27.psarc")?, &wanted, &mirrored)?.context("player skeleton")?;
-        let clips = clip_infos(&decoded, Some(&skeleton));
+        crate::player::ledge_jump_clips(&mut wanted, &mut mirrored);
+        let (_, decoded) = NaughtyDogVm::player_rig(&mount("actor27.psarc")?, &wanted, &mirrored)?.context("player skeleton")?;
+        let clips = clip_infos(&decoded);
         let mut control = Controller::new(&table, 0.);
         let frame = Frame { seconds: 1./60., weapon: 1, ..Frame::default() };
+        let hurt = Frame { movement: graph.movement_index(sid("walk-hurt")).context("walk-hurt")?, grounded: true, ..frame.clone() };
+        control.anim.machine.force(sid("jump-in-place"), 0.);
+        let mut states = Vec::new();
+        for _ in 0..180 {
+            let output = control.step(&mut graph, &table, &clips, &hurt)?;
+            if let Some(state) = output.state { states.push(state); }
+        }
+        assert!(states.iter().any(|s| s == "jump-in-place-land"));
+        assert_eq!(control.name(&table), "idle");
+        let normal_hands = Controller::pipe_reference(&mut graph, &table, &clips, &frame)?.context("ordinary pipe grip")?;
+        let hurt_hands = Controller::pipe_reference(&mut graph, &table, &clips, &hurt)?.context("injured pipe grip")?;
+        assert!((normal_hands.y - 1.0723).abs() < 0.001);
+        assert!((hurt_hands.y - 1.4066).abs() < 0.001);
+        for (grab, side) in [(0x34de_7305, "lt"), (0x4b11_14e2, "rt")] {
+            control.hang(0.);
+            let input = Frame { pipe_request: Some(grab), ..frame.clone() };
+            control.step(&mut graph, &table, &clips, &input)?;
+            assert_eq!(control.name(&table), format!("ledge-grab^stiff-vine-{side}"));
+            for _ in 0..150 { control.step(&mut graph, &table, &clips, &frame)?; }
+            assert_eq!(control.name(&table), "stiff-vine-idle");
+            let mut rise = 0.;
+            for tick in 0..150 {
+                let input = Frame { pipe_request: (tick == 0).then_some(0xfbc9_d5e6), ..frame.clone() };
+                let output = control.step(&mut graph, &table, &clips, &input)?;
+                if let Some(root) = output.root.filter(|r| r.clip == "wall-pipe-climb") {
+                    rise += (root.align.0.y - root.before.0.y).max(0.);
+                }
+            }
+            assert!(rise > 1., "installed pipe climb advances the hands: {rise}");
+            for (request, state) in [(0x41c8_4248, "stiff-vine-idle"), (0x3e0d_0961, "stiff-vine-slide")] {
+                control.step(&mut graph, &table, &clips, &Frame { pipe_request: Some(request), ..frame.clone() })?;
+                assert_eq!(control.name(&table), state);
+            }
+            control.step(&mut graph, &table, &clips, &Frame { drop: true, ..frame.clone() })?;
+            assert_eq!(control.name(&table), "fall");
+        }
         for right in [false, true] {
             control.hang(0.);
             for (transfer, start, settle, target) in [
@@ -6547,6 +9857,28 @@ mod tests {
         let miss = control.step(&mut graph, &table, &clips, &Frame { jump: true, ..swinging })?;
         assert_eq!(control.name(&table), "wall-rope-jump-miss");
         assert!(miss.root.is_some());
+        // A directed jump must play the installed take-off, airborne and
+        // catch clips. Check their root motion in both handednesses.
+        for (x, mirror) in [(-1.785, ""), (1.785, crate::anim::MIRROR_SUFFIX)] {
+            let mut control = Controller::new(&table, 0.);
+            control.anim.machine.force(sid("ledge-grab"), 0.);
+            let offset = glam::Vec3::new(x, 1.667, 0.);
+            let mut parts = Vec::new();
+            let mut travelled = false;
+            for tick in 0..180 {
+                let input = Frame { jump: tick == 0, leap: tick == 0, ledge_jump_offset: Some(offset), ..frame.clone() };
+                let sample = control.step(&mut graph, &table, &clips, &input)?;
+                if let Some(root) = sample.root.filter(|r| r.clip.starts_with("ledge-jump-")) {
+                    if parts.last() != Some(&root.clip) { parts.push(root.clip.clone()); }
+                    if let Some((at, _)) = ledge_jump_pose(&clips, &root, 0., glam::Vec3::ZERO, offset) {
+                        if at.x * x.signum() > 0.8 && at.y > 0.5 { travelled = true; }
+                    }
+                }
+            }
+            assert_eq!(parts, ["", "--mid", "--end"].map(|part| format!("ledge-jump-up-right-long{part}{mirror}")));
+            assert!(travelled);
+            assert_eq!(control.name(&table), "ledge-grab");
+        }
         Ok(())
     }
 
@@ -6558,7 +9890,7 @@ mod tests {
             p0: Vec3::new(x, level, 0.), p1: Vec3::new(x + width, level, 0.), n0: Vec3::Y, n1: Vec3::Z,
             flags: EDGE_CAN_HANG, prev, next,
         };
-        let grip = Grip { body: None, edge: 0, s: 0.08, climb: None };
+        let grip = Grip { body: None, edge: 0, s: 0.08 };
         let mut short = Ground::default();
         short.add_edges(&[edge(0., 0.16, 0., None, None)]);
         assert!(!is_bar(&short, &grip));
@@ -6584,6 +9916,556 @@ mod tests {
             rt.dc.mem.write_u32(address + (4 * index) as u32, value.to_bits()).unwrap();
         }
         address
+    }
+
+    #[test]
+    fn stored_camera_restores_pose_without_replacing_lens_and_cancel_releases_aim() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage {
+            camera_view: Some(([1., 2., 3.], [0., 0., 2.], [0., 1., 0.], 45.)),
+            ..Default::default()
+        };
+        rt.call_for_test(&mut stage, "camera-store-locator", &[])?;
+        stage.camera_view = None;
+        let view = json!({"eye":[9., 0., 1.], "target":[8., 0., 1.], "up":[1., 0., 0.], "fov_y_degrees":70.});
+        let mut restored = view.clone();
+        rt.call_for_test(&mut stage, "camera-restore-locator", &[])?;
+        stage.apply_script_camera(&mut restored);
+        assert_eq!(restored, json!({"eye":[1.,2.,3.],"target":[1.,2.,5.],"up":[0.,1.,0.],"fov_y_degrees":70.}));
+        let point = locator(&mut rt, [4., 5., 6.]);
+        assert_eq!(rt.call_for_test(&mut stage, "camera-aim-override-point", &[point])?, 1);
+        let mut aimed = view.clone();
+        stage.apply_script_camera(&mut aimed);
+        assert_eq!(aimed["eye"], view["eye"]);
+        assert_eq!(aimed["target"], json!([4.,5.,6.]));
+        assert_eq!(rt.call_for_test(&mut stage, "camera-cancel-aim-override", &[])?, 1);
+        let mut free = view.clone();
+        stage.apply_script_camera(&mut free);
+        assert_eq!(free, view);
+        Ok(())
+    }
+
+    #[test]
+    fn grapple_reference_has_victim_origin_and_faces_along_the_two_roots() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let attacker = sid("player");
+        let victim = sid("guard");
+        let mut stage = Stage {
+            player_locator: Some(([2., 5., 3.], glam::Quat::IDENTITY.to_array())),
+            ..Default::default()
+        };
+        stage.npc_spawners.insert(victim);
+        stage.visible.insert(victim);
+        stage.poses.insert(victim, glam::Mat4::from_translation(glam::vec3(6., 1., 3.)));
+        let loc = rt.call_for_test(&mut stage, "get-grapple-ap-ref", &[attacker, victim])?;
+        let values: Vec<_> = (0..8).map(|i| rt.dc.mem.f32(loc + i * 4)).collect::<Result<_>>()?;
+        assert_eq!(&values[..4], &[6., 5., 3., 1.]);
+        let rot = glam::Quat::from_array(values[4..].try_into().unwrap());
+        assert!((rot * glam::Vec3::Z).abs_diff_eq(glam::Vec3::X, 1e-5));
+        let platform = sid("lift");
+        stage.entities.insert(platform, vec![17]);
+        stage.visible.insert(platform);
+        stage.poses.insert(platform, glam::Mat4::IDENTITY);
+        stage.player_support = Some(17);
+        let bound = rt.call_for_test(&mut stage, "get-grapple-ap-ref", &[attacker, victim])?;
+        stage.poses.insert(platform, glam::Mat4::from_translation(glam::Vec3::X * 3.));
+        let distance = |rt: &mut Runtime, stage: &mut Stage| -> Result<f32> {
+            Ok(f32::from_bits(rt.call_for_test(stage, "get-locator-distance", &[loc, bound])?))
+        };
+        assert_eq!(distance(&mut rt, &mut stage)?, 3.);
+        stage.kill(platform);
+        stage.visible.insert(platform);
+        stage.poses.insert(platform, glam::Mat4::from_translation(glam::Vec3::X * 20.));
+        assert_eq!(distance(&mut rt, &mut stage)?, 3.);
+        stage.visible.clear();
+        assert_eq!(rt.call_for_test(&mut stage, "get-grapple-ap-ref", &[attacker, victim])?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn script_walk_waits_for_physical_arrival_and_supersedes_previous_order() -> Result<()> {
+        use glam::Vec3;
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage { player_locator: Some(([0.; 3], glam::Quat::IDENTITY.to_array())), ..Default::default() };
+        let record = rt.dc.mem.alloc(32)?;
+        rt.dc.mem.write_u32(record, crate::dc::TYPE_STATE_SCRIPT)?;
+        rt.dc.symbols.insert(sid("walk-script"), record + 4);
+        let owner = rt.spawn(sid("walk-owner"), sid("walk-script"), None)?;
+        let to = locator(&mut rt, [0., 0., 2.]);
+        let superseded = stage.walk_player_to([5., 0., 0.]).unwrap();
+        rt.call_in_process_for_test(&mut stage, Some(owner), "wait-player-move-to", &[to])?;
+        let active = stage.walk_serial;
+        assert!(!stage.player_walk_pending(superseded) && stage.player_walk_pending(active));
+        let mut ground = Ground::default();
+        let mut position = [0.; 3];
+        ground.move_character(&mut position, Vec3::Z * 0.5, true, false);
+        stage.finish_walk_step(position);
+        assert_eq!(position, [0., 0., 0.5]);
+        assert!(stage.player_walk_pending(active));
+        let wall = crate::collision::Triangle { vertices: [glam::vec3(-2., 0., 1.), glam::vec3(0., 3., 1.), glam::vec3(2., 0., 1.)], pat: 0 };
+        ground.add_body_collision(9, &[wall], &[], glam::Mat4::IDENTITY.to_cols_array(), true);
+        let step = stage.limit_walk_step(position, Vec3::Z * 2.);
+        ground.move_character(&mut position, step, true, false);
+        stage.finish_walk_step(position);
+        assert_eq!(position, [0., 0., 0.5]);
+        assert!(stage.player_walk_pending(active));
+        ground.enable_body(9, false);
+        ground.move_character(&mut position, step, true, false);
+        assert_eq!(position, [0., 0., 2.]);
+        stage.finish_walk_step([0., 1., 2.]);
+        assert!(stage.player_walk_pending(active));
+        stage.finish_walk_step(position);
+        assert!(!stage.player_walk_pending(active));
+        Ok(())
+    }
+
+    #[test]
+    fn stumble_selection_checks_forward_clearance_landing_and_surface_flags() -> Result<()> {
+        use glam::{Mat4, Quat, vec3};
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage { player_locator: Some(([0.; 3], Quat::IDENTITY.to_array())), ..Default::default() };
+        let mut args = [sid("player"), 0, 20, 21, 22, 23, 24, 25, 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits(), 1f32.to_bits()];
+        let floor = crate::collision::Triangle { vertices: [vec3(-8.,0.,-8.), vec3(0.,0.,8.), vec3(8.,0.,-8.)], pat: 0 };
+        let identity = Mat4::IDENTITY.to_cols_array();
+        stage.ground.add_body_collision(1, &[floor], &[], identity, true);
+        for (dir, expected) in [(0,20), (1,21), (2,23), (3,22)] {
+            args[1] = dir;
+            assert_eq!(rt.call_for_test(&mut stage, "choose-stumble-anim", &args)?, expected);
+        }
+        args[1] = 0;
+        let blocked = |rt: &mut Runtime, stage: &mut Stage| -> Result<()> {
+            let choices: HashSet<_> = (0..40).map(|_| rt.call_for_test(stage, "choose-stumble-anim", &args)).collect::<Result<_>>()?;
+            assert_eq!(choices, [24,25].into());
+            Ok(())
+        };
+        // Only the sphere intersects the side wall. A centre-line ray misses it.
+        let wall = crate::collision::Triangle { vertices: [vec3(0.3,0.,0.6), vec3(0.3,3.,0.6), vec3(2.,1.5,0.6)], pat: 0 };
+        stage.ground.add_body_collision(2, &[wall], &[], identity, true);
+        assert!(stage.ground.character_ray([0.,1.5,0.], [0.,1.5,1.]).is_none());
+        blocked(&mut rt, &mut stage)?;
+        stage.ground.enable_body(1,false);
+        stage.ground.enable_body(2,false);
+        blocked(&mut rt, &mut stage)?;
+        stage.ground.add_collision(&[crate::collision::Triangle { pat: 1 << 6, ..floor }]);
+        stage.ground.prepare();
+        blocked(&mut rt, &mut stage)?;
+        stage.player_locator = None;
+        assert_eq!(rt.call_for_test(&mut stage, "choose-stumble-anim", &args)?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn action_reference_reanchors_the_running_root_without_restarting_its_phase() -> Result<()> {
+        use glam::{Mat4, Quat, Vec3};
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage { player_locator: Some(([0.; 3], Quat::IDENTITY.to_array())), ..Default::default() };
+        let player = sid("player");
+        assert!(stage.animate(player, sid("clip"), &Default::default()));
+        let anim = stage.animations.get_mut(&player).unwrap();
+        anim.clip_reference = Mat4::from_translation(Vec3::X * 2.);
+        anim.root = Some((vec![(Vec3::X, Quat::IDENTITY)], 30., Mat4::IDENTITY));
+        anim.base = 0.25;
+        let new_frame = locator(&mut rt, [10.,1.,3.]);
+        rt.call_for_test(&mut stage, "update-ap-ref", &[player, new_frame])?;
+        let anim = &stage.animations[&player];
+        let (keys, _, base) = anim.root.as_ref().unwrap();
+        assert!(base.transform_point3(keys[0].0).abs_diff_eq(glam::vec3(9.,1.,3.), 1e-5));
+        assert_eq!(anim.elapsed(0.), 0.25);
+        Ok(())
+    }
+
+    #[test]
+    fn rope_mask_only_removes_character_contacts_until_restored() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        let name = sid("rope");
+        stage.spawners.insert(name, SpawnerRecord { name: "rope".into(), process_type: TYPE_WALL_ROPE,
+            art_group: None, flags: 0, position: [0.; 3], rotation: glam::Quat::IDENTITY.to_array(),
+            parent: None, properties: vec![] });
+        stage.entities.insert(name, vec![9]);
+        stage.visible.insert(name);
+        let triangle = crate::collision::Triangle { vertices: [glam::Vec3::ZERO, glam::Vec3::Z, glam::Vec3::X], pat: 0 };
+        stage.ground.add_body_collision(9, &[triangle], &[], glam::Mat4::IDENTITY.to_cols_array(), true);
+        let (from, to) = ([0.2, 1., 0.2], [0.2, -1., 0.2]);
+        for explicit in [true, false] {
+            assert_eq!(rt.call_for_test(&mut stage, "rope-disable-character-collision", &[name])?, 1);
+            stage.update_rope_collision();
+            assert!(stage.ground.character_ray(from, to).is_none());
+            assert!(stage.ground.contact_at(0.2, 0.2, 1.).is_none());
+            assert!(stage.ground.raycast(from, to).is_some());
+            if explicit {
+                assert_eq!(rt.call_for_test(&mut stage, "rope-enable-character-collision", &[name])?, 1);
+            } else {
+                stage.now = 10.;
+            }
+            stage.update_rope_collision();
+            assert!(stage.ground.character_ray(from, to).is_some());
+            assert!(stage.ground.contact_at(0.2, 0.2, 1.).is_some());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn script_rain_audio_override_affects_only_the_next_bank_update() -> Result<()> {
+        let mut stage = Stage::default();
+        let mut rt = Runtime::new(Dc::default());
+        let tone = crate::sound::Tone { volume: -69, offset: 0, size: 0 };
+        assert_eq!(rt.call_for_test(&mut stage, "use-audio-rain-level", &[])?, 0);
+        assert_eq!(rt.call_for_test(&mut stage, "use-audio-rain-level", &[9])?, 1);
+        assert_eq!(tone.gain(stage.audio_rain.next(1)), 3. / 127.);
+        assert_eq!(tone.gain(stage.audio_rain.next(1)), 1. / 127.);
+        rt.call_for_test(&mut stage, "use-audio-rain-level", &[2])?;
+        rt.call_for_test(&mut stage, "use-audio-rain-level", &[u32::MAX])?;
+        assert_eq!(tone.gain(stage.audio_rain.next(0)), 0.);
+        for id in [0x4caa_7507, 0x3915_bf45, 0x50c4_a313, 0x919c_9fcd] {
+            let area = crate::sound::RainRegister::area_level(Some(id));
+            assert_eq!(tone.gain(stage.audio_rain.next(area)), 3. / 127.);
+            stage.audio_rain.request(0);
+            assert_eq!(tone.gain(stage.audio_rain.next(area)), 0.);
+            assert_eq!(tone.gain(stage.audio_rain.next(area)), 3. / 127.);
+        }
+        assert_eq!(crate::sound::RainRegister::area_level(None), 0);
+        assert_eq!(crate::sound::RainRegister::area_level(Some(sid("unrelated"))), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn demo_reset_publishes_hard_difficulty_to_scripts_and_checkpoints() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        rt.inner.difficulty = 4;
+        rt.call_for_test(&mut stage, "demo-reset-defaults", &[])?;
+        assert_eq!(rt.call_for_test(&mut stage, "get-difficulty", &[])?, 2);
+        assert_eq!(rt.call_for_test(&mut stage, "is-difficulty-very-easy?", &[])?, 0);
+        let bytes = crate::save::Progress::capture(&rt).to_bytes()?;
+        let mut restored = Runtime::new(Dc::default());
+        crate::save::Progress::from_bytes(&bytes)?.restore(&mut restored)?;
+        assert_eq!(restored.call_for_test(&mut stage, "get-difficulty", &[])?, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn owned_clock_scales_script_elapsed_time_while_audio_uses_real_time() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        let record = rt.dc.mem.alloc(32)?;
+        rt.dc.mem.write_u32(record, crate::dc::TYPE_STATE_SCRIPT)?;
+        let script = sid("clock-script");
+        rt.dc.symbols.insert(script, record + 4);
+        let owner = rt.spawn(sid("clock-owner"), script, None)?;
+        let speaker = sid("speaker");
+        stage.speaking.insert(speaker, 1.2);
+        assert_eq!(rt.call_in_process_for_test(&mut stage, Some(owner), "set-clock-multiplier", &[0.5f32.to_bits()])?, 1);
+        stage.advance_time(1., rt.clock_rate_at(1.));
+        assert_eq!(stage.now, 0.5);
+        rt.call_in_process_for_test(&mut stage, Some(owner), "slow-mo-effect", &[0f32.to_bits(), 1f32.to_bits(), 3f32.to_bits(), 0, 0])?;
+        stage.advance_time(1.5, rt.clock_rate_at(1.5));
+        assert_eq!(stage.now, 0.625);
+        assert!(!stage.speaking(speaker));
+        stage.advance_time(2., rt.clock_rate_at(2.));
+        assert_eq!(rt.call_for_test(&mut stage, "current-time", &[])?, 0.625f32.to_bits());
+        rt.inner.procs[owner].dead = true;
+        stage.advance_time(3., rt.clock_rate_at(3.));
+        assert_eq!(stage.now, 1.625);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_e3_loading_screen_selects_decodable_disc_images_and_clears() -> Result<()> {
+        let root = std::path::PathBuf::from(std::env::var_os("UNCHARTED2_ROOT").context("UNCHARTED2_ROOT")?);
+        let mut stage = Stage::default();
+        let mut rt = Runtime::new(Dc::default());
+        rt.call_for_test(&mut stage, "set-e3-loading-screen", &[1])?;
+        let mut images = Vec::new();
+        for language in [2, 3] {
+            let layer = LoadingBackdrop::select(true, true, stage.e3_loading_screen, Some(language)).layer();
+            let path = layer["layer"]["paint"]["asset"].as_str().context("disc image layer")?;
+            let image = crysirror_image::decode_standard(&std::fs::read(root.join(path))?)?;
+            assert_eq!([image.width, image.height], SCREEN);
+            assert!(image.rgba.chunks_exact(4).any(|p| p[0] > 128));
+            images.push(image.rgba);
+        }
+        assert!(images[0] != images[1]);
+        rt.call_for_test(&mut stage, "set-e3-loading-screen", &[])?;
+        assert!(LoadingBackdrop::select(true, true, stage.e3_loading_screen, Some(3)) == LoadingBackdrop::Black);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_courtyard_task_process_waits_for_cast_and_runs_all_three_original_tracks() -> Result<()> {
+        let modules = installed_archive("sham-cast", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let at = game.select("sham-vista-building-collapse-post")?;
+        game.start(&modules, &mut stage, &[])?;
+        let sub = &game.rt.inner.tasks.nodes[at.0].subnodes[at.1];
+        assert_eq!(sub.state_script, Some(0xcbb1_de6d));
+        let owner = sub.state_script.unwrap();
+        let p = game.rt.start_task_process(at)?.context("task process")?;
+        assert_eq!(game.rt.start_task_process(at)?, Some(p));
+        stage.levels.insert(sid("sham-courtyard"));
+        stage.player_locator = Some(([0.; 3], [0., 0., 0., 1.]));
+        for (i, role) in ["elena", "chloe"].into_iter().enumerate() {
+            let id = sid(role);
+            stage.entities.insert(id, vec![1 + i as u32]);
+            if i == 0 { stage.visible.insert(id); }
+        }
+        game.rt.tick(&mut stage)?;
+        assert!(stage.animations.is_empty());
+        stage.visible.insert(sid("chloe"));
+        for _ in 0..2 { game.rt.tick(&mut stage)?; }
+        assert_eq!(stage.directed_camera, Some(owner));
+        for (actor, clip) in [("elena","sha-building-slide-outro-elena"), ("chloe","sha-building-slide-outro-chloe"), ("player","sha-building-slide-outro")] {
+            assert_eq!(stage.animations.get(&sid(actor)).context("authored actor did not animate")?.clip, sid(clip));
+        }
+        assert!(game.rt.inner.task_change.is_none());
+        game.rt.call_in_process_for_test(&mut stage, Some(p), "camera-fade-out", &[sid("self"), 2f32.to_bits()])?;
+        assert!(stage.directed_camera.is_none());
+        game.rt.finish_task(&mut stage, at, true)?;
+        assert!(game.rt.inner.procs[p].dead);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_courtyard_parallel_script_receives_original_region_intro_and_survives_foreground_advance() -> Result<()> {
+        let modules = installed_archive("sham-ai-fork", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut g = crate::game::Game::boot(&modules, &mut stage)?;
+        let find = |name: &str| g.rt.inner.tasks.find(sid(name)).unwrap();
+        let (movie, pre, ai, combat, post) = (find("movie-sha-enter-courtyard"), find("sham-courtyard-pre-combat"),
+            find("sham-courtyard-ai"), find("sham-courtyard-combat"), find("sham-courtyard-post-combat"));
+        assert!(!g.rt.inner.tasks.parallel_scripts(movie).contains(&ai));
+        assert_eq!(g.rt.inner.tasks.parallel_scripts(pre), vec![ai]);
+        assert_eq!(g.rt.inner.tasks.parallel_scripts(combat), vec![ai]);
+        assert!(!g.rt.inner.tasks.parallel_scripts(post).contains(&ai));
+        g.rt.select_task(pre)?;
+        g.start(&modules, &mut stage, &[])?;
+        let addr = g.rt.inner.tasks.nodes[ai.0].subnodes[ai.1].address;
+        let proc = g.rt.start_task_process(ai)?.context("missing courtyard AI")?;
+        let script = 0x9d53_f754;
+        assert_eq!(g.rt.process_by_name(script), Some(proc));
+        assert_eq!(g.rt.call_for_test(&mut stage, "task-subnode-active?", &[addr])?, 1);
+        stage.levels.insert(sid("sham-courtyard"));
+        stage.player_locator = Some(([0.; 3], [0., 0., 0., 1.]));
+        for _ in 0..3 { g.rt.tick(&mut stage)?; }
+        assert_eq!(g.rt.state_name(proc), Some(sid("initial")));
+        // On-enter code in regionshape-5483 sends this event to the
+        // script StringId, not to the foreground task or AI task StringId.
+        assert_eq!(g.rt.call_for_test(&mut stage, "send-event", &[sid("intro"), script])?, 1);
+        for _ in 0..2 { g.rt.tick(&mut stage)?; }
+        assert_eq!(g.rt.inner.task_change, Some(combat));
+        g.rt.select_task(combat)?;
+        assert_eq!(g.rt.start_task_process(ai)?, Some(proc));
+        assert!(!g.rt.inner.procs[proc].dead);
+        g.rt.inner.task_change = None;
+        for _ in 0..3 { stage.now += 0.016; g.rt.tick(&mut stage)?; }
+        // Two different actors can die on one combat tick (e.g. the same
+        // area effect). Both original per-actor callbacks must run, in order.
+        for actor in ["npc-sham-courtyard-1", "npc-sham-courtyard-3"] {
+            assert!(g.rt.post_npc_death(sid(actor))? >= 1);
+        }
+        stage.now += 0.016;
+        g.rt.tick(&mut stage)?;
+        assert_eq!(g.rt.inner.procs[proc].vars.get(&0x3d75_497b), Some(&2));
+        assert_eq!(g.rt.inner.task_change, None);
+        assert!(g.rt.post_npc_death(sid("npc-sham-courtyard-2"))? >= 1);
+        stage.now += 0.016;
+        g.rt.tick(&mut stage)?;
+        assert_eq!(g.rt.inner.procs[proc].vars.get(&0x3d75_497b), Some(&3));
+        assert_eq!(g.rt.inner.task_change, None);
+        // The retail callback only finishes after the prop's three-second cue.
+        for _ in 0..185 { stage.now += 0.016; g.rt.tick(&mut stage)?; }
+        assert_eq!(g.rt.inner.task_change, None);
+        for _ in 0..8 { stage.now += 0.016; g.rt.tick(&mut stage)?; }
+        assert_eq!(g.rt.inner.task_change, Some(post));
+        g.rt.select_task(post)?;
+        assert!(g.rt.inner.procs[proc].dead);
+        assert_eq!(g.rt.call_for_test(&mut stage, "task-subnode-active?", &[addr])?, 0);
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_upper_courtyard_region_finishes_only_the_active_post_combat_task() -> Result<()> {
+        let modules = installed_archive("court-upper-task", "dc1.psarc")?;
+        let levels = installed_archive("court-upper-region", "pak22.psarc")?;
+        let pak = crate::mesh::Loaded::read(levels.open("sham-courtyard-ingame10.pak")?.as_ref(), PACKAGE_LIMIT)?;
+        let tree = pak.directory.items.iter().find(|i| i.kind == "REGION_TREE").context("courtyard region tree")?;
+        let gate = crate::trigger::regions(&pak, tree.payload_offset as usize)?.into_iter()
+            .find(|r| r.name == "task-complete-19").context("upper courtyard region")?;
+        assert!(gate.parent.is_none());
+        assert!(!gate.contains_local(glam::vec3(38.26, -13.53, 13.87)));
+        assert!(gate.contains_local(glam::vec3(47.4, -4.5, 5.6)));
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        game.select("sham-courtyard-combat")?;
+        game.start(&modules, &mut stage, &[])?;
+        let at = game.rt.dc.map_package(sid("sham-courtyard-ingame10"), &pak.data, pak.pointers())?
+            + gate.enter.context("original enter lambda")? as u32;
+        // The very same original lambda must not skip combat when its named task is inactive.
+        game.rt.run_lambda(&mut stage, at, &[])?;
+        assert_eq!(game.rt.inner.task_change, None);
+        let post = game.select("sham-courtyard-post-combat")?;
+        let next = game.rt.inner.tasks.next(post).context("no following Shambhala task")?;
+        assert_eq!(game.rt.inner.tasks.nodes[next.0].subnodes[next.1].name, "sham-courtyard-transition");
+        game.rt.run_lambda(&mut stage, at, &[])?;
+        assert_eq!(game.rt.inner.task_change, Some(next));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_courtyard_move_tracker_rearms_on_displacement_and_times_out_into_flank() -> Result<()> {
+        let modules = installed_archive("sham-ai-tracker", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut g = crate::game::Game::boot(&modules, &mut stage)?;
+        let combat = g.select("sham-courtyard-combat")?;
+        let ai = g.rt.inner.tasks.parallel_scripts(combat)[0];
+        g.start(&modules, &mut stage, &[])?;
+        let proc = g.rt.start_task_process(ai)?.unwrap();
+        stage.levels.insert(sid("sham-courtyard"));
+        stage.player_locator=Some(([0.;3], [0.,0.,0.,1.]));
+        let tick=|g:&mut crate::game::Game, stage:&mut Stage| -> Result<()> { stage.now+=0.016;g.rt.tick(stage) };
+        for _ in 0..5 { tick(&mut g,&mut stage)?; }
+        // Unit integration: inject only the entry alert to exercise the
+        // resident decision logic, not evidence of autonomous NPC detection.
+        g.rt.call_for_test(&mut stage,"send-event",&[0xa0d1_bba1,0x9d53_f754])?;
+        for _ in 0..5 { tick(&mut g,&mut stage)?; }
+        assert_eq!(g.rt.state_name(proc),Some(0xccd7_fa0c));
+        assert!(g.rt.inner.prints.iter().any(|s|s.contains("STARTING MOVE TRACKER")));
+        stage.player_locator=Some(([6.,0.,0.],[0.,0.,0.,1.]));
+        for _ in 0..6 { tick(&mut g,&mut stage)?; }
+        assert_eq!(g.rt.inner.prints.iter().filter(|s|s.contains("player-move-tracker-breached")).count(),1);
+        assert_eq!(g.rt.inner.prints.iter().filter(|s|s.contains("STARTING MOVE TRACKER")).count(),2);
+        for _ in 0..317 { tick(&mut g,&mut stage)?; }
+        assert!(g.rt.inner.prints.iter().any(|s|s.contains("player-move-tracker-expired")));
+        assert!(g.rt.inner.prints.iter().any(|s|s.contains("sending flanker")));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime")]
+    #[test]
+    #[ignore = "requires local BCAS20097 01.00 via UNCHARTED2_ROOT"]
+    fn installed_chapter_loadout_does_not_overwrite_current_inventory_on_level_reload() -> Result<()> {
+        let modules = installed_archive("sham-inventory", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut g = crate::game::Game::boot(&modules, &mut stage)?;
+        g.rt.reset_starting_weapons()?;
+        let pistol = sid("pistol-semi-a");
+        assert_eq!(g.rt.inner.current_weapon, Some(pistol));
+        assert_eq!(g.rt.inner.weapons.get(&pistol), Some(&40));
+        assert_eq!(g.rt.inner.weapons.get(&sid("hand-grenade-b")), Some(&0));
+        g.rt.inner.weapons.clear();
+        g.rt.inner.current_weapon = None;
+        let saved = crate::save::Progress::capture(&g.rt);
+        g = crate::game::Game::boot(&modules, &mut stage)?;
+        saved.restore(&mut g.rt)?;
+        assert!(g.rt.inner.weapons.is_empty());
+        assert!(g.rt.inner.current_weapon.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the installed retail disc via UNCHARTED2_ROOT"]
+    fn installed_kiosk_movie_exit_executes_its_original_loading_screen_callback_once() -> Result<()> {
+        let modules = installed_archive("kiosk-exit", "dc1.psarc")?;
+        let mut stage = Stage::default();
+        let mut game = crate::game::Game::boot(&modules, &mut stage)?;
+        let at = game.select("movie-kiosk-warzone-intro")?;
+        assert!(game.rt.inner.tasks.nodes[at.0].subnodes[at.1].on_end.is_some());
+        stage.e3_loading_screen = true;
+        game.rt.finish_task(&mut stage, at, true)?;
+        assert!(!stage.e3_loading_screen);
+        stage.e3_loading_screen = true;
+        game.rt.finish_task(&mut stage, at, false)?;
+        assert!(stage.e3_loading_screen);
+        Ok(())
+    }
+
+    #[test]
+    fn shoulder_aim_does_not_turn_to_clear_an_obstructed_follow_orbit() {
+        use glam::{vec3, Vec3};
+        let mut ground=Ground::default();
+        ground.add_collision(&[crate::collision::Triangle { vertices:[vec3(-0.6,0.,1.8),vec3(0.6,0.,1.8),vec3(0.,3.5,1.8)],pat:0 }]);
+        ground.prepare();
+        let mut p=Player { entity:None,position:[0.;3],yaw:0.,fall:0.,view_yaw:0.,view_pitch:0.,controls:true,blocked_buttons:0,anim:None,air_top:None,view_distance:4.,aiming:Some(true),aim_blend:1.,platform:None,grip:None,leap:None,pipe:None,regrab:0.,rope:None,wall_rope:None,transfer_from:None,wall_flight:None };
+        let config=crate::camera_settings::CameraSettings::default();
+        let op=NaughtyDogVm::follow(&mut p,&ground,&config,0.016);
+        let at=|k:&str|Vec3::from_array(std::array::from_fn(|i|op["camera"][k][i].as_f64().unwrap() as f32));
+        assert!((at("eye")-vec3(0.8,1.75,0.6)).length()<0.001);
+        assert!((at("target")-at("eye")).normalize().dot(-Vec3::Z)>0.9999);
+        assert_eq!(p.view_yaw,0.);
+    }
+
+    #[test]
+    fn attach_tree_cleanup_removes_native_entities_with_or_without_script_tracks() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        let script = sid("cleanup-test");
+        let record = rt.dc.mem.alloc(32)?;
+        rt.dc.mem.write_u32(record, crate::dc::TYPE_STATE_SCRIPT)?;
+        rt.dc.symbols.insert(script, record + 4);
+        for kind in ["ProcessAttachable", "EmptyMagazine", "ProcessWeapon"] {
+            let entity = sid(kind);
+            stage.entities.insert(entity, vec![entity]);
+            stage.visible.insert(entity);
+            stage.spawners.insert(entity, SpawnerRecord {
+                name: kind.into(), process_type: entity, art_group: None, flags: 0,
+                position: [0.; 3], rotation: glam::Quat::IDENTITY.to_array(), parent: None, properties: vec![],
+            });
+        }
+        let attached = rt.spawn(sid("attached-script"), script, Some(sid("ProcessAttachable")))?;
+        let ordinary = rt.spawn(sid("ordinary"), script, None)?;
+        rt.call_for_test(&mut stage, "kill-all-attachables", &[])?;
+        assert_eq!(stage.visible, [sid("ProcessWeapon")].into_iter().collect());
+        assert!(rt.inner.procs[attached].dead);
+        assert!(!rt.inner.procs[ordinary].dead);
+        let writes = stage.ops.len();
+        rt.call_for_test(&mut stage, "kill-all-attachables", &[])?;
+        assert_eq!(stage.ops.len(), writes);
+        Ok(())
+    }
+
+    #[test]
+    fn weapon_cleanup_filters_type_state_and_current_world_position() -> Result<()> {
+        let mut rt = Runtime::new(Dc::default());
+        let mut stage = Stage::default();
+        let script = sid("ss");
+        let record = rt.dc.mem.alloc(32)?;
+        rt.dc.mem.write_u32(record, crate::dc::TYPE_STATE_SCRIPT)?;
+        rt.dc.symbols.insert(script, record + 4);
+        for (name, kind, state, x) in [
+            ("near", "ProcessWeapon", "NetDropped", 1.), ("far", "ProcessWeapon", "Dropped", 2.),
+            ("held", "ProcessWeapon", "Held", 0.), ("prop", "Other", "Dropped", 0.),
+        ] {
+            let id = sid(name);
+            stage.entities.insert(id, vec![id]);
+            stage.visible.insert(id);
+            stage.spawners.insert(id, SpawnerRecord {
+                name: name.into(), process_type: sid(kind), art_group: None, flags: 0, position: [99.; 3],
+                rotation: glam::Quat::IDENTITY.to_array(), parent: None, properties: vec![],
+            });
+            stage.poses.insert(id, glam::Mat4::from_translation(glam::vec3(x, 0., 0.)));
+            let process = rt.spawn(id, script, Some(id))?;
+            let state_record = rt.dc.mem.alloc(4)?;
+            rt.dc.mem.write_u32(state_record, sid(state))?;
+            rt.inner.procs[process].state = Some(state_record);
+        }
+        let center = locator(&mut rt, [0.; 3]);
+        rt.call_for_test(&mut stage, "kill-dropped-weapons-in-sphere", &[center, 2f32.to_bits()])?;
+        assert_eq!(stage.visible.len(), 3);
+        assert!(!stage.visible.contains(&sid("near")));
+        rt.call_for_test(&mut stage, "kill-all-dropped-weapons", &[])?;
+        assert_eq!(stage.visible, [sid("held"), sid("prop")].into_iter().collect());
+        assert_eq!(rt.inner.procs.iter().filter(|p| p.dead).count(), 2);
+        Ok(())
     }
 
     #[test]

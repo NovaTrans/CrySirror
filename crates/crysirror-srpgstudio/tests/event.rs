@@ -897,19 +897,19 @@ fn srpg_event_command_object_answers_from_real_record() -> anyhow::Result<()> {
     for accessor in command.accessors() {
         match command.answer(accessor) {
             AccessorAnswer::Refused(reason) => {
-                let error = call_method(object, accessor, &mut ctx)
+                let error = call_method(&object, accessor, &mut ctx)
                     .expect_err("a refused accessor throws")
                     .to_string();
                 assert!(error.contains(accessor), "{error}");
                 assert!(error.contains(reason), "{error}");
             }
             _ => {
-                call_method(object, accessor, &mut ctx)
+                call_method(&object, accessor, &mut ctx)
                     .unwrap_or_else(|error| panic!("{accessor} answers: {error}"));
             }
         }
     }
-    let text = call_method(object, "getText", &mut ctx)?;
+    let text = call_method(&object, "getText", &mut ctx)?;
     assert_eq!(
         text.to_string(&mut ctx)
             .map_err(|error| anyhow::anyhow!("{error}"))?

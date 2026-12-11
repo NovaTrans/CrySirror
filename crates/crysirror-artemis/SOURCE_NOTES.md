@@ -53,7 +53,7 @@ self-identifying entry.
 
 ## Pluto — reimplemented from the stub binary
 
-- Source: `启动程序.exe` only (5,285,592 bytes, unmodified). `pluto` is not a
+- Source: `launcher.exe` only (5,285,592 bytes, unmodified). `pluto` is not a
   pack member (13,003 published names, none contains `pluto`) and is not a
   loadable module: it is a C library baked into the executable and registered
   from the static module table at VA `0x89411c` (module string `"pluto"` at VA

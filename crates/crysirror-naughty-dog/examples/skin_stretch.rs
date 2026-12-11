@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Skin an art group with a clip's first frame and list the triangles
+//! Skin an art group with a chosen clip frame and list the triangles
 //! whose edges stretch far beyond their bind-pose length, with the joints
-//! their vertices use. `skin_stretch MODEL_PAK SKELETON_PAK CLIP_PAK CLIP`
+//! their vertices use. `skin_stretch MODEL_PAK SKELETON_PAK CLIP_PAK CLIP [FRAME]`
 use anyhow::{Context, Result};
 use crysirror_core::service::MemoryAssetReader;
 use crysirror_naughty_dog::{anim, mesh::Loaded, package::Directory, scene, skeleton};
@@ -19,22 +19,34 @@ fn main() -> Result<()> {
     let name = args.get(3).context("CLIP")?;
     let (_, payload) = anim::items(&clips).find(|(n, _)| n == name).context("clip not found")?;
     let clip = anim::decode(&clips, payload, name, skel.animated)?;
+    let frame: usize = args.get(4).map(|v| v.parse()).transpose()?.unwrap_or(0);
+    anyhow::ensure!(frame < clip.frames, "frame {frame} exceeds clip");
     let mut world = vec![Mat4::IDENTITY; skel.names.len()];
     for j in skel.order() {
         let (mut t, mut r, mut s) = skel.rest[j];
         if let Some(track) = clip.joints.get(j) {
-            t = track.translation.as_ref().map_or(t, |v| v[0]);
-            r = track.rotation.as_ref().map_or(r, |v| v[0]);
-            s = track.scale.as_ref().map_or(s, |v| v[0]);
+            t = track.translation.as_ref().map_or(t, |v| v[frame]);
+            r = track.rotation.as_ref().map_or(r, |v| v[frame]);
+            s = track.scale.as_ref().map_or(s, |v| v[frame]);
         }
         let local = Mat4::from_scale_rotation_translation(s, r, t);
         world[j] = skel.parents[j].map_or(local, |p| world[p] * local);
+    }
+    if std::env::var_os("LEGS").is_some() {
+        if let Some(pair) = clip.ankles.get(frame) { println!("native ankle tracks {pair:?}"); }
+        for (j, name) in skel.names.iter().enumerate().filter(|(_,n)| ["pelvis","spine","neck","hip","knee","ankle","thigh","shin","foot"].iter().any(|k| n.contains(k))) {
+            let at = world[j].w_axis.truncate();
+            let delta = |v: &Mat4, q: &Mat4| v.w_axis.truncate().distance(q.w_axis.truncate());
+            let bind = |i| Mat4::from_cols_array(&skel.inverse_bind[i]).inverse();
+            let report = skel.parents[j].map(|p| (&skel.names[p],delta(&world[j],&world[p]),delta(&bind(j),&bind(p))));
+            println!("joint {j} {name}: {at:.3?}; parent (name, posed metres, bind metres) {report:.3?}");
+        }
     }
     let palette: Vec<Mat4> = world.iter().zip(&skel.inverse_bind).map(|(w, ib)| *w * Mat4::from_cols_array(ib)).collect();
     let mut joints: BTreeMap<String, usize> = BTreeMap::new();
     let (mut total, mut bad) = (0, 0);
     for m in &meshes {
-        for f in &m.fragments {
+        for (fi,f) in m.fragments.iter().enumerate() {
             if f.skin.is_empty() {
                 continue;
             }
@@ -48,6 +60,8 @@ fn main() -> Result<()> {
                     inf.iter().filter(|(j, _)| usize::from(*j) < palette.len()).map(|(j, w)| palette[usize::from(*j)].transform_point3(p) * (*w / sum.max(1e-6))).sum()
                 })
                 .collect();
+            let mut bad_local = 0;
+            let mut max_ratio = 0f32;
             for t in &f.triangles {
                 total += 1;
                 let edge = |a: usize, b: usize, v: &dyn Fn(usize) -> Vec3| (v(a) - v(b)).length();
@@ -55,7 +69,9 @@ fn main() -> Result<()> {
                 let pose = |i: usize| posed[i];
                 let (a, b, c) = (usize::from(t[0]), usize::from(t[1]), usize::from(t[2]));
                 let worst = [(a, b), (b, c), (c, a)].iter().map(|&(x, y)| edge(x, y, &pose) / edge(x, y, &bind).max(1e-3)).fold(0f32, f32::max);
+                max_ratio = max_ratio.max(worst);
                 if worst > 4. {
+                    bad_local += 1;
                     bad += 1;
                     for v in [a, b, c] {
                         for (j, w) in &f.skin[v] {
@@ -65,6 +81,10 @@ fn main() -> Result<()> {
                         }
                     }
                 }
+            }
+            if std::env::var_os("LEGS").is_some() {
+                let material = m.groups.iter().find(|g| g.fragments.contains(&fi)).map(|g| g.material.name.as_str()).unwrap_or("?");
+                println!("fragment {fi} material {material}: {bad_local}/{} above 4×; maximum {max_ratio:.3}×",f.triangles.len());
             }
         }
     }

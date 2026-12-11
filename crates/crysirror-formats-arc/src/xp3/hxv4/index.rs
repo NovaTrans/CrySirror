@@ -1,6 +1,4 @@
 // Portions adapted from xmoezzz/xp3-brute, revision c82cb14302138125640478556723705aa720007b.
-// Copyright (c) xp3-brute contributors; modifications CrySirror contributors.
-// MIT License: see NOTICE-MIT in this directory.
 #![allow(dead_code)]
 use anyhow::Result;
 use chacha20poly1305::{aead::Aead, KeyInit, XChaCha20Poly1305, XNonce};

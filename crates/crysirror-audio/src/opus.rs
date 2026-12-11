@@ -30,7 +30,11 @@ pub struct OpusCodec {
 
 impl Decoder for OpusCodec {
     fn try_new(params: &CodecParameters, _: &DecoderOptions) -> Result<Self> {
-        let layout = params.channels.ok_or(Error::Unsupported("opus: channels"))?;
+        // Matroska tracks carry a channel layout rather than a channel set.
+        let layout = params
+            .channels
+            .or_else(|| params.channel_layout.map(|l| l.into_channels()))
+            .ok_or(Error::Unsupported("opus: channels"))?;
         let channels = layout.count();
         if !(1..=2).contains(&channels) {
             return unsupported_error("opus: only mapping family 0 (mono/stereo)");

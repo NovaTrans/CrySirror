@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d src/page.c and src/vm.c.
+// xsystem4 a85467d src/page.c and src/vm.c.
 //! Native array allocation retains heap-slot identity and yields through actual
 //! constructors/destructors; it contains no engine resource implementation.
 use super::*;

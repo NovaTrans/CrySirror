@@ -35,10 +35,16 @@ impl VoxTable {
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         let mut dc = Dc::default();
         dc.load(sid("vox"), bytes)?;
+        Self::from_module(&dc, sid("vox"))
+    }
+
+    /// Resolve the resident relocated entries; a sync replaces the previous
+    /// snapshot, including removal of entries no longer present.
+    pub fn from_module(dc: &Dc, module: u32) -> Result<Self> {
         let kind = sid("vox-info");
         let mut vox = HashMap::new();
-        let entries = dc.modules[0].entries.clone();
-        for (name, at) in entries {
+        let Some(module)=dc.modules.iter().find(|m| m.name==module) else { return Ok(Self::default()); };
+        for &(name, at) in &module.entries {
             if dc.mem.type_of(at).ok() != Some(kind) {
                 continue;
             }
@@ -70,11 +76,17 @@ impl VoxTable {
     /// `any`, else the first; `pick` selects among its lines (the native
     /// selection rule is not decoded).
     pub fn line(&self, id: u32, speakers: &[u32], pick: u32) -> Option<&str> {
+        let lines = self.track_lines(id, speakers)?;
+        Some(&lines[pick as usize % lines.len()])
+    }
+    /// The variants available to one speaker, including the original
+    /// character/default fallback. Preloading does not choose a variant.
+    pub fn track_lines(&self, id: u32, speakers: &[u32]) -> Option<&[String]> {
         let v = self.vox.get(&id)?;
         let track = speakers.iter().find_map(|s| v.tracks.iter().find(|t| t.speaker == *s && !t.lines.is_empty()))
             .or_else(|| v.tracks.iter().find(|t| t.speaker == TRACK_ANY && !t.lines.is_empty()))
             .or_else(|| v.tracks.iter().find(|t| !t.lines.is_empty()))?;
-        Some(&track.lines[pick as usize % track.lines.len()])
+        Some(&track.lines)
     }
 }
 

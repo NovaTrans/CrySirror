@@ -1,4 +1,4 @@
-// Copyright (C)2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C)2026 CrySirror contributors. MPL-2.0.
 //! Native AliceLogo2 four-season timing/resource policy, read statically from
 //! original10001490/10001FB0/100028A0/100036B0. This builds shared immutable
 //! image operations; it contains no surface, rasterizer, decoder or pixel loop.

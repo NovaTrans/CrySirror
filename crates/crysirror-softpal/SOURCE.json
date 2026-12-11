@@ -1,0 +1,688 @@
+{
+  "repository": "https://github.com/xmoezzz/sena-rs",
+  "mode": "integrated",
+  "license": "MPL-2.0",
+  "reconciliation_base": "abbd0351c882f94f0896d2eff38f3cf4e2fbe44a",
+  "normalization": "pal-{asset,script,vm}/src maps to src/native_{asset,script,vm}; lib.rs maps to mod.rs. The host supplies fonts; default.ttf is excluded.",
+  "revision": "5ea58b0a02bd591b0267c8b48b6969147c76ccd3",
+  "files": [
+    {
+      "source": "crates/pal-asset/src/archive_dat.rs",
+      "sha256": "afd81692ce1648ba598e906af102baaaff6868c945994aaddae9932f020ec75a",
+      "local": "src/native_asset/archive_dat.rs",
+      "local_sha256": "1e1cc06ce1dde1d97aaaa9318f685b2a9b92cdc0d9d62b12ee3ff65639f81ac7"
+    },
+    {
+      "source": "crates/pal-asset/src/decrypt.rs",
+      "sha256": "ec085db29826f526be34768fab99934946dd2e97e5abd0a4ffd699c7564863cf",
+      "local": "src/native_asset/decrypt.rs",
+      "local_sha256": "eac8a5d43b3f869763d308c781505b89e4abb83f512f7eaf83a1a13f509cf096"
+    },
+    {
+      "source": "crates/pal-asset/src/error.rs",
+      "sha256": "fc5ab9723ae5a8076ccd7ca86e9429d7bbe7a9f51fd9925ad8279da685fbd7ba",
+      "local": "src/native_asset/error.rs",
+      "local_sha256": "fc5ab9723ae5a8076ccd7ca86e9429d7bbe7a9f51fd9925ad8279da685fbd7ba"
+    },
+    {
+      "source": "crates/pal-asset/src/key.rs",
+      "sha256": "39868e97dc044a1407c671e92dbf101897515d75d64d98c3193406222aaea67c",
+      "local": "src/native_asset/key.rs",
+      "local_sha256": "550836538e35a4779a9d4722468d1918536482dec04ffc3900d0f97532b185b1"
+    },
+    {
+      "source": "crates/pal-asset/src/lib.rs",
+      "sha256": "77d0f25b770aaddb3ba7f6af53d9ba8b7eb2e5aa02a48386775407b1bea6b4e7",
+      "local": "src/native_asset/mod.rs",
+      "local_sha256": "896362b7b8a04235e6efe1c1e23d5fcb8f4370918411de88590b6f8eea755213"
+    },
+    {
+      "source": "crates/pal-asset/src/nls.rs",
+      "sha256": "da7607a10c36af45af3a516b8fc27d4f39ee26c670acb97e475fff35c922f8e9",
+      "local": "src/native_asset/nls.rs",
+      "local_sha256": "13ddf69fe2a070c05ac3c87a4be2eb7e6fface5eed8d5014a485cb1e78f4be01"
+    },
+    {
+      "source": "crates/pal-asset/src/pac.rs",
+      "sha256": "8a931258ef52e18be754ef879b1fda64e1824c782cbd63d7c95195b2b03ba320",
+      "local": "src/native_asset/pac.rs",
+      "local_sha256": "8050cc6a217c999d065ac02c250e0ac57a0bcbf1bd5e7e22b1cd72de1184da0a"
+    },
+    {
+      "source": "crates/pal-asset/src/resource.rs",
+      "sha256": "19ca7c7cccb67c0500ed7242be88e10806317a7f4439be037f59ce5b97139f6b",
+      "local": "src/native_asset/resource.rs",
+      "local_sha256": "3b05c328605c4b4af52361114cc115a602e192694d24f90435cf13f35f869339"
+    },
+    {
+      "source": "crates/pal-asset/src/vfs.rs",
+      "sha256": "0ca44a5b8648e0229370c02e33c52e2749a1182dcd63eee6a446e131ada3d416",
+      "local": "src/native_asset/vfs.rs",
+      "local_sha256": "60a7956cfd98cc6602921898aa43eb6b2eb68e9294336a6df1d2604f192ba9a0"
+    },
+    {
+      "source": "crates/pal-script/src/disasm.rs",
+      "sha256": "c64c0519bbec9b16de4bd07ff8f5a32c586869462cbce08513c327469a7a2415",
+      "local": "src/native_script/disasm.rs",
+      "local_sha256": "5e947af7e35ac2e8e7ea47407928274eddd8a091b3dfd2e09450772f4e62d6ee"
+    },
+    {
+      "source": "crates/pal-script/src/error.rs",
+      "sha256": "34395516a48721bdb010c468a3402f5fdc84e0aa8b74309b22e4eb3211d96786",
+      "local": "src/native_script/error.rs",
+      "local_sha256": "34395516a48721bdb010c468a3402f5fdc84e0aa8b74309b22e4eb3211d96786"
+    },
+    {
+      "source": "crates/pal-script/src/extsig.rs",
+      "sha256": "a3e97ad6ea849993e0455dd0c83337121582b11904c661b4b400a5f56609c606",
+      "local": "src/native_script/extsig.rs",
+      "local_sha256": "8a3c785e45f09751db56769ebd72ed6d71ecb971be8007dd4229a6f781a7886b"
+    },
+    {
+      "source": "crates/pal-script/src/extsig_auto.rs",
+      "sha256": "4cdec4c442ca76e3c8a27fe4e496beffb92d1c894baebd29db822cf13e93a5ce",
+      "local": "src/native_script/extsig_auto.rs",
+      "local_sha256": "4cdec4c442ca76e3c8a27fe4e496beffb92d1c894baebd29db822cf13e93a5ce"
+    },
+    {
+      "source": "crates/pal-script/src/extsig_registered.rs",
+      "sha256": "beab564df0a44ab5cc62530ba8ccd969f932a2200d389e43fa32b95ddc1c926f",
+      "local": "src/native_script/extsig_registered.rs",
+      "local_sha256": "beab564df0a44ab5cc62530ba8ccd969f932a2200d389e43fa32b95ddc1c926f"
+    },
+    {
+      "source": "crates/pal-script/src/lib.rs",
+      "sha256": "5cebf6c78804603211ea3c9f4275572e5b7c0cf0ade97c228d7df80573ebcce4",
+      "local": "src/native_script/mod.rs",
+      "local_sha256": "6b83c589ba0e4f6da84f0ddb447968df00ca14b7219155df3df6a092a37c08af"
+    },
+    {
+      "source": "crates/pal-script/src/opcodes.rs",
+      "sha256": "2ced466e427f80f2c390c88652bddea2285d318a1de32bd5a0a98e6a0a03be58",
+      "local": "src/native_script/opcodes.rs",
+      "local_sha256": "2ced466e427f80f2c390c88652bddea2285d318a1de32bd5a0a98e6a0a03be58"
+    },
+    {
+      "source": "crates/pal-script/src/operand.rs",
+      "sha256": "e4ed1338fe16f72fc92aed8a59064e2dfc50d145ecdc8fa74bcb38afa567ff1e",
+      "local": "src/native_script/operand.rs",
+      "local_sha256": "e4ed1338fe16f72fc92aed8a59064e2dfc50d145ecdc8fa74bcb38afa567ff1e"
+    },
+    {
+      "source": "crates/pal-script/src/point.rs",
+      "sha256": "d37a3bf365793b2fcbfbbb16acf6ac9d699bb1a32f5ddeadce6cfe39ada61fa0",
+      "local": "src/native_script/point.rs",
+      "local_sha256": "b36255321aab29f63498e11c2f892661a6e7a47787b0f7d90641c3ab4515461b"
+    },
+    {
+      "source": "crates/pal-script/src/script.rs",
+      "sha256": "c53d6d8286f4aac8948a455fc39561694f2ecc87024be0bcd2ee4bd42681314b",
+      "local": "src/native_script/script.rs",
+      "local_sha256": "aa235cf8972edd1045534014315ce53f18c7f46230e6f11a2dbbff16406ffe68"
+    },
+    {
+      "source": "crates/pal-script/src/util.rs",
+      "sha256": "526ace6309504a692d41a4c2b2da105a1c9570e64575e0a03dd8e6b53d48f4d8",
+      "local": "src/native_script/util.rs",
+      "local_sha256": "c0e3ef896bc71a871a7696a818d2672901782f098214dc7addd95b1422d7f6c3"
+    },
+    {
+      "source": "crates/pal-vm/src/abi/generated.rs",
+      "sha256": "8ecb456e1fc364cf14d93c19a3def6b95da6d6d6118c8a70ce68428bbf5cdc39",
+      "local": "src/native_vm/abi/generated.rs",
+      "local_sha256": "8ecb456e1fc364cf14d93c19a3def6b95da6d6d6118c8a70ce68428bbf5cdc39"
+    },
+    {
+      "source": "crates/pal-vm/src/abi/mod.rs",
+      "sha256": "eabf8e1bf86ac9878fa2e61bdfb65ddd3da7d0627fd4dc0825e512a89dd3dae3",
+      "local": "src/native_vm/abi/mod.rs",
+      "local_sha256": "d6d0417e01b03b2e74b013fbf093dbd525cb40a443571f5f2d7e8b017e1b9903"
+    },
+    {
+      "source": "crates/pal-vm/src/animation.rs",
+      "sha256": "11d724eee6129ea39e46e78fc04657641568747301ad0a40dadaaf92c60ac177",
+      "local": "src/native_vm/animation.rs",
+      "local_sha256": "0daecfd729e0d2ff1d1638a00a97daa6e0b8f7ad675bd5fac974594144c80fba"
+    },
+    {
+      "source": "crates/pal-vm/src/app.rs",
+      "sha256": "ef7ad081b6c81d4dcc85481902323d408628e909feef7798d4f44737032728be",
+      "local": "src/native_vm/app.rs",
+      "local_sha256": "d2c3b456c6741ac3c34c78922516986e735623653ba7752f3db48b80e699951d"
+    },
+    {
+      "source": "crates/pal-vm/src/assets.rs",
+      "sha256": "4a0a3b31abdf524e62bcbf3eb491c941e8862cf49361f6c2621e7da48cd48a12",
+      "local": "src/native_vm/assets.rs",
+      "local_sha256": "034c44fa849778692ce00ea9909972dd6e41ea9043e55331e5ec4b9cd6606aa9"
+    },
+    {
+      "source": "crates/pal-vm/src/assets/native_profile.rs",
+      "sha256": "6d9eaadb454896f7aaa328a5629a915cb9d1d275fcb27ad21abaea8b69f33b70",
+      "local": "src/native_vm/assets/native_profile.rs",
+      "local_sha256": "9018a58fd24b4dfb0d11341cc5a0ca8edf51e1a9389cd44deedb31312c36fdc6"
+    },
+    {
+      "source": "crates/pal-vm/src/audio.rs",
+      "sha256": "613b3e5c707ef1bdc8fb34a94fa9de66e4978e32e69ee787e50785e0cb739c16",
+      "local": "src/native_vm/audio.rs",
+      "local_sha256": "e34bdc8cef0ddd361ff8ed62f7341b4f8d63804247ad85535c1936f49f2066ed"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/decode.rs",
+      "sha256": "4bb96a1953cf1f9bd29fb28a608c728ae445d1eaa38d8d0ea98ec2ebd00067cb",
+      "local": "src/native_vm/audio/decode.rs",
+      "local_sha256": "4bb96a1953cf1f9bd29fb28a608c728ae445d1eaa38d8d0ea98ec2ebd00067cb"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/host_backend.rs",
+      "sha256": "51ac872b1262fb0efd704bf0d646a55a0c1997d26c2b43d13a2bce3d914f87b1",
+      "local": "src/native_vm/audio/host_backend.rs",
+      "local_sha256": "e29c8667f38f3b465aa788341028405ded3580d02bbf38bec7340a764a52dd99"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/movie.rs",
+      "sha256": "56e00147f3321bd9a87cb41aa48eab66fdfdd830217cfacae5000211f50036d2",
+      "local": "src/native_vm/audio/movie.rs",
+      "local_sha256": "cb69ffbd8536ee5273930e684689987b7e6a89637188dda8671c77bbaf5231c4"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/native_sound.rs",
+      "sha256": "4ffe57842c7856b34049a3f0223012985aeebced58bc1af099fd5edf083f55ef",
+      "local": "src/native_vm/audio/native_sound.rs",
+      "local_sha256": "fcfe776277fd0ab1fd6405e98b0839b932e3920e88ac044aabe4a0e9fa4b1aed"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/source_format.rs",
+      "sha256": "c2e6ca17721b1e8e5334234369d0be6bd08de12b0044f4585066622c173c7b25",
+      "local": "src/native_vm/audio/source_format.rs",
+      "local_sha256": "c2e6ca17721b1e8e5334234369d0be6bd08de12b0044f4585066622c173c7b25"
+    },
+    {
+      "source": "crates/pal-vm/src/audio/stream.rs",
+      "sha256": "6edcc1ab03b000ae411936acfa9b1c124af2df7d06e98f412c1314efada483c4",
+      "local": "src/native_vm/audio/stream.rs",
+      "local_sha256": "4cbeb6c7cc4a3185519fb1cf14665a7578d9dca9ae734fb832e44b1e9f52f23c"
+    },
+    {
+      "source": "crates/pal-vm/src/config.rs",
+      "sha256": "b5c5965e97cf9080a22507a50057c5cb2960af1fab9eaa0cdb6eb950af1828aa",
+      "local": "src/native_vm/config.rs",
+      "local_sha256": "740bb9920432709d27322782d0d137bebb70265b24e0ad4e49b9a8fb37681d78"
+    },
+    {
+      "source": "crates/pal-vm/src/debug.rs",
+      "sha256": "4f1079e59e0132ec369fdc5a406b78343466033043301559f6b569c63c673b6d",
+      "local": "src/native_vm/debug.rs",
+      "local_sha256": "60364b0b818ce32169d3f1b0226190010339c828e0ae093612660e0d76c3c2a4"
+    },
+    {
+      "source": "crates/pal-vm/src/dump_graphic.rs",
+      "sha256": "e340b83c30736db2d65bfe03d84df703aa9d85d8927d17185d461662d84994f6",
+      "local": "src/native_vm/dump_graphic.rs",
+      "local_sha256": "5867d61d2aa1d6feb9a973f40bbb40996187b8aa5a4d8d24b269835580cfb366"
+    },
+    {
+      "source": "crates/pal-vm/src/dump_pgd.rs",
+      "sha256": "1c457a51cf6c012e957523cbe00772cb3483ea67615596e3f42125a75ea6259b",
+      "local": "src/native_vm/dump_pgd.rs",
+      "local_sha256": "07353b132408c3707085499d61d3ed096f0607d6a005a7df9f8ee5f1f279bb97"
+    },
+    {
+      "source": "crates/pal-vm/src/dump_pgd_info.rs",
+      "sha256": "3bbe7608c0971c660b509a2ebfe8fcb9c8d0600f04ea59d9442ec016f2e6b9b7",
+      "local": "src/native_vm/dump_pgd_info.rs",
+      "local_sha256": "ab62592348afef76b052a8e9da71ffd6e02a500e29cb3f5886024c4d1c1740b2"
+    },
+    {
+      "source": "crates/pal-vm/src/dump_resource.rs",
+      "sha256": "ac2de41f0383507dd1524374d6cc544bc12897206af39d128e3d256f3468897c",
+      "local": "src/native_vm/dump_resource.rs",
+      "local_sha256": "bef965a45e413bee293eec7e3712f665ebf38af136042445fece06d83c2647bd"
+    },
+    {
+      "source": "crates/pal-vm/src/effect.rs",
+      "sha256": "756d0787cdba68b675d727bc9eebd292b1e38ecc931adb0455c0d4888025c97d",
+      "local": "src/native_vm/effect.rs",
+      "local_sha256": "a48179d0c1a274983aacf9516d637bbbee239bac36cf7851bfbc8b0cda50101d"
+    },
+    {
+      "source": "crates/pal-vm/src/effect/scene_transition.rs",
+      "sha256": "a241b167869698bcb9c313d588b40515977be7465b7c4741429473a382f87d47",
+      "local": "src/native_vm/effect/scene_transition.rs",
+      "local_sha256": "64d453a408dbfbe13b4b6fc7f2b481bf4a4f3902a0ac270c642e9126d5d40a33"
+    },
+    {
+      "source": "crates/pal-vm/src/effect/scene_transition/sine_table.rs",
+      "sha256": "21d7375f8705862c89a2f5935b6ebdd009fa63d8f126587eb47a0dfd50e618bb",
+      "local": "src/native_vm/effect/scene_transition/sine_table.rs",
+      "local_sha256": "21d7375f8705862c89a2f5935b6ebdd009fa63d8f126587eb47a0dfd50e618bb"
+    },
+    {
+      "source": "crates/pal-vm/src/engine.rs",
+      "sha256": "8873e835a3267f0616c75e4dbb798e596be3096a9edd17c39462f4afcf41cb12",
+      "local": "src/native_vm/engine.rs",
+      "local_sha256": "baa9e9550422ecb35e844dddff13f80a1054c1f6a2d907336a27017ef179af30"
+    },
+    {
+      "source": "crates/pal-vm/src/event.rs",
+      "sha256": "2c4f0a3e2e465949a42d9ce6cd5177feb0ecea3632a0d716ee3cef46214894eb",
+      "local": "src/native_vm/event.rs",
+      "local_sha256": "2c4f0a3e2e465949a42d9ce6cd5177feb0ecea3632a0d716ee3cef46214894eb"
+    },
+    {
+      "source": "crates/pal-vm/src/ffi.rs",
+      "sha256": "7dd1849b3086b5f3ff28db0569f9d3b8c04dd18e762596499ec09e18b3683514",
+      "local": "src/native_vm/ffi.rs",
+      "local_sha256": "f778b63a49b338d589f48824a1ef5d8d5474544180073b6a904820dd341ca032"
+    },
+    {
+      "source": "crates/pal-vm/src/ffi/scene.rs",
+      "sha256": "96ccd06d76be6dbda6f3ec2c433bcaf3bb515e29ccd99506531f6aaee0194d7c",
+      "local": "src/native_vm/ffi/scene.rs",
+      "local_sha256": "0796655792ec62c28026e2933c2f6357028d9334196097c03cd5e84eb675e47f"
+    },
+    {
+      "source": "crates/pal-vm/src/font.rs",
+      "sha256": "3e6842a52e920ef68420afb3863132d178bf3366ba1f64db7f0bddbeebaf7eb1",
+      "local": "src/native_vm/font.rs",
+      "local_sha256": "e211390bd86faff40f5a5f99781ceced0371e1481e8a226d0157925be9c42ca2"
+    },
+    {
+      "source": "crates/pal-vm/src/font/bitmap.rs",
+      "sha256": "d46f2e0278bd24080b2d3daba0205132dba374fc334a40b12184a70db7ba7ca5",
+      "local": "src/native_vm/font/bitmap.rs",
+      "local_sha256": "a894c363c63f24db2860a798825f5c621b824845a831a6d071475c51cf95d9ca"
+    },
+    {
+      "source": "crates/pal-vm/src/font/native.rs",
+      "sha256": "1104193a2b16bfdd73f5bf495f672896ba25e0f30efacb1ffd76b5d15a48e514",
+      "local": "src/native_vm/font/native.rs",
+      "local_sha256": "c443d413b752e40abe39baa9ad6bf4db480383e968e68b281b0565562a912114"
+    },
+    {
+      "source": "crates/pal-vm/src/font/raster.rs",
+      "sha256": "2fcc5642eb2f5f91c2a2eadef7a5fdd8a63ff67ee931195d203b93a2fa2641ae",
+      "local": "src/native_vm/font/raster.rs",
+      "local_sha256": "2fcc5642eb2f5f91c2a2eadef7a5fdd8a63ff67ee931195d203b93a2fa2641ae"
+    },
+    {
+      "source": "crates/pal-vm/src/fx.rs",
+      "sha256": "4e2b913591be45be1f44287414775c2028ac3c16492fb242b6c41c18571cd6d4",
+      "local": "src/native_vm/fx.rs",
+      "local_sha256": "f92dd542962fc2459785b44a4e7f4ab4f4b872b0b83cff15902fa8dfa8c4f074"
+    },
+    {
+      "source": "crates/pal-vm/src/image.rs",
+      "sha256": "f1f290a32e7a2a60a56caa4dd26a0f09608563ec17df014da2d7476d7843e03f",
+      "local": "src/native_vm/image.rs",
+      "local_sha256": "3495a462baf7284d6783e31f7317c653ef2c7f5efc5eade8d74d486dc54cc053"
+    },
+    {
+      "source": "crates/pal-vm/src/image/bmp.rs",
+      "sha256": "d798007d553c11f92560a349d1cbdea2aa90f0499103bf759964af8ff5b1b4d5",
+      "local": "src/native_vm/image/bmp.rs",
+      "local_sha256": "d798007d553c11f92560a349d1cbdea2aa90f0499103bf759964af8ff5b1b4d5"
+    },
+    {
+      "source": "crates/pal-vm/src/image/jpeg.rs",
+      "sha256": "7cc2e9d3056f76d23433d7069b80781deab6978a154cc571113929fdc311dd84",
+      "local": "src/native_vm/image/jpeg.rs",
+      "local_sha256": "7cc2e9d3056f76d23433d7069b80781deab6978a154cc571113929fdc311dd84"
+    },
+    {
+      "source": "crates/pal-vm/src/image/png.rs",
+      "sha256": "981b636a87f2af0dc50d3c4cd070814f606d42625d8a0fa76c86b9a30404d920",
+      "local": "src/native_vm/image/png.rs",
+      "local_sha256": "981b636a87f2af0dc50d3c4cd070814f606d42625d8a0fa76c86b9a30404d920"
+    },
+    {
+      "source": "crates/pal-vm/src/input.rs",
+      "sha256": "6ac3664bf78954d3ebe0c792f3119f8c34f0db06d47ffdf54f0a48ae54fe80b8",
+      "local": "src/native_vm/input.rs",
+      "local_sha256": "c12ddc4b9c5d025939852d3730015bd25e890af2c62c13992191c4d0557678a9"
+    },
+    {
+      "source": "crates/pal-vm/src/lib.rs",
+      "sha256": "6ea2fae5a2362af7740c86c46b046f4a123ed33c4ef7f290661a011cc4c5edde",
+      "local": "src/native_vm/mod.rs",
+      "local_sha256": "18c6dfb43c9827cda3858a7047a9246e263457ddec63f7d9358bc5363ed23781"
+    },
+    {
+      "source": "crates/pal-vm/src/list.rs",
+      "sha256": "77c76b705260c1241021dc99446b79c1ecd91bd996f2be859deec7266c329c36",
+      "local": "src/native_vm/list.rs",
+      "local_sha256": "77c76b705260c1241021dc99446b79c1ecd91bd996f2be859deec7266c329c36"
+    },
+    {
+      "source": "crates/pal-vm/src/memory.rs",
+      "sha256": "062e17565a1e71712672f249a5ab69ca5798bd1dd39d40ffd53d1a7db6045c76",
+      "local": "src/native_vm/memory.rs",
+      "local_sha256": "062e17565a1e71712672f249a5ab69ca5798bd1dd39d40ffd53d1a7db6045c76"
+    },
+    {
+      "source": "crates/pal-vm/src/msprite.rs",
+      "sha256": "b3bbcb533978442a0577b37d1e2410d32b5d7a4b2a10578ba72fe68f2f0a75ee",
+      "local": "src/native_vm/msprite.rs",
+      "local_sha256": "e01ab38c1181c8e1facf0802a2bed81f50c4cfb8ba9985f80da2524d6df81944"
+    },
+    {
+      "source": "crates/pal-vm/src/msprite/audio.rs",
+      "sha256": "70c45db8dea95b477b630ce7faf812776903d6be46bd9048a6e02d2637c80dff",
+      "local": "src/native_vm/msprite/audio.rs",
+      "local_sha256": "3c5ade5bafef9e343e5020ad1fb2339239b3368e0ad41d2e72ed4fb337e49522"
+    },
+    {
+      "source": "crates/pal-vm/src/msprite/mpeg.rs",
+      "sha256": "6513d984cbbc5f3fab4197bf7b4ad7a8af6e263b526b66581a64d5c2be76350c",
+      "local": "src/native_vm/msprite/mpeg.rs",
+      "local_sha256": "6513d984cbbc5f3fab4197bf7b4ad7a8af6e263b526b66581a64d5c2be76350c"
+    },
+    {
+      "source": "crates/pal-vm/src/platform_time.rs",
+      "sha256": "fef6b251f6da12cf91fdaa115600d7908bb7ef24191b7a40c574c8d2034748cc",
+      "local": "src/native_vm/platform_time.rs",
+      "local_sha256": "fef6b251f6da12cf91fdaa115600d7908bb7ef24191b7a40c574c8d2034748cc"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/mod.rs",
+      "sha256": "2cdb4820210df1118975876b08dc93fba4684c14e54b5607125326bdc9206f78",
+      "local": "src/native_vm/renderer/mod.rs",
+      "local_sha256": "4c3f675114105a1c3cea7fafa9567998c0609752e1ae9ef5998cd20fb8536615"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/raster_tests.rs",
+      "sha256": "5c508ad0d112d412bdd695cf5e02ebc10a8b35310d319eabb5975436ce584c0f",
+      "local": "src/native_vm/renderer/raster_tests.rs",
+      "local_sha256": "2ec007d0dadbd920c3458a02f276d7a25373f30dce8788341835afe0ee34a433"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shader.rs",
+      "sha256": "18075cf3d90777177d4c06ecd071214504fc10ee43dfdf6d4afa93fe05bbd165",
+      "local": "src/native_vm/renderer/shader.rs",
+      "local_sha256": "18075cf3d90777177d4c06ecd071214504fc10ee43dfdf6d4afa93fe05bbd165"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shaders/bicubic.wgsl",
+      "sha256": "fb4a62db3d2908589c58a939d3851a21cbb8e3dc8a9f3ce98facf4b05557beec",
+      "local": "src/native_vm/renderer/shaders/bicubic.wgsl",
+      "local_sha256": "fb4a62db3d2908589c58a939d3851a21cbb8e3dc8a9f3ce98facf4b05557beec"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shaders/draw_primitive_up_2d.wgsl",
+      "sha256": "0af00fac7b84ecd8d9995ab55abea4de94e2e28fcf5604b6d9bd4ab89aee702b",
+      "local": "src/native_vm/renderer/shaders/draw_primitive_up_2d.wgsl",
+      "local_sha256": "0af00fac7b84ecd8d9995ab55abea4de94e2e28fcf5604b6d9bd4ab89aee702b"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shaders/radial_blur.wgsl",
+      "sha256": "aacdffa0fd623098ee45ec78715767c730f7c53950a65d63356ede71995f136c",
+      "local": "src/native_vm/renderer/shaders/radial_blur.wgsl",
+      "local_sha256": "aacdffa0fd623098ee45ec78715767c730f7c53950a65d63356ede71995f136c"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shaders/raster.wgsl",
+      "sha256": "4321c68d6120624fa56f3d45d08b4e5e3b3b7459a40ab24ba78704121d608107",
+      "local": "src/native_vm/renderer/shaders/raster.wgsl",
+      "local_sha256": "4321c68d6120624fa56f3d45d08b4e5e3b3b7459a40ab24ba78704121d608107"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/shaders/raster_sw.wgsl",
+      "sha256": "f77ff0f1284dd2596e9bc355576c6d32a4d152dfaa326b7ada343522e1f005c7",
+      "local": "src/native_vm/renderer/shaders/raster_sw.wgsl",
+      "local_sha256": "f77ff0f1284dd2596e9bc355576c6d32a4d152dfaa326b7ada343522e1f005c7"
+    },
+    {
+      "source": "crates/pal-vm/src/renderer/wgpu_backend.rs",
+      "sha256": "1eb148160596f5e91be2d650a88ddba6537630e775db0905edc7c2bf097ac880",
+      "local": "src/native_vm/renderer/wgpu_backend.rs",
+      "local_sha256": "f94bbbde462fe8eb742ca09cb3cad611a20acadeaf6e383a82d928469d533e42"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime.rs",
+      "sha256": "e24c4b4c0ea5c33f17e22619d0acf13fecc06872adf554417aa671bef76b2da0",
+      "local": "src/native_vm/runtime.rs",
+      "local_sha256": "61957cb26a6276f9a1d1b332f7cb83c5151107ab87f05d1bf8a2a2cb2d3d6bc6"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/actions.rs",
+      "sha256": "4f490484f4c9b51bd341eb30ea0380cd76bd26fc9050b70d11dbf84fc574d46a",
+      "local": "src/native_vm/runtime/actions.rs",
+      "local_sha256": "6359978f52e273ac4597f98bf51c0d82f1632b9dfd66da745e1361842fae3426"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/actions/snapshot.rs",
+      "sha256": "b615c12523c36688d65a0626e6bbcbab1db16f01024a2a7d118acbf200fcefc9",
+      "local": "src/native_vm/runtime/actions/snapshot.rs",
+      "local_sha256": "a8cda93a394abbb180edd36e33832d59ffebf1eeb274203fbae5ab8fcc8b1df2"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/bgv.rs",
+      "sha256": "e2dd6bd5206eba589bd7871a99a3fd2117520ec8ed3fa7723175e7615dfd2198",
+      "local": "src/native_vm/runtime/bgv.rs",
+      "local_sha256": "9da4d75a2c1afae3eeb0878a3f8c724ff28bdc67dfe402c5268b11b4a10567a5"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/button_extensions.rs",
+      "sha256": "704ec6d96ba16ae51c422f1de82cb65972478869215c6f79b927234b2688fa92",
+      "local": "src/native_vm/runtime/button_extensions.rs",
+      "local_sha256": "704ec6d96ba16ae51c422f1de82cb65972478869215c6f79b927234b2688fa92"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/button_mode_tests.rs",
+      "sha256": "4e81e0e77777020e63d12b1b77446482e85a93d02c4ee982e93ac450bd77c493",
+      "local": "src/native_vm/runtime/button_mode_tests.rs",
+      "local_sha256": "2e94db66356398738dd5488ba848ebc988933b5814490f557fbc1b8a9f19020a"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/buttons.rs",
+      "sha256": "560fe4c190b5675187a583185314c299d191cfcd373ec612ba6f2c416f6b8e41",
+      "local": "src/native_vm/runtime/buttons.rs",
+      "local_sha256": "724203448377f216a5e9b1a2fd4c7c371f6a760c73d94bbeac71ee86e58a9925"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/children.rs",
+      "sha256": "1a7b6becd450d0d908fc1eb8dd4070bab4f584c7257b3645e088ed77ffb3b3cf",
+      "local": "src/native_vm/runtime/children.rs",
+      "local_sha256": "ede25455dea2baec15bba998097f9edb47438b337c5256e4f1e54d64f115189d"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/font_resource.rs",
+      "sha256": "5de6fcc38bb65c0a88d726450dbbd578b4c28e6ebc5f05bdf5891defed8e031a",
+      "local": "src/native_vm/runtime/font_resource.rs",
+      "local_sha256": "5de6fcc38bb65c0a88d726450dbbd578b4c28e6ebc5f05bdf5891defed8e031a"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/history_icons.rs",
+      "sha256": "92a7c346f835bbf69ca553a9a8f9cdf4fc359207c1abdf90403587329ab16539",
+      "local": "src/native_vm/runtime/history_icons.rs",
+      "local_sha256": "92a7c346f835bbf69ca553a9a8f9cdf4fc359207c1abdf90403587329ab16539"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/history_navigation.rs",
+      "sha256": "9d8f4bb5a85711f99b478f3616f57efddc479114fcedbea68e11457b8d49391b",
+      "local": "src/native_vm/runtime/history_navigation.rs",
+      "local_sha256": "19ddaedd98cdc609c809d377a43564eaf26254419cb9ae32d67e670195e22677"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/history_query.rs",
+      "sha256": "7c3683e92a9a79e53f2c5e56d4d1132e4b6c749c1f1a5eb2f15aff55a70937a5",
+      "local": "src/native_vm/runtime/history_query.rs",
+      "local_sha256": "7c3683e92a9a79e53f2c5e56d4d1132e4b6c749c1f1a5eb2f15aff55a70937a5"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/host_checkpoint.rs",
+      "sha256": "0a25a429e503e8fe786f159c3268578c1abdb43eed55a1197bcaba733c4cbd05",
+      "local": "src/native_vm/runtime/host_checkpoint.rs",
+      "local_sha256": "0a25a429e503e8fe786f159c3268578c1abdb43eed55a1197bcaba733c4cbd05"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/host_queries.rs",
+      "sha256": "034cf2b662a2b92e0f923f4a7fb4fb5d6ca8b1b94f148e39f5f41b651c1ce35e",
+      "local": "src/native_vm/runtime/host_queries.rs",
+      "local_sha256": "034cf2b662a2b92e0f923f4a7fb4fb5d6ca8b1b94f148e39f5f41b651c1ce35e"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/input_control.rs",
+      "sha256": "a04e3a3c241a0a8bc67a2b2c88d4637fba6cee6ae72b7fc98d12cceb129660f2",
+      "local": "src/native_vm/runtime/input_control.rs",
+      "local_sha256": "44156553e88f5835c4357fb396d4bbc1b83dbc6b69b7e8f0928163d545b7b769"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/movies.rs",
+      "sha256": "84c786e052ef975a070447f637ba6cf1918fe2d258b67e3ee017aca82a1b1fc1",
+      "local": "src/native_vm/runtime/movies.rs",
+      "local_sha256": "f26f0847013107a8bd28e93dcb7681f004e981c78207f69f65da3a261ba9276a"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/native_helpers.rs",
+      "sha256": "94020caafb0d8f729faa9760b617031b28687d0f690a17f13ce6b50297171577",
+      "local": "src/native_vm/runtime/native_helpers.rs",
+      "local_sha256": "94020caafb0d8f729faa9760b617031b28687d0f690a17f13ce6b50297171577"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/native_save.rs",
+      "sha256": "f44734069b07d3ccc4186af6aba79755c359e68c53eb299f991a2aae1578c142",
+      "local": "src/native_vm/runtime/native_save.rs",
+      "local_sha256": "93bf159014d5172b93ac838123ff8e0c8290bdc440149456132eeb744a2a13c8"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/primary_aliases.rs",
+      "sha256": "98ba9d80bf78709244f2ce87bac11bef7989a26ac3c22d118c7d9f27b7c50303",
+      "local": "src/native_vm/runtime/primary_aliases.rs",
+      "local_sha256": "98ba9d80bf78709244f2ce87bac11bef7989a26ac3c22d118c7d9f27b7c50303"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/registered_audio.rs",
+      "sha256": "99ffc015ed878597f693b40839309e6b805651bf6268023e3bf94b9606690e83",
+      "local": "src/native_vm/runtime/registered_audio.rs",
+      "local_sha256": "99ffc015ed878597f693b40839309e6b805651bf6268023e3bf94b9606690e83"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/registered_images.rs",
+      "sha256": "7cf1f0dea7b106380ccaaaf282df56869aa25fb6a7d72f0fdf54b3e44117dfdc",
+      "local": "src/native_vm/runtime/registered_images.rs",
+      "local_sha256": "7cf1f0dea7b106380ccaaaf282df56869aa25fb6a7d72f0fdf54b3e44117dfdc"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/registered_primary_aliases.rs",
+      "sha256": "5bb1066f34a99361f0319d93ce26e2fd6e025823e06088a02fd7645d35478d61",
+      "local": "src/native_vm/runtime/registered_primary_aliases.rs",
+      "local_sha256": "5bb1066f34a99361f0319d93ce26e2fd6e025823e06088a02fd7645d35478d61"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/registered_system.rs",
+      "sha256": "11f0988607df5c093fdd27a23417f0dc184824dc5b8f2de516edfa94c16172e8",
+      "local": "src/native_vm/runtime/registered_system.rs",
+      "local_sha256": "11f0988607df5c093fdd27a23417f0dc184824dc5b8f2de516edfa94c16172e8"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/registered_tests.rs",
+      "sha256": "9aa80b9f834b2a56a4b9aa18ea2574310e8cde330e7378c7dcfc9858a4fa30fd",
+      "local": "src/native_vm/runtime/registered_tests.rs",
+      "local_sha256": "4581f702546718b1e72a1c95c93d0f5d0076ee7d27fcdffd9d543e1bdd3f7657"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/select.rs",
+      "sha256": "6122e3da48df2f4b7d6ff7960e70ec32247a8de9fadb7c02010e29ea191b8526",
+      "local": "src/native_vm/runtime/select.rs",
+      "local_sha256": "2fcee93c6bd432edb6b22976a9f982f9a7bbdf01fc78c89d3a7499efbb82226f"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/sprite_surface.rs",
+      "sha256": "8c2580711d021bda14a844b424d06861352abf842206a1f1e3648ff0fce5f537",
+      "local": "src/native_vm/runtime/sprite_surface.rs",
+      "local_sha256": "8c2580711d021bda14a844b424d06861352abf842206a1f1e3648ff0fce5f537"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/text_animation.rs",
+      "sha256": "697f7633e6f4fc66079d0ebb606296b18a9663e92d825721de813f59eca4693a",
+      "local": "src/native_vm/runtime/text_animation.rs",
+      "local_sha256": "697f7633e6f4fc66079d0ebb606296b18a9663e92d825721de813f59eca4693a"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/tips.rs",
+      "sha256": "fbb7b7a9087e4f7b6a4dafd3ccd221f7c8859f617c61b278dbfbac0a221f06c0",
+      "local": "src/native_vm/runtime/tips.rs",
+      "local_sha256": "fbb7b7a9087e4f7b6a4dafd3ccd221f7c8859f617c61b278dbfbac0a221f06c0"
+    },
+    {
+      "source": "crates/pal-vm/src/runtime/ui_snapshot.rs",
+      "sha256": "32065231469534d09a9c8dc5ff9d8792d1a69d2aeb355e7f641935b272222fba",
+      "local": "src/native_vm/runtime/ui_snapshot.rs",
+      "local_sha256": "32065231469534d09a9c8dc5ff9d8792d1a69d2aeb355e7f641935b272222fba"
+    },
+    {
+      "source": "crates/pal-vm/src/save_format.rs",
+      "sha256": "b16f0c0fc92b42b165f02ac0769b7c077ce79037326c96a513ee1abe7a67a9d2",
+      "local": "src/native_vm/save_format.rs",
+      "local_sha256": "905859a31add22730f229d691410dc4de62f5ff1382fcda16c816a20a3bf68ba"
+    },
+    {
+      "source": "crates/pal-vm/src/scene.rs",
+      "sha256": "f756aa808da51fded12383bb9976ff218716b53d442b897f676a9d7f7250d06b",
+      "local": "src/native_vm/scene.rs",
+      "local_sha256": "8ed8de21ef12cc4ea0db44a4fa571da5d1b3b84801239c487701f7367621594d"
+    },
+    {
+      "source": "crates/pal-vm/src/scene/blend.rs",
+      "sha256": "56006d03cf0f047d6c556bfe5605b1c02c888d6541695a705042e904645ce318",
+      "local": "src/native_vm/scene/blend.rs",
+      "local_sha256": "adb6036858e609a5e56fd6837fbc50f34e4cdfb5e8370d6e71b2f6d031ceb1aa"
+    },
+    {
+      "source": "crates/pal-vm/src/sena.rs",
+      "sha256": "d037676821ac134ea50e3488a90a8a48130c47bfefa617db8dfc1d5e0e91fd6c",
+      "local": "src/native_vm/sena.rs",
+      "local_sha256": "02b519d87255c0df8653db87603c7787ef2a1e270269c8b5bd500620093e4500"
+    },
+    {
+      "source": "crates/pal-vm/src/sprite.rs",
+      "sha256": "470c673359e48c175cf18bdc38b8e4491cdd54905bbf5ae27eec37a373d22bbd",
+      "local": "src/native_vm/sprite.rs",
+      "local_sha256": "192228adbcd908ffc33cab023d711a04778b90c7e91b10e24812a11d96a43d80"
+    },
+    {
+      "source": "crates/pal-vm/src/sprite/channel_copy.rs",
+      "sha256": "1f4b5a819c41c26d4fead55e17b4e83941f388f8a498db55aaf1cc04f2cab9ea",
+      "local": "src/native_vm/sprite/channel_copy.rs",
+      "local_sha256": "1f4b5a819c41c26d4fead55e17b4e83941f388f8a498db55aaf1cc04f2cab9ea"
+    },
+    {
+      "source": "crates/pal-vm/src/sprite/filter_tables.rs",
+      "sha256": "b82a166f88c03893da78dc126c5aa9c2fbb83fab433052b5e1a5cd3946970bd1",
+      "local": "src/native_vm/sprite/filter_tables.rs",
+      "local_sha256": "b82a166f88c03893da78dc126c5aa9c2fbb83fab433052b5e1a5cd3946970bd1"
+    },
+    {
+      "source": "crates/pal-vm/src/sprite/filters.rs",
+      "sha256": "d83a98c13a922d8a8f20c141e657e916663a75fa9c4da410a046bba8cf349c06",
+      "local": "src/native_vm/sprite/filters.rs",
+      "local_sha256": "d83a98c13a922d8a8f20c141e657e916663a75fa9c4da410a046bba8cf349c06"
+    },
+    {
+      "source": "crates/pal-vm/src/sprite/target_render.rs",
+      "sha256": "61f05c2dca0f0c6f0f40a87bf5025a74d0767e75a7dc1dfa88699938fb8755d7",
+      "local": "src/native_vm/sprite/target_render.rs",
+      "local_sha256": "f5aa918c3f4190e01d55e1500f11cc969eff4da4234e801bcd7b9bb96c36a511"
+    },
+    {
+      "source": "crates/pal-vm/src/system.rs",
+      "sha256": "f20875cdd851b178af6dcf1ba983e7b5a2941b12f4bf888db96a2a90e0e6e1d6",
+      "local": "src/native_vm/system.rs",
+      "local_sha256": "f20875cdd851b178af6dcf1ba983e7b5a2941b12f4bf888db96a2a90e0e6e1d6"
+    },
+    {
+      "source": "crates/pal-vm/src/task.rs",
+      "sha256": "9acb9891d62cad04542f400745d74d8c4ddde4a6c9082cbd8447b1d4d22934de",
+      "local": "src/native_vm/task.rs",
+      "local_sha256": "4618c71dd9d1781671506ee8c82f9350ea1b663ee00b5736cd70848a3e863d03"
+    },
+    {
+      "source": "crates/pal-vm/src/wasm_entry.rs",
+      "sha256": "df42148a135ed9e16f74deb3d23aa3cd29abf49a55f3f667a49193db57a9bfe1",
+      "local": "src/native_vm/wasm_entry.rs",
+      "local_sha256": "60b9aec96b9e57b1dd25d49c63f39755c581b33636278b18a2c1119392e0de96"
+    }
+  ]
+}

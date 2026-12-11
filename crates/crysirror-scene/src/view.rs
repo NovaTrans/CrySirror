@@ -517,6 +517,16 @@ impl Default for RasterQuality {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
+    /// Sparse projection of authored detail normals onto visible receiver positions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_normals: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>,
+    /// Shared 64×64 R8 UV mask, four texels per word, x first.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub drawable_uv_mask: Option<std::sync::Arc<Vec<u32>>>,
+    /// World-space mirror plane (n·x+w=0) for surfaces requesting the
+    /// camera-projected reflection buffer; never a global environment reflection.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub planar_reflection: Option<[f32;4]>,
     /// Equirectangular Radiance `.hdr` asset for image-based lighting and the
     /// sky. `None` uses a procedural gradient sky.
     #[serde(default)]
@@ -612,6 +622,9 @@ fn bloom() -> f32 {
 impl Default for Environment {
     fn default() -> Self {
         Self {
+            projected_normals: None,
+            drawable_uv_mask: None,
+            planar_reflection: None,
             hdr: None,
             intensity: 1.,
             rotation_degrees: 0.,
@@ -642,6 +655,8 @@ impl Default for Environment {
 }
 impl Environment {
     pub fn validate(&self) -> Result<()> {
+        ensure!(self.drawable_uv_mask.as_ref().is_none_or(|p|p.len()==1024),"invalid drawable UV mask");
+        if let Some(p) = &self.projected_normals { p.validate()?; }
         if let Some(quality) = self.raster_quality {
             ensure!(
                 matches!(quality.samples, 1 | 2 | 4 | 8)
@@ -693,6 +708,7 @@ impl Environment {
         if let Some(g) = &self.ray_traced_gi {
             g.validate()?;
         }
+        ensure!(self.planar_reflection.is_none_or(|p|p.iter().all(|v|v.is_finite()) && p[..3].iter().map(|x|x*x).sum::<f32>()>1e-10),"invalid reflection plane");
         if let Some(r) = &self.reflections {
             r.validate()?;
         }

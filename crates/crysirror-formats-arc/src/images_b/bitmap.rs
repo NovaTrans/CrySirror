@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layout/alpha compatibility port of pinned microsoft/bmp and truevision/tga.
+// BMP and TGA layout and alpha handling.
 use super::util::*;
 use anyhow::{bail, ensure, Context, Result};
 use crysirror_image::{rgba_len, ImageSurface};

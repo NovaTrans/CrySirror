@@ -27,7 +27,7 @@
 //! (SATD-nd-retail-runtime).
 use crate::dc::{Dc, sid};
 use crate::script::{MAX_ARGS, Natives, Outcome, Status, Thread};
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context, Result, bail, ensure};
 
 pub const TYPE_BLEND: u32 = 0xb249_ac72;
 pub const TYPE_SELECT: u32 = 0x1c3f_471c;
@@ -67,19 +67,24 @@ pub struct Graph {
     pub movement_types: Vec<u32>,
     /// Weapon `StringId` by index.
     pub weapons: Vec<u32>,
+    pub(crate) foot_pose: Option<crate::scene::AnklePose>,
 }
 
 /// `lerp-scale`, `minmax` and `angle-mod`, the only natives the tree
 /// lambdas call (PPU 0x1416cc, 0x14ab64 and 0x2db59c).
-struct TreeNatives {
+#[derive(Default)]
+struct TreeNatives<'a> {
+    motion: Option<&'a std::collections::HashMap<u32, crate::player::ClipInfo>>,
+    feet: Option<[glam::Vec3; 2]>,
     errors: Vec<String>,
 }
 
+const PHASE_NAMES: [&str; 4] = ["calc-start-phase", "calc-start-phase-range", "calc-start-phase-max-frames", "calc-new-phase-from-speed"];
 const LERP_SCALE: u32 = 0;
 const MINMAX: u32 = 1;
 const ANGLE_MOD: u32 = 2;
 
-impl Natives for TreeNatives {
+impl Natives for TreeNatives<'_> {
     fn call(&mut self, _dc: &mut Dc, id: u32, a: &[u32; MAX_ARGS], argc: u32) -> Result<(u32, Status)> {
         let f = |i: usize| f32::from_bits(a[i]);
         let v = match (id, argc) {
@@ -102,6 +107,12 @@ impl Natives for TreeNatives {
                     r - 360.
                 }
             }
+            (3..=6, _) => {
+                let motion = self.motion.context("phase callback without player clips")?;
+                let op = crate::player::phase_native(sid(PHASE_NAMES[(id - 3) as usize])).unwrap();
+                op.evaluate(&a[..argc as usize], |id| motion.get(&id), || self.feet)?
+            }
+            (7, 2) => f(0) * f(1),
             _ => bail!("anim tree native {id} with {argc} arguments"),
         };
         Ok((v.to_bits(), Status::Continue))
@@ -113,8 +124,10 @@ impl Natives for TreeNatives {
             Some(MINMAX)
         } else if s == sid("angle-mod") {
             Some(ANGLE_MOD)
+        } else if s == sid("from-ups") {
+            Some(7)
         } else {
-            None
+            PHASE_NAMES.iter().position(|n| sid(n) == s).map(|i| 3 + i as u32)
         }
     }
     fn error(&mut self, message: String) {
@@ -160,7 +173,7 @@ impl Graph {
         }
         let info = dc.mem.alloc(INFO_BYTES)?;
         let instance = dc.mem.alloc(INSTANCE_BYTES)?;
-        Ok(Self { dc, module: sid(name), info, instance, movement_types, weapons })
+        Ok(Self { dc, module: sid(name), info, instance, movement_types, weapons, foot_pose: None })
     }
 
     pub fn movement_index(&self, name: u32) -> Option<u32> {
@@ -234,9 +247,21 @@ impl Graph {
     }
 
     fn call(&mut self, lambda: u32, args: &[u32]) -> Result<u32> {
-        let mut natives = TreeNatives { errors: Vec::new() };
+        let mut natives = TreeNatives::default();
+        self.call_with(lambda, args, &mut natives)
+    }
+
+    pub(crate) fn state_phase(&mut self, s: &crate::anim_state::State, enter: bool, clips: &std::collections::HashMap<u32, crate::player::ClipInfo>, phase: f32, rate: f32, dt: f32) -> Result<f32> {
+        let feet = if enter { self.foot_pose.as_ref().and_then(|p| p.sample()) } else { None };
+        let mut natives = TreeNatives { errors: Vec::new(), motion: Some(clips), feet };
+        let args = [s.address, self.info, self.instance, phase.to_bits(), rate.to_bits(), dt.to_bits()];
+        let (lambda, args) = if enter { (s.entry_phase, &args[..4]) } else { (s.update_phase, &args[..]) };
+        Ok(f32::from_bits(self.call_with(lambda, args, &mut natives)?))
+    }
+
+    fn call_with(&mut self, lambda: u32, args: &[u32], natives: &mut TreeNatives<'_>) -> Result<u32> {
         let mut thread = Thread::new(&self.dc, lambda, args)?;
-        match thread.run(&mut self.dc, &mut natives)? {
+        match thread.run(&mut self.dc, natives)? {
             Outcome::Returned(v) if natives.errors.is_empty() => Ok(v),
             Outcome::Returned(_) => bail!("anim tree lambda: {}", natives.errors.join("; ")),
             other => bail!("anim tree lambda ended with {other:?}"),
@@ -246,10 +271,14 @@ impl Graph {
     /// Evaluate a state's tree into weighted clips (`additive` tells which
     /// clips hold deltas). Leaves of the same clip are merged.
     pub fn evaluate(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
-        let zero = vec![0u8; INFO_BYTES];
+        self.set_inputs(inputs)?;
+        self.evaluate_loaded(node, inputs, additive)
+    }
+
+    pub(crate) fn set_inputs(&mut self, inputs: &Inputs) -> Result<()> {
         for (block, len) in [(self.info, INFO_BYTES), (self.instance, INSTANCE_BYTES)] {
             for o in (0..len as u32).step_by(4) {
-                self.dc.mem.write_u32(block + o, u32::from_be_bytes(zero[..4].try_into()?))?;
+                self.dc.mem.write_u32(block + o, 0)?;
             }
         }
         for (o, v) in &inputs.info {
@@ -260,6 +289,10 @@ impl Graph {
             ensure!((*o as usize) + 4 <= INSTANCE_BYTES, "anim instance offset");
             self.dc.mem.write_u32(self.instance + o, *v)?;
         }
+        Ok(())
+    }
+
+    fn evaluate_loaded(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
         let mut out = Vec::new();
         self.node(node, 1., inputs.phase, additive, 0, &mut out)?;
         let mut merged: Vec<Leaf> = Vec::with_capacity(out.len());
@@ -316,7 +349,7 @@ mod tests {
         for (i, v) in args.iter().enumerate() {
             a[i] = v.to_bits();
         }
-        let mut n = TreeNatives { errors: Vec::new() };
+        let mut n = TreeNatives::default();
         f32::from_bits(n.call(&mut Dc::default(), id, &a, args.len() as u32).unwrap().0)
     }
 
@@ -330,7 +363,7 @@ mod tests {
         assert_eq!(call(ANGLE_MOD, &[270.]), -90.);
         assert_eq!(call(ANGLE_MOD, &[-540.]), -180.);
         assert_eq!(call(ANGLE_MOD, &[90.]), 90.);
-        let n = TreeNatives { errors: Vec::new() };
+        let n = TreeNatives::default();
         assert_eq!(n.lookup(sid("lerp-scale")), Some(LERP_SCALE));
         assert_eq!(n.lookup(sid("set-walk-type")), None);
     }

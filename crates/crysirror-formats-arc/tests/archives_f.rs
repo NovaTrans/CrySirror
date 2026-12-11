@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored native-layout fixtures; no title data, fonts, or key catalogue.
 use crysirror_core::{
     service::{AssetReader, MemoryAssetReader},

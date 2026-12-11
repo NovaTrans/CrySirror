@@ -39,6 +39,7 @@ pub const PAT_NO_STAND: u32 = 1 << 7;
 pub const PAT_PASS_THRU: u32 = 1 << 10;
 pub const PAT_CAM_PASS_THRU: u32 = 1 << 13;
 pub const PAT_WATER: u32 = 1 << 14;
+pub const PAT_SNOW: u32 = 1 << 17;
 pub const PAT_NO_EDGE_GRAB: u32 = 1 << 27;
 
 /// Surface type names by PAT bits 0–5 (the EBOOT's name table at
@@ -69,9 +70,20 @@ pub struct Edge {
     pub n0: Vec3,
     /// Edge: wall (front) normal; corner: wall normal B.
     pub n1: Vec3,
-    pub prev: Option<u16>,
-    pub next: Option<u16>,
+    pub prev: Option<usize>,
+    pub next: Option<usize>,
     pub flags: u16,
+}
+
+/// Links in a native feature database start at zero. Preserve that namespace
+/// when joining databases from multiple joints or level packages.
+pub(crate) fn append_edges(destination: &mut Vec<Edge>, source: &[Edge]) {
+    let base = destination.len();
+    destination.extend(source.iter().map(|edge| Edge {
+        prev: edge.prev.map(|index| base + index),
+        next: edge.next.map(|index| base + index),
+        ..*edge
+    }));
 }
 
 /// Edge flags (`sub_62EC50` prints them): `EdgeNoSwing` 0x1,
@@ -92,10 +104,16 @@ pub struct FeatureDb {
     pub corners: Vec<Edge>,
 }
 
+impl Edge {
+    pub(crate) fn transformed(self, m: Mat4) -> Self {
+        Self { p0: m.transform_point3(self.p0), p1: m.transform_point3(self.p1),
+            n0: m.transform_vector3(self.n0).normalize_or_zero(), n1: m.transform_vector3(self.n1).normalize_or_zero(), ..self }
+    }
+}
+
 impl FeatureDb {
     pub fn transformed(&self, m: Mat4) -> Self {
-        let tf = |e: &Edge| Edge { p0: m.transform_point3(e.p0), p1: m.transform_point3(e.p1), n0: m.transform_vector3(e.n0).normalize_or_zero(), n1: m.transform_vector3(e.n1).normalize_or_zero(), ..*e };
-        Self { edges: self.edges.iter().map(tf).collect(), corners: self.corners.iter().map(tf).collect() }
+        Self { edges: self.edges.iter().map(|e| e.transformed(m)).collect(), corners: self.corners.iter().map(|e| e.transformed(m)).collect() }
     }
 }
 
@@ -103,6 +121,12 @@ impl FeatureDb {
 /// art-group (prop) or world (level) frame.
 #[derive(Clone, Debug, Default)]
 pub struct Object {
+    /// hkpRigidBody embedded motion discriminator (+0xe8); absent for level geometry.
+    pub motion_type: Option<u8>,
+    pub mass_frame: Option<crate::prop_motion::MassFrame>,
+    /// For an articulated body: source-animation joint and fixed-body attachments.
+    pub attachments: Vec<crate::prop_motion::Attachment>,
+    pub render_joint: Option<crate::prop_motion::DrivenJoint>,
     pub joint: Option<usize>,
     pub triangles: Vec<Triangle>,
     pub features: FeatureDb,
@@ -115,7 +139,10 @@ pub fn feature_db(p: &Loaded, at: usize) -> Result<FeatureDb> {
     let (edges, corners) = (p.u32(at + 4)?, p.u32(at + 12)?);
     ensure!(edges <= MAX_FEATURES && corners <= MAX_FEATURES, "ND feature count");
     let v = |o: usize| -> Result<Vec3> { Ok(Vec3::new(p.f32(o)?, p.f32(o + 4)?, p.f32(o + 8)?)) };
-    let link = |x: u16| (x != 0xffff).then_some(x);
+    let link = |index: u16| -> Result<Option<usize>> {
+        ensure!(index == u16::MAX || u32::from(index) < edges, "ND edge link outside feature database");
+        Ok((index != u16::MAX).then_some(usize::from(index)))
+    };
     let edges = if edges == 0 {
         Vec::new()
     } else {
@@ -123,7 +150,7 @@ pub fn feature_db(p: &Loaded, at: usize) -> Result<FeatureDb> {
         (0..edges as usize)
             .map(|i| {
                 let e = base + 64 * i;
-                Ok(Edge { p0: v(e)?, p1: v(e + 0xc)?, n0: v(e + 0x18)?, n1: v(e + 0x24)?, prev: link(p.u16(e + 0x38)?), next: link(p.u16(e + 0x3a)?), flags: p.u16(e + 0x3c)? })
+                Ok(Edge { p0: v(e)?, p1: v(e + 0xc)?, n0: v(e + 0x18)?, n1: v(e + 0x24)?, prev: link(p.u16(e + 0x38)?)?, next: link(p.u16(e + 0x3a)?)?, flags: p.u16(e + 0x3c)? })
             })
             .collect::<Result<_>>()?
     };
@@ -199,7 +226,7 @@ impl<'a> Packfile<'a> {
         Ok(Self { b, pointers, classes, root })
     }
     fn ptr(&self, at: usize) -> Result<usize> {
-        self.pointers.get(&at).copied().context("ND Havok pointer")
+        self.pointers.get(&at).copied().with_context(|| format!("ND Havok pointer at {at:#x}"))
     }
     fn u32(&self, at: usize) -> Result<u32> {
         be32(self.b, at)
@@ -217,10 +244,101 @@ impl<'a> Packfile<'a> {
         Ok((if n == 0 { 0 } else { self.ptr(at)? }, n))
     }
 
+    fn is_convex(&self,at:usize,depth:usize)->bool {
+        match self.classes.get(&at).map(String::as_str) {
+            Some("hkpBoxShape"|"hkpConvexVerticesShape")=>true,
+            Some("hkpConvexTranslateShape") if depth<16=>self.ptr(at+0x18).is_ok_and(|c|self.is_convex(c,depth+1)),
+            _=>false,
+        }
+    }
+    fn gadget(&self, s:&crate::skeleton::Skeleton)->Result<crate::gadget::Definition>{
+        use crate::gadget::{Definition,Body,Cone};
+        let class=|o:usize,n:&str| self.classes.get(&o).is_some_and(|v|v==n);
+        let (&rag,_)=self.classes.iter().find(|(_,v)|v.as_str()=="hkaRagdollInstance").context("accessory ragdoll")?;
+        let (list,n)=self.array(rag+8)?; ensure!(n>1 && n<=128,"accessory body count");
+        let (ix,nj)=self.array(rag+32)?;let es=self.ptr(rag+44)?;
+        let (&mapper,_)=self.classes.iter().find(|(o,n)|n.as_str()=="hkaSkeletonMapperData"&&self.pointers.get(o)==Some(&es)).context("accessory render mapper")?;
+        let (maps,nm)=self.array(mapper+8)?;
+        let matrix=|o:usize| -> Result<Mat4> { Ok(Mat4::from_cols(self.vec3(o)?.extend(0.),self.vec3(o+16)?.extend(0.),self.vec3(o+32)?.extend(0.),self.vec3(o+48)?.extend(1.))) };
+        let body_ptrs=(0..n).map(|i|self.ptr(list+4*i)).collect::<Result<Vec<_>>>()?;
+        let mut bodies=vec![];
+        for (i,&r) in body_ptrs.iter().enumerate(){
+            let shape=self.ptr(r+16)?;ensure!(class(r,"hkpRigidBody")&&class(shape,"hkpCapsuleShape"),"unsupported accessory shape");
+            let j=(0..nj).find(|j|self.u32(ix+4*j).ok()==Some(i as u32)).context("accessory ragdoll bone")?;
+            let e=(0..nm).map(|m|maps+64*m).find(|e|self.b.get(*e..*e+2)==Some(&(j as u16).to_be_bytes())).context("accessory mapped bone")?;
+            let render=u16::from_be_bytes(self.b[e+2..e+4].try_into()?) as usize;
+            ensure!(render<s.names.len(),"accessory mapper joint out of render rig");
+            let inv=self.f32(r+428)?;let bind=matrix(r+0xf0)?;let radius=self.f32(shape+16)?;
+            ensure!(inv.is_finite()&&inv>=0.&&radius>0.&&radius.is_finite()&&bind.is_finite(),"accessory body data");
+            bodies.push(Body{joint:render,bind,mass:(inv>0.).then(||inv.recip()),ends:[self.vec3(shape+32)?,self.vec3(shape+48)?],radius});
+        }
+        let(c,nc)=self.array(rag+20)?;let mut cones=vec![];
+        for i in 0..nc {
+            let slot=c+4*i;
+            let Some(&c)=self.pointers.get(&slot) else {ensure!(self.u32(slot)?==0,"invalid accessory constraint slot");continue};
+            let d=self.ptr(c+12)?;
+            ensure!(class(d,"hkpRagdollConstraintData")&&self.b[d+16..d+18]==[0,2],"unsupported accessory constraint");
+            let indices=[self.ptr(c+20)?,self.ptr(c+24)?].map(|v|body_ptrs.iter().position(|b|*b==v));
+            let [Some(a),Some(b)]=indices else {anyhow::bail!("accessory joint body reference")};
+            let twist=[self.f32(d+0x104)?,self.f32(d+0x108)?];let swing=self.f32(d+0x11c)?;
+            let plane=[self.f32(d+0x12c)?,self.f32(d+0x130)?];
+            // These three hair constraints all have a plane range enclosing
+            // their cone. A narrower independent plane needs a different solver.
+            ensure!(plane[0]<=-swing&&swing<=plane[1]&&self.b[d+0xa2]==0,"unsupported independent plane or angular motor");
+            cones.push(Cone{ab:[a,b],frames:[matrix(d+32)?,matrix(d+96)?],twist,swing});
+        }
+        Ok(Definition{bodies,cones,parents:s.parents.clone(),names:s.names.clone(),bind:s.inverse_bind.iter().map(|m|Mat4::from_cols_array(m).inverse()).collect()})
+    }
+
+    /// Read the fixed/dynamic pairs and their mapper, not every coincident
+    /// rigid body in an HK stream. Unsupported constraint models are left
+    /// alone, never launched as unconstrained debris.
+    fn suspended_prop(&self,s:&crate::skeleton::Skeleton)->Result<Vec<Object>> {
+        use crate::prop_motion::{MassFrame,Attachment,DrivenJoint};
+        let Some((&rag,_))=self.classes.iter().find(|(_,c)|c.as_str()=="hkaRagdollInstance") else{return Ok(vec![])};
+        let (bodies,n)=self.array(rag+8)?; if n!=2 {return Ok(vec![])}
+        let body=[self.ptr(bodies)?,self.ptr(bodies+4)?];
+        let frame=|r:usize|->Result<Mat4> {Ok(Mat4::from_cols(self.vec3(r+0xf0)?.extend(0.),self.vec3(r+0x100)?.extend(0.),
+            self.vec3(r+0x110)?.extend(0.),self.vec3(r+0x120)?.extend(1.)))};
+        let Some(i)=body.iter().position(|&r|self.f32(r+428).is_ok_and(|f|f>0.)) else{return Ok(vec![])};
+        let (r,f)=(body[i],body[1-i]); if self.f32(f+428)?!=0. {return Ok(vec![])}
+        let (constraints,nc)=self.array(rag+0x14)?; if nc==0||nc>64{return Ok(vec![])}
+        let mut attachments=vec![];
+        for ci in 0..nc {
+            let c=self.ptr(constraints+4*ci)?;let d=self.ptr(c+0xc)?;
+            if self.classes.get(&d).map(String::as_str)!=Some("hkpStiffSpringConstraintData")
+                || self.b.get(d+0x10..d+0x12)!=Some(&[0,3]) || self.b.get(d+0x40..d+0x42)!=Some(&[0,6]) {return Ok(vec![])}
+            let (a,b)=(self.ptr(c+0x14)?,self.ptr(c+0x18)?);
+            let (pa,pb)=match (a,b){(a,b) if a==r&&b==f=>(0x20,0x30),(a,b) if a==f&&b==r=>(0x30,0x20),_=>return Ok(vec![])};
+            let rest=self.f32(d+0x44)?; ensure!(rest.is_finite()&&rest>0.,"invalid stiff spring length");
+            attachments.push(Attachment{at:self.vec3(d+pa)?,fixed:frame(f)?.transform_point3(self.vec3(d+pb)?),rest});
+        }
+        // ragdoll bones → rigid-body indices, then FromRagdollMapping
+        // (skeleton A = embedded ragdoll, B = external animation skeleton).
+        let (indices,nj)=self.array(rag+0x20)?;
+        let Some(rag_joint)=(0..nj).find(|j|self.u32(indices+4*j).ok()==Some(i as u32)) else{return Ok(vec![])};
+        let embedded=self.ptr(rag+0x2c)?;
+        let Some((&mapper,_))=self.classes.iter().find(|(m,c)|c.as_str()=="hkaSkeletonMapperData"&&self.pointers.get(&(**m))==Some(&embedded)) else{return Ok(vec![])};
+        let (maps,nmap)=self.array(mapper+8)?;
+        let Some(entry)=(0..nmap).map(|k|maps+64*k).find(|e|self.b.get(*e..e+2)==Some(&(rag_joint as u16).to_be_bytes()))else{return Ok(vec![])};
+        let j=u16::from_be_bytes(self.b[entry+2..entry+4].try_into()?) as usize;
+        let Some(name)=s.names.get(j)else{return Ok(vec![])};
+        let bind=frame(r)?;
+        let mass=MassFrame{convex:self.is_convex(self.ptr(r+0x10)?,0),bind,local_center:self.vec3(r+368)?,inverse_inertia:self.vec3(r+416)?,inverse_mass:self.f32(r+428)?};
+        let mut triangles=vec![];self.shape(self.ptr(r+0x10)?,bind,&mut triangles,0)?;
+        let joint_bind=Mat4::from_cols_array(&s.inverse_bind[j]).inverse();
+        let parent_bind_inverse=s.parents[j].map_or(Mat4::IDENTITY,|p|Mat4::from_cols_array(&s.inverse_bind[p]));
+        let moving=Object{joint:Some(j),motion_type:self.b.get(r+0xe8).copied(),mass_frame:Some(mass),
+            render_joint:Some(DrivenJoint{name:name.clone(),joint_bind,parent_bind_inverse}),attachments,triangles,..Default::default()};
+        let mut fixed=vec![];self.shape(self.ptr(f+0x10)?,frame(f)?,&mut fixed,0)?;
+        Ok(vec![Object{triangles:fixed,..Default::default()},moving])
+    }
     /// Triangles of shape `at` under `m`.
     fn shape(&self, at: usize, m: Mat4, out: &mut Vec<Triangle>, depth: usize) -> Result<()> {
         ensure!(depth < 16, "ND Havok shape depth");
         match self.classes.get(&at).map(String::as_str) {
+            Some("hkpConvexTranslateShape") => self.shape(self.ptr(at+0x18)?,
+                m * Mat4::from_translation(self.vec3(at+0x20)?),out,depth+1)?,
             Some("hkpListShape") => {
                 let (children, n) = self.array(at + 0x18)?;
                 for i in 0..n {
@@ -361,7 +479,24 @@ pub fn prop_objects(p: &Loaded, bind: &dyn Fn(usize) -> Option<Mat4>) -> Result<
                 Some(db) => feature_db(p, db)?.transformed(m),
                 None => FeatureDb::default(),
             };
-            out.push(Object { joint, triangles, features });
+            let mass=crate::prop_motion::MassFrame {
+                convex:havok.is_convex(havok.ptr(r+0x10)?,0),bind:m*body, local_center:havok.vec3(r+368)?, inverse_inertia:havok.vec3(r+416)?, inverse_mass:havok.f32(r+428)?,
+            };
+            out.push(Object { attachments:vec![],render_joint:None,mass_frame: Some(mass), motion_type:Some(*havok.b.get(r+0xe8).context("Havok body motion type")?), joint, triangles, features });
+        }
+    }
+    // Ragdoll-body props store their Havok pack in JOINT_HIERARCHY,
+    // not COLLISION_DATA_FOREGROUND. Keep complex character articulation
+    // separate from the fixed/dynamic prop path.
+    if out.is_empty() {
+        for sk in p.directory.items.iter().filter(|i| i.kind=="JOINT_HIERARCHY") {
+            let at=sk.payload_offset as usize;
+            let Ok(aux)=p.ptr(at+0x18) else{continue};
+            let Ok(wrapper)=p.ptr(aux+0x4c) else{continue};
+            if p.data.get(wrapper+16..wrapper+24)!=Some(&[0x57,0xe0,0xe0,0x57,0x10,0xc0,0xc0,0x10]) {continue}
+            let hk=Packfile::read(&p.data,wrapper+16)?;
+            let skeleton=crate::skeleton::read(p,at)?;
+            out.extend(hk.suspended_prop(&skeleton)?);
         }
     }
     Ok(out)
@@ -405,10 +540,10 @@ pub fn level_object(p: &Loaded) -> Result<Object> {
     let mut features = FeatureDb::default();
     for item in p.directory.items.iter().filter(|i| i.kind == "FEATURE_DB_2") {
         let db = feature_db(p, item.payload_offset as usize)?;
-        features.edges.extend(db.edges);
+        append_edges(&mut features.edges, &db.edges);
         features.corners.extend(db.corners);
     }
-    Ok(Object { joint: None, triangles, features })
+    Ok(Object { attachments:vec![],render_joint:None,mass_frame:None, motion_type:None, joint: None, triangles, features })
 }
 
 #[cfg(test)]
@@ -431,4 +566,15 @@ mod tests {
             assert!(t.iter().all(|v| v.abs().max_element() > 0.499), "faces on the planes");
         }
     }
+}
+
+
+/// Separate actor accessory pack (not the owner's main body). The embedded
+/// skeleton's body order is not interchangeable with the render palette.
+pub(crate) fn jointed_accessory(p:&Loaded,s:&crate::skeleton::Skeleton)->Result<crate::gadget::Definition>{
+    let item=p.directory.items.iter().find(|i|i.kind=="COLLISION_HAVOK_JOINTED").context("jointed accessory item")?;
+    let at=item.payload_offset as usize;let size=p.u32(at+16)? as usize;
+    let end=(at+32).checked_add(size).context("accessory size")?;
+    let b=p.data.get(..end).context("truncated accessory")?;
+    Packfile::read(b,at+32)?.gadget(s)
 }

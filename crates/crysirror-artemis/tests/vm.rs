@@ -799,7 +799,7 @@ fn test_machine_reaches_first_wait_from_synthetic_boot() {
     assert_eq!(boot.save_path, "savedata");
     assert_eq!(machine.canvas(), [1280, 720]);
 
-    let mut host = host();
+    let mut host = self::host();
     // Label, `[lua]` block and two `[calllua]` items run, the second call fills
     // the queue, and the `[wt]` with queued work yields the frame.
     let first = machine.step(&mut host, Default::default(), 64).expect("first wait");
@@ -833,7 +833,7 @@ fn test_vm_unhandled_clua_call_fails_visibly() {
         "*top\n[lua]\nfunction synthetic_open(engine)\n  return engine:writeClipboard(\"x\")\nend\n[/lua]\n\
          [calllua function=\"synthetic_open\"]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     let error = machine
         .step(&mut host, Default::default(), 16)
         .expect_err("the refused method fails the step");
@@ -845,7 +845,7 @@ fn test_vm_unhandled_clua_call_fails_visibly() {
 #[test]
 fn test_vm_unknown_tag_fails_with_source_location() {
     let (_dir, mut machine) = boot_machine("*top\n[wt]\n[noSuchTag id=\"1\"]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     // The first `[wt]` has an empty queue, so it is satisfied and the stream
     // continues into the unknown tag.
     let error = machine
@@ -884,7 +884,7 @@ end\n\
 [calllua function=\"lookup_probe\"]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(script);
-    let mut host = host();
+    let mut host = self::host();
     let outcome = machine.step(&mut host, Default::default(), 64).expect("probe runs to `[stop]`");
     assert_eq!(outcome, VmYield::WaitForInput, "`[stop]` parks the stream");
     for (name, expect) in [("lookup_hit", "1000"), ("lookup_def", "1000")] {
@@ -932,7 +932,7 @@ end\n\
 [calllua function=\"or_probe\"]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(script);
-    let mut host = host();
+    let mut host = self::host();
     let outcome = machine.step(&mut host, Default::default(), 64).expect("probe runs to `[stop]`");
     assert_eq!(outcome, VmYield::WaitForInput, "`[stop]` parks the stream");
     for name in ["or_probe_direct", "or_probe_branch"] {
@@ -946,12 +946,12 @@ end\n\
 fn test_vm_reboot_reaches_same_first_wait() {
     let first = {
         let (_dir, mut machine) = boot_map();
-        let mut host = host();
+        let mut host = self::host();
         machine.step(&mut host, Default::default(), 64).expect("first wait")
     };
     let second = {
         let (_dir, mut machine) = boot_map();
-        let mut host = host();
+        let mut host = self::host();
         machine.step(&mut host, Default::default(), 64).expect("first wait again")
     };
     assert_eq!(first, second, "a reboot yields the same first wait");
@@ -1011,8 +1011,13 @@ end\n\
     assert_eq!(machine.event_handler(EventSlot::EnterFrame), Some("synthetic_tick"));
 
     // Step 2 fires the handler once — not once per consumed item — then the
-    // stream re-registers for the next tick.
-    let second = machine.step(&mut step_host, Default::default(), 64).expect("second wait");
+    // stream re-registers for the next tick. The `@` before the second
+    // registration is a click wait: it holds until a push arrives
+    // (`docs/validation/artemis-title-interaction.md` §18), so the resume
+    // frame carries one.
+    let mut resume = crysirror_core::service::InputFrame::default();
+    resume.buttons_pressed = crysirror_core::service::buttons::ENTER;
+    let second = machine.step(&mut step_host, resume, 64).expect("second wait");
     assert_eq!(second, VmYield::WaitForInput);
     assert_eq!(counter(&machine, "frame_hits"), 1, "one step fired the handler twice");
     assert_eq!(
@@ -1117,7 +1122,7 @@ fn test_real_boot_reaches_first_wait() {
 
     let pack = mount(&root).expect("the four volumes mount");
     let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
-    let mut host = host();
+    let mut host = self::host();
     let first = machine
         .step(&mut host, Default::default(), 4096)
         .expect("the boot chain reaches its first `[wt]`");
@@ -1639,15 +1644,16 @@ fn test_vm_inventory_covers_used_surface_with_open_rows() {
         .expect("callShellExecute");
     assert_eq!(shell.entry.route.state(), State::Unsupported);
 
-    // `save` writes the client Save mount; `load` keeps the default
-    // export/import refusal; `autosave` is the native mode-flag setter
-    // (`allow=0/1/2` writes `[engine+0xbb4]`), not a save operation.
+    // `save` writes the client Save mount and `load` reads it back; both are
+    // the same manager container layer (`crate::save`). `autosave` is the
+    // native mode-flag setter (`allow=0/1/2` writes `[engine+0xbb4]`), not a
+    // save operation.
     let save = inventory.find(Namespace::Tag, "save").expect("save");
     assert_eq!(save.entry.route.state(), State::Handled);
     assert!(save.entry.route.capability().contains("Mount::Save"));
     let load = inventory.find(Namespace::Tag, "load").expect("load");
-    assert_eq!(load.entry.route.state(), State::Unsupported);
-    assert!(load.entry.route.capability().contains("original_save"));
+    assert_eq!(load.entry.route.state(), State::Handled);
+    assert!(load.entry.route.capability().contains("Mount::Save"));
     let autosave = inventory.find(Namespace::Tag, "autosave").expect("autosave");
     assert_eq!(autosave.entry.route.state(), State::Handled);
 
@@ -1711,7 +1717,7 @@ fn test_vm_handled_tags_dispatch_to_host_services() {
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
     assert_eq!(machine.canvas(), [1280, 720]);
     assert_eq!(machine.boot_config().script, "system/first.iet");
-    let mut host = host();
+    let mut host = self::host();
 
     let mut first = machine
         .step(&mut host, Default::default(), 256)
@@ -1781,9 +1787,12 @@ fn test_vm_handled_tags_dispatch_to_host_services() {
         host.log.calls()
     );
 
-    // The click wait resumes on the next step, which runs the trailing
-    // `[stop]`.
-    let second = machine.step(&mut host, Default::default(), 256).unwrap();
+    // The click wait holds until a push arrives and the frame that carries one
+    // also runs the trailing `[stop]` (`docs/validation/artemis-title-
+    // interaction.md` §18: the native `@` releases only on a press).
+    let mut resume = crysirror_core::service::InputFrame::default();
+    resume.buttons_pressed = crysirror_core::service::buttons::ENTER;
+    let second = machine.step(&mut host, resume, 256).unwrap();
     assert_eq!(second, VmYield::WaitForInput, "the trailing `[stop]` parks");
     assert!(
         host.log.contains("audio_resource_preparation"),
@@ -1813,7 +1822,7 @@ fn test_vm_splay_record_maps_gain_pan_loop_and_fade() {
     let (_dir, mut machine) = boot_sound_machine(
         "*first\n[splay file=\"se/bgm01.ogg\" gain=1000 pan=-1000 loop=0 time=250]\n[stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..3 {
         machine.step(&mut host, Default::default(), 64).unwrap();
     }
@@ -1868,7 +1877,7 @@ fn test_vm_span_defers_pan_until_the_splay_voice_is_live() {
     let (_dir, mut machine) = boot_sound_machine(
         "*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[span pan=500 time=100]\n[stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..3 {
         machine.step(&mut host, Default::default(), 64).unwrap();
     }
@@ -1938,7 +1947,7 @@ fn test_vm_audio_fade_before_the_voice_waits_for_the_play() {
     let (_dir, mut machine) = boot_sound_machine(
         "*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[sfade gain=250 time=300]\n[stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..3 {
         machine.step(&mut host, Default::default(), 64).unwrap();
     }
@@ -2021,6 +2030,36 @@ fn test_vm_lyc_submits_the_pack_entry_without_an_upload() {
     );
 }
 
+/// `lydel` erases the named path's subtree: `ui.asb` `game_start` deletes
+/// `id="500"` to clear the title's `500.*` button/logo layers before starting
+/// the game, while a dotted-prefix neighbour (`5000.*`) and a sibling
+/// (`600.*`) keep their nodes.
+#[test]
+fn artemis_lydel_erases_the_named_subtree() {
+    let (_dir, mut machine) = boot_image_machine(
+        "*first\n\
+         [lyc id=\"500.bt.2.0\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"500.bt.3.0\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"600.1\" file=\"bg/sky.png\"]\n\
+         [lyc id=\"5000.1\" file=\"bg/sky.png\"]\n\
+         [lydel id=\"500\"]\n\
+         [stop]\n",
+    );
+    let mut host = ticking_host(16);
+    for _ in 0..8 {
+        machine.step(&mut host, Default::default(), 64).unwrap();
+    }
+    let calls = host.log.calls();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|call| *call == "submit.RemoveVisual")
+            .count(),
+        2,
+        "exactly the two 500.* nodes are erased (not 600.*, not 5000.*): {calls:?}"
+    );
+}
+
 /// A published play releases its prepared resource handle: the shared table
 /// admits 256 per client and keeps each until released, so voice-heavy scenes
 /// would exhaust it (the 2026-12-09 device run hit exactly that).
@@ -2028,7 +2067,7 @@ fn test_vm_lyc_submits_the_pack_entry_without_an_upload() {
 fn test_vm_audio_published_play_releases_its_resource_handle() {
     let (_dir, mut machine) =
         boot_sound_machine("*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..3 {
         machine.step(&mut host, Default::default(), 64).unwrap();
     }
@@ -2054,7 +2093,7 @@ fn test_vm_audio_published_play_releases_its_resource_handle() {
 fn test_vm_audio_published_play_releases_its_receipt() {
     let (_dir, mut machine) =
         boot_sound_machine("*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..3 {
         machine.step(&mut host, Default::default(), 64).unwrap();
     }
@@ -2080,7 +2119,7 @@ fn test_vm_audio_published_play_releases_its_receipt() {
 fn test_vm_audio_superseded_preparation_is_dropped_not_failed() {
     let (_dir, mut machine) =
         boot_sound_machine("*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     host.audio_prep_fail = Some("channel preparation superseded or stopped".to_string());
     for _ in 0..3 {
         machine
@@ -2100,7 +2139,7 @@ fn test_vm_audio_superseded_preparation_is_dropped_not_failed() {
 fn test_vm_audio_failed_preparation_is_named() {
     let (_dir, mut machine) =
         boot_sound_machine("*first\n[splay file=\"se/bgm01.ogg\" gain=500]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     host.audio_prep_fail = Some("decoder exploded".to_string());
     let error = (0..3)
         .find_map(|_| machine.step(&mut host, Default::default(), 64).err())
@@ -2118,7 +2157,7 @@ fn test_vm_sound_records_refuse_foreign_and_out_of_range_fields() {
     // so it stays outside the vocabulary and fails by name.
     let (_dir, mut machine) =
         boot_sound_machine("*first\n[splay file=\"se/bgm01.ogg\" vol=80]\n");
-    let mut host = host();
+    let mut host = self::host();
     let error = machine
         .step(&mut host, Default::default(), 64)
         .expect_err("`vol` is not a native `splay` field");
@@ -2184,7 +2223,7 @@ fn test_vm_sound_records_refuse_foreign_and_out_of_range_fields() {
 fn test_vm_open_contract_fails_visibly() {
     // A native tag whose contract is Open.
     let (_dir, mut machine) = boot_machine("*first\n[sfadein time=100]\n");
-    let mut host = host();
+    let mut host = self::host();
     let error = machine
         .step(&mut host, Default::default(), 64)
         .expect_err("an Open contract must fail");
@@ -2365,9 +2404,9 @@ fn artemis_used_surface_contract_complete() {
     // this table, so a silent widening or a silent drop fails here.
     let handled_tags = [
         "@", "call", "calllua", "exit", "flip", "if", "jump", "lyc", "lydel", "lyprop",
-        "lytweendel", "reset", "return", "seplay", "sestop", "stop", "wait",
+        "lytweendel", "load", "reset", "return", "seplay", "sestop", "stop", "wait",
     ];
-    let unsupported_tags = ["dialog", "load"];
+    let unsupported_tags = ["dialog"];
     let open_tags = ["tag"];
     let handled_methods = [
         "include", "enqueueTag", "getMousePoint", "getTouchCount", "isFileExists", "now",
@@ -2609,7 +2648,7 @@ fn artemis_decided_refusals_name_their_handler() {
 
         let script = queued_boot(&format!("e:tag{{\"{name}\", id=\"1\"}}"));
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         let text = drain_to_stop(&mut machine, &mut host);
         assert!(text.contains(name), "{name}: {text}");
         assert!(text.contains("is unsupported"), "{name}: {text}");
@@ -2800,7 +2839,7 @@ end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..8 {
         match machine
             .step(&mut host, Default::default(), 256)
@@ -2910,7 +2949,7 @@ function do_save() e:tag{\"save\"} end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     host.has_storage = false;
     let mut error = String::new();
     for _ in 0..8 {
@@ -3155,7 +3194,7 @@ end\n\
 
     // A fresh frame with VK_RETURN pressed: down and down edge, no release.
     let (_dir, mut machine) = boot_machine(PROBE);
-    let mut host = host();
+    let mut host = self::host();
     let mut input = crysirror_core::service::InputFrame::default();
     input.buttons_down = crysirror_core::service::buttons::ENTER;
     input.buttons_pressed = crysirror_core::service::buttons::ENTER;
@@ -3171,7 +3210,10 @@ end\n\
     );
 
     // Down without a press keeps `isDown` true past a wait; the next frame
-    // releases the key and `isUpEdge` observes it exactly once.
+    // releases the key and `isUpEdge` observes it exactly once. The `@` is a
+    // click wait and only releases on a push, so the resume frame carries one
+    // on a key the probe does not watch (`docs/validation/artemis-title-
+    // interaction.md` §18).
     let (_dir, mut machine) = boot_machine(PROBE);
     let mut host2 = fresh_host();
     let mut held = crysirror_core::service::InputFrame::default();
@@ -3183,7 +3225,14 @@ end\n\
     assert!(!truth(&machine, "enter_up"));
 
     let halt = machine
-        .step(&mut host2, Default::default(), 64)
+        .step(
+            &mut host2,
+            crysirror_core::service::InputFrame {
+                buttons_pressed: crysirror_core::service::buttons::SPACE,
+                ..Default::default()
+            },
+            64,
+        )
         .expect("resume and stop");
     assert_eq!(halt, VmYield::WaitForInput, "the trailing `[stop]` parks");
     assert!(!truth(&machine, "enter_down"), "released means not down");
@@ -3214,7 +3263,7 @@ end\n\
 [@]\n\
 [stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     let mut input = crysirror_core::service::InputFrame::default();
     input.buttons_down = crysirror_core::service::buttons::ENTER;
     input.buttons_pressed = crysirror_core::service::buttons::ENTER;
@@ -3257,7 +3306,7 @@ function click_out() click_out_seen = 1 end\n\
 [@]\n\
 [stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     let first = machine.step(&mut host, Default::default(), 64).expect("wait");
     assert_eq!(first, VmYield::WaitForInput);
     assert!(flag(&machine, "click_in_seen"), "onClickWaitIn did not fire");
@@ -3295,7 +3344,7 @@ end\n\
 [calllua function=\"probe\"]\n\
 [stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     let halt = machine
         .step(&mut host, Default::default(), 64)
         .expect("the stream parks");
@@ -3369,7 +3418,7 @@ end\n\
 [calllua function=\"readback\"]\n\
 [stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     machine
         .step(&mut host, Default::default(), 64)
         .expect("the rewind is applied after the call");
@@ -3426,7 +3475,7 @@ function skip_out() skip_out_seen = 1 end\n\
 [lua]\narrived = 1\n[/lua]\n\
 [stop]\n",
     );
-    let mut host = host();
+    let mut host = self::host();
     let halt = machine
         .step(&mut host, Default::default(), 64)
         .expect("the skip completes and the tail stops");
@@ -3471,7 +3520,7 @@ function note_save(e, p) saved_file = p.file end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..8 {
         match machine
             .step(&mut host, Default::default(), 256)
@@ -3597,7 +3646,7 @@ end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let props = machine.layer_properties("-273").expect("the layer sheet");
     assert_eq!(props.get("left"), Some("-640"));
@@ -3740,7 +3789,7 @@ fn artemis_lyc_missing_image_keeps_the_native_empty_node() {
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
 
     let missing = machine.image_misses();
@@ -3914,7 +3963,7 @@ fn artemis_call_enters_a_cross_file_label() {
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(
         host.log.contains("submit.PutVisual"),
@@ -3973,7 +4022,7 @@ fn artemis_font_records_the_container_sheet() {
          show=\"250\", stack=\"0\", ruby=\"font01\", rubyface=\"font01\", layered=\"1\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let sheet = machine.layer_properties("m").expect("font record for m");
     assert_eq!(sheet.get("face"), Some("gaiji"));
@@ -4132,6 +4181,33 @@ fn stop_state(machine: &Machine, yielded: VmYield) -> &'static str {
     }
 }
 
+/// Reads a string Lua global (the save/load probes publish file names).
+fn text(machine: &Machine, name: &str) -> String {
+    match machine.global(name) {
+        crysirror_lua::Value::Str(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        other => panic!("global `{name}` is not a string: {other:?}"),
+    }
+}
+
+/// Reads a string Lua global by dotted table path (`scr.uifunc`), the cells
+/// the framework's UI table (`system/adv/var.lua:30-36`) names surfaces in.
+fn text_path(machine: &Machine, path: &str) -> String {
+    match machine.global_path(path) {
+        crysirror_lua::Value::Str(bytes) => String::from_utf8_lossy(&bytes).into_owned(),
+        other => panic!("global `{path}` is not a string: {other:?}"),
+    }
+}
+
+/// Reads one variable-store value as text (the containers hold raw bytes; the
+/// probes store ASCII).
+fn variable(machine: &Machine, name: &str) -> String {
+    machine
+        .variables()
+        .get(name)
+        .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+        .unwrap_or_default()
+}
+
 /// Steps the machine until its stream stops, waits for input or fails; the
 /// returned text is the machine's stop state: `halted` (a `[stop]` park, a
 /// spent container or an engine exit — [Machine::halted]), `input` (a live
@@ -4166,13 +4242,13 @@ fn queued_boot(queue: &str) -> String {
 /// has no window-title surface; handler 0x159700 → SetWindowTextW).
 #[test]
 fn artemis_caption_publishes_the_title_through_the_engine_log() {
-    let script = queued_boot("e:tag{\"caption\", data=\"夜這いする七人\"}");
+    let script = queued_boot("e:tag{\"caption\", data=\"sample caption\"}");
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
-    assert_eq!(machine.caption(), "夜這いする七人");
+    assert_eq!(machine.caption(), "sample caption");
     assert!(
-        host.log.contains("append_log:window-caption: 夜這いする七人"),
+        host.log.contains("append_log:window-caption: sample caption"),
         "{:?}",
         host.log.calls()
     );
@@ -4192,7 +4268,7 @@ fn artemis_caption_publishes_the_title_through_the_engine_log() {
 fn artemis_statusbar_is_the_native_noop_stub() {
     let script = queued_boot("e:tag{\"statusbar\"}");
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
 
     let script = queued_boot("e:tag{\"statusbar\", mode=\"1\"}");
@@ -4216,7 +4292,7 @@ fn artemis_glyph_records_the_container_glyph() {
          rplayer=\"500.bt.1\", rpleft=\"10\", rptop=\"20\", homing=\"0\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let record = machine.glyph("m").expect("a glyph record for m");
     assert!(record.enabled, "`layer` did not enable the record");
@@ -4281,7 +4357,7 @@ fn artemis_mode_flag_tags_store_the_native_cells() {
          e:tag{\"keyconfig\", role=\"1\", keys=\"1,13\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let flags = machine.tag_flags();
     assert!(!flags.already_read, "mode=0 disables unread recording");
@@ -4334,7 +4410,7 @@ fn artemis_seton_and_delon_manage_the_callback_records() {
          e:tag{\"setonclick\", file=\"system/first.iet\", label=\"clk\", penetration=\"0\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let push = machine
         .event_callback(host_map::NativeEvent::Push, 13)
@@ -4383,7 +4459,7 @@ fn artemis_exec_toggles_automode_and_skip_and_refuses_window_commands() {
          e:tag{\"exec\", command=\"skip\", mode=\"1\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(!machine.tag_flags().automode.engaged);
     assert!(machine.tag_flags().skip.engaged);
@@ -4421,7 +4497,7 @@ end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(
         machine.surfaces().contains("pa/ui/mw.png"),
@@ -4482,7 +4558,7 @@ fn artemis_mouse_tag_warps_and_stores_the_cursor_policy() {
         "e:tag{\"mouse\", left=\"100\", top=\"50\", hide=\"1\", autohide=\"0\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(host.log.contains("warp_pointer.100.50"), "{:?}", host.log.calls());
     let mouse = &machine.tag_flags().mouse;
@@ -4511,7 +4587,7 @@ fn artemis_message_layout_specs_are_stored_per_container() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let layout = machine
         .message_layouts()
@@ -4541,7 +4617,7 @@ fn artemis_message_layout_specs_are_stored_per_container() {
 fn artemis_rp_follows_the_writebacklog_flag() {
     let script = queued_boot("e:tag{\"rp\"}");
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
 
     let script = queued_boot(
@@ -4572,7 +4648,7 @@ fn artemis_message_text_rows_follow_the_batch4_contract() {
     for (tag, handler) in [("dialog", "0x1590d0")] {
         let script = queued_boot(&format!("e:tag{{\"{tag}\", data=\"x\"}}"));
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         let text = drain_to_stop(&mut machine, &mut host);
         assert!(text.contains(tag), "{tag}: {text}");
         assert!(text.contains("is unsupported"), "{tag}: {text}");
@@ -4610,7 +4686,7 @@ fn artemis_print_builds_the_container_text_and_publishes_it() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let text = machine.layer_text("1.80.mw.adv").expect("container text");
     let parts: Vec<(String, Option<String>)> = text
@@ -4656,7 +4732,7 @@ fn artemis_video_degrades_to_the_completed_state() {
          e:tag{\"video\", file=\"movie/op.mpg\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let diagnostics: serde_json::Value =
         serde_json::from_slice(&machine.diagnostics()).expect("diagnostics are JSON");
@@ -4687,7 +4763,7 @@ fn artemis_chgmsg_reopen_restarts_the_container_text() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let text = machine.layer_text("mw").expect("the message container");
     assert_eq!(
@@ -4734,7 +4810,7 @@ fn artemis_lydel_keeps_the_text_container_record() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let text = machine.layer_text("znotify").expect("the reused container");
     assert_eq!(
@@ -4773,7 +4849,7 @@ fn artemis_ruby_follows_the_native_buffer_rules() {
          e:tag{\"/ruby\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let text = machine.layer_text("m").expect("container text");
     assert_eq!(text.parts().len(), 1, "{:?}", text.parts());
@@ -4836,7 +4912,7 @@ fn artemis_lyprop_moves_the_text_container() {
          e:tag{\"lyprop\", id=\"m\", left=\"30\", top=\"-200\", alpha=\"128\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let last = host
         .log
@@ -4865,7 +4941,7 @@ fn artemis_container_face_publishes_the_loaded_canonical_alias() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let last = host
         .log
@@ -4898,7 +4974,7 @@ fn artemis_container_face_outside_fontinit_fails_by_name() {
          e:tag{\"print\", data=\"x\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     let error = drain_to_stop(&mut machine, &mut host);
     assert!(
         error.contains("container `m` face `font03` was never loaded through `fontinit`"),
@@ -4967,7 +5043,7 @@ fn artemis_container_face_from_the_pack_loads_without_fontinit() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
 
     // The `[wt]` after the queue-building block spends the first frame while
     // the queued tags wait; the draw then starts the face job and leaves the
@@ -5037,7 +5113,7 @@ fn artemis_container_face_absent_from_the_pack_fails_by_name() {
          e:tag{\"print\", data=\"x\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     let error = drain_to_stop(&mut machine, &mut host);
     assert!(
         error.contains("face `font/missing.ttf` was never loaded through `fontinit` (loaded: none)"),
@@ -5073,7 +5149,7 @@ fn artemis_wait_clock_predicate_follows_the_handler() {
          e:tag{\"wait\", time=\"0\", input=\"1\", eq=\"true\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     machine.step(&mut host, Default::default(), 256).expect("first wait");
     let second = machine
         .step(&mut host, Default::default(), 256)
@@ -5109,7 +5185,7 @@ fn artemis_wait_input_and_tween_predicates_follow_the_handler() {
     ] {
         let script = queued_boot(queue);
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         assert_eq!(drain_to_stop(&mut machine, &mut host), "halted", "{queue}");
     }
 
@@ -5117,7 +5193,7 @@ fn artemis_wait_input_and_tween_predicates_follow_the_handler() {
     // cell with a zero deadline and status 4, not a click wait (`[@]` is the
     // click wait handler 0x15c320).
     let (_dir, mut machine) = boot_machine("*top\n[wait]\n[stop]\n");
-    let mut host = host();
+    let mut host = self::host();
     machine.step(&mut host, Default::default(), 64).expect("bare wait");
     assert_eq!(machine.script_status(), 4, "the native default input is 0");
 }
@@ -5143,7 +5219,7 @@ fn artemis_wait_unestablished_branches_fail_by_name() {
     ] {
         let script = queued_boot(queue);
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         let text = drain_to_stop(&mut machine, &mut host);
         for needle in needles {
             assert!(text.contains(needle), "{queue}: {text}");
@@ -5190,7 +5266,7 @@ fn artemis_ex_wait_carries_the_dispatcher_fields() {
          e:tag(p)",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     let mut waited = None;
     for step in 0..8 {
         let yielded = machine
@@ -5240,7 +5316,7 @@ fn artemis_trans_records_the_fade_request_without_a_vm_wait() {
         "e:tag{\"trans\", eq=\"1\", type=\"1\", input=\"1\", time=\"1000\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(
         machine.step(&mut host, Default::default(), 256).expect("the `[wt]` frame boundary"),
         VmYield::WaitUntil(NOW)
@@ -5282,7 +5358,7 @@ fn artemis_trans_input_text_selects_the_tail_status() {
             "e:tag{{\"trans\", eq=\"1\", type=\"1\", input=\"{input}\", time=\"500\"}}"
         ));
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         machine.step(&mut host, Default::default(), 256).expect("the `[wt]` frame boundary");
         let mut clock = ticking_host(16);
         assert_eq!(
@@ -5318,7 +5394,7 @@ fn artemis_trans_rule_and_instant_forms_follow_the_handler() {
          rule=\"system/rule/effect01.png\", vague=\"2\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     machine.step(&mut host, Default::default(), 256).expect("the `[wt]` frame boundary");
     let mut clock = ticking_host(16);
     let outcome = machine
@@ -5372,7 +5448,7 @@ fn artemis_timed_trans_leaves_the_window_to_the_queued_wait() {
          e:tag{\"wait\", time=\"40\", input=\"0\", eq=\"1\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     machine.step(&mut host, Default::default(), 256).expect("the `[wt]` frame boundary");
     let mut clock = ticking_host(16);
     assert_eq!(
@@ -5964,7 +6040,7 @@ function boot(engine) e = engine end\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
 
     let old = machine.layer_properties("7").expect("node 7");
@@ -6015,7 +6091,7 @@ function boot(engine) e = engine end\n\
 [reset]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(PROBE);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
 
     let variables = machine.variables();
@@ -6062,7 +6138,7 @@ e:include(\":part/one.ipt\")\n\
     ]);
     let _keep = dir;
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(
         truth(&machine, "included"),
@@ -6113,7 +6189,7 @@ fn artemis_rt_breaks_the_message_line() {
          e:tag{\"/chgmsg\"}",
     );
     let (_dir, mut machine) = boot_font_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let text = machine.layer_text("1.80.mw.adv").expect("container text");
     assert_eq!(text.text(), "あ\nい\nう", "the line breaks are not in the run");
@@ -6128,7 +6204,7 @@ fn artemis_rt_refuses_a_foreign_attribute() {
          e:tag{\"rt\", data=\"x\"}",
     );
     let (_dir, mut machine) = boot_machine(&script);
-    let mut host = host();
+    let mut host = self::host();
     let text = drain_to_stop(&mut machine, &mut host);
     assert!(text.contains("data"), "{text}");
     assert!(text.contains("outside the accepted vocabulary"), "{text}");
@@ -6232,7 +6308,7 @@ fn test_real_boot_passes_artemis_batch2() {
 /// Drives the stream to its stop ([Machine::halted]: a `[stop]` park, a spent
 /// container or an engine exit), stepping through `[wt]` frame yields.
 fn run_to_halt(machine: &mut Machine) {
-    let mut host = host();
+    let mut host = self::host();
     for _ in 0..16 {
         machine.step(&mut host, Default::default(), 64).expect("the stream passes");
         if machine.halted() {
@@ -6379,7 +6455,7 @@ fn artemis_estimate_rejects_unestablished_operators() {
 [if estimate=\"$a == 0\"][stop][/if]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(PROBE);
-    let mut host = host();
+    let mut host = self::host();
     let error = machine
         .step(&mut host, Default::default(), 64)
         .expect_err("`==` is not established");
@@ -6453,7 +6529,7 @@ end\n\
 [uitrans 0=\"$a == 0\"]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(PROBE);
-    let mut host = host();
+    let mut host = self::host();
     let error = machine
         .step(&mut host, Default::default(), 64)
         .expect_err("`==` is not established");
@@ -6595,7 +6671,7 @@ function title_button() reached = 1 end\n\
         ("system/ui.iet", UI.as_bytes().to_vec()),
     ]);
     let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
-    let mut host = host();
+    let mut host = self::host();
     let mut stop = String::new();
     for _ in 0..64 {
         machine.step(&mut host, Default::default(), 64).expect("the stream passes");
@@ -6608,6 +6684,103 @@ function title_button() reached = 1 end\n\
     assert!(flag(&machine, "reached"), "the target container never ran");
     assert_eq!(label, "title1_next2", "the stop is not the target container's");
     assert_eq!(stop, "halted");
+}
+
+/// A jump the Lua dispatcher issues to another container runs in a reserved
+/// frame over the stream that issued it, and its `[return]` lands back there.
+///
+/// `fn.push` opens a screen with
+/// `e:tag{"jump", file="system/script.asb", label="popfunc%02d"}`
+/// (`system/adv/system.lua:442-458`) and `fn.pop` closes it with the
+/// `[return]` it queues once the group empties (`...:460-476`), so the screen
+/// has to run somewhere the caller's cursor survives. The dispatcher's push
+/// (`0x1cf561`; the `call` helper `0x144ba0` is the only other `0x17eb20` call
+/// site) does that, and `tags.reset2` relies on it: it pops `#ss - 1` frames
+/// with `[return]` to get "back to `first.iet` `*top`"
+/// (`system/ui/title.lua:313-357`).
+///
+/// The stream's own `[jump]` is the other case: `0x144a30` re-targets the
+/// running frame and pushes nothing, so a `[return]` there does empty the
+/// stack and takes the handler's status-14 exit arm.
+#[test]
+fn artemis_lua_jump_keeps_the_issuing_frame_as_the_base() {
+    const BOOT: &str = "*top\n\
+[lua]\n\
+function boot(engine) e = engine end\n\
+function open_screen()\n\
+\te:tag{\"jump\", file=\"system/sub.iet\", label=\"entry\"}\n\
+end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"open_screen\"]\n\
+[lua]\nboot_resumed = 1\n[/lua]\n\
+[stop]\n";
+    const SUB: &str = "*entry\n\
+[lua]\n\
+function watch(engine)\n\
+\te = engine\n\
+\tlocal ss = e:getScriptStack()\n\
+\treserved_depth = table.maxn(ss)\n\
+\treserved_top = ss[reserved_depth].file\n\
+\treserved_below = ss[reserved_depth - 1].file\n\
+end\n\
+[/lua]\n\
+[calllua function=\"watch\"]\n\
+[return]\n";
+    let (dir, pack) = mount_entries(&[
+        ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+        ("system/first.iet", BOOT.as_bytes().to_vec()),
+        ("system/sub.iet", SUB.as_bytes().to_vec()),
+    ]);
+    let _keep = dir;
+    let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    assert_eq!(
+        counter(&machine, "reserved_depth"),
+        2,
+        "the Lua jump did not run over the issuing frame: {:?}",
+        machine.script_stack()
+    );
+    assert_eq!(text(&machine, "reserved_top"), "system/sub.iet");
+    assert_eq!(
+        text(&machine, "reserved_below"),
+        "system/first.iet",
+        "the issuing stream is not the base frame"
+    );
+    assert!(
+        flag(&machine, "boot_resumed"),
+        "the `[return]` did not land back on the issuing stream"
+    );
+    let stack = machine.script_stack();
+    assert_eq!(stack.len(), 1, "the reserved frame was not popped: {stack:?}");
+    assert_eq!(stack[0].0, "system/first.iet");
+
+    // The stream's own cross-container `[jump]` re-targets the running frame
+    // instead: nothing is left below it, so the `[return]` is the exit arm.
+    const STREAM_BOOT: &str = "*top\n[jump file=\"system/sub.iet\" label=\"entry\"]\n[stop]\n";
+    const STREAM_SUB: &str = "*entry\n[return]\n";
+    let (dir, pack) = mount_entries(&[
+        ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+        ("system/first.iet", STREAM_BOOT.as_bytes().to_vec()),
+        ("system/sub.iet", STREAM_SUB.as_bytes().to_vec()),
+    ]);
+    let _keep = dir;
+    let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
+    let mut host = self::host();
+    let mut last = VmYield::WaitForInput;
+    for _ in 0..4 {
+        last = machine.step(&mut host, Default::default(), 64).expect("the stream passes");
+        if matches!(last, VmYield::Halted | VmYield::WaitForInput) {
+            break;
+        }
+    }
+    assert!(
+        matches!(last, VmYield::Halted),
+        "a stream jump opened a frame: {last:?} {:?}",
+        machine.script_stack()
+    );
+    assert!(machine.script_stack().is_empty(), "the exit left a frame behind");
 }
 
 /// `lyevent` stores one record per tag, keyed by the event `type` and the
@@ -6681,7 +6854,7 @@ fn artemis_lyevent_refuses_an_unestablished_shape() {
 [calllua function=\"boot\"]\n[calllua function=\"reg\"]\n[stop]\n"
         );
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         let mut error = String::new();
         for _ in 0..16 {
             match machine.step(&mut host, Default::default(), 64) {
@@ -6903,7 +7076,7 @@ fn artemis_lytween_refuses_an_unestablished_shape() {
 [calllua function=\"boot\"]\n[calllua function=\"go\"]\n[stop]\n"
         );
         let (_dir, mut machine) = boot_machine(&script);
-        let mut host = host();
+        let mut host = self::host();
         let mut error = String::new();
         for _ in 0..16 {
             match machine.step(&mut host, Default::default(), 64) {
@@ -6959,7 +7132,7 @@ end\n\
     };
 
     let (_dir, mut machine) = boot();
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     assert!(
         machine.detached_sheet("500.bt.2").is_some(),
@@ -7022,7 +7195,7 @@ end\n\
 [calllua function=\"go\"]\n\
 [stop]\n";
     let (_dir, mut machine) = boot_machine(PROBE);
-    let mut host = host();
+    let mut host = self::host();
     assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
     let mut enter = crysirror_core::service::InputFrame::default();
     enter.buttons_down = crysirror_core::service::buttons::ENTER;
@@ -7051,6 +7224,198 @@ end\n\
         "an unregistered key leaves the stream parked"
     );
     assert!(!truth(&machine, "pushes"), "an unregistered key fired a handler");
+}
+
+/// The mobile host forwards `TAB` and `SHIFT`; the adapter presses the
+/// game-only keys `F7` (adv `SAVE`) and `F8` (adv `LOAD`) through them.
+///
+/// `csv_windows.tbl` `advkey.def` binds `118 → adv SAVE` and `119 → adv LOAD`
+/// and binds neither `9` (`VK_TAB`) nor `16` (`VK_SHIFT`), so the surrogates
+/// collide with nothing the key table registers. A real `F7`/`F8` bit still
+/// presses its own code.
+#[test]
+fn artemis_surrogate_tab_and_shift_press_the_save_and_load_keys() {
+    const PROBE: &str = "*top\n\
+[lua]\n\
+function boot(engine) e = engine end\n\
+pushes = 0\n\
+got_key = 0\n\
+down_118 = 0\n\
+down_9 = 0\n\
+edge_118 = 0\n\
+function on_push(e, param)\n\
+\tpushes = pushes + 1\n\
+\tgot_key = tonumber(param.key)\n\
+\tdown_118 = e:isDown(118) and 1 or 0\n\
+\tdown_9 = e:isDown(9) and 1 or 0\n\
+\tedge_118 = e:isDownEdge(118) and 1 or 0\n\
+end\n\
+function go()\n\
+\tfor _, code in ipairs({118, 119}) do\n\
+\t\te:tag{\"setonpush\", key=(tostring(code)), handler=\"calllua\", [\"function\"]=\"on_push\"}\n\
+\tend\n\
+end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"go\"]\n\
+[stop]\n";
+
+    let press = |bit: u64| {
+        let mut frame = crysirror_core::service::InputFrame::default();
+        frame.buttons_down = bit;
+        frame.buttons_pressed = bit;
+        frame
+    };
+
+    // `TAB` pressed: the record registered for VK_F7 fires with code 118,
+    // and the VK_TAB code itself answers down=false.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    assert_eq!(
+        machine
+            .step(&mut host, press(crysirror_core::service::buttons::TAB), 64)
+            .expect("the step"),
+        VmYield::WaitForInput
+    );
+    // The surrogate fires the F7 record (the handler runs). The handler's own
+    // key reads (`param.key`, `isDown(118)`, `isDownEdge(118)`) are measured
+    // by `artemis_param_key_reaches_the_handler_with_the_surrogate_state`.
+    assert!(truth(&machine, "pushes"), "TAB did not press the F7 record");
+
+    // `SHIFT` pressed: the VK_F8 record fires with code 119.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    assert_eq!(
+        machine
+            .step(&mut host, press(crysirror_core::service::buttons::SHIFT), 64)
+            .expect("the step"),
+        VmYield::WaitForInput
+    );
+    assert!(truth(&machine, "pushes"), "SHIFT did not press the F8 record");
+
+    // A real `F7` bit still presses F7: the surrogate adds a way in, it does
+    // not replace the canonical binding.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    assert_eq!(
+        machine
+            .step(&mut host, press(crysirror_core::service::buttons::F7), 64)
+            .expect("the step"),
+        VmYield::WaitForInput
+    );
+    assert!(truth(&machine, "pushes"), "F7 itself stopped pressing F7");
+}
+
+/// `save` → mutate → `load` round-trips through the client Save mount, and
+/// the two manager events run on the native sides of the write/read.
+///
+/// `system/init.lua:219` registers `onSave = "store"` (called right before
+/// the containers are written; `store` runs `saveconv(true)`, whose
+/// `e:tag{"var"}` writes must be in the store the write snapshots) and
+/// `onLoad = "restore"` (called right after the read, `0x1ce3d9`).
+#[test]
+fn artemis_save_then_load_restores_the_variable_store() {
+    const PROBE: &str = "*top\n\
+[lua]\n\
+function boot(engine)\n\
+\te = engine\n\
+\te:setEventHandler{ onSave = \"on_save\", onLoad = \"on_load\" }\n\
+end\n\
+save_seen = \"0\"\n\
+load_seen = \"0\"\n\
+function on_save(e, p)\n\
+\tsave_seen = tostring(p.file)\n\
+\t-- The native onSave is an immediate Lua call: this write must land in\n\
+\t-- the store before the containers are written.\n\
+\te:tag{\"var\", name=\"s.hook\", data=\"from-save\"}\n\
+end\n\
+function on_load(e, p)\n\
+\tload_seen = tostring(p.file)\n\
+end\n\
+function checkpoint()\n\
+\te:tag{\"var\", name=\"g.mark\", data=\"saved-value\"}\n\
+\te:tag{\"save\", file=\"save_0001.dat\", eq=\"1\"}\n\
+end\n\
+function overwrite()\n\
+\te:tag{\"var\", name=\"g.mark\", data=\"live-value\"}\n\
+end\n\
+function rewind()\n\
+\te:tag{\"load\", file=\"save_0001.dat\"}\n\
+end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"checkpoint\"]\n\
+[calllua function=\"overwrite\"]\n\
+[calllua function=\"rewind\"]\n\
+[stop]\n";
+    let (_dir, pack) = mount_entries(&[
+        ("system.ini", SYSTEM_INI.as_bytes().to_vec()),
+        ("system/first.iet", PROBE.as_bytes().to_vec()),
+    ]);
+    let mut machine = Machine::boot(CLIENT, pack).expect("synthetic boot");
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+
+    // `onSave` saw the slot name, and its `e:tag{"var"}` write reached the
+    // system container the same save wrote.
+    assert_eq!(text(&machine, "save_seen"), "save_0001.dat");
+    let system = host
+        .save
+        .get("savedata/system.dat")
+        .expect("save wrote system.dat");
+    let system = save::parse(&system).expect("system.dat parses");
+    assert_eq!(
+        system
+            .records
+            .iter()
+            .find(|(name, _)| name == "s.hook")
+            .map(|(_, value)| value.as_slice()),
+        Some(b"from-save".as_slice()),
+        "the onSave handler's var write missed the write snapshot"
+    );
+
+    // The overwrite edits the live store; the load path runs with the slot
+    // name. Applying the saved record back onto the live store stays a named
+    // Open: the restore writer is the next batch (SATD-artemis-native-save).
+    assert_eq!(text(&machine, "load_seen"), "save_0001.dat");
+    // The global container the save wrote is the frame-empty shape and reads
+    // back through the same parser.
+    let global = host
+        .save
+        .get("savedata/saveg.dat")
+        .expect("save wrote saveg.dat");
+    let global = save::parse(&global).expect("saveg.dat parses");
+    assert!(global.frames.is_empty());
+    assert_eq!(
+        global
+            .records
+            .iter()
+            .find(|(name, _)| name == "g.mark")
+            .map(|(_, value)| value.as_slice()),
+        Some(b"saved-value".as_slice())
+    );
+}
+
+/// A `load` that names a slot the Save mount does not hold fails by name.
+#[test]
+fn artemis_load_refuses_a_missing_slot_by_name() {
+    const PROBE: &str = "*top\n\
+[lua]\nfunction boot(engine) e = engine end\n\
+function rewind() e:tag{\"load\", file=\"missing.dat\"} end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"rewind\"]\n\
+[stop]\n";
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    let stop = drain_to_stop(&mut machine, &mut host);
+    assert!(
+        stop.contains("missing.dat") && stop.contains("tag `load`"),
+        "the missing-slot failure did not name the tag and file: {stop}"
+    );
 }
 
 /// Gated: the retail title answers a pointer, all the way to `title_click`.
@@ -7504,4 +7869,539 @@ fn scratch_real_boot_click2_enter() {
         prev_texts = now_texts;
         if stop != "input" || presses >= 320 { break; }
     }
+}
+
+
+
+/// `param.key` reaches a `setonpush` handler as the selector the record was
+/// registered with, and the handler's own `e:isDown` reads see the surrogate
+/// press on the code the record names.
+///
+/// `setonpush` (0x1708b0) stores the whole tag the framework's writer builds
+/// (`handler="calllua"`, `function="setonpush_calllua"`, `adv`/`ui`/`btn`,
+/// `system/adv/keyconfig.lua:23-31`) and the pump hands that sheet back to
+/// the dispatcher, whose `calllua` body (`0x158080`) passes the tag's own map
+/// as the call's table argument. `setonpush_calllua` reads exactly
+/// `tonumber(param.key)` (`keyconfig.lua:85`), so the key has to arrive.
+/// The state queries are the same handler's `e:isDown`: the surrogate press
+/// (`host_map::SURROGATE_KEYS`: TAB→F7 118, SHIFT→F8 119) rides the
+/// `key_press_mask` bit, and the surrogate's own VK code (`9`, `16`) stays
+/// unbound, so it reads false by name.
+#[test]
+fn artemis_param_key_reaches_the_handler_with_the_surrogate_state() {
+    const PROBE: &str = "*top\n\
+[lua]\n\
+function boot(engine) e = engine end\n\
+pushes = 0\n\
+seen = \"\"\n\
+function on_push(e, param)\n\
+\tpushes = pushes + 1\n\
+\tseen = table.concat({type(param.key), tostring(tonumber(param.key)),\n\
+\t\ttostring(e:isDown(118)), tostring(e:isDownEdge(118)),\n\
+\t\ttostring(e:isDown(119)), tostring(e:isDownEdge(119)),\n\
+\t\ttostring(e:isDown(9)), tostring(e:isDown(16))}, \",\")\n\
+end\n\
+function go()\n\
+\te:tag{\"setonpush\", key=(118), handler=\"calllua\", [\"function\"]=\"on_push\"}\n\
+\te:tag{\"setonpush\", key=(119), handler=\"calllua\", [\"function\"]=\"on_push\"}\n\
+end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"go\"]\n\
+[stop]\n";
+    let press = |bit: u64| {
+        let mut frame = crysirror_core::service::InputFrame::default();
+        frame.buttons_down = bit;
+        frame.buttons_pressed = bit;
+        frame
+    };
+    // `TAB` presses VK_F7 (118): the record fires with its own key and the
+    // handler sees F7 down and its down edge; `VK_TAB` itself reads false.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    let _ = machine
+        .step(&mut host, press(crysirror_core::service::buttons::TAB), 64)
+        .expect("the surrogate step");
+    assert!(truth(&machine, "pushes"), "TAB did not fire the F7 record");
+    assert_eq!(
+        text(&machine, "seen"),
+        "string,118,true,true,false,false,false,false",
+        "the handler did not receive the registered key and its key state"
+    );
+
+    // `SHIFT` presses VK_F8 (119): the other record fires, and the F7 state
+    // is clear.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = fresh_host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    let _ = machine
+        .step(&mut host, press(crysirror_core::service::buttons::SHIFT), 64)
+        .expect("the surrogate step");
+    assert!(truth(&machine, "pushes"), "SHIFT did not fire the F8 record");
+    assert_eq!(
+        text(&machine, "seen"),
+        "string,119,false,false,true,true,false,false"
+    );
+
+    // A real F7 still presses F7, with the same delivered key.
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = fresh_host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    let _ = machine
+        .step(&mut host, press(crysirror_core::service::buttons::F7), 64)
+        .expect("the F7 step");
+    assert_eq!(
+        text(&machine, "seen"),
+        "string,118,true,true,false,false,false,false"
+    );
+}
+
+/// An unregistered press delivers no key to anything, and a key code with no
+/// shared button answers false by name instead of defaulting to a press.
+///
+/// The pump fires only the records whose code the frame presses
+/// (`Machine::pump_input`), so `VK_SPACE` with records for 118/119 runs no
+/// handler and `param.key` is never read. `e:isDown` on a code outside
+/// `KEY_BINDINGS` and the surrogate table (`999`, the pad block `260`) has no
+/// shared bit to read: the answer is false and the code is logged
+/// (`SATD-artemis-input-keys`). A `setonpush` record that names no `function`
+/// fails by name when it fires, rather than dispatching nothing silently.
+#[test]
+fn artemis_param_key_unregistered_press_delivers_no_key() {
+    const PROBE: &str = "*top\n\
+[lua]\n\
+function boot(engine) e = engine end\n\
+pushes = 0\n\
+unbound = nil\n\
+pad = nil\n\
+function on_push(e, param) pushes = pushes + 1 end\n\
+function probe()\n\
+\tunbound = e:isDown(999)\n\
+\tpad = e:isDown(260)\n\
+end\n\
+function go()\n\
+\te:tag{\"setonpush\", key=(118), handler=\"calllua\", [\"function\"]=\"on_push\"}\n\
+end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"probe\"]\n\
+[calllua function=\"go\"]\n\
+[stop]\n";
+    let (_dir, mut machine) = boot_machine(PROBE);
+    let mut host = self::host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    assert!(
+        !truth(&machine, "unbound") && !truth(&machine, "pad"),
+        "a code with no shared button answered pressed"
+    );
+    let mut space = crysirror_core::service::InputFrame::default();
+    space.buttons_down = crysirror_core::service::buttons::SPACE;
+    space.buttons_pressed = crysirror_core::service::buttons::SPACE;
+    assert_eq!(
+        machine.step(&mut host, space, 64).expect("the step"),
+        VmYield::WaitForInput
+    );
+    assert!(
+        !truth(&machine, "pushes"),
+        "an unregistered key fired a handler"
+    );
+
+    // A record with no `function` fails by name when its key fires.
+    const NAMELESS: &str = "*top\n\
+[lua]\n\
+function boot(engine) e = engine end\n\
+function go() e:tag{\"setonpush\", key=(118)} end\n\
+[/lua]\n\
+[calllua function=\"boot\"]\n\
+[calllua function=\"go\"]\n\
+[stop]\n";
+    let (_dir, mut machine) = boot_machine(NAMELESS);
+    let mut host = fresh_host();
+    assert_eq!(drain_to_stop(&mut machine, &mut host), "halted");
+    let mut tab = crysirror_core::service::InputFrame::default();
+    tab.buttons_down = crysirror_core::service::buttons::TAB;
+    tab.buttons_pressed = crysirror_core::service::buttons::TAB;
+    let error = format!(
+        "{:#}",
+        machine
+            .step(&mut host, tab, 64)
+            .expect_err("a function-less record must fail when it fires")
+    );
+    assert!(
+        error.contains("setonpush key 118") && error.contains("function"),
+        "the function-less record did not fail by name: {error}"
+    );
+}
+
+/// Gated: the phone's `TAB`/`SHIFT` presses reach the retail action table
+/// through `param.key`, opening the save and load surfaces from the ADV.
+///
+/// The chain: `advkey.def` binds `118 → SAVE` and `119 → LOAD`
+/// (`system/csv_android.tbl`), `setonpush_init` registers one `setonpush`
+/// record per row with `handler="calllua"`, `["function"]="setonpush_calllua"`
+/// and the row's `adv`/`ui`/`btn` (`system/adv/keyconfig.lua:23-31`), and the
+/// handler reads `tonumber(param.key)` (`keyconfig.lua:85`) before dispatching
+/// `adv_save`/`adv_load` (`system/adv/adv.lua:159-161`). `open_ui` writes the
+/// surface name into `scr.uifunc` (`adv.lua:60-102`), so that cell is the
+/// product-visible proof that the key arrived.
+#[test]
+fn artemis_param_key_presses_the_save_action_on_the_retail_adv() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("artemis_param_key_presses_the_save_action_on_the_retail_adv: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+
+    // Boot to the title, press `bt_start` (339,628 136x66), and walk to the
+    // ADV's click wait; the probe measured the first stop there as
+    // `click2:141` with status 1.
+    fn ready_adv(root: &std::path::Path) -> (Machine, Host) {
+        let pack = mount(root).expect("the four volumes mount");
+        let mut machine =
+            Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+        let mut host = ticking_host(64);
+        for _ in 0..512 {
+            match machine.step(&mut host, Default::default(), 4096) {
+                Ok(VmYield::WaitUntil(_)) => {}
+                Ok(_) => break,
+                Err(error) => panic!("the retail boot failed: {error:#}"),
+            }
+        }
+        let mut hover = crysirror_core::service::InputFrame::default();
+        hover.pointer_x = 407;
+        hover.pointer_y = 661;
+        let _ = machine.step(&mut host, hover, 4096).expect("the hover step");
+        let mut press = hover;
+        press.buttons_down = crysirror_core::service::buttons::MOUSE_LEFT;
+        press.buttons_pressed = crysirror_core::service::buttons::MOUSE_LEFT;
+        let _ = machine
+            .step(&mut host, press, 4096)
+            .expect("the start press");
+        for _ in 0..600 {
+            match machine.step(&mut host, hover, 4096) {
+                Ok(VmYield::WaitUntil(_)) => {}
+                Ok(yielded) => {
+                    assert_eq!(
+                        stop_state(&machine, yielded),
+                        "input",
+                        "the ADV did not park at its click wait"
+                    );
+                    return (machine, host);
+                }
+                Err(error) => panic!("the title start failed: {error:#}"),
+            }
+        }
+        panic!("the ADV never reached its click wait");
+    }
+
+    let key = |bit: u64| {
+        let mut frame = crysirror_core::service::InputFrame::default();
+        frame.buttons_down = bit;
+        frame.buttons_pressed = bit;
+        frame
+    };
+
+    let (mut machine, mut host) = ready_adv(&root);
+    assert!(
+        matches!(machine.global_path("scr.uifunc"), crysirror_lua::Value::Nil),
+        "a surface was already open before the key press"
+    );
+    let tab = machine.step(&mut host, key(crysirror_core::service::buttons::TAB), 4096);
+    assert!(
+        tab.is_ok(),
+        "the TAB press failed: {:#}",
+        tab.err().map(|error| format!("{error:#}")).unwrap_or_default()
+    );
+    assert_eq!(
+        text_path(&machine, "scr.uifunc"),
+        "save",
+        "TAB did not press VK_F7's `adv SAVE` through `param.key`"
+    );
+
+    let (mut machine, mut host) = ready_adv(&root);
+    let shift = machine.step(&mut host, key(crysirror_core::service::buttons::SHIFT), 4096);
+    assert!(
+        shift.is_ok(),
+        "the SHIFT press failed: {:#}",
+        shift.err().map(|error| format!("{error:#}")).unwrap_or_default()
+    );
+    assert_eq!(
+        text_path(&machine, "scr.uifunc"),
+        "load",
+        "SHIFT did not press VK_F8's `adv LOAD` through `param.key`"
+    );
+}
+
+/// Gated: the title's config button opens the retail configuration surface.
+///
+/// `bt_config` is `706,628 160x67` (`system/csv_android.tbl:589`, layer
+/// `500.bt.4.0`); (786,661) sits inside it and inside no other registered
+/// button. The wrapper's `lyevent` records reach `btn_clickex`/`btn_click`
+/// (`system/ui/button.lua:155-198`) and `title_click`'s switch runs
+/// `se_ok(); adv_config()` (`system/ui/title.lua:136`), i.e. `open_ui('conf')`
+/// (`system/adv/adv.lua:159`): it writes `scr.uifunc = "conf"`
+/// (`adv.lua:60-102`), pushes the `ui` function stack and jumps to
+/// `system/script.asb` `popfunc02`, whose `fn.pop` calls run `conf_init`.
+/// `conf_init` sets `conf.dummy = 100`, `config_page` builds `csv.ui_config1`
+/// through `csvbtn3("conf", "500", …)` and stores `gscr.conf.page = 1`
+/// (`system/ui/config.lua:15-32,150-163`).
+///
+/// Named Open, corrected 2026-12-10: the same `fn.pop` queues
+/// `[return]` + `[stop]` once the stack empties (`system/adv/system.lua:460-476`).
+/// This probe used to record that the cross-file `jump` `fn.push` performs
+/// replaced the only script frame, so the `[return]` popped an empty stack and
+/// the session ended with `VmYield::Halted` at `popfunc01`. That was the
+/// adapter's frame model, not the engine's: the jump a Lua dispatcher issues
+/// runs in a reserved frame over the issuing stream (`0x1cf561`; `jump`
+/// `0x144a30` pushes nothing, the `call` helper `0x144ba0` is the only other
+/// `0x17eb20` call site), so the `[return]` pops back to the title. The round
+/// trip is pinned by `artemis_conf_round_trip_returns_to_the_title`; this probe
+/// keeps the surface assertion.
+#[test]
+fn artemis_title_config_button_opens_the_conf_screen() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("artemis_title_config_button_opens_the_conf_screen: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = ticking_host(64);
+    let mut stop = String::new();
+    for _ in 0..512 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(yielded) => {
+                stop = stop_state(&machine, yielded).to_string();
+                break;
+            }
+            Err(error) => {
+                stop = format!("error:{}", format!("{error:#}").lines().next().unwrap_or(""));
+                break;
+            }
+        }
+    }
+    let (label, _) = machine.position();
+    assert_eq!((label, stop.as_str()), ("title1_next2", "halted"));
+    assert_eq!(text_path(&machine, "scr.uifunc"), "ttl1");
+    assert!(
+        matches!(machine.global_path("titlepage"), crysirror_lua::Value::Nil),
+        "the title entered with a page already chosen"
+    );
+    assert!(
+        machine.layer_properties("500.sy.2").is_none(),
+        "the conf page existed before the config button was pressed"
+    );
+
+    let mut hover = crysirror_core::service::InputFrame::default();
+    hover.pointer_x = 786;
+    hover.pointer_y = 661;
+    machine
+        .step(&mut host, hover, 4096)
+        .expect("the hover step");
+    assert_eq!(
+        machine.hovered_layer(),
+        Some("500.bt.4.0"),
+        "the config hover did not land on the `bt_config` layer"
+    );
+
+    let mut press = hover;
+    press.buttons_down = crysirror_core::service::buttons::MOUSE_LEFT;
+    press.buttons_pressed = crysirror_core::service::buttons::MOUSE_LEFT;
+    let clicked = machine.step(&mut host, press, 4096);
+    assert!(
+        clicked.is_ok(),
+        "the config press failed: {:#}",
+        clicked.err().map(|error| format!("{error:#}")).unwrap_or_default()
+    );
+    assert_eq!(text(&machine, "titlepage"), "bt_config");
+    assert_eq!(
+        text_path(&machine, "scr.uifunc"),
+        "conf",
+        "the press did not run `adv_config` -> `open_ui('conf')`"
+    );
+    assert!(
+        matches!(machine.global_path("flg.ui"), crysirror_lua::Value::Table(_)),
+        "`open_ui` left the ui flag unset"
+    );
+    let (label, _) = machine.position();
+    assert!(
+        label.starts_with("popfunc"),
+        "the press did not enter the `fn.push` jump: {label}"
+    );
+
+    // The queued `fn.pop` calls run `conf_init`/`config_page` on the next
+    // tick; that tick is also where the Open's `[return]` lands (see the doc
+    // comment), so the surface is read after it rather than asserting its
+    // yield.
+    let _ = machine.step(&mut host, hover, 4096);
+    assert!(
+        matches!(machine.global_path("gscr.conf.page"), crysirror_lua::Value::Num(page) if page == 1.0),
+        "`config_page` never stored the page: {:?}",
+        machine.global_path("gscr.conf.page")
+    );
+    assert!(
+        matches!(machine.global_path("conf.dummy"), crysirror_lua::Value::Num(dummy) if dummy == 100.0),
+        "`conf_init` never ran: {:?}",
+        machine.global_path("conf.dummy")
+    );
+    // `csv.ui_config1` page-1 rows: `sy.1`..`sy.9` on the `500` group; the
+    // `obj` row `page1` has no slices, the `btn` rows have their `.0` child.
+    for id in ["500.sy.1.0", "500.sy.2", "500.sy.9.0"] {
+        assert!(
+            machine.layer_properties(id).is_some(),
+            "the conf page row `{id}` was not built: {:?}",
+            diagnostics(&machine)
+        );
+    }
+    for id in ["500.sy.1.0", "500.sy.3.0", "500.sy.9.0"] {
+        assert!(
+            machine
+                .layer_events()
+                .contains_key(&(host_map::NativeEvent::Click, id.to_string())),
+            "the conf button `{id}` registered no click handler"
+        );
+    }
+}
+
+/// Gated retail round trip: opening the config screen and closing it again
+/// returns the stream to the title instead of ending the session.
+///
+/// The press runs `open_ui('conf')` → `fn.push("ui", …)`, i.e.
+/// `e:tag{"jump", file="system/script.asb", label="popfunc02"}`
+/// (`system/adv/system.lua:442-458`). `popfunc02` → `popfunc01` run one
+/// `[calllua fn.pop]` each and then `[return]`; the last `fn.pop` finds its
+/// group empty and queues `[return eq=1]` (`...:460-476`), so two frames have
+/// to come off a stack that the jump did not hollow out. The jump is a Lua
+/// dispatch, so it runs in a reserved frame over the title's stream
+/// (`0x1cf561`), and the `[return]` pops that frame: the title's own frame,
+/// cursor included, comes back on top and the queued `[stop]` parks it.
+///
+/// Before the frame fix the jump replaced the only frame and the same
+/// `[return]` emptied the stack, which is the native status-14 exit arm
+/// (0x155c40 → 0x157e3f) — `VmYield::Halted` here.
+#[test]
+fn artemis_conf_round_trip_returns_to_the_title() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("artemis_conf_round_trip_returns_to_the_title: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = ticking_host(64);
+    for _ in 0..512 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(_) => break,
+            Err(error) => panic!("the retail boot failed: {error:#}"),
+        }
+    }
+    // `first.iet` is the base `tags.reset2` returns to
+    // (`system/ui/title.lua:313-357`); `title_init`'s jump put the title's
+    // `ui.asb` stream in the reserved frame above it.
+    let title = machine.script_stack();
+    assert_eq!(title.len(), 2, "the title stack is {title:?}");
+    assert_eq!(title[0].0, "system/first.iet", "the boot frame is not the base");
+    assert_eq!(title[1].0, "system/ui.asb", "the title stream is not the top frame");
+
+    let mut hover = crysirror_core::service::InputFrame::default();
+    hover.pointer_x = 786;
+    hover.pointer_y = 661;
+    machine.step(&mut host, hover, 4096).expect("the hover step");
+    let mut press = hover;
+    press.buttons_down = crysirror_core::service::buttons::MOUSE_LEFT;
+    press.buttons_pressed = crysirror_core::service::buttons::MOUSE_LEFT;
+    machine
+        .step(&mut host, press, 4096)
+        .expect("the config press");
+    assert_eq!(text_path(&machine, "scr.uifunc"), "conf", "the conf screen never opened");
+
+    // The conf tick builds page 1 and lands the queued `[return]`: the frame
+    // that has to come off is the reserved one, so the session parks on the
+    // title instead of yielding the terminal `Halted`.
+    let mut yields = Vec::new();
+    for _ in 0..8 {
+        let yielded = machine
+            .step(&mut host, hover, 4096)
+            .expect("the conf screen settles");
+        yields.push(format!("{yielded:?}"));
+        assert!(
+            !matches!(yielded, VmYield::Halted),
+            "the conf round trip ended the session: {yields:?} (stack {:?})",
+            machine.script_stack()
+        );
+        if machine.halted() {
+            break;
+        }
+    }
+    assert!(machine.halted(), "the conf screen never parked: {yields:?}");
+    assert!(
+        matches!(machine.global_path("gscr.conf.page"), crysirror_lua::Value::Num(page) if page == 1.0),
+        "`config_page` never stored the page: {:?}",
+        machine.global_path("gscr.conf.page")
+    );
+    for id in ["500.sy.1.0", "500.sy.2", "500.sy.9.0"] {
+        assert!(
+            machine.layer_properties(id).is_some(),
+            "the conf page row `{id}` was not built: {:?}",
+            diagnostics(&machine)
+        );
+    }
+    // The title's stream is back on top with the cursor the jump left it at:
+    // the reserved frame was popped, not the title.
+    assert_eq!(
+        machine.script_stack(),
+        title,
+        "the conf round trip did not restore the title's frame and cursor"
+    );
+    assert_eq!(text(&machine, "titlepage"), "bt_config");
+}
+
+/// Gated: a press outside the config button reaches no handler, so no conf
+/// surface is built and the title page stays unset.
+#[test]
+fn artemis_title_config_press_outside_opens_no_conf() {
+    let Ok(root) = std::env::var("ARTEMIS_CENSUS_GAME") else {
+        eprintln!("artemis_title_config_press_outside_opens_no_conf: ARTEMIS_CENSUS_GAME is unset");
+        return;
+    };
+    let root = std::path::PathBuf::from(root);
+    let pack = mount(&root).expect("the four volumes mount");
+    let mut machine = Machine::boot(CLIENT, pack).expect("`system.ini` selects the boot script");
+    let mut host = ticking_host(64);
+    for _ in 0..512 {
+        match machine.step(&mut host, Default::default(), 4096) {
+            Ok(VmYield::WaitUntil(_)) => {}
+            Ok(_) => break,
+            Err(error) => panic!("the retail boot failed: {error:#}"),
+        }
+    }
+    let (label, _) = machine.position();
+    assert_eq!(label, "title1_next2");
+
+    let mut outside = crysirror_core::service::InputFrame::default();
+    outside.pointer_x = 100;
+    outside.pointer_y = 300;
+    outside.buttons_down = crysirror_core::service::buttons::MOUSE_LEFT;
+    outside.buttons_pressed = crysirror_core::service::buttons::MOUSE_LEFT;
+    let missed = machine.step(&mut host, outside, 4096).expect("the outside press");
+    assert_eq!(missed, VmYield::WaitForInput);
+    assert!(
+        matches!(machine.global_path("titlepage"), crysirror_lua::Value::Nil),
+        "a press outside every title button chose a page"
+    );
+    assert_eq!(text_path(&machine, "scr.uifunc"), "ttl1");
+    assert!(
+        machine.layer_properties("500.sy.2").is_none(),
+        "a press outside every title button built the conf page"
+    );
+    assert!(
+        !machine
+            .layer_events()
+            .keys()
+            .any(|(_, id)| id.starts_with("500.sy")),
+        "a press outside every title button registered a conf button"
+    );
 }

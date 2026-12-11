@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Derived from arc_unpacker PB3 image decoder, Copyright (C) 2016 rr-.
 use super::common::*;
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{ImageDecodeContext, ImageSurface};

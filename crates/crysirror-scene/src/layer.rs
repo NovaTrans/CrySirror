@@ -769,6 +769,10 @@ pub struct PositionedGlyphStyle {
     pub strikeout:bool,
     #[serde(default)]
     pub bold:bool,
+    /// Synthetic oblique of the face about the baseline (fake italic, slope
+    /// `ITALIC_SLOPE`), for natives that request an italic style.
+    #[serde(default)]
+    pub italic:bool,
     #[serde(default)]
     pub raster:crysirror_core::image_processing::GlyphCoverageQuality,
     #[serde(default)]
@@ -776,6 +780,9 @@ pub struct PositionedGlyphStyle {
     #[serde(default)]
     pub shadow:Option<GlyphShadow>,
 }
+/// Horizontal shift per pixel above the baseline of a synthetic italic
+/// (tan 12°, the usual oblique angle of synthesized italics).
+pub const ITALIC_SLOPE: f32 = 0.212_556_56;
 impl PositionedGlyphStyle {
     fn validate(self)->Result<()> {
         self.raster.validate()?;
@@ -1046,6 +1053,15 @@ pub enum Paint {
     Backdrop {
         #[serde(default)]
         history: bool,
+        /// Read through a mip chain, as a WebGL screen copy is after
+        /// `generateMipmap`: the capture sits at the origin of a transparent
+        /// canvas this many times the frame's width and height (1..=8; a
+        /// power-of-two canvas for an exact box filter), whose levels are
+        /// 2×2 averages of the stored colour; the layer's UV addresses the
+        /// canvas and texture reads with a level bias select levels
+        /// trilinearly. Absent: one level, UV over the frame.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mip_canvas: Option<[f32; 2]>,
     },
     /// The PBR World seen by its camera, rendered over a transparent
     /// background (straight colour, alpha is coverage) and fitted to this
@@ -1088,7 +1104,11 @@ impl Paint {
             Self::GlyphView{offset,range,..}=>ensure!(offset.iter().all(|v|v.is_finite()&&v.abs()<=1_000_000.) && range.is_none_or(|[start,end]|start<=end&&end<=65536),"glyph view offset/range bounds"),
             Self::Group {add,..} => ensure!(add.iter().all(|v|v.is_finite()&&v.abs()<=1.),"group additive color bounds"),
             Self::OrderedState { command } => command.validate()?,
-            Self::Backdrop { .. } | Self::WorldView => {}
+            Self::Backdrop { mip_canvas, .. } => ensure!(
+                mip_canvas.is_none_or(|c| c.iter().all(|v| v.is_finite() && (1.0..=8.).contains(v))),
+                "backdrop mip canvas scale outside 1..=8"
+            ),
+            Self::WorldView => {}
             Self::LegacyMesh { spec } => spec.validate()?,
             Self::ProjectedMesh { frame, .. } => frame.validate()?,
             Self::Image { asset, .. } => {
@@ -2547,7 +2567,7 @@ impl LayerSystem {
                 }
                 LayerCommand::SetOutput { id, target } => {
                     let layer = staged.get(client, *id).context("render output layer missing")?;
-                    ensure!(matches!(layer.paint, Paint::Solid {..} | Paint::Image {..} | Paint::GlyphRun {..} | Paint::Text {..} | Paint::Group {..} | Paint::ProjectedMesh {..}), "render output requires a bitmap, text or projected mesh drawable");
+                    ensure!(matches!(layer.paint, Paint::Solid {..} | Paint::Image {..} | Paint::GlyphRun {..} | Paint::Text {..} | Paint::Group {..} | Paint::ProjectedMesh {..} | Paint::Mesh {..}), "render output requires a bitmap, text or mesh drawable");
                     if let Some(target) = target {
                         ensure!(staged.targets.allocations.contains_key(&(client.0, *target)), "owned render output target missing");
                         staged.targets.outputs.insert((client.0, *id), *target);

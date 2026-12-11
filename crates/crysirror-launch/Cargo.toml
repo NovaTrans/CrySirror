@@ -34,6 +34,7 @@ crysirror-n2system = {workspace=true,features=["runtime"]}
 crysirror-reallive.workspace = true
 crysirror-avg32.workspace = true
 crysirror-aoi.workspace = true
+crysirror-livemaker.workspace = true
 crysirror-krkr.workspace = true
 crysirror-rfvp.workspace = true
 crysirror-rfvp-integrated = {path="../crysirror-rfvp-integrated"}
@@ -75,6 +76,7 @@ log = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 arboard = "3.6.1"
+tempfile = "3.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"
@@ -85,6 +87,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 crysirror-rgss.workspace = true
 crysirror-rpg2k.workspace = true
 crysirror-rmmv.workspace = true
+crysirror-vnm.workspace = true
 bzip2 = "0.6.1"
 sha2 = "0.10"
 

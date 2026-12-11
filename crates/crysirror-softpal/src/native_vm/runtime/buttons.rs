@@ -394,7 +394,7 @@ impl ScriptRuntime {
 mod tests {
     use super::*;
     use crate::native_vm::audio::AudioConfig;
-    use kira::{Frame, sound::static_sound::{StaticSoundData, StaticSoundSettings}};
+    use crate::mixer::{Frame, sound::static_sound::{StaticSoundData, StaticSoundSettings}};
 
     #[test]
     fn physical_click_waits_for_sound_completion_before_dispatch() {

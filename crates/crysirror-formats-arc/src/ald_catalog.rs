@@ -1,7 +1,5 @@
-// Copyright (C) 1997-1998 Masaki Chikama; (C) 2019 Nunuhara Cabbage.
-// Rust implementation (C) 2026 CrySirror contributors. GPL-3.0-or-later.
 //! Shared ALD volume/link-table catalogue. Format reference: libsys4
-//! b14839f23af0963abbdb17f7cac57a36fd8e9bd2 src/ald.c (GPL-2.0-or-later).
+//! b14839f23af0963abbdb17f7cac57a36fd8e9bd2 src/ald.c.
 //! Native resource numbers are deliberately not inferred from filenames or row
 //! order. Callers supply capability-authorized readers and explicit zero-based
 //! volume numbers; this CPU operation belongs on a resource worker.

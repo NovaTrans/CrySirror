@@ -405,7 +405,7 @@ fn test_script_unknown_extension_fails_with_name() {
     assert!(error.contains("without an extension"), "{error}");
     assert!(error.contains("savedata/saveg"), "{error}");
 
-    let error = parse("启动程序.exe", b"MZ").expect_err("unknown extension fails").to_string();
+    let error = parse("launcher.exe", b"MZ").expect_err("unknown extension fails").to_string();
     assert!(error.contains("'.exe'"), "{error}");
 
     // Extensions are matched case-insensitively; the same bytes parse.

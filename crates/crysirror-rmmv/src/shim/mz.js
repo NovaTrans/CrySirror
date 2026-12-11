@@ -58,7 +58,7 @@
             var r = cs('efk', 'draw', this.nativeptr, handle.native, vp[2], vp[3]);
             if (!r) return;
             var m = new PIXI.Matrix();
-            for (var i = 0; i < r[1]; i++) renderer._emit(5, r[0], i, 0, vp[2], vp[3], m, vp[0], vp[1], 1, 0, 0xffffff, false, handle, 'efk' + i);
+            for (var i = 0; i < r[1]; i++) renderer._emit(8, r[0], i, 0, vp[2], vp[3], m, vp[0], vp[1], 1, 0, 0xffffff, false, handle, 'efk' + i);
         },
         setProjectionMatrix: function (m) { cs('efk', 'matrix', this.nativeptr, 0, Array.prototype.slice.call(m, 0, 16)); },
         setProjectionPerspective: function (fov, aspect, near, far) { cs('efk', 'perspective', this.nativeptr, fov, aspect, near, far); },

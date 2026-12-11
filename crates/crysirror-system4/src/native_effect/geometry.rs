@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Native A050/A230/BF80/C190/E800 and full3CF0
+// MPL-2.0. Native A050/A230/BF80/C190/E800 and full3CF0
 // Q8 point-sampling kernel read statically, including destination-register
 // assembly omitted by the decompiler. No raster loop is kept in this VM.
 use super::*;

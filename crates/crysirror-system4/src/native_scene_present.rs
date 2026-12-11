@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned sact_Update/scene_render and native SactEngine
+// Pinned sact_Update/scene_render and native SactEngine
 // retained scene policy. All snapshots, rendering and pixels are engine-owned.
 use crate::{
     adapter::{Bridge, Dispatch},

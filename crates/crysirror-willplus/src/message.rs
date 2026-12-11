@@ -76,13 +76,7 @@ pub fn alignment(text: &str) -> (u8, &str) {
 impl Machine {
     /// Load/quick-load/select-load availability for the window buttons.
     pub(crate) fn refresh_data_states(&mut self, host: &mut dyn HostServices) {
-        use crate::save::{MODE_NORMAL, MODE_QUICK, MODE_SELECT};
-        let quick = self.newest(host, MODE_QUICK) > 0;
-        let normal = self.newest(host, MODE_NORMAL) > 0 || quick || self.newest(host, crate::save::MODE_AUTO) > 0;
-        let select = self.read_save(host, MODE_SELECT, 0).is_some();
-        self.set_game_state("LUA_STATE_ENABLEQLOAD", quick);
-        self.set_game_state("LUA_STATE_ENABLELOAD", normal);
-        self.set_game_state("LUA_STATE_ENABLESELECTLOAD", select);
+        crate::save::refresh_data_states_in(&mut self.state, host, self.client);
     }
     pub(crate) fn state_id(name: &str) -> i64 {
         crate::system::constants().into_iter().find(|(k, _)| *k == name).map_or(-1, |(_, v)| v)
@@ -343,8 +337,8 @@ impl Machine {
         }
         let delta = now.saturating_sub(self.state.last_frame.unwrap_or(now));
         self.state.last_frame = Some(now);
-        let paused = self.state.paused;
-        let top = self.state.ui.sets.iter().rev().find(|s| s.opacity > 0. && s.name != "system" && s.name != "overlay").map(|s| s.name.clone());
+        let paused = self.state.is_paused();
+        let top = self.state.ui.sets.iter().rev().find(|s| s.opacity > 0. && s.name != "system" && s.name != "overlay" && s.name != "cmdLine").map(|s| s.name.clone());
         let target = match (&top, paused) {
             (Some(set), true) => set.clone(),
             _ => "system".to_owned(),

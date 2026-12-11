@@ -153,6 +153,7 @@ pub struct Clip {
 pub struct PbrModel {
     /// glTF meshes, each a list of primitives.
     pub meshes: Vec<Vec<PbrPrimitive>>,
+    pub mesh_distance_lods:std::collections::BTreeMap<usize,[f32;2]>,
     pub nodes: Vec<SceneNode>,
     /// Root nodes of the default scene.
     pub roots: Vec<usize>,
@@ -167,6 +168,11 @@ pub struct PbrModel {
 }
 
 impl PbrModel {
+    /// Original distance tiers select one mesh, not one per material. Object
+    /// origin (not each fragment center) is common to all pieces of a prop.
+    pub fn mesh_visible_at(&self,mesh:usize,distance:f32)->bool{
+        self.mesh_distance_lods.get(&mesh).is_none_or(|r|distance>=r[0] && distance<r[1])
+    }
     /// World matrices of every node in the rest pose (default scene).
     pub fn rest_world(&self) -> Vec<glam::Mat4> {
         let mut world = vec![glam::Mat4::IDENTITY; self.nodes.len()];
@@ -661,6 +667,14 @@ fn load_pbr_with(
     let default_material = model.materials.len();
     model.materials.push(PbrMaterial::default());
     for mesh in doc.meshes() {
+        if let Some(raw)=mesh.extras().as_ref(){
+            let extra:serde_json::Value=serde_json::from_str(raw.get())?;
+            if let Some(v)=extra.get("crysirror_distance_lod"){
+                let range:[f32;2]=serde_json::from_value(v.clone())?;
+                ensure!(range.iter().all(|x|x.is_finite())&&range[0]>=0.&&range[0]<range[1],"invalid authored mesh distance range");
+                model.mesh_distance_lods.insert(mesh.index(),range);
+            }
+        }
         let mut prims = Vec::new();
         // Morph target names: the `targetNames` extras convention, on the
         // mesh or (UniVRM) on its primitives.

@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
-// Copyright (c) 2026 CrySirror contributors.
 //! minori PAZ banks backed by the requesting client's archive and executable readers.
 // SATD-minori-paz-verification: retail reference reads are tracked by the adapter.
 mod native;

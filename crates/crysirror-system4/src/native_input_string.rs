@@ -1,5 +1,5 @@
 // Copyright (C)2019 Nunuhara Cabbage; Rust (C)2026 CrySirror contributors.
-// GPL-2.0-or-later. Pinned InputString.c plus authorized original InputString
+// Pinned InputString.c plus authorized original InputString
 // forwarding exports and System40 input methods40ECF0..40EFC0/4152A0/4153B0.
 //! Incremental committed-text policy; the engine owns the queue/IME presenter.
 //! No private editor, preedit glyph renderer or synthetic Backspace exists.

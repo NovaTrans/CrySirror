@@ -15,7 +15,6 @@ pub mod structured_text;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod vfs;
 pub mod storage;
-pub mod translation;
 pub mod vfx;
 mod vfx_query;
 pub mod vector;
@@ -29,6 +28,7 @@ mod audio_replacement;
 
 pub mod text_storage;
 pub mod text_input;
+pub mod translation;
 
 pub mod published_images;
 

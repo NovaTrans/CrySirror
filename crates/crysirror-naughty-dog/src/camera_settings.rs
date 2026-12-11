@@ -29,12 +29,14 @@ pub struct CameraSettings {
     pub fov_h: f32,
     pub pistol: AimOffsets,
     pub long_gun: AimOffsets,
+    /// Native cover-controller tangent distances (0x33b970/0x33c0f8): standing, crouched.
+    pub cover_side: [f32; 2],
 }
 
 impl Default for CameraSettings {
     /// The retail values, for a missing module.
     fn default() -> Self {
-        Self { distance: 4., fov_h: 90., pistol: AimOffsets { offset: Vec3::new(-0.6, -1.2, 0.3), fov_h: 85. }, long_gun: AimOffsets { offset: Vec3::new(-0.8, -0.6, 0.25), fov_h: 85. } }
+        Self { cover_side: [0.6, 0.8], distance: 4., fov_h: 90., pistol: AimOffsets { offset: Vec3::new(-0.6, -1.2, 0.3), fov_h: 85. }, long_gun: AimOffsets { offset: Vec3::new(-0.8, -0.6, 0.25), fov_h: 85. } }
     }
 }
 
@@ -50,7 +52,12 @@ impl CameraSettings {
             let v = entry(name)?;
             Ok(AimOffsets { offset: Vec3::new(f(v)?, f(v + 4)?, f(v + 8)?), fov_h: f(v + 0x4c)? })
         };
-        let s = Self { distance: f(follow + 0x18)?, fov_h: f(follow + 0x20)?, pistol: aim("*camera-zoom-right-pistol-offsets*")?, long_gun: aim("*camera-zoom-right-longgun-offsets*")? };
+        let cover_side = |key| -> Result<f32> {
+            let entry=m.entries.iter().find(|(name,_)| *name==key).context("camera cover settings")?.1;
+            ensure!(dc.mem.u32(entry-4)?==sid("camera-cover-settings"),"cover profile type");
+            f(entry+4)
+        };
+        let s = Self { cover_side:[cover_side(0x7a4d_2002)?,cover_side(sid("*camera-low-cover-settings*"))?], distance: f(follow + 0x18)?, fov_h: f(follow + 0x20)?, pistol: aim("*camera-zoom-right-pistol-offsets*")?, long_gun: aim("*camera-zoom-right-longgun-offsets*")? };
         let fov_ok = |h: f32| (20. ..=150.).contains(&h);
         ensure!(s.distance > 0.5 && s.distance < 20. && fov_ok(s.fov_h) && fov_ok(s.pistol.fov_h) && fov_ok(s.long_gun.fov_h), "camera settings out of range: {s:?}");
         Ok(s)

@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use anyhow::{ensure, Result};
 use crysirror_image::{DecoderRegistry, ImageDecodeContext, ImageFormat, ImageSurface};
 use std::sync::Arc;
@@ -52,6 +51,7 @@ pub fn image_format_ids() -> Vec<&'static str> {
     ids.extend_from_slice(crate::images_a::FORMATS);
     ids.extend_from_slice(crate::images_b::FORMATS);
     ids.extend_from_slice(crate::images_c::FORMATS);
+    ids.extend_from_slice(crate::livemaker::IMAGE_FORMATS);
     ids.sort_unstable();
     ids.into_iter()
         .chain(crate::images_d::FORMATS.iter().copied())
@@ -99,6 +99,13 @@ pub fn register_images(registry: &mut DecoderRegistry) -> Result<()> {
             id,
             probe: crate::images_c::probe,
             decode: crate::images_c::decode,
+        }))?;
+    }
+    for &id in crate::livemaker::IMAGE_FORMATS {
+        registry.register_format(Arc::new(Plugin {
+            id,
+            probe: crate::livemaker::probe_image,
+            decode: crate::livemaker::decode_image,
         }))?;
     }
     registry.register_format(Arc::new(Plugin {

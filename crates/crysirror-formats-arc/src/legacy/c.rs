@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Layouts ported from arc_unpacker, Copyright (C) 2016 rr-:
 // active-soft/adpack, adv/dat, ast/arc, avg/gxp, bishop/bsa, gs/{dat,pak},
 // gsd/gsp, ism/isa, libido/arc, lilim/{aos1,aos2,dpk}, mages/mpk,
 // riddle-soft/pac, sysadv/pak, tabito/dat, yumemiru/dat, cherry-soft/myk,

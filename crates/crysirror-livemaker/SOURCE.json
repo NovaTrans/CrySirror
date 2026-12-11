@@ -1,0 +1,34 @@
+{
+  "research": [
+    {
+      "repository": "https://github.com/pmrowla/pylivemaker",
+      "commit": "ceeb12911c571fe6da77107bb0eaf7eb29594612",
+      "license": "GPL-3.0-or-later",
+      "files": [
+        "src/livemaker/lsb/lmscript.py",
+        "src/livemaker/lsb/command.py",
+        "src/livemaker/lsb/core.py",
+        "src/livemaker/lsb/novel.py",
+        "src/livemaker/lsb/graph.py",
+        "src/livemaker/lpb.py",
+        "src/livemaker/archive.py",
+        "src/livemaker/scramble.py",
+        "src/livemaker/GalImagePlugin.py"
+      ],
+      "use": "Binary layouts of LSB/LPB/TpWord, VF archives and the scramble PRNG, translated to Rust. Command docstrings (VarNew scope 0 = global, While End/Start, PCReset/Reset) are the stated basis for those handlers."
+    },
+    {
+      "repository": "https://github.com/morkt/GARbro",
+      "commit": "not recorded (local checkout local/reference/GARbro)",
+      "license": "MIT",
+      "files": [
+        "ArcFormats/LiveMaker/ArcVF.cs",
+        "ArcFormats/LiveMaker/ImageGAL.cs",
+        "ArcFormats/LiveMaker/ImageGALX.cs"
+      ],
+      "use": "Cross-check of the VF offset keystream (sign-extended 64-bit XOR) and the GAL/GALX frame, block and flatten layouts."
+    }
+  ],
+  "scope": "Adopt-mode LiveMaker chart VM over shared layers, text and audio. VF/GAL/GALX live in crysirror-formats-arc. Runtime semantics beyond the serializers are inferred from names; no original LiveMaker executable or game was inspected or run.",
+  "native_module": null
+}

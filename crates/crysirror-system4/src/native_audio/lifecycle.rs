@@ -1,4 +1,4 @@
-// Native resource/command lifetime; GPL-2.0-or-later, provenance in parent.
+// Native resource/command lifetime.
 // No decoder, fader or mixer kernel. Every transition consumes a scoped engine
 // receipt. Tickets/resources remain owned here until each cleanup succeeds.
 use super::*;

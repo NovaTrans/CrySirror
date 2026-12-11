@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Entis MIO translated from arc_unpacker, Copyright (C) 2016 rr-.
 // The shared Entis adaptive Huffman implementation is also used by ERI images.
 use super::{at, u32at, Audio};
 use crate::{common::Cursor, images_a::eri_entropy::Entropy};

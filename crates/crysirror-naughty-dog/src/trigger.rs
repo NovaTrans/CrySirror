@@ -29,8 +29,9 @@
 //! key, the cell holding a script lambda (`sub_110AD0`). The per-object
 //! region update (`sub_115828`) runs key 0x1157c38c when an object enters
 //! a region of its category and key 0x5b4bfb24 when it leaves (also when
-//! it is removed, `sub_115500`), and posts events 0x2691c757 / 0x0f17c6a1
-//! to the region's process (+0xc) when it has one.
+//! it is removed, `sub_115500`), and posts events 0x26919b57 / 0x0f17aea1
+//! to the region's process (+0xc) when it has one. The inside callback
+//! (0x1155cc) evaluates tag 0xf131b5e1 and posts event 0xfd1c5374.
 use crate::dc::sid;
 use crate::mesh::Loaded;
 use anyhow::{Result, ensure};
@@ -70,6 +71,8 @@ pub struct Region {
     pub parent: Option<u32>,
     pub categories: Vec<u32>,
     pub shapes: Vec<Shape>,
+    /// Region-scoped tags read by an SsProcess (region +0x24).
+    pub properties: Vec<(u32, crate::ss::Property)>,
     /// The `render-settings` entry: a `render-settings.bin` record name.
     pub render_settings: Option<u32>,
     /// The `part-module` entry: the particle DC module the area uses.
@@ -77,10 +80,14 @@ pub struct Region {
     /// Package offsets of the enter and exit lambdas.
     pub enter: Option<usize>,
     pub exit: Option<usize>,
+    pub inside: Option<usize>,
+    /// State-script symbol from the region's serialized process descriptor.
+    pub state_script: Option<u32>,
 }
 
 pub const TAG_ENTER: u32 = 0x1157_c38c;
 pub const TAG_EXIT: u32 = 0x5b4b_fb24;
+pub const TAG_INSIDE: u32 = 0xf131_b5e1;
 
 impl Region {
     /// Whether the point (in the region's frame) is inside.
@@ -155,7 +162,34 @@ pub fn regions(p: &Loaded, payload: usize) -> Result<Vec<Region>> {
         // holds a `StringId`.
         let entries = usize::from(p.u16(a + 0x1c)?);
         ensure!(entries <= 256, "ND region entry count");
-        let entry = |key: &str| p.ptr(a + 0x24).ok().and_then(|at| (0..entries).find(|k| p.u32(at + 12 * k).ok() == Some(sid(key)) && p.u32(at + 12 * k + 4).ok() == Some(4)).and_then(|k| p.u32(at + 12 * k + 8).ok()));
+        let mut properties = Vec::with_capacity(entries);
+        if entries > 0 {
+            let table = p.ptr(a + 0x24)?;
+            for i in 0..entries {
+                use crate::ss::Property;
+                let at = table + 12 * i;
+                let value = p.u32(at + 8)?;
+                let property = match p.u32(at + 4)? {
+                    1 => Property::Int(value as i32), // sub_1104F8
+                    2 => Property::Float(f32::from_bits(value)), // sub_110578
+                    // sub_1105F8 accepts both direct StringIds (type 4)
+                    // and StringId(0, text pointer) (type 3). The Museum
+                    // water process looks up its spline through the latter.
+                    3 => Property::Sid(sid(&text(p,p.ptr(at+8)?))),
+                    4 => Property::Sid(value), // sub_1105F8
+                    _ => continue,
+                };
+                properties.push((p.u32(at)?, property));
+            }
+        }
+        let entry = |key: &str| properties.iter().find_map(|(k, v)| match v {
+            crate::ss::Property::Sid(s) if *k == sid(key) => Some(*s),
+            _ => None,
+        });
+        let state_script = match p.ptr(a + 12) {
+            Ok(desc) if p.u32(desc + 4)? == 0xc013_a7cd => Some(p.u32(desc + 8)?),
+            _ => None,
+        };
         out.push(Region {
             name: p.ptr(a).map(|n| text(p, n)).unwrap_or_default(),
             id: p.u32(a + 4)?,
@@ -165,8 +199,11 @@ pub fn regions(p: &Loaded, payload: usize) -> Result<Vec<Region>> {
             shapes,
             render_settings: entry("render-settings"),
             part_module: entry("part-module"),
+            properties,
             enter: tag(TAG_ENTER),
             exit: tag(TAG_EXIT),
+            inside: tag(TAG_INSIDE),
+            state_script,
         });
         addresses.push(a);
     }

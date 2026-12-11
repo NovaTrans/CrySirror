@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! KISS `warc` archives of Custom Maid 3D 2 (`GameData/*.arc`).
 //!
 //! Recovered from the reader in `cm3d2_x64.dll` (the function that checks the

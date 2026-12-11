@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Safe translations of Entis entropy decoders in arc_unpacker, Copyright (C) 2016 rr-.
 use super::common::Bits;
 use anyhow::{ensure, Result};
 const ROOT: usize = 512;

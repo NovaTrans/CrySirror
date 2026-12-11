@@ -414,7 +414,12 @@ impl Layers {
                     Kind::Pna { path } | Kind::Std { path } => geometry.image_size(path),
                     _ => Ok([0, 0]),
                 };
-                if probe.is_err() {
+                let source = match &kind {
+                    Kind::Pna { path } | Kind::Std { path } => path.as_str(),
+                    _ => "",
+                };
+                if let Err(e) = probe {
+                    log::warn!("AdvHD insertLayer {set}/{key} failed ({source}): {e}");
                     if let Ok(target) = self.set_mut(&set) {
                         target.items.retain(|i| i.key != key);
                     }
@@ -535,7 +540,11 @@ impl Layers {
                 let (set, key) = (s(0)?, s(1)?);
                 let visible = int(a, 3)? != 0;
                 let sub = self.sub_mut(&set, &key, int(a, 2)?)?;
-                *sub = Sub { visible, ..Default::default() };
+                //Hit registration is a separate property (setSubLayerHitTest);
+                //visual (re)initialisation keeps it, as the scripts re-init a
+                //sublayer for previews without restoring the hit test.
+                let hit = sub.hit;
+                *sub = Sub { visible, hit, ..Default::default() };
                 vec![]
             }
             "setSubLayerVisible" => {
@@ -652,7 +661,7 @@ impl Layers {
                     delta: [num(a, at + 1)?, num(a, at + 2)?, num(a, at + 3)?, num(a, at + 4)?],
                     ease: int(a, at + 5)?,
                     duration: num(a, at + 6)?,
-                    delay: num(a, at + 7)?,
+                    delay: if a.len() > at + 8 { num(a, at + 8)? } else { num(a, at + 7)? },
                 };
                 let effects = if sub { &mut self.sub_mut(&set, &key, int(a, 3)?)?.effects } else { &mut self.item_mut(&set, &key)?.effects };
                 let effect = effects.entry(name).or_default();

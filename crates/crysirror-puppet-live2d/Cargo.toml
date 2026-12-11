@@ -1,0 +1,14 @@
+[package]
+name = "crysirror-puppet-live2d"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Live2D Cubism models (moc3, moc) as crysirror-puppet sources: parsing, evaluation, motions, physics, pose and expressions"
+
+[dependencies]
+crysirror-puppet.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+log = "0.4"

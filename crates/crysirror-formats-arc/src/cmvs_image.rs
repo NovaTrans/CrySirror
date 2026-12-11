@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! CMVS unnamed memory images at `0x140036700`. File profiles keep their
 //! normal decoders. The memory entry point has its own row and alpha rules.
 

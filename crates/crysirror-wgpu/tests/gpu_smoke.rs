@@ -1179,6 +1179,9 @@ fn two_channel_normal_maps_and_specular_strength_change_shading() {
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("assets")).unwrap();
         image::RgbaImage::from_pixel(1, 1, image::Rgba([128, 128, 255, 230])).save(dir.join("assets/n.png")).unwrap();
+        for (name, c) in [("on.png",[0,255,0,255]), ("off.png",[255,0,255,255])] {
+            image::RgbaImage::from_pixel(1,1,image::Rgba(c)).save(dir.join("assets").join(name)).unwrap();
+        }
         let p = serde_json::json!({"schema":2,"name":"mat","content_revision":"1","canvas":[160,90],"assets":"assets",
             "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"mat","systems":{"entities":[
                 {"id":1,"name":"floor","geometry":{"kind":"cube"},"transform":{"translation":[0,-0.05,0],"scale":[20,0.1,20]},"material":material}]}}]});
@@ -1210,6 +1213,17 @@ fn two_channel_normal_maps_and_specular_strength_change_shading() {
     let spec = shot(serde_json::json!({"base_color_factor":[0,0,0,1],"roughness_factor":0.2}), false);
     let none = shot(serde_json::json!({"base_color_factor":[0,0,0,1],"roughness_factor":0.2,"specular_factor":0}), false);
     assert!(spec > none + 15 && none <= 3, "specular strength: {spec} vs {none}");
+    // The green mask multiplies the entire authored local highlight. A
+    // reflecting environment alone lights neither mask even at grazing angles.
+    let local = |mask| serde_json::json!({"base_color_factor":[0,0,0,1],"specular_texture":mask,
+        "effect":{"kind":"masked_local_gloss","tint":[1,1,1],"strength":1,"exponent":4,
+                  "second_strength":0.2,"second_exponent":8}});
+    let lit_on = shot(local("on.png"), true);
+    let lit_off = shot(local("off.png"), true);
+    let ambient_on = shot(local("on.png"), false);
+    assert!(lit_on > lit_off + 45 && lit_off <= 3 && ambient_on <= 3,
+        "masked local highlight: lit={lit_on}, masked={lit_off}, environment only={ambient_on}");
+
 }
 
 #[test]
@@ -2291,4 +2305,77 @@ fn raster_quality_switch_and_scaled_capture_render_pixels() {
         images.push(pixels);
     }
     assert_ne!(images[0], images[2], "changing MSAA must affect rendered pixels");
+}
+
+#[test]
+#[ignore = "requires a real GPU"]
+fn projected_ground_normal_changes_lit_receiver_not_clear_background() {
+    use crysirror_scene::surface_print::{NormalKernel, ProjectedNormals, Stamp};
+    let tmp=tempfile::tempdir().unwrap();
+    let mut rt=pbr_runtime(tmp.path(),false);
+    let mut scene=rt.render_pbr().unwrap().unwrap();
+    scene.environment.bloom=0.; scene.environment.temporal_aa=false; scene.environment.auto_exposure=None;
+    let instance=wgpu::Instance::default();
+    let gpu=Arc::new(pollster::block_on(Gpu::request(&instance,None)).unwrap());
+    let kernel=Arc::new(NormalKernel{size:[2,2],texels:vec![u32::from_le_bytes([128,225,120,0]);4],
+        uv_scale:0.,uv_bias:0.,normal_strength:1.,opacity:1.});
+    let mut captures=Vec::new();
+    for on in [false,true,false] {
+        let mut renderer=Renderer::new(gpu.clone(),wgpu::TextureFormat::Rgba8UnormSrgb);
+        scene.environment.projected_normals=on.then(||Arc::new(ProjectedNormals{kernel:kernel.clone(),
+            stamps:vec![Stamp{center:[1.,0.1,1.],forward:[0.,1.],half_extents:[0.85,0.25,0.85]}]}));
+        renderer.set_pbr_scene(Some(scene.clone())).unwrap();
+        captures.push(renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap());
+    }
+    assert!(captures[0]==captures[2],"empty ground normal field must reproduce the same reference render");
+    let diff=captures[0].as_raw().chunks_exact(4).zip(captures[1].as_raw().chunks_exact(4)).filter(|(a,b)|a!=b).count();
+    assert!(diff>10 && diff<captures[0].as_raw().len()/16,"affected receiver pixels {diff}");
+    let mut bbox=[320u32,180u32,0u32,0u32];
+    for y in 0..180 {for x in 0..320 {if captures[0].get_pixel(x,y)!=captures[1].get_pixel(x,y) {
+        bbox[0]=bbox[0].min(x);bbox[1]=bbox[1].min(y);bbox[2]=bbox[2].max(x);bbox[3]=bbox[3].max(y);
+    }}}
+    eprintln!("changed {diff} receiver samples; bounds {bbox:?}");
+    assert!(captures[0].get_pixel(0,0)==captures[1].get_pixel(0,0) &&
+            captures[0].get_pixel(319,0)==captures[1].get_pixel(319,0),"sky endpoints changed");
+    if let Some(path)=std::env::var_os("CRYSIRROR_PROJECTED_NORMAL_TEST_DIR"){
+        let path=Path::new(&path);
+        captures[0].save(path.join("receiver-reference.png")).unwrap();
+        captures[1].save(path.join("receiver-projection.png")).unwrap();
+    }
+}
+
+#[test]
+#[ignore="requires a real wgpu adapter; execute explicitly"]
+fn planar_reflection_captures_opaque_actor_over_a_receiver() {
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let shot = |env: serde_json::Value| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let p = serde_json::json!({"schema":2,"name":"ssr","content_revision":"1","canvas":[160,90],"assets":"assets",
+            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"ssr","systems":{"entities":[
+                {"id":1,"name":"mirror","geometry":{"kind":"cube"},"transform":{"translation":[0,-0.05,-10],"scale":[40,0.1,40]},
+                 "material":{"base_color_factor":[1,1,1,1],"alpha_mode":"blend","double_sided":true,"effect":{"kind":"planar_water","brightness":1.0,"exponent":1.0,"clamp":[0.0,1.0],"incidence":[0.98,0.98]}}},
+                {"id":2,"name":"red","geometry":{"kind":"cube"},"transform":{"translation":[0,1,-6],"scale":[2,2,0.5]},
+                 "material":{"base_color_factor":[1,0,0,1],"unlit":true}}]}}]});
+        std::fs::write(dir.join("project.json"), serde_json::to_vec(&p).unwrap()).unwrap();
+        let mut rt = Runtime::load(&dir.join("project.json"), &dir.join("state")).unwrap();
+        let batch: crysirror_scene::ServiceBatch = serde_json::from_value(serde_json::json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,1,0],"target":[0,0.6,-10],"up":[0,1,0],"fov_y_degrees":60,"near":0.05,"far":200}},
+            {"op":"set_environment","environment":env}]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(), &batch).unwrap();
+        rt.tick(0, InputFrame::default()).unwrap();
+        let mut renderer = Renderer::new(gpu.clone(), wgpu::TextureFormat::Rgba8UnormSrgb);
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        renderer.capture(&rt.host.scene, &mut rt.assets, rt.project.canvas, rt.project.background).unwrap()
+    };
+    let base = serde_json::json!({"sun":{"direction":[0.2,-1,0.3],"intensity":0,"shadows":false},"intensity":1,"bloom":0,
+        "ambient_occlusion":0,"temporal_aa":false,"tonemap":"none"});
+    let mut with = base.clone();
+    with["planar_reflection"] = serde_json::json!([0,1,0,0]);
+    let off = shot(base);
+    let on = shot(with);
+    let red=|p:[u8;4]|p[0]>128 && i32::from(p[0])>i32::from(p[1])+75 && i32::from(p[0])>i32::from(p[2])+75;
+    let n=(51..85).flat_map(|y|(25..135).map(move|x|(x,y))).filter(|(x,y)|red(on.get_pixel(*x,*y).0)&&!red(off.get_pixel(*x,*y).0)).count();
+    assert!(n>15,"planar receiver has only {n} newly reflected red pixels");
 }

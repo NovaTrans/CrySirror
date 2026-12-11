@@ -154,6 +154,8 @@ pub struct Agent {
     pub can_be_hit: bool,
     /// Targeting flag bit 14 (`npc-set-ignore`).
     pub ignored: bool,
+    /// Focusable +0x38 bit 7. The actor is already in a grapple.
+    pub grappled: bool,
     /// Npc +0x1858 bit 42 (`npc-mark-as-defunct`).
     pub defunct: bool,
     /// Faction 0–11 (`set-object-faction`, `sub_F36C4`).
@@ -210,6 +212,7 @@ impl Agent {
             can_die: true,
             can_be_hit: true,
             ignored: false,
+            grappled: false,
             defunct: false,
             faction: None,
             zones: [Zone::default(); 2],

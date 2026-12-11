@@ -1,4 +1,4 @@
-// Native SACT2 scene.c background policy from xsystem4 a85467d (GPL2+).
+// Native SACT2 scene.c background policy from xsystem4 a85467d.
 // (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
 // All pixels, decoding, copy operations and composition belong to CrySirror.
 use crate::{

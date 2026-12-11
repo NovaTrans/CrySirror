@@ -1,0 +1,4 @@
+Self-authored synthetic fixtures. No external assets, game data or fonts.
+Created with FFmpeg 9.0.2 from color and sine source filters:
+ffmpeg -f lavfi -i 'color=c=red:s=32x32:r=25:d=0.5' -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=0.5' -c:v libvpx -b:v 50k -c:a libopus -b:a 32k -ac 2 -shortest webm_opus.webm
+ffmpeg -f lavfi -i 'color=c=red:s=32x32:r=25:d=0.5' -f lavfi -i 'sine=frequency=440:sample_rate=44100:duration=0.5' -c:v libvpx -b:v 50k -c:a vorbis -strict -2 -ac 2 -shortest webm_vorbis.webm

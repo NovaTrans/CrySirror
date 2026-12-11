@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Native ABI: xsystem4 a85467d src/vm.c::system_call.
+// Native ABI: xsystem4 a85467d src/vm.c::system_call.
 //! Original modal/wait/stack policy. Shared UI owns layout, text and input.
 use crate::{
     adapter::{Bridge, Dispatch},

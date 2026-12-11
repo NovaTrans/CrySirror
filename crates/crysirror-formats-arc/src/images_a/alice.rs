@@ -1,9 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// AliceSoft codecs ported from arc_unpacker, Copyright (C) 2016 rr-.
-// QNT 0/1 headers and bounded plane sizes additionally reviewed against
-// libsys4 b14839f23af0963abbdb17f7cac57a36fd8e9bd2 src/qnt.c:
-// (C) 1997-1998 Masaki Chikama; (C) 2019-2020 Nunuhara Cabbage;
-// (C) 2020 KichikuouChrome@gmail.com; GPL-2.0-or-later, used under GPLv3+.
 use super::common::*;
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{ImageDecodeContext, ImageSurface};

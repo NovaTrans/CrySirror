@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! Flat CPZ3 reader. The original reader checks ciphertext before transforming it.
 use super::*;
 

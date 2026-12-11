@@ -1,6 +1,6 @@
 // Native stack and heap-lifetime policy researched from xsystem4 vm.c at
 // a85467d78eb5c7fb6e581d7fe5a6fdaec42b9ef7, (C) 2019 Nunuhara Cabbage.
-// GPL-2.0-or-later; see SOURCE.json. All byte-character/numeric algorithms use
+// See SOURCE.json. All byte-character/numeric algorithms use
 // the shared crysirror-text-legacy service, not a private VM implementation.
 use super::*;
 use crysirror_text_legacy::{

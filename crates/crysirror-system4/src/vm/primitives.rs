@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Reviewed xsystem4 a85467d src/vm.c opcode/value semantics.
+// Reviewed xsystem4 a85467d src/vm.c opcode/value semantics.
 //! Native scalar/reference/string values and page lifetimes. There is no
 //! renderer, text layout, filesystem, timer or device implementation here.
 use super::*;

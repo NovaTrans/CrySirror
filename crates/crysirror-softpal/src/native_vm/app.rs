@@ -16,7 +16,7 @@ use crate::native_vm::event::{InputEvent, MouseButton, PalEvent};
 use crate::native_vm::platform_time::{Duration, Instant};
 use crate::native_vm::renderer::{RenderOutcome, Renderer, RendererConfig};
 use crate::native_vm::runtime::{RuntimeStatus, ScriptRuntimeConfig};
-use crate::native_vm::scene::{rasterize_scene_rgba, FrameScene};
+use crate::native_vm::scene::{FrameScene, rasterize_scene_rgba};
 use crate::native_vm::system::PalWindowRequest;
 
 #[derive(Clone, Debug)]
@@ -648,6 +648,10 @@ impl SenaApplication {
                 return;
             }
         };
+        if matches!(frame.runtime_status, RuntimeStatus::Halted { .. }) {
+            event_loop.exit();
+            return;
+        }
         self.apply_window_requests();
         let Some(renderer) = self.renderer.as_mut() else {
             self.engine.input_begin_frame();
@@ -1023,7 +1027,9 @@ impl ApplicationHandler for SenaApplication {
                 self.handle_resize(window.inner_size());
             }
             WindowEvent::RedrawRequested => self.render(event_loop),
-            WindowEvent::Focused(focused) => self.engine.handle_event(PalEvent::Focused { focused }),
+            WindowEvent::Focused(focused) => {
+                self.engine.handle_event(PalEvent::Focused { focused })
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 if self.config.trace_input {
                     let size = window.inner_size();
@@ -1071,10 +1077,7 @@ impl ApplicationHandler for SenaApplication {
                 if self.config.trace_input {
                     eprintln!(
                         "[trace-input-event] raw keyboard key={:?} key_name={} state={:?} repeat={}",
-                        event.logical_key,
-                        key_name,
-                        event.state,
-                        event.repeat
+                        event.logical_key, key_name, event.state, event.repeat
                     );
                 }
                 self.engine

@@ -1,4 +1,4 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 //! Fixed Windows CP932/LCID0411 CRT comparison. No host locale or Unicode
 //! version is consulted. The source CRT uses lowercase for SBCS and uppercase
 //! for DBCS, then compares unsigned encoded character values. Crucially it

@@ -94,6 +94,10 @@ pub struct Archetype {
     pub damage_class: u32,
     pub health: u32,
     pub weapon_skill: u32,
+    /// Original archetype gate at +0xac, consulted by Npc::CanThrowGrenade.
+    pub grenade_skill: u32,
+    /// At spawn 0x1cf7a8 copies the original archetype +0x20 to configuration +0x20.
+    pub granted_skills: u64,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -121,6 +125,8 @@ const AIM_HEIGHT: f32 = 0.75;
 #[derive(Clone, Debug, Default)]
 pub struct CombatData {
     pub weapons: HashMap<u32, WeaponDef>,
+    /// Retail weapons.bin art-group to pickup weapon map (0x4077a4a4).
+    pub pickup_models: HashMap<u32,u32>,
     pub bullets: HashMap<u32, BulletDef>,
     pub archetypes: HashMap<u32, Archetype>,
     pub skills: HashMap<u32, WeaponSkill>,
@@ -159,6 +165,14 @@ impl CombatData {
         }
         let mut data = Self { player_damage: [2.5, 5., 8.], ..Default::default() };
         let (def, arch, skill) = (sid("weapon-def"), sid("ai-archetype"), sid("ai-weapon-skill"));
+        if let Some(&map) = dc.symbols.get(&0x4077a4a4) {
+            let (n, a) = (dc.mem.u32(map)?,dc.mem.u32(map+4)?);
+            anyhow::ensure!(n <= 4096,"invalid pickup mapping count");
+            for i in 0..n {
+                let e = a+8*i;
+                data.pickup_models.insert(dc.mem.u32(e)?,dc.mem.u32(dc.mem.u32(e+4)?)?);
+            }
+        }
         for module in ["weapons", "ai"] {
             for map in maps(&dc, sid(module))? {
                 for (key, v) in map {
@@ -183,7 +197,7 @@ impl CombatData {
                             muzzle_effect: name(0x8c),
                         });
                     } else if kind == arch {
-                        data.archetypes.insert(key, Archetype { vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, weapon_skill: w(0x50)? });
+                        data.archetypes.insert(key, Archetype { vision: f(0x10)?, damage_class: w(0x18)?, health: w(0x3c)?, weapon_skill: w(0x50)?, grenade_skill: w(0xac)?, granted_skills: ((w(0x20)? as u64) << 32) | w(0x24)? as u64 });
                     } else if kind == skill {
                         data.skills.insert(key, WeaponSkill { weapon: w(0)?, burst_pause: [f(0x28)?, f(0x2c)?], burst_shots: [w(0x30)?, w(0x34)?] });
                     }
@@ -260,24 +274,35 @@ impl CombatData {
 /// Distance along the ray `origin + t·dir` (unit `dir`) to a vertical
 /// capsule standing at `foot`, if hit within `max`.
 pub fn ray_capsule(origin: Vec3, dir: Vec3, foot: Vec3, radius: f32, height: f32, max: f32) -> Option<f32> {
-    let a = foot + Vec3::Y * radius;
-    let v = Vec3::Y * (height - 2. * radius).max(0.);
-    let w0 = origin - a;
-    let (b, c, d, e) = (dir.dot(v), v.dot(v), dir.dot(w0), v.dot(w0));
-    // Closest points of the ray and the axis segment.
-    let mut s = if c > 1e-9 { let den = c - b * b; if den.abs() > 1e-9 { ((e - b * d) / den).clamp(0., 1.) } else { 0. } } else { 0. };
-    let mut t = (s * b - d).max(0.);
-    if c > 1e-9 {
-        s = ((t * b + e) / c).clamp(0., 1.);
-        t = (s * b - d).max(0.);
+    let base = foot + Vec3::Y * radius;
+    let length = (height - 2. * radius).max(0.);
+    let o = origin - base;
+    if max < 0. { return None; }
+    let axial = o.y.clamp(0., length);
+    if (o - Vec3::Y * axial).length_squared() <= radius * radius { return Some(0.); }
+    // The level clips the *entry surface*, not the closest point on
+    // the axis. A wall behind the skin but in front of the actor's
+    // centre must not swallow the impact.
+    let mut first = f32::INFINITY;
+    let a = dir.x * dir.x + dir.z * dir.z;
+    let b = o.x * dir.x + o.z * dir.z;
+    let c = o.x * o.x + o.z * o.z - radius * radius;
+    let disc = b * b - a * c;
+    if a > 1e-10 && disc >= 0. {
+        let t = (-b - disc.sqrt()) / a;
+        let y = o.y + t * dir.y;
+        if t >= 0. && y >= 0. && y <= length { first = t; }
     }
-    let p = origin + dir * t;
-    let q = a + v * s;
-    let dist = p.distance(q);
-    if dist > radius || t > max {
-        return None;
+    for cap in [0., length] {
+        let q = o - Vec3::Y * cap;
+        let b = q.dot(dir);
+        let disc = b * b - (q.length_squared() - radius * radius);
+        if disc >= 0. {
+            let t = -b - disc.sqrt();
+            if t >= 0. { first = first.min(t); }
+        }
     }
-    Some((t - (radius * radius - dist * dist).max(0.).sqrt()).max(0.))
+    (first <= max && first.is_finite()).then_some(first)
 }
 
 /// The chance an NPC shot hits the player: base 0.35 at 10 m, falling
@@ -346,6 +371,15 @@ pub struct Gun {
 }
 
 impl Gun {
+    /// Request a manual refill without manufacturing rounds. The adapter's
+    /// existing reload duration is an approximation; the input and magazine
+    /// capacity are not. `loaded_limit` is min(owned rounds, clip capacity).
+    pub(crate) fn request_player_reload(&mut self, loaded_limit:u32) -> bool {
+        if self.ammo >= loaded_limit || self.reloading > 0. || self.cooldown > 0. { return false; }
+        self.reloading = 1.5;
+        true
+    }
+
     /// Advance by `dt`; true when a shot fires now. `rand` draws in [0, 1).
     pub fn step(&mut self, dt: f32, weapon: Option<&WeaponDef>, skill: Option<&WeaponSkill>, rand: &mut dyn FnMut() -> f32) -> bool {
         let interval = weapon.map_or(0.5, |w| w.interval.max(0.05));
@@ -387,6 +421,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn capsule_accepts_exposed_front_even_when_centre_is_behind_scenery() {
+        let o = Vec3::new(0.,1.,0.);
+        let foot = Vec3::new(0.,0.,5.);
+        let hit = ray_capsule(o, Vec3::Z, foot,0.4,1.8,4.75).unwrap();
+        assert!((hit-4.6).abs()<1e-4);
+        assert_eq!(ray_capsule(o, Vec3::Z, foot,0.4,1.8,4.59),None);
+        assert_eq!(ray_capsule(foot+Vec3::Y, Vec3::Z, foot,0.4,1.8,0.01),Some(0.));
+    }
+
+    #[test]
     fn capsule_hits_and_misses() {
         let foot = Vec3::new(0., 0., 10.);
         let hit = ray_capsule(Vec3::new(0., 1., 0.), Vec3::Z, foot, 0.4, 1.8, 100.).unwrap();
@@ -407,6 +451,15 @@ mod tests {
         assert!(!h.hurt(500., true));
         assert!(h.hurt(500., false));
         assert!(h.dead);
+    }
+
+    #[test]
+    fn partial_player_reload_requires_reserve_and_does_not_refill_the_magazine_immediately() {
+        let mut gun=Gun{ammo:7,..Default::default()};
+        assert!(!gun.request_player_reload(7));
+        assert!(gun.request_player_reload(8));
+        assert_eq!(gun.ammo,7);
+        assert!(!gun.request_player_reload(8));
     }
 
     #[test]

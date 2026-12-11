@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Bytewise, symmetric wildcards with tail alignment rather than backtracking.
 use super::*;
 impl ByteStringContext<'_> {

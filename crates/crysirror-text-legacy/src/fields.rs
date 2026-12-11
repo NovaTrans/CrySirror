@@ -1,4 +1,4 @@
-// Copyright (c) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (c) 2026 CrySirror contributors. MPL-2.0.
 //! Owned byte-field cursors with explicit chunk, comment and quoting policy.
 //! This is not RFC CSV: separators/comments may deliberately apply inside quotes.
 use super::{ByteLeadProfile, Result};

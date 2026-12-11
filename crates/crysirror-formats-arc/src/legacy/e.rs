@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Archive layouts ported from arc_unpacker, Copyright (C) 2016 rr-.
 use super::*;
 use anyhow::bail;
 

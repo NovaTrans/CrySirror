@@ -36,7 +36,7 @@ impl Ctx<'_> {
     /// process's entity handle, independently of the process name.
     pub(super) fn object(&self, name: u32) -> u32 {
         if name == sid("self") {
-            return self.proc.and_then(|p| self.inner.procs[p].spawner).unwrap_or(0);
+            return self.proc.map(|p| { let p = &self.inner.procs[p]; p.spawner.unwrap_or(p.name) }).unwrap_or(0);
         }
         self.inner.process(name).and_then(|p| self.inner.procs[p].spawner).unwrap_or(name)
     }

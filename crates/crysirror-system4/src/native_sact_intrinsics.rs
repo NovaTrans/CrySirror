@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. SACT policy: pinned xsystem4 SACT2.c (Nunuhara Cabbage),
+// SACT policy: pinned xsystem4 SACT2.c (Nunuhara Cabbage),
 // complete original SACT2 exports F9C0/F9F0/FCD0/FE30/10080 and helpers read
 // statically. Rust (C)2026 CrySirror contributors; no native DLL is executed.
 //! Native HLL types/message lookup over shared byte-string and input services.

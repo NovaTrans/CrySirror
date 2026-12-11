@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: MPL-2.0
 //! Reads the installed Custom Maid 3D 2 archives named by `CRYSIRROR_CM3D2_GAME`.
 use crysirror_core::state::ClientId;
 use crysirror_core::service::AssetReader;

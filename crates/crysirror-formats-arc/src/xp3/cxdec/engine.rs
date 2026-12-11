@@ -1,6 +1,4 @@
 // Portions adapted from xmoezzz/xp3-brute, revision c82cb14302138125640478556723705aa720007b.
-// Copyright (c) xp3-brute contributors; modifications CrySirror contributors.
-// MIT License: see NOTICE-MIT in this directory.
 //! Parameterized CXDEC content-filter core (upstream `src/cxdec_classic.rs`).
 //!
 //! The engine knows nothing about game names or PE layout: a recognizer

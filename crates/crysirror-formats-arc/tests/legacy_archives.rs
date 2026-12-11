@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored archives for the table-driven legacy plugins. Layouts follow
 //! the pinned arc_unpacker readers; no game or upstream fixture bytes are used.
 use crysirror_core::{

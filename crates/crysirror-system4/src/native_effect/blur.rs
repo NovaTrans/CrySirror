@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Full native GLEffectCopy02560/1F80/2110/1900,
+// MPL-2.0. Full native GLEffectCopy02560/1F80/2110/1900,
 // timelines5940/6CC0/7220/74D0/7740/E1D0/E490 and116C0/11A90 read.
 //! Native timing/coefficient policy; shared workers own averaging/sampling.
 use super::*;

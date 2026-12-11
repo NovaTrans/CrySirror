@@ -25,6 +25,8 @@ pub struct Session {
     display: (u32, u32),
     frame: u64,
     global: u64,
+    #[cfg(target_os = "horizon")]
+    controller: crate::native_vm::switch_host::Controller,
 }
 
 impl Session {
@@ -57,7 +59,10 @@ impl Session {
         // The game keeps its own screen size; the renderer fits it into the display.
         host.resize_with_logical_viewport(display.0, display.1, 1.0, lw, lh, 0, 0, display.0, display.1);
         let global = host.persist_global_if_changed(None);
-        Ok(Self { host, display, frame: 0, global })
+        Ok(Self { host, display, frame: 0, global,
+            #[cfg(target_os = "horizon")]
+            controller: Default::default(),
+        })
     }
 
     pub fn logical_size(&self) -> (u32, u32) {
@@ -79,6 +84,17 @@ impl Session {
     /// 1 B, 2 X, 3 Y, 6 L, 7 R, 8 ZL, 9 ZR, 10 Plus, 11 Minus, 12-15 D-pad
     /// left/up/right/down, 16-23 sticks). Vita hosts map Cross/Circle/...
     /// onto the same indices.
+    #[cfg(target_os = "horizon")]
+    pub fn button(&mut self, button: u8, down: bool) {
+        self.controller.gamepad_button(&mut self.host, button, down);
+    }
+
+    #[cfg(target_os = "horizon")]
+    pub fn move_pointer(&mut self, x: i32, y: i32, seconds: f64) {
+        self.controller.move_pointer(&mut self.host, x, y, seconds);
+    }
+
+    #[cfg(target_os = "vita")]
     pub fn button(&mut self, button: u8, down: bool) {
         let key = match button {
             0 => Some(VmKey::Enter),
@@ -111,6 +127,8 @@ impl Session {
     /// Touch phase 0 begin, 1 move, 2 end at display pixel (x, y), mapped
     /// into the letterboxed game screen.
     pub fn touch(&mut self, phase: i32, x: f64, y: f64) {
+        #[cfg(target_os = "horizon")]
+        self.controller.touch(&mut self.host, phase);
         let (lw, lh) = self.host.logical_size();
         let (w, h) = (f64::from(self.display.0), f64::from(self.display.1));
         let scale = (w / f64::from(lw)).min(h / f64::from(lh));

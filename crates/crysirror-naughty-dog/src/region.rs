@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-//! Level load regions (`REGION_TREE` regions named `level-load…` in the
+//! Level load regions (`REGION_TREE` camera volumes with level-list properties in the
 //! world packages) and the level sets they select (PPU
 //! `game/level-mgr.cpp` `sub_BF890`, "[Load Regions] region '%s', task
 //! '%s'").
@@ -39,22 +39,37 @@ fn text(p: &Loaded, at: usize) -> String {
     String::from_utf8_lossy(&b[..e]).into_owned()
 }
 
-/// The `level-load…` regions of a `REGION_TREE` payload.
+/// LEVEL_OFFSET_1 is the origin of this package in level-manager world coordinates.
+pub fn package_origin(p: &Loaded) -> Result<glam::Vec3> {
+    let Some(item)=p.directory.items.iter().find(|i|i.kind=="LEVEL_OFFSET_1") else {return Ok(glam::Vec3::ZERO)};
+    let at=item.payload_offset as usize;
+    let v=glam::Vec3::new(p.f32(at)?,p.f32(at+4)?,p.f32(at+8)?);
+    ensure!(v.is_finite(),"nonfinite level origin"); Ok(v)
+}
+
+/// Classify a load volume by its serialized level-list properties. Names
+/// are artist labels: the temple's main streaming volume is regionshape-6539.
+fn level_key(k:u32)->bool{
+    k==KEY_ALWAYS || k==sid("level") || k==sid("level-no-display") ||
+        (1..=8).any(|i|k==sid(&format!("level-{i}"))||k==sid(&format!("level-no-display-{i}")))
+}
+
+/// The level-selection regions of a `REGION_TREE` payload.
 pub fn load_regions(p: &Loaded, payload: usize) -> Result<Vec<LoadRegion>> {
     let mut out = Vec::new();
+    let grid=p.ptr(payload)?;
     for i in 1..=65536 {
         let Ok(r) = p.ptr(payload + 4 * i) else { break };
+        if r==grid{break;}
         let Ok(name) = p.ptr(r).map(|a| text(p, a)) else { continue };
-        if !name.starts_with("level-load") {
-            continue;
-        }
+
         let (count, tags) = (p.u16(r + 0x1c)? as usize, p.u16(r + 0x1e)? as usize);
         ensure!(count <= 4096 && tags <= 256, "ND region record counts");
         let mut scheme = None;
         if let Ok(t) = p.ptr(r + 0x20) {
             for k in 0..tags {
-                if p.u32(t + 12 * k)? == TAG_SCHEME {
-                    scheme = p.ptr(t + 12 * k + 4).and_then(|holder| p.ptr(holder)).ok();
+                if p.u32(t + 8 * k)? == TAG_SCHEME {
+                    scheme = p.ptr(t + 8 * k + 4).and_then(|holder| p.ptr(holder)).ok();
                 }
             }
         }
@@ -70,7 +85,7 @@ pub fn load_regions(p: &Loaded, payload: usize) -> Result<Vec<LoadRegion>> {
                 }
             }
         }
-        out.push(LoadRegion { name, scheme, entries });
+        if entries.iter().any(|(k,_)|level_key(*k)){out.push(LoadRegion { name, scheme, entries });}
     }
     Ok(out)
 }

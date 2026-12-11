@@ -69,6 +69,11 @@
           "rust_type": "bool"
         },
         {
+          "doc": "Use high-DPI text rasterization on renderers that support it.",
+          "name": "hidpi_text",
+          "rust_type": "bool"
+        },
+        {
           "doc": "",
           "name": "trace",
           "rust_type": "bool"
@@ -14089,7 +14094,7 @@
         }
       ],
       "name": "ByteLeadProfile",
-      "used_by": "Rust GPL text-legacy native lead-byte profile, separate from Unicode shaping"
+      "used_by": "Native lead-byte profile for legacy text encodings"
     },
     {
       "doc": "",
@@ -22243,6 +22248,24 @@
       "fields": [
         {
           "default": null,
+          "doc": "Sparse projection of authored detail normals onto visible receiver positions.",
+          "name": "projected_normals",
+          "rust_type": "Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>"
+        },
+        {
+          "default": null,
+          "doc": "Shared 64×64 R8 UV mask, four texels per word, x first.",
+          "name": "drawable_uv_mask",
+          "rust_type": "Option<std::sync::Arc<Vec<u32>>>"
+        },
+        {
+          "default": null,
+          "doc": "World-space mirror plane (n·x+w=0) for surfaces requesting the camera-projected reflection buffer; never a global environment reflection.",
+          "name": "planar_reflection",
+          "rust_type": "Option<[f32;4]>"
+        },
+        {
+          "default": null,
           "doc": "Equirectangular Radiance `.hdr` asset for image-based lighting and the sky. `None` uses a procedural gradient sky.",
           "name": "hdr",
           "rust_type": "Option<String>"
@@ -22981,6 +23004,18 @@
           "rust_type": "f32"
         },
         {
+          "default": null,
+          "doc": "Multiplier of this drawable's indirect illumination only; never scales its key light.",
+          "name": "indirect_light_scale",
+          "rust_type": "f32"
+        },
+        {
+          "default": null,
+          "doc": "At a value of one in the runtime UV mask, multiply linear albedo by this value.",
+          "name": "uv_mask_diffuse",
+          "rust_type": "Option<f32>"
+        },
+        {
           "default": "opaque",
           "doc": "Opaque, mask (cutout) or one of the transparent blend modes.",
           "name": "alpha_mode",
@@ -23534,6 +23569,42 @@
           "doc": "Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots.",
           "name": "layered_blinn",
           "rust_type": "intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Two-sided foliage with a masked, tinted Blinn highlight, not a reflection from the global scene environment.",
+          "name": "leaf_blinn",
+          "rust_type": "specular_color: [f32; 3], strength: f32, exponent: f32, translucency: [f32; 4], vertex_light: bool"
+        },
+        {
+          "default": null,
+          "doc": "Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive.",
+          "name": "hair_strands",
+          "rust_type": "lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32"
+        },
+        {
+          "default": null,
+          "doc": "Up to two direct-light Blinn lobes masked by the green channel of the specular map. Neither Fresnel nor a scene reflection is added.",
+          "name": "masked_local_gloss",
+          "rust_type": "tint: [f32; 3], strength: f32, exponent: f32, second_strength: f32, second_exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "A material-local second UV connects the actor contact atlas to its original slope map, bump and the two diffuse snow colors. Other lighting remains in the host forward pass (not a full RSX shader emulation).",
+          "name": "actor_contact_frost",
+          "rust_type": "slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3]"
+        },
+        {
+          "default": null,
+          "doc": "Original projective water reflection lobe. The primary scene behind the transparent receiver remains available as transmitted light.",
+          "name": "planar_water",
+          "rust_type": "brightness: f32, exponent: f32, clamp: [f32;2], incidence: [f32;2]"
+        },
+        {
+          "default": null,
+          "doc": "Material-local authored reflection plus a direct eye highlight.",
+          "name": "authored_eye_reflection",
+          "rust_type": "env_scale: f32, pupil_size: f32, diffuse_scale: f32, highlight_scale: f32, highlight_exponent: f32"
         },
         {
           "default": null,
@@ -26877,7 +26948,7 @@
           "default": null,
           "doc": "What has been drawn beneath this layer in the current frame, read back into a quad. With a filter's distortion this is a screen effect over a depth band: layers ordered above stay untouched. Only the top-level frame has such a backdrop; inside isolated targets the layer draws nothing. With `history` it shows what the previous frame had at this depth, then captures again: drawn with an opacity below 255 that is a feedback trail.",
           "name": "backdrop",
-          "rust_type": "history: bool"
+          "rust_type": "history: bool, mip_canvas: Option<[f32; 2]>"
         },
         {
           "default": null,
@@ -27120,6 +27191,12 @@
           "default": null,
           "doc": "",
           "name": "bold",
+          "rust_type": "bool"
+        },
+        {
+          "default": null,
+          "doc": "Synthetic oblique of the face about the baseline (fake italic, slope `ITALIC_SLOPE`), for natives that request an italic style.",
+          "name": "italic",
           "rust_type": "bool"
         },
         {
@@ -27650,6 +27727,12 @@
           "doc": "Restart decoding and present the picture at `position_ms` on the stream's own timeline; a paused resource stays paused there.",
           "name": "Seek",
           "rust_type": "id: u32, position_ms: u64"
+        },
+        {
+          "default": null,
+          "doc": "Scale the presentation clock from the current position on: `rate` stream milliseconds per clock millisecond, finite 0..=16 (0 holds the picture and silences audio). Audio follows at the same rate, keeping its pitch (time-stretched) when `preserve_pitch`, else resampled.",
+          "name": "SetRate",
+          "rust_type": "id: u32, rate: f32, preserve_pitch: bool"
         }
       ],
       "name": "MediaRequest",
@@ -29683,6 +29766,12 @@
         },
         {
           "default": null,
+          "doc": "Replace just one procedural bone pose after the authored animation. Other layers, playback clocks and overrides remain intact.",
+          "name": "set_node_pose",
+          "rust_type": "id: u32, name: String, pose: Option<crate::components::NodePose>"
+        },
+        {
+          "default": null,
           "doc": "",
           "name": "set_animation",
           "rust_type": "id: u32, animation: Option<crate::components::AnimationState>"
@@ -29770,6 +29859,24 @@
           "doc": "Create, replace (keeping its surface slot) or remove a named video.",
           "name": "set_video",
           "rust_type": "name: String, video: Option<VideoSpec>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "set_planar_reflection",
+          "rust_type": "plane: Option<[f32;4]>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "set_drawable_uv_mask",
+          "rust_type": "field: Option<std::sync::Arc<Vec<u32>>>"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "set_projected_normals",
+          "rust_type": "field: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>"
         },
         {
           "default": null,
@@ -31253,7 +31360,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "4648f72fbdbe3752",
+  "fingerprint": "1616078e5038292c",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

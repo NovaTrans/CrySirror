@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d src/input.c key-state policy.
+// xsystem4 a85467d src/input.c key-state policy.
 //! Native clearable key flags over CrySirror's client-owned input observation.
 //! Unrepresented keys/focus/pointer remain explicit unavailable capabilities.
 use anyhow::{Context, Result, ensure};

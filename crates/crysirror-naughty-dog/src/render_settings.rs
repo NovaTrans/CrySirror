@@ -24,6 +24,8 @@ use anyhow::Result;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tonemap {
+    /// Native method at +0x4b0. None denotes an unresolved cross-method blend.
+    pub exposure_method: Option<u32>,
     pub light_range: [f32; 2],
     pub manual_exposure: f32,
     pub adaption_time: f32,
@@ -110,6 +112,7 @@ pub fn read(dc: &Dc, name: u32) -> Result<Option<RenderSettings>> {
             density: f(FOG + 0x20)?,
         },
         tonemap: Tonemap {
+            exposure_method: Some(m.u32(at + TONEMAP)?),
             light_range: [t(4)?, t(8)?],
             manual_exposure: t(0xc)?,
             adaption_time: t(0x14)?,
@@ -158,6 +161,10 @@ impl RenderSettings {
                 density: m(fa.density, fb.density),
             },
             tonemap: Tonemap {
+                // Do not assume which disparate method the original chooses
+                // partway through a scripted transition.
+                exposure_method: if a.exposure_method == b.exposure_method || t <= 0. { a.exposure_method }
+                    else if t >= 1. { b.exposure_method } else { None },
                 light_range: [m(a.light_range[0], b.light_range[0]), m(a.light_range[1], b.light_range[1])],
                 manual_exposure: m(a.manual_exposure, b.manual_exposure),
                 adaption_time: m(a.adaption_time, b.adaption_time),

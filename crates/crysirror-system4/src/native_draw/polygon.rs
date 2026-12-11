@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! DrawGraph B0E0/7010/73A0/81D0 and B150/7140/8EF0. Complete
 //! native wrappers/kernels inspected statically; no DLL is executed. Native
 //! signatures, surface flags and aliases stay here. Shared TriangleRaster owns

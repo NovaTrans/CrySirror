@@ -14,7 +14,7 @@ impl Vm {
     ) -> VmResult<std::ops::Range<usize>> {
         let prefix = self.resolve_range(source, 16)?;
         let compressed = self.memory[prefix.clone()].starts_with(b"DSC FORMAT 1.00")
-            || self.memory[prefix.clone()].starts_with(b"CompressedBG___");
+            || crate::native_image::is_cbg_header(&self.memory[prefix.clone()]);
         if !compressed && size > 0 {
             return self.resolve_range(source, size as usize);
         }
@@ -220,7 +220,8 @@ impl Vm {
                     &points,
                 )?))
             }
-            (0x92, 0x94) if self.native_abi_profile == NativeAbiProfile::ModernFused => {
+            (0x92, 0x94) if self.native_abi_profile.supports_text_line_height_record() => {
+                // BGI 1.656.3 491540 -> 43A830 also peeks when the BP output pointer is null.
                 let token = self.pop_int()?;
                 let destination = self.pop_ptr()?;
                 let values = api.text_line_height_record(token, false);

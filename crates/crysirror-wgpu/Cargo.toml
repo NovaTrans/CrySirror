@@ -32,6 +32,7 @@ pollster.workspace = true
 
 [dev-dependencies]
 crysirror-puppet-eluna = { path = "../crysirror-puppet-eluna" }
+crysirror-puppet-live2d.workspace = true
 futures = "=0.3.34"
 tempfile = "3.12"
 crysirror-siglus.workspace = true

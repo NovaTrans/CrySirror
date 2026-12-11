@@ -18,6 +18,13 @@ impl Presenter {
         canvas: [u32; 2],
         surface: [u32; 2],
     ) -> anyhow::Result<()> {
+        if let Some((client, open, issued)) = host.text_input.take_ime_presentation() {
+            let other_editor=host.engine.ui.focused_text_field() && host.engine.ui.focus.is_some_and(|widget| widget.owner!=client.0);
+            if other_editor {host.text_input.finish_ime_presentation(false);}
+            else if let Some(observed)=window_ime(window,open,issued,host.text_input.observed_ime()){
+                host.text_input.finish_ime_presentation(observed);
+            }
+        }
         let Some(info) = host
             .text_input
             .presentation()
@@ -86,6 +93,33 @@ impl Presenter {
         self.applied = Some(key);
         Ok(())
     }
+}
+/// Windows returns the IMM context's actual open flag even between edits.
+#[cfg(target_os="windows")]
+#[allow(unsafe_code)]
+fn window_ime(window:&winit::window::Window,open:Option<bool>,_:bool,_:bool)->Option<bool>{
+    use windows_sys::Win32::UI::Input::Ime::{ImmGetContext,ImmReleaseContext,ImmGetOpenStatus,ImmSetOpenStatus};
+    use winit::raw_window_handle::{HasWindowHandle,RawWindowHandle};
+    let Ok(raw)=window.window_handle() else{return Some(false)};
+    let RawWindowHandle::Win32(handle)=raw.as_raw() else{return Some(false)};
+    let hwnd=handle.hwnd.get() as *mut std::ffi::c_void;
+    // SAFETY: winit owns the live HWND on this thread. Release its borrowed
+    // input context after querying the result of the optional setter.
+    unsafe {
+        let context=ImmGetContext(hwnd);
+        if context.is_null(){return Some(false)}
+        if let Some(open)=open{ ImmSetOpenStatus(context,i32::from(open)); }
+        let current=ImmGetOpenStatus(context)!=0;
+        ImmReleaseContext(hwnd,context);
+        Some(current)
+    }
+}
+/// Winit reports IME availability through Enabled/Disabled events. Do not
+/// report the requested setting as an observed platform transition.
+#[cfg(not(target_os="windows"))]
+fn window_ime(window:&winit::window::Window,open:Option<bool>,issued:bool,observed:bool)->Option<bool>{
+    if let Some(open)=open.filter(|_|!issued){window.set_ime_allowed(open);return None}
+    Some(observed)
 }
 #[cfg(not(target_os = "windows"))]
 fn apply_platform(

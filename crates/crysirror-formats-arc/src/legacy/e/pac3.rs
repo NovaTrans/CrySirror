@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// PAC3 cipher ported from arc_unpacker, Copyright (C) 2016 rr-.
 // These substitution boxes define the algorithm; caller supplies the game key.
 use super::*;
 const SBOXES: [[u8; 256]; 4] = [

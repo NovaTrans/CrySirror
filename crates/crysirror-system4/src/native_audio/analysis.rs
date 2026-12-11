@@ -1,4 +1,4 @@
-// GPL-2.0-or-later. Original SACT2 10700/10740/10C20 and MusicSystem
+// MPL-2.0. Original SACT2 10700/10740/10C20 and MusicSystem
 // 2060/2120 inspected completely; shared audio owns PCM/FFT/window kernels.
 use super::*;
 use crate::vm::heap::PageKind;

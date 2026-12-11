@@ -1,5 +1,5 @@
 // Copyright (C) 2019 Nunuhara Cabbage; Rust (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. xsystem4 a85467d src/hll/Math.c scalar ABI policy.
+// xsystem4 a85467d src/hll/Math.c scalar ABI policy.
 //! Scalar HLL intrinsics use Rust's CPU math, as the VM opcodes do. Random
 //! streams, host-time seeding and geometry algorithms use shared facilities;
 //! an unknown call returns None, not success.

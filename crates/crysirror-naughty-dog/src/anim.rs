@@ -4,11 +4,11 @@
 //! The `ANIM` item holds the clip pointer at +8 and the skeleton's
 //! hierarchy hash in the clip at +4. Clip header words: total size +8,
 //! frame count (`u16` +0xe), frames per second (`f32` +0x1c), program block
-//! offset +0x30 and the first frame record +0x38. After the program block's
-//! 16-byte validity mask comes a command program whose opcodes are the
+//! and frame-data offsets in each 16-byte group descriptor (table +0x30,
+//! count +0x0c). The joint and float validity blocks precede a command program whose opcodes are the
 //! EBOOT's animation command table (`sub_2D7058` names them): each command
 //! is `u8 argument count, u8 opcode, u16 arguments…`, and data offsets are
-//! relative to the program (block + 0x10). Commands write a joint-parameter buffer of 48
+//! relative to the program (after the validity blocks). Commands write a joint-parameter buffer of 48
 //! bytes per animated joint (scale +0, quaternion +0x10, translation
 //! +0x20); outputs past the animated joints go to a scratch slot.
 //!
@@ -16,8 +16,8 @@
 //! - constant channels (`Const3VecF16`: `u16` output list padded to 16
 //!   bytes, then three halves per item; `Const3VecUncompressed`: three
 //!   floats; `ConstQuatUncompressed`: four floats; `ConstQuat48SmallestThree`:
-//!   48 bits `[a:15][spare:1][b:15][c:15][index:2]`, components
-//!   `(q / 32767 · 2 − 1) / √2` stored as x y z with the reconstructed
+//!   48 bits `[a:16][b:15][c:15][index:2]`, components
+//!   `(q / 2ⁿ⁻¹ − 1) / √2` stored as x y z with the reconstructed
 //!   largest in w, then swapped with the `index` slot — all 5,565 sampled
 //!   quaternions are valid with the reconstructed component largest, and
 //!   where the index is not 3, 1,719 of 2,072 match the skeleton's default
@@ -71,6 +71,7 @@ pub struct Clip {
     pub hierarchy: u32,
     pub frames: usize,
     pub fps: f32,
+    pub phase_per_frame: f32,
     /// Per animated joint.
     pub joints: Vec<JointTrack>,
     /// Horizontal root-motion speed (metres per second) of the `align`
@@ -81,6 +82,9 @@ pub struct Clip {
     /// rotation. Empty without the channel.
     pub align: Vec<(Vec3, Quat)>,
     pub ap_reference: Vec<(Vec3, Quat)>,
+    /// Paired lAnkle/rAnkle translations in actor space, in native key order.
+    pub ankles: std::sync::Arc<[[Vec3; 2]]>,
+    pub phase_frames: usize,
     /// Commands whose channels were skipped or decoded with an inferred rule.
     pub unsupported: Vec<&'static str>,
 }
@@ -100,18 +104,6 @@ pub(crate) fn half(h: u16) -> f32 {
         _ => sign << 31 | (exp + 112) << 23 | man << 13,
     };
     f32::from_bits(bits)
-}
-
-fn s3_48(v: u64) -> Quat {
-    let field = |shift: u32| ((v >> shift) & 0x7fff) as f32 / 32767. * 2. - 1.;
-    let x = [field(33), field(17), field(2)].map(|c| c * std::f32::consts::FRAC_1_SQRT_2);
-    let big = (1. - x.iter().map(|c| c * c).sum::<f32>()).max(0.).sqrt();
-    let mut q = [x[0], x[1], x[2], big];
-    let idx = (v & 3) as usize;
-    if idx < 3 {
-        q.swap(idx, 3);
-    }
-    Quat::from_array(q).normalize()
 }
 
 fn s3_key(v: u64, a: u32, b: u32, c: u32) -> Quat {
@@ -165,30 +157,22 @@ fn log_params(data: &[u8], at: usize, count: usize, pca: bool) -> Result<Vec<(Qu
         .collect()
 }
 
-/// Bits `p..p + w` (MSB first) of a 128-bit record as a float with sign,
-/// eight exponent bits and `w − 9` mantissa bits.
-fn small_float(r: u128, p: u32, w: u32) -> f32 {
-    let v = ((r >> (128 - p - w)) & ((1u128 << w) - 1)) as u32;
-    let (sign, exp, man) = (v >> (w - 1), (v >> (w - 9)) & 0xff, v & ((1 << (w - 9)) - 1));
-    f32::from_bits(sign << 31 | exp << 23 | man << (23 - (w - 9)))
-}
-
-/// `Dec3VecRange` record: a 21-bit unsigned float (eight exponent bits,
-/// 13 mantissa bits) and two signed floats (21 and 22 bits) as the
-/// per-component steps, then three signed floats (22, 21, 21 bits) as the
-/// minimum. The field starts (bits 21, 42, 64, 86, 107) are where 98–99.5 %
-/// of 4,000 records have plausible exponents; the minimum lies within
-/// millimetres of the joints' rest translations; the per-component bit
-/// widths `[a, b, a + b, c]` follow the records (their low six bits sum to
-/// every item's size; the top two bits are flags, set only on items a
-/// `PostDecompressQuatLog` later converts). A flag `f` (1–3) on the
-/// width byte of component x, y or z (bytes 0, 1, 3) adds component `f − 1`
-/// of the previous item's decoded vector of the same frame: a predictor
-/// chaining the log rotations. Which field steps which component is inferred.
-fn range_record(r: u128) -> ([f32; 3], [f32; 3]) {
-    let header = ((r >> 107) & 0x1f_ffff) as u32;
-    let s0 = f32::from_bits((header >> 13) << 23 | (header & 0x1fff) << 10);
-    ([s0, small_float(r, 21, 21), small_float(r, 42, 22)], [small_float(r, 64, 22), small_float(r, 86, 21), small_float(r, 107, 21)])
+/// CalcInfluences command 27 (0x30c0): each half of the big-endian
+/// range record holds x:22, y:21, z:21. Steps store float bits starting
+/// at bit 30 (no sign); minima start at bit 31 (signed). The discarded
+/// mantissa bits are zero in the expanded values.
+fn range_record(record: u128) -> ([f32; 3], [f32; 3]) {
+    let expand = |packed: u64, top_bits: u32| {
+        let x = (packed >> 42) as u32;
+        let y = ((packed >> 21) & 0x1f_ffff) as u32;
+        let z = (packed & 0x1f_ffff) as u32;
+        [
+            f32::from_bits(x << (top_bits - 22)),
+            f32::from_bits(y << (top_bits - 21)),
+            f32::from_bits(z << (top_bits - 21)),
+        ]
+    };
+    (expand((record >> 64) as u64, 31), expand(record as u64, 32))
 }
 
 /// Bit zero of the ANIM flags is copied to the playing state's looping
@@ -225,19 +209,89 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
     let frames = usize::from(u16_at(0xe)?).max(1);
     ensure!(frames <= 1 << 14, "ND clip frame count");
     let fps = f32::from_bits(u32_at(0x1c)?);
-    let program_block = u32_at(0x30)? as usize;
-    let first_frame = u32_at(0x38)? as usize;
-    // Data offsets are relative to the program (the block + 0x10): 0x60
-    // in the player rig's clips, 0x50 in `anim-train-wreck-climb` props.
-    let base = program_block + 0x10;
+    let (joints, unsupported) = decode_joint_groups(data, animated, frames)?;
+    let align = raw_channel(p, payload, crate::dc::sid("align")).unwrap_or_default();
+    let ap_reference = raw_channel(p, payload, crate::dc::sid("apReference")).unwrap_or_default();
+    let ankles = match (raw_channel(p, payload, crate::dc::sid("lAnkle")), raw_channel(p, payload, crate::dc::sid("rAnkle"))) {
+        (Some(l), Some(r)) if l.len() == r.len() && l.len() < 500 =>
+            l.iter().zip(r).map(|(l, r)| [l.0, r.0]).collect(),
+        _ => std::sync::Arc::default(),
+    };
+    let root_speed = match (align.first(), align.last()) {
+        (Some(a), Some(b)) if align.len() > 1 => {
+            let d = b.0 - a.0;
+            (d.x * d.x + d.z * d.z).sqrt() / ((align.len() - 1) as f32 / fps.max(1.))
+        }
+        _ => 0.,
+    };
+    Ok(Clip { name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
+}
+
+/// CD descriptors are *per work group*: the reference output buffer and
+/// its write-discard slot start over in every descriptor. The player rig
+/// has 111+93 joints; index 111 in the first group is padding, not the
+/// left lip corner (real joint 111 belongs to the second group).
+fn decode_joint_groups(data: &[u8], animated: usize, frames: usize) -> Result<(Vec<JointTrack>, Vec<&'static str>)> {
+    let group_count = usize::from(u16::from_be_bytes(data.get(0x0c..0x0e).context("ND group count")?.try_into()?));
+    let descriptors = data.get(0x30..0x30+16*group_count).context("ND group table")?;
+    let mut joints = vec![JointTrack::default(); animated];
+    let mut unsupported = Vec::new();
+    let mut first_joint = 0usize;
+    for d in descriptors.chunks_exact(16) {
+        let block = u32::from_be_bytes(d[0..4].try_into()?) as usize;
+        let joint_count = usize::from(d[6]);
+        let float_count = usize::from(d[7]);
+        let first_frame = u32::from_be_bytes(d[8..12].try_into()?) as usize;
+        // The SPU checks one 128-bit validity block per group of joints
+        // and one per group of float channels. Program-relative addresses
+        // start *after* both, not universally at block + 0x10.
+        let base = block + 16*(joint_count.div_ceil(128) + float_count.div_ceil(128));
+        if joint_count > 0 && first_joint < animated {
+            let (group, skipped) = decode_joint_program(data, joint_count, frames, base, first_frame)?;
+            for (dest, src) in joints[first_joint..].iter_mut().zip(group) { *dest = src; }
+            unsupported.extend(skipped);
+        }
+        first_joint += joint_count;
+    }
+    unsupported.sort_unstable();
+    unsupported.dedup();
+    Ok((joints, unsupported))
+}
+
+fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize, first_frame: usize) -> Result<(Vec<JointTrack>, Vec<&'static str>)> {
+    let size = data.len();
+    let u16_at = |at: usize| -> Result<u16> { Ok(u16::from_be_bytes(data.get(at..at + 2).context("ND clip read")?.try_into()?)) };
+    let u32_at = |at: usize| -> Result<u32> { Ok(u32::from_be_bytes(data.get(at..at + 4).context("ND clip read")?.try_into()?)) };
     // Per frame, per joint-parameter offset: the value written.
-    let mut constants: Vec<(usize, Value)> = Vec::new();
+    let mut joints = vec![JointTrack::default(); animated];
+    let set_vec = |o: usize, f: usize, v: Vec3, joints: &mut Vec<JointTrack>| {
+        let (j, slot) = (o / 48, o % 48);
+        if j >= animated {
+            return;
+        }
+        let track = match slot {
+            0 => &mut joints[j].scale,
+            0x20 => &mut joints[j].translation,
+            _ => return,
+        };
+        track.get_or_insert_with(|| vec![v; frames])[f] = v;
+    };
+    let set_quat = |o: usize, f: usize, q: Quat, joints: &mut Vec<JointTrack>| {
+        let j = o / 48;
+        if j >= animated || o % 48 != 0x10 {
+            return;
+        }
+        joints[j].rotation.get_or_insert_with(|| vec![q; frames])[f] = q;
+    };
+    let write = |o, f, v: &Value, joints: &mut Vec<JointTrack>| match v {
+        Value::Vec(v) => set_vec(o, f, *v, joints),
+        Value::Quat(q) => set_quat(o, f, *q, joints),
+    };
     let mut keys: Vec<Vec<Option<Value>>> = Vec::new();
-    let mut outputs: Vec<(usize, usize)> = Vec::new();
     let mut unsupported = Vec::new();
     let mut sizes: Vec<u8> = Vec::new();
     let list = |off: usize, n: usize| -> Result<Vec<usize>> { (0..n).map(|i| Ok(usize::from(u16_at(base + off + 2 * i)?))).collect() };
-    let mut at = program_block + 0x10;
+    let mut at = base;
     let mut item_bits: Vec<Vec<u128>> = Vec::new();
     loop {
         let (n, op) = (*data.get(at).context("ND clip program")? as usize, *data.get(at + 1).context("ND clip program")?);
@@ -265,20 +319,27 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
                         23 => Value::Quat(Quat::from_array(std::array::from_fn(|k| f32::from_bits(u32_at(values + 16 * i + 4 * k).unwrap_or(0)))).normalize()),
                         _ => {
                             let raw = (u64::from(u16_at(values + 6 * i)?) << 32) | (u64::from(u16_at(values + 6 * i + 2)?) << 16) | u64::from(u16_at(values + 6 * i + 4)?);
-                            Value::Quat(s3_48(raw))
+                            Value::Quat(s3_key(raw, 16, 15, 15))
                         }
                     };
-                    constants.push((o, v));
+                    for f in 0..frames { write(o, f, &v, &mut joints); }
                 }
             }
-            // CopyUniformDataToKeyCache(count, buffer, sizes, ?, ?, stride).
+            // CopyUniformDataToKeyCache(count, buffer, sizes, cache, byte offset in frame, stride).
             11 => {
                 sizes = data.get(base + args[2]..base + args[2] + count).context("ND clip sizes")?.to_vec();
                 let stride = *args.get(5).context("ND uniform stride")?;
                 ensure!(stride > 0 && first_frame + stride * frames <= size + 16, "ND clip frames");
+                // A program can refill the key cache several times for the
+                // same sample. Each group starts at its own byte offset in
+                // the interleaved frame, after padding the previous bitpack.
+                let group_start = args[4];
+                let group_bytes = sizes.iter().map(|&n| usize::from(n)).sum::<usize>().div_ceil(8);
+                ensure!(group_start + group_bytes <= stride, "ND uniform group exceeds frame stride");
                 item_bits = (0..frames)
                     .map(|f| {
-                        let rec = data.get(first_frame + stride * f..(first_frame + stride * (f + 1)).min(size)).unwrap_or_default();
+                        let start = first_frame + stride * f + group_start;
+                        let rec = data.get(start..(start + group_bytes).min(size)).unwrap_or_default();
                         let mut pos = 0usize;
                         sizes
                             .iter()
@@ -377,70 +438,28 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
             15 | 16 => {
                 let first = args[3] / SLOT;
                 for (i, o) in list(args[2], count)?.into_iter().enumerate() {
-                    outputs.push((first + i, o));
+                    // Consume this generation of cache now. A later
+                    // CopyUniformDataToKeyCache reuses the same slots.
+                    for (f, frame) in keys.iter().enumerate() {
+                        if let Some(Some(v)) = frame.get(first + i) { write(o, f, v, &mut joints); }
+                    }
                 }
             }
             12 | 13 | 14 | 17..=20 => unsupported.push("non-uniform or float keys"),
             _ => unsupported.push("other command"),
         }
     }
-    let mut joints: Vec<JointTrack> = vec![JointTrack::default(); animated];
-    let set_vec = |o: usize, f: usize, v: Vec3, joints: &mut Vec<JointTrack>| {
-        let (j, slot) = (o / 48, o % 48);
-        if j >= animated {
-            return;
-        }
-        let track = match slot {
-            0 => &mut joints[j].scale,
-            0x20 => &mut joints[j].translation,
-            _ => return,
-        };
-        track.get_or_insert_with(|| vec![v; frames])[f] = v;
-    };
-    let set_quat = |o: usize, f: usize, q: Quat, joints: &mut Vec<JointTrack>| {
-        let j = o / 48;
-        if j >= animated || o % 48 != 0x10 {
-            return;
-        }
-        joints[j].rotation.get_or_insert_with(|| vec![q; frames])[f] = q;
-    };
-    for (o, v) in &constants {
-        for f in 0..frames {
-            match v {
-                Value::Vec(v) => set_vec(*o, f, *v, &mut joints),
-                Value::Quat(q) => set_quat(*o, f, *q, &mut joints),
-            }
-        }
-    }
-    for (item, o) in outputs {
-        for f in 0..frames {
-            match keys.get(f).and_then(|k| k.get(item)).and_then(|v| v.as_ref()) {
-                Some(Value::Vec(v)) => set_vec(o, f, *v, &mut joints),
-                Some(Value::Quat(q)) => set_quat(o, f, *q, &mut joints),
-                None => {}
-            }
-        }
-    }
     unsupported.sort_unstable();
     unsupported.dedup();
-    let align = raw_channel(p, payload, crate::dc::sid("align")).unwrap_or_default();
-    let ap_reference = raw_channel(p, payload, crate::dc::sid("apReference")).unwrap_or_default();
-    let root_speed = match (align.first(), align.last()) {
-        (Some(a), Some(b)) if align.len() > 1 => {
-            let d = b.0 - a.0;
-            (d.x * d.x + d.z * d.z).sqrt() / ((align.len() - 1) as f32 / fps.max(1.))
-        }
-        _ => 0.,
-    };
-    Ok(Clip { name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, joints, root_speed, align, ap_reference, unsupported })
+    Ok((joints, unsupported))
 }
 
 /// `ANIM_RAWCHANNELS` (`ANIM` +0xc): `{count, fps, entry pointers}`, an
 /// entry `{StringId, data}`. A channel's data holds the first and last
 /// transforms (two 11-float `{quaternion, scale, translation, 0}` records)
-/// and at +88 `{samples, u16 record bytes, u16 components, u16 count, u16
-/// flags}`: one record per frame, 12 bytes (translation; components 4) or
-/// 28 bytes (quaternion then translation; components 6). `walk` advances
+/// and at +88 `{samples, u16 record bytes, u16 components, u16 flags, u16
+/// count}`: one record per frame, containing only the varying scale (bit 0),
+/// quaternion (bit 1) and translation (bit 2), in that order. `walk` advances
 /// 0.0633 m per frame (1.9 m/s), `move` 4.0 m/s, `move^turn-180^move`
 /// turns 180°, `jump-long` drops 3.25 m over 6.98 m.
 fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)>> {
@@ -455,23 +474,34 @@ fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)
             continue;
         }
         let data = p.ptr(entry + 4).ok()?;
-        let samples = p.ptr(data + 88).ok()?;
-        let (stride, components) = (usize::from(p.u16(data + 92).ok()?), p.u16(data + 94).ok()?);
+        let stride = usize::from(p.u16(data + 92).ok()?);
+        let components = p.u16(data + 94).ok()?;
         let frames = usize::from(p.u16(data + 98).ok()?);
-        let rotation = components & 2 != 0;
-        if frames == 0 || frames > 1 << 14 || stride != if rotation { 28 } else { 12 } {
+        let scale_bytes = usize::from(components & 1 != 0) * 12;
+        let rotation_bytes = usize::from(components & 2 != 0) * 16;
+        let translation_bytes = usize::from(components & 4 != 0) * 12;
+        if frames == 0 || frames > 1 << 14 || components > 7 || stride != scale_bytes + rotation_bytes + translation_bytes {
             return None;
         }
-        let f = |at: usize| p.f32(at).ok();
+        let quaternion = |at| {
+            let q = Quat::from_xyzw(p.f32(at).ok()?, p.f32(at + 4).ok()?, p.f32(at + 8).ok()?, p.f32(at + 12).ok()?);
+            (q.is_finite() && q.length_squared() > 1e-8).then(|| q.normalize())
+        };
+        let position = |at| Some(Vec3::new(p.f32(at).ok()?, p.f32(at + 4).ok()?, p.f32(at + 8).ok()?));
+        // The header is Q/S/T; each sample packs only the changing fields,
+        // in S/Q/T order. Missing fields retain their header value.
+        let default_q = quaternion(data)?;
+        let default_t = position(data + 28)?;
+        if stride == 0 {
+            return Some(vec![(default_t, default_q); frames]);
+        }
+        let samples = p.ptr(data + 88).ok()?;
         return (0..frames)
             .map(|k| {
-                let r = samples + stride * k;
-                if rotation {
-                    let q = Quat::from_xyzw(f(r)?, f(r + 4)?, f(r + 8)?, f(r + 12)?).normalize();
-                    Some((Vec3::new(f(r + 16)?, f(r + 20)?, f(r + 24)?), q))
-                } else {
-                    Some((Vec3::new(f(r)?, f(r + 4)?, f(r + 8)?), Quat::IDENTITY))
-                }
+                let record = samples + stride * k;
+                let rotation = if rotation_bytes == 0 { default_q } else { quaternion(record + scale_bytes)? };
+                let translation = if translation_bytes == 0 { default_t } else { position(record + scale_bytes + rotation_bytes)? };
+                Some((translation, rotation))
             })
             .collect();
     }
@@ -586,6 +616,7 @@ pub fn mirror(clip: &Clip, skel: &crate::skeleton::Skeleton) -> Clip {
         name: format!("{}{MIRROR_SUFFIX}", clip.name),
         joints,
         align: clip.align.iter().copied().map(reflect).collect(),
+        ankles: clip.ankles.iter().map(|[l, r]| [*r, *l].map(|v| Vec3::new(-v.x, v.y, v.z))).collect(),
         ap_reference: clip.ap_reference.iter().copied().map(reflect).collect(),
         ..clip.clone()
     }
@@ -600,6 +631,72 @@ pub fn items(p: &Loaded) -> impl Iterator<Item = (&str, usize)> {
 mod tests {
     use super::*;
     use crate::skeleton::Skeleton;
+
+    #[test]
+    fn group_scratch_does_not_animate_the_following_groups_first_joint() -> Result<()> {
+        let mut data = vec![0u8;0x150];
+        data[0x0c..0x0e].copy_from_slice(&2u16.to_be_bytes());
+        for (n, block) in [0x50usize, 0xc0].into_iter().enumerate() {
+            let d = 0x30 + 16*n;
+            data[d..d+4].copy_from_slice(&(block as u32).to_be_bytes());
+            data[d+6] = 1;
+            data[d+7] = n as u8; // second group includes a float validity mask
+            let base = block + 16 + n*16;
+            data[base..base+8].copy_from_slice(&[3,22,0,2,0,12,0,16]);
+            data[base+16..base+20].copy_from_slice(&[0,32,0,48]);
+            data[base+32..base+44].copy_from_slice(&[0x3c+n as u8*4,0,0,0,0,0,0xe0,0,0xe0,0,0xe0,0]);
+        }
+        let (j,_) = decode_joint_groups(&data, 2, 1)?;
+        assert_eq!(j[0].translation.as_deref(),Some([Vec3::X].as_slice()));
+        assert_eq!(j[1].translation.as_deref(),Some([2.*Vec3::X].as_slice()));
+        assert!(j.iter().all(|t| t.scale.is_none()));
+        Ok(())
+    }
+
+    #[test]
+    fn interleaved_uniform_groups_consume_their_own_bytes_and_own_cache_generation() -> Result<()> {
+        // Two joints, two samples. Both groups intentionally reuse cache slot
+        // zero. The second starts at byte six of each 12-byte interleaved frame.
+        let mut data = vec![0u8; 0x110];
+        let mut at = 0x10;
+        for group in 0..2u16 {
+            for (op, args) in [
+                (11u8, vec![1, 0, 0x70, 0, group * 6, 12]),
+                (26, vec![1, 0, 0, 0]),
+                (15, vec![1, 0, 0x72 + group * 2, 0]),
+            ] {
+                data[at..at + 2].copy_from_slice(&[args.len() as u8, op]);
+                at += 2;
+                for a in args { data[at..at + 2].copy_from_slice(&a.to_be_bytes()); at += 2; }
+            }
+        }
+        data[0x80] = 48; // three half floats
+        data[0x82..0x86].copy_from_slice(&[0, 32, 0, 80]); // translations of joints 0 and 1
+        for (i, h) in [0x3c00u16,0,0, 0x4000,0,0, 0x4200,0,0, 0x4400,0,0].into_iter().enumerate() {
+            data[0xe0 + 2*i..0xe2 + 2*i].copy_from_slice(&h.to_be_bytes());
+        }
+        let (joints, unsupported) = decode_joint_program(&data, 2, 2, 0x10, 0xe0)?;
+        assert!(unsupported.is_empty());
+        assert_eq!(joints[0].translation.as_deref(), Some([Vec3::X, 3.*Vec3::X].as_slice()));
+        assert_eq!(joints[1].translation.as_deref(), Some([2.*Vec3::X, 4.*Vec3::X].as_slice()));
+        Ok(())
+    }
+
+    #[test]
+    fn range_record_matches_spu_step_and_minimum_lanes() {
+        let (step, minimum) = range_record(0x7329_3dcc_95ae_5ce3_be07_eef8_07d7_c92d);
+        assert_eq!(step.map(f32::to_bits), [0x3994_9e00, 0x3992_b400, 0x3973_8c00]);
+        assert_eq!(minimum.map(f32::to_bits), [0xbe07_ec00, 0xbe01_f000, 0xbe49_6800]);
+    }
+
+    #[test]
+    fn constant_finger_quaternion_preserves_the_low_bit_of_the_first_component() {
+        let actual = s3_key(0xaa59_7684_d6bb, 16, 15, 15);
+        let expected = [0.23393996, -0.05239426, -0.11402442, 0.96411896];
+        for (value, reference) in actual.to_array().into_iter().zip(expected) {
+            assert!((value - reference).abs() < 1e-6);
+        }
+    }
 
     fn rig() -> Skeleton {
         // A root and two arms whose local axes are not mirror images.
@@ -617,6 +714,9 @@ mod tests {
             hierarchy: 1,
             frames: 2,
             fps: 30.,
+            phase_per_frame: 1.,
+            ankles: Default::default(),
+            phase_frames: 2,
             joints: vec![JointTrack::default(), JointTrack { rotation: Some(rotations.to_vec()), ..Default::default() }, JointTrack::default()],
             root_speed: 0.,
             align: vec![(Vec3::new(0.2, 0., 0.), Quat::from_rotation_y(0.3)); 2],

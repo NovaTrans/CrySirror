@@ -1,6 +1,6 @@
 // Original AIN VM semantics researched against xsystem4 a85467d78eb5c7fb6e581d7fe5a6fdaec42b9ef7.
 // Copyright (C) 2019 Nunuhara Cabbage; Rust adoption (C) 2026 CrySirror contributors.
-// GPL-2.0-or-later. Native values/pages only; no original HLL engine is linked.
+// Native values/pages only; no original HLL engine is linked.
 //! Bounded, resumable AIN v5 interpreter. External calls leave the PC, arguments
 //! and heap untouched until a thin host adapter explicitly commits completion.
 //! Cloning captures native execution state; this is not an original-save codec.

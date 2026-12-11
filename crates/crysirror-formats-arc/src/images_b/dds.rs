@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned arc_unpacker DDS uses truncated 565 expansion, componentwise DXT1
 // transparency, high-nibble-first DXT3 alpha, and padded block dimensions.
 use super::util::*;

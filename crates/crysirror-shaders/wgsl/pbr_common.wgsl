@@ -55,6 +55,9 @@ struct Frame {
     toon_color: vec4<f32>,
     // x: scene multiplier for baked vertex irradiance.
     baked_lighting: vec4<f32>,
+    planar_vp: mat4x4<f32>,
+    planar_clip: vec4<f32>,
+    planar_mode: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;

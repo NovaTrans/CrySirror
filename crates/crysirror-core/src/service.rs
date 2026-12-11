@@ -1166,6 +1166,15 @@ pub enum MediaRequest {
         id: u32,
         position_ms: u64,
     },
+    /// Scale the presentation clock from the current position on: `rate`
+    /// stream milliseconds per clock millisecond, finite 0..=16 (0 holds the
+    /// picture and silences audio). Audio follows at the same rate, keeping
+    /// its pitch (time-stretched) when `preserve_pitch`, else resampled.
+    SetRate {
+        id: u32,
+        rate: f32,
+        preserve_pitch: bool,
+    },
 }
 impl MediaRequest {
     pub fn id(&self) -> u32 {
@@ -1178,7 +1187,8 @@ impl MediaRequest {
             | Self::SetClock { id, .. }
             | Self::Pause { id }
             | Self::Resume { id }
-            | Self::Seek { id, .. } => *id,
+            | Self::Seek { id, .. }
+            | Self::SetRate { id, .. } => *id,
         }
     }
 }

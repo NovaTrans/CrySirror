@@ -1,4 +1,4 @@
-// Copyright (C) 2026 CrySirror contributors. GPL-2.0-or-later.
+// Copyright (C) 2026 CrySirror contributors. MPL-2.0.
 //! Thin native syscall policy over CrySirror's shared clock. No factory is
 //! registered until resource bootstrap and useful presentation are implemented.
 //! The optional Windows debug-log interface is explicitly absent; this does not

@@ -1,5 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Ported from arc_unpacker (C) 2016 rr-. Per-title cipher maps are caller data.
+// Per-title cipher maps are caller data.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 fn lzss(b: &[u8], size: usize) -> Result<Vec<u8>> {

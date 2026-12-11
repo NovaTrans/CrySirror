@@ -33,6 +33,11 @@ fn shadow_vertex(position:vec3<f32>,normal:vec3<f32>,uv:vec2<f32>)->Out {
     if object.uv.w > 0.0 && !bayer_visible(1.0 - object.uv.w, vec2<u32>(pixel.x, 3u - (pixel.y % 4u))) { discard; }
     let uv=material_uv(i.uv);
     let surface=sample_surface(uv,i.world,i.normal,light.camera_time.xyz,light.camera_time.w);
+    if material.surface.y == 18.0 && material.alpha.x == 2.0 && surface.color.a <= 0.99 {
+        // Hair color has continuous coverage; its separate original shadow
+        // variant keeps only coverage above 0.99 (after authored division).
+        discard;
+    }
     if material.line_params[0].x == 2.0 {
         let cloth = cloth_coverage(uv, light.camera_time.xyz, object.model[3].xyz, vec2<u32>(pixel.x, 3u - (pixel.y % 4u)));
         let cutoff = select(cloth.y, material.alpha.y, material.alpha.x == 2.0);

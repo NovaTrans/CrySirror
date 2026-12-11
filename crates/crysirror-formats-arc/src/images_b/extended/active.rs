@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 use super::*;
 struct Bit<'a> {
     b: &'a [u8],

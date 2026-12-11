@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Translated from arc_unpacker, Copyright (C) 2016 rr-.
 use super::{at, u16at, u32at};
 use crate::common::Cursor;
 use anyhow::{ensure, Context, Result};

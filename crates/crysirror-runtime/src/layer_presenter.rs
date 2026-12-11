@@ -80,12 +80,37 @@ fn routing(layer: &mut Value) -> (Option<[u32; 2]>, Option<u32>) {
 }
 /// A draw's layer. A style `paint` replaces the image paint; a projected
 /// mesh part textured `$bitmap` samples the draw's own published image, and
-/// a part program image `$image:<bitmap>` one of its extra images.
+/// a part program image `$image:<bitmap>` one of its extra images; a mesh
+/// paint's texture table names its images the same way.
 fn layer(d: &Draw, path: &str, published: &dyn Fn(u32) -> Option<String>) -> Value {
     let mut value = json!({"id":d.id,"rect":d.rect,"uv":d.uv,"order":d.order,"opacity":d.opacity,"paint":{"kind":"image","asset":path}});
     if let Some(fields) = d.style.as_ref().and_then(Value::as_object) {
         for (k, v) in fields {
             value[k] = v.clone();
+        }
+    }
+    // A layer filter program's further images, named like mesh part images.
+    if let Some(images) = value.pointer_mut("/filter/program/images").and_then(Value::as_array_mut) {
+        for image in images {
+            let Some(asset) = image.as_str() else { continue };
+            if asset == "$bitmap" {
+                *image = json!(path);
+            } else if let Some(p) = asset.strip_prefix("$image:").and_then(|v| v.parse().ok()).and_then(published) {
+                *image = json!(p);
+            }
+        }
+    }
+    // A mesh paint's texture table, named like mesh part images.
+    if value["paint"]["kind"] == "mesh"
+        && let Some(textures) = value["paint"]["frame"]["textures"].as_array_mut()
+    {
+        for texture in textures {
+            let Some(asset) = texture.as_str() else { continue };
+            if asset == "$bitmap" {
+                *texture = json!(path);
+            } else if let Some(p) = asset.strip_prefix("$image:").and_then(|v| v.parse().ok()).and_then(published) {
+                *texture = json!(p);
+            }
         }
     }
     if value["paint"]["kind"] == "projected_mesh"
@@ -375,6 +400,26 @@ fn rule_coverage(progress: f32, vague: u16) -> (f32, f32) {
 #[cfg(test)]
 mod tests {
     use super::rule_coverage;
+    use super::{Draw, layer};
+    use crysirror_core::{image_processing::RgbaImage, state::ClientId};
+    use serde_json::json;
+    use std::sync::Arc;
+
+    fn draw(style: serde_json::Value) -> Draw {
+        let pixels = Arc::new(RgbaImage::new(ClientId(1), [1, 1], vec![0; 4].into()).unwrap());
+        Draw { id: 1, bitmap: 7, version: 0, pixels, rect: [0, 0, 1, 1], uv: [0., 0., 1., 1.], order: [0, 0], opacity: 255, style: Some(style), extra: Vec::new() }
+    }
+
+    #[test]
+    fn filter_program_images_resolve_to_published_paths() {
+        let published = |id: u32| (id == 9).then(|| "images/9".to_owned());
+        let d = draw(json!({"filter": {"program": {"glsl": "", "params": [], "images": ["$image:9", "$bitmap"]}}}));
+        let value = layer(&d, "images/7", &published);
+        assert_eq!(value["filter"]["program"]["images"], json!(["images/9", "images/7"]));
+        // A layer without a program gains no filter fields.
+        let value = layer(&draw(json!({})), "images/7", &published);
+        assert!(value.get("filter").is_none());
+    }
     #[test]
     fn transition_reveals_black_before_white_with_interpolated_feather() {
         for vague in [1, 40, 100, 256] {

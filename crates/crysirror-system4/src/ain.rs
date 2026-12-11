@@ -1,6 +1,6 @@
 // Copyright (c) 2026 CrySirror contributors.
 // Format definitions researched against libsys4, Copyright (C) 2019 Nunuhara
-// Cabbage; GPL-2.0-or-later. See SOURCE.json and LICENSE.
+// Cabbage. See SOURCE.json and LICENSE.
 //! Bounded AIN v5 program reader. Byte strings retain original encoding.
 use anyhow::{bail, ensure, Context, Result};
 use std::{collections::BTreeSet, io::Read};

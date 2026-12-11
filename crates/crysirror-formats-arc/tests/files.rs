@@ -1,4 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
 //! Self-authored fixtures; no game resources or title keys are checked in.
 use crysirror_core::{service::MemoryAssetReader, state::ClientId};
 use crysirror_resource::{read_all, DecodeContext, FileRegistry, MemoryKeyProvider};

@@ -44,7 +44,7 @@ build this adapter (graph_flash's console variant has no player).
 
 ## Upstream synchronization
 
-The current source pin is `0bc6d1c0d5b662acc9006be94896324600ad05f1`.
+The current source pin is `904a7296b5e9756473e174cf204feb5393f238e2`.
 It includes native string/formatting and multilingual text fixes, NVL page and
 paragraph retention, native version/ABI selection, background transitions and
 camera panning. Movie playback now includes MP4/H.264, VP9 and AV1 with AAC-LC
@@ -55,7 +55,7 @@ CrySirror preserves its existing frame/PCM, custom bootstrap, private storage,
 network capability, input/dialog and console output seams. Bootstrap detection
 uses the retained runtime's declared image bounds (including trailing bytes)
 and language tags. Explicit loose/custom BP startup remains available.
-Previous complete-runtime pin: `2f8a9272a8f7ca075d82ac88fb802fa7247b3a99`.
+Previous complete-runtime pin: `0bc6d1c0d5b662acc9006be94896324600ad05f1`.
 The optional non-host mobile backend retains upstream audio route recovery;
 `crysirror-host` still uses session PCM and CrySirror-owned output devices.
 The frame/PCM adapter is compiled only with `crysirror-host`; non-host consumers

@@ -2,8 +2,9 @@
 
 Retained from `xmoezzz/ethornell-rs` revision
 `fc0efa7586f130aa5dd29d4846aac5dc66124dad`,
-`platform/vita/player/native/gpu.c`, `platform/vita/player/shaders` and
-`platform/console/include/ethornell_console.h`, under MPL-2.0.
+for `platform/vita/player/shaders` and
+`platform/console/include/ethornell_console.h`, under MPL-2.0. The GPU driver in `platform/vita/player/native/gpu.c` is synchronized through
+`904a7296b5e9756473e174cf204feb5393f238e2`.
 
 `vita-gxm` enables the native driver build on the Vita target. `build.rs`
 embeds the two existing GXP programs as aligned C arrays; it does not compile

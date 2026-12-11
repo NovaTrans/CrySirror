@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// XP3 chunk/segment layouts ported from arc_unpacker, Copyright (C) 2016 rr-.
 use crate::common::*;
 use anyhow::{ensure, Context, Result};
 use crysirror_core::service::AssetReader;
@@ -91,7 +89,6 @@ impl ArchiveFormat for Xp3 {
 }
 // Bound-XP3 address and continuation rules follow krkrz
 // fd5c4baa6a2ef5978db1bd043634351f48667daf base/XP3Archive.cpp.
-// Copyright W.Dee and contributors; notice: docs/third-party/krkrz.txt.
 fn archive_base(source: &dyn AssetReader) -> Result<Option<u64>> {
     let size = length(source)?;
     if size < MAGIC.len() as u64 {

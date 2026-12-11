@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "vita", feature(stdarch_arm_neon_intrinsics))]
+
 //! Complete BGI runtime maintained inside the CrySirror workspace.
 //! The host owns the window, presentation device and PCM output device.
 extern crate wgpu as bgi_wgpu;

@@ -140,6 +140,14 @@ pub unsafe extern "C" fn crysirror_console_button(player: *mut Player, button: u
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn crysirror_console_move_pointer(player: *mut Player, x: i32, y: i32, seconds: f64) {
+    if let Some(Player(s)) = unsafe { player.as_mut() }
+        && let session::Session::Siglus(engine) = &mut s.opened.session {
+        engine.move_pointer(x, y, seconds);
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn crysirror_console_touch(player: *mut Player, phase: i32, x: f64, y: f64) {
     if let Some(Player(s)) = unsafe { player.as_mut() } {
         s.opened.session.touch(phase, x, y);

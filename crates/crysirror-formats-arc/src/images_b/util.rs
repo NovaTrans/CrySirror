@@ -1,5 +1,3 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-// Port of arc_unpacker helpers at 456834ecf2e5686813802c37efd829310485c57d.
 use anyhow::{ensure, Context, Result};
 use crysirror_image::{rgba_len, ImageSurface, MAX_DECODED_BYTES};
 pub fn slice(b: &[u8], p: usize, n: usize) -> Result<&[u8]> {

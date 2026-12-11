@@ -18,7 +18,7 @@ use boa_engine::{
     Context, JsError, JsNativeError, JsResult, JsValue, Source, js_string,
     native_function::NativeFunction,
 };
-use boa_engine::{builtins::promise::PromiseState, job::JobQueue, object::builtins::JsPromise};
+use boa_engine::{builtins::promise::PromiseState, object::builtins::JsPromise};
 use crysirror_engine::async_api::AsyncCalls;
 use crysirror_engine::{EngineContext, Lifecycle, ObjectId, ScriptHost, Value, builtin::GLOBALS};
 use std::{cell::RefCell, collections::BTreeMap, fmt::Write, path::Path, rc::Rc};
@@ -299,7 +299,7 @@ impl JsHost {
             || -> Result<()> {
                 ctx.eval(Source::from_bytes(b"__cs.pumpAsync()"))
                     .map_err(|e| Self::report(e, ctx))?;
-                jobs.run_jobs(ctx);
+                jobs.run_turn(ctx);
                 if let Some(error) = jobs.take_error() {
                     anyhow::bail!("{error}");
                 }
@@ -338,7 +338,7 @@ impl JsHost {
             .global_object()
             .get(js_string!(hook), ctx)
             .map_err(|e| Self::report(e, ctx))?;
-        let Some(f) = f.as_callable().cloned() else {
+        let Some(f) = f.as_callable() else {
             return Ok(());
         };
         let args: Vec<JsValue> = arg.map(|n| JsValue::from(n as f64)).into_iter().collect();
@@ -389,7 +389,7 @@ impl Lifecycle for JsHost {
         let builder = Context::builder();
         log::debug!("js: builder created");
         let mut ctx = builder
-            .job_queue(self.jobs.clone())
+            .job_executor(self.jobs.clone())
             .build()
             .map_err(|e| anyhow!("{e}"))?;
         log::debug!("js: context built");

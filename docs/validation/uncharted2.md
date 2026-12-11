@@ -418,3 +418,163 @@ forehead still lacks the broad highlight in the reference. Both port
 captures include the other scene changes made between those releases.
 Local evidence is in `target/uncharted2-validation/title-1127/gold/`
 (`before.png`, `final.png`, `gold-detail.png`).
+
+## 2026-12-09 — New Game, the injured Drake model and the hanging train
+
+BCAS20097 01.00, Apple M4 Max / Metal, 1280 × 720, release player with
+offscreen capture and muted device output. A fresh data directory is important
+because the menu differs for an existing profile. The input track presses Enter
+five times to start New Game. After frame 1200 it uses only movement and jump.
+
+```sh
+export UNCHARTED2_ROOT="$HOME/Downloads/game-Uncharted2"
+export CARGO_PROFILE_RELEASE_LTO=false CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+cargo build --release --locked -p crysirror-desktop
+qa=$(mktemp -d)
+./target/release/crysirror play "$UNCHARTED2_ROOT" --headless --no-audio \
+  --frames 15500 --capture "$qa/train.png" --data-dir "$qa/save" \
+  --input-track crates/crysirror-naughty-dog/tests/data/train-wreck-story.json
+cargo test --release --locked -p crysirror-naughty-dog --features runtime \
+  --lib -- --include-ignored
+```
+
+The ordinary menu started the opening movie. At its end the original script
+played the 13-second fall from the car, gave back control and reacted to
+shimmying around the rail. Both `rs-shift-00` and `rs-shift-01` fired. The
+second sequence played the 6.17-second `shift-01-drake` clip along with the
+two cars, ladder, undercarriage, rail and boulder. The controller resumed in
+`idle-02-car-b` (0x955d2050); at frame 10600 Drake held car edge 54. The
+route uses no scene selection, direct script events, save edits or movie skip.
+The original dialogue script requested lines 0x7547aa81, 0x99331692 and
+0xa41ef12a at 120.77, 151.68 and 155.76 seconds. The original state script
+in rs-disable-x-1 applies explicit input mask 4 every tick. With that mask
+incorrectly consuming the left stick, the same inputs ended on edge 104 at
+frame 13900. With only Cross blocked, Drake shimmied into rs-shift-02. The
+4.33-second Drake clip, two 10-second car clips and their companion props
+ran; the original controller entered state 0x919c3de7 with idle-03-car-a/b.
+At frame 13900 Drake held edge 97. Both runs used offscreen Metal.
+See summit.log and climb-control.log for the before/after route.
+The third handoff previously put the actor at (12.46, −13.96, 2.83) and
+the movement controller at (13.10, −14.10, −2.02), 4.89 m apart
+(handoff-trace.log). In both shift clips the samples of apReference only
+contain translations; the header supplies the constant quaternion
+(0, −0.169, 0, 0.986). Preserving it moves the final root to
+(12.69, −13.96, −1.49), 0.50 m from the controller (channels.log).
+The car's fully static channels likewise retain their authored transforms.
+An experiment binding the actor to the nearest rail at the end of a clip
+caught a neighbouring car mesh during the opening and was discarded.
+The release run continued to frame 15500 with forward and jump inputs.
+Drake still held car edge 97 with the idle-03 controller, and the collision
+query found no walkable support beneath the cinematic endpoint. No script
+errors or missing native calls were reported on that route. The next event,
+rs-shift-03, and chapter completion are still unverified (retail-final.log).
+
+The local captures and logs are under `target/uncharted2-validation/prologue-1209/`.
+`retail-action.png` uses the final release gameplay camera at frame 8050. `portrait-final.png` uses the
+diagnostic face camera at the same frame (8050). The separate same-input,
+same-camera close-up pair `climb-face-before.png` / `climb-face-after.png`
+at frame 3850 uses a shorter, movie-skipping track only for the material A/B.
+The eye surface already existed. The transmittance of the hair cards and
+eyelashes, the eyelash tint, and two colliding hair joint names were corrected.
+The side view alone does not establish matching eye shading or facial motion.
+
+The local-disc regressions check the injured actor, eight rigid helper drivers,
+two distinct chapter/subnode pairs, parallel animation completion events,
+region script activation and timed jumping with the injured arm overlay.
+A separate collision test checks both a stationary and a joint-driven contact
+within the same prop, as well as its ledge links. The raw-channel test checks
+both actor clips and the static idle-03-car-a reference. 72 library tests passed with
+the original disc available. In the first frame of `ledge-grab-idle-hurt`,
+240 of 36,203 triangles still have an edge stretched by over 4×; matching
+corrective muscle/twist poses requires further work. Device audio, a matching
+PS3 pose capture, and chapter completion have not been verified. The late
+exterior shot at frame 13900 also has thick blue-grey effects that obscure
+the actor; it cannot serve as an eye or joint close-up.
+
+### Injured Drake's grip at gameplay frame 8050
+
+Fresh New Game, BCAS20097 01.00, 1280 × 720, offscreen Metal. The original
+input track reaches car 1272, edge 2, distance 0, at 128784 ms. The active
+clip is `ledge-grab-idle-hurt` at 1.60 s (sample 16, 10 Hz). The before
+capture reproduces the earlier retail-action.png byte for byte and shows a
+crossed forearm and an open palm facing the camera. With the
+corrected decoder the forearms rise separately and the fingers bend over the
+rail. In a rear view both wrists and finger groups are visible.
+
+The retail range decoder at 0x30C0 gives three unsigned steps across the first
+64 bits. Reading two as signed produced incorrect rotations before skinning.
+The constant quaternion decoder also preserves a sixteenth bit in its first
+component. The original-archive regression checks both shoulder, elbow and
+wrist rotations and the left index root against the retail math at sample 16,
+plus nonzero skin weights on both wrists and distal index joints. At clip frame
+zero the authored reference is 0.500 m ahead of Drake, the wrists lie at 0.423
+and 0.420 m, and the distal index joints at 0.528 and 0.522 m. The controller
+now uses the authored reference directly. The joint measurements do not measure
+skin penetration against the rail or establish pixel parity with PS3.
+
+Local evidence is in `target/uncharted2-validation/grip-1209/`. Both pairs
+use the same absolute eye, target, up, field of view and clip planes within
+the pair. The renderer applies the recorded camera only at the capture time.
+
+| Capture at frame 8050 | Before | After |
+| --- | --- | --- |
+| Gameplay camera | `before.png` | `normal-matched.png` |
+| Side close-up | `close-before.png` | `close-matched.png` |
+| Both hands from behind | | `wrists-rear.png` |
+
+For an ordinary replay use the command above with
+`--input-track crates/crysirror-naughty-dog/tests/data/train-wreck-grip.json`
+and a fresh data directory. For the rear close-up use `--frames 8050` and set
+`ND_FACE_CAMERA=3.04 ND_FACE_HEIGHT=1.51`. For the side comparison set
+`ND_FACE_CAMERA=1.65 ND_FACE_HEIGHT=1.55`. A saved camera can be reproduced
+with `ND_CAPTURE_CAMERA` set to the JSON array
+`[runtime.time_ms, runtime.engine.world.view.camera]` using the numeric time
+and camera object from the corresponding before log.
+
+The previous 15500-frame input misses its jump at frame 8630 after the
+correction and subsequently falls (`route-final.log`). The new track keeps
+identical input through frame 8509, steers diagonally onto the jump and climbs
+using ordinary movement and Cross. All three original car shifts play, including
+the 4.33-second Drake animation in shift-02. At frame 15500 the controller is
+in state 0x919c3de7, holding edge 107; the script reports no missing natives or
+errors. The previous track and its recorded result remain available for
+comparison. The later chapter and original-console visual parity were not tested
+in this pass.
+
+The release adapter suite passed 75 tests including the installed-disc cases
+(0 skipped). The final linked desktop replay is recorded in `verified.log`.
+
+## 2026-12-09 — Fixed pipe on the overturned passenger car
+
+On BCAS20097 01.00, the earlier desktop run stayed on car B, edge 107,
+with the player root at Y −14.11 m. The same New Game inputs now reach
+that edge and transfer onto the installed fixed pipe with left + Cross
+at frame 15510. Holding up from frame 15660 advances the injured climb
+clip. At frame 15912 the grip is 5.262 m along the 8.051 m car spline
+(0xF850AB99), and the player root is at Y −11.97 m.
+
+The extended input enters both original lower rail-bend regions and
+starts both rail-break animations. After releasing up at frame 16700,
+the frame-16800 capture holds at the end of the replacement spline
+(0xA4BD48BA, 8.035 m). The runtime reported zero missing native calls and
+zero script errors. The second cinematic ends at a different position
+from the pipe controller. Continuity into the next playable section
+has not been established by this replay.
+
+The release adapter suite passed 76 tests including the installed-disc
+tests. These read the four tagged retail splines, exercise activation
+and nearest-point selection, and check both handovers, the two different
+idle hand references, upward root motion, slide, idle and release.
+Reproduce from this checkout with a fresh save directory:
+
+```sh
+qa=$(mktemp -d)
+./target/release/crysirror play "$HOME/Downloads/game-Uncharted2" \
+  --headless --no-audio --frames 16800 --capture "$qa/pipe.png" \
+  --data-dir "$qa/save" \
+  --input-track crates/crysirror-naughty-dog/tests/data/train-wreck-pipe.json
+```
+
+For the mid-climb view use 15912 frames. Local captures and logs are in
+`target/uncharted2-validation/ledge-1209/` (`climbing.png`,
+`climbing.log`, `final-pipe.png`, `final-pipe.log`, `rigid-tests.log`).

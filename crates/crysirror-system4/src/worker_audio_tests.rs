@@ -1,4 +1,4 @@
-// Original AIN HLL -> shared Audio acceptance; GPL-2.0-or-later.
+// Original AIN HLL -> shared Audio acceptance; MPL-2.0.
 use super::*;
 use crate::ain::HllFunction;
 use crysirror_core::service::AudioRequest;

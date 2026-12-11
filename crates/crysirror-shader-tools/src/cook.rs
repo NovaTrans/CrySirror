@@ -29,10 +29,19 @@ pub fn run(args: Vec<String>) -> Result<()> {
         let hash = path.file_stem().unwrap().to_string_lossy().into_owned();
         let source = std::fs::read_to_string(&path)?;
         ensure!(blake3::hash(source.as_bytes()).to_hex()[..32] == hash, "{hash}: captured source does not match its hash");
-        let wanted: BTreeSet<(String, String)> = std::fs::read_to_string(path.with_extension("entries"))?
+        let wanted: BTreeSet<_> = std::fs::read_to_string(path.with_extension("entries"))?
             .lines()
-            .filter_map(|l| l.split_once(' ').map(|(s, e)| (s.to_string(), e.to_string())))
-            .collect();
+            .map(|line| -> Result<_> {
+                let mut fields = line.splitn(3, ' ');
+                let stage = fields.next().context("missing shader stage")?.to_owned();
+                let entry = fields.next().context("missing shader entry")?.to_owned();
+                let constants: BTreeMap<String, u64> = match fields.next() {
+                    Some(json) => serde_json::from_str(json).context("pipeline constants")?,
+                    None => BTreeMap::new(),
+                };
+                Ok((stage, entry, constants))
+            })
+            .collect::<Result<_>>()?;
         let lowered = super::lower_depth_reads(&source);
         let module = match naga::front::wgsl::parse_str(&lowered) {
             Ok(m) => m,
@@ -41,8 +50,9 @@ pub fn run(args: Vec<String>) -> Result<()> {
                 continue;
             }
         };
+        let module_info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&module)?;
         let mut entries = Vec::new();
-        for (stage, entry) in &wanted {
+        for (stage, entry, constants) in &wanted {
             let st = match stage.as_str() {
                 "vertex" => naga::ShaderStage::Vertex,
                 "fragment" => naga::ShaderStage::Fragment,
@@ -56,7 +66,7 @@ pub fn run(args: Vec<String>) -> Result<()> {
                     continue;
                 }
             };
-            match compile(&out, &hash, &module, ep) {
+            match compile(&out, &hash, &module, &module_info, ep, constants) {
                 Ok(v) => {
                     count += 1;
                     entries.push(v)
@@ -77,9 +87,10 @@ pub fn run(args: Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn compile(out: &Path, hash: &str, module: &naga::Module, ep: &naga::EntryPoint) -> Result<Value> {
-    let mut single = module.clone();
-    single.entry_points.retain(|e| e.name == ep.name && e.stage == ep.stage);
+fn compile(out: &Path, hash: &str, module: &naga::Module, module_info: &naga::valid::ModuleInfo, ep: &naga::EntryPoint, constants: &BTreeMap<String, u64>) -> Result<Value> {
+    let values = constants.iter().map(|(k, bits)| (k.clone(), f64::from_bits(*bits))).collect();
+    let (specialized, _) = naga::back::pipeline_constants::process_overrides(module, module_info, Some((ep.stage, &ep.name)), &values)?;
+    let mut single = specialized.into_owned();
     naga::compact::compact(&mut single, naga::compact::KeepUnused::No);
     let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all()).validate(&single)?;
     let mut map = glsl::BindingMap::default();
@@ -141,7 +152,11 @@ fn compile(out: &Path, hash: &str, module: &naga::Module, ep: &naga::EntryPoint)
         naga::ShaderStage::Fragment => ("fragment", "frag"),
         _ => ("compute", "comp"),
     };
-    let name = format!("{hash}-{}", ep.name);
+    let mut name = format!("{hash}-{}", ep.name);
+    if !constants.is_empty() {
+        let digest = blake3::hash(&serde_json::to_vec(constants)?);
+        name.push_str(&format!("-{}", &digest.to_hex()[..32]));
+    }
     let glsl_path = out.join(format!("{name}.glsl"));
     std::fs::write(&glsl_path, &text)?;
     let dksh = format!("{name}.dksh");
@@ -154,7 +169,7 @@ fn compile(out: &Path, hash: &str, module: &naga::Module, ep: &naga::EntryPoint)
     ensure!(result.status.success(), "uam: {}{}", String::from_utf8_lossy(&result.stdout), String::from_utf8_lossy(&result.stderr));
     std::fs::remove_file(&glsl_path)?;
     Ok(json!({
-        "entry": ep.name, "stage": stage, "file": dksh,
+        "entry": ep.name, "stage": stage, "file": dksh, "constants": constants,
         "uniforms": uniforms, "storage": storage, "textures": textures, "images": images,
     }))
 }
