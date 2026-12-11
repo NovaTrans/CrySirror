@@ -130,6 +130,11 @@ impl Cue {
 pub(crate) struct Tracks(HashMap<u32, Vec<Cue>>);
 
 impl Tracks {
+    pub(crate) fn has_clip(&self,id:u32)->bool{self.0.contains_key(&id)}
+    #[cfg(test)]
+    pub(crate) fn explicit_frames(&self,id:u32)->Vec<(f32,u32)> {
+        self.0.get(&id).into_iter().flatten().filter_map(|c|Some((c.frame,c.sound(None,None)?))).collect()
+    }
     pub fn read(p: &Loaded) -> Result<Self> {
         let item = p
             .directory

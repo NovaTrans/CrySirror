@@ -25,9 +25,96 @@ pub struct Probe {
     pub sh: [[f32; 3]; 9],
 }
 
+/// Runtime foreground-light probe search tree: each interior node stores
+/// an axis and its positive child. Its negative child immediately follows it.
+/// The child/leaf index is absolute within this table, not a byte offset.
+#[derive(Clone, Copy)]
+struct ProbeNode { code: u32, split: f32 }
+
+struct ForegroundTree(Vec<ProbeNode>);
+
+impl ForegroundTree {
+    fn read(p: &Loaded, at: usize, count: usize) -> Option<Self> {
+        if count == 0 { return None; }
+        let base = p.ptr(at + 0x3c).ok()?;
+        let n = count.checked_mul(2)?.checked_sub(1)?;
+        let mut nodes = Vec::with_capacity(n);
+        let mut has_parent = vec![false; n];
+        let mut seen = vec![false; count];
+        for i in 0..n {
+            let code = p.u32(base + 8*i).ok()?;
+            let split = p.f32(base + 8*i + 4).ok()?;
+            let id = (code >> 2) as usize;
+            if code & 3 == 3 {
+                if id >= count || std::mem::replace(&mut seen[id], true) { return None; }
+            } else {
+                if !split.is_finite() || id <= i+1 || id >= n { return None; }
+                for child in [i+1,id] {
+                    if std::mem::replace(&mut has_parent[child], true) { return None; }
+                }
+            }
+            nodes.push(ProbeNode { code, split });
+        }
+        (has_parent[1..].iter().all(|v| *v) && seen.iter().all(|v| *v)).then_some(Self(nodes))
+    }
+
+    /// The standard foreground query in the game's CreateForegroundLightEnvironments
+    /// SPU, subroutine 0x2280: positive subtree first, increasing box radii, then
+    /// a quadratic distance falloff over five closest candidates. This is not
+    /// trilinear 2-m grid interpolation, nor inverse-square interpolation.
+    fn coefficients(&self, p: [f32;3], probes: &[Probe]) -> [[f32;3];9] {
+        let mut candidates = Vec::with_capacity(32);
+        let mut stack = Vec::with_capacity(32);
+        let mut radius = 4.;
+        loop {
+            candidates.clear(); stack.clear(); stack.push(0);
+            while let Some(i) = stack.pop() {
+                let node = self.0[i];
+                let axis = (node.code & 3) as usize;
+                let id = (node.code >> 2) as usize;
+                if axis == 3 {
+                    let d = glam::Vec3::from_array(p) - glam::Vec3::from_array(probes[id].position);
+                    candidates.push((id, d.length()));
+                    if candidates.len() == 32 { break; }
+                } else {
+                    // The original visits the last-pushed (positive) child first.
+                    if node.split + radius > p[axis] { stack.push(i+1); }
+                    if p[axis] > node.split - radius { stack.push(id); }
+                }
+            }
+            radius *= 2.;
+            if radius >= 32. || candidates.len() >= 6 { break; }
+        }
+        candidates.sort_by(|a,b| a.1.total_cmp(&b.1));
+        let Some(&(nearest,_))=candidates.first() else {
+            // Original built-in no-neighbour environment (0x42d0..0x4350).
+            return [[0.6530723,0.6867028,0.7984524],[0.05502415,0.05906597,0.06920844],
+                [0.14582261,0.13616723,0.14524187],[0.01367908,0.01155405,0.01163589],
+                [-0.00904842,-0.00870648,-0.00938108],[0.2227149,0.21485126,0.23779517],
+                [-0.09318906,-0.10668818,-0.1391816],[-0.02693956,-0.02671308,-0.03365246],
+                [-0.16241422,-0.17147036,-0.20206437]];
+        };
+        if candidates.len()==1 { return probes[nearest].sh; }
+        let outer = candidates[candidates.len().saturating_sub(1).min(5)].1;
+        let selected = &candidates[..candidates.len().min(5)];
+        let weights = |r:f32| selected.iter().map(move |&(i,d)| (i,(1.-d/r).max(0.).powi(2)));
+        let mut sum = weights(radius).map(|(_,w)| w).sum::<f32>();
+        if sum < 0.001 { radius = outer; sum = weights(radius).map(|(_,w)| w).sum(); }
+        if !sum.is_finite() || sum <= 0. { return probes[nearest].sh; }
+        let mut sh = [[0f32;3];9];
+        for (i,w) in weights(radius) {
+            for (out,coeff) in sh.iter_mut().zip(probes[i].sh) {
+                for (ch,v) in out.iter_mut().zip(coeff) { *ch += (w/sum)*v; }
+            }
+        }
+        sh
+    }
+}
+
 #[derive(Default)]
 pub struct ProbeField {
     probes: Vec<Probe>,
+    foreground: Option<ForegroundTree>,
     cells: HashMap<(i32, i32, i32), Vec<u32>>,
     /// Mean coefficients, for points away from every probe.
     mean: [[f32; 3]; 9],
@@ -77,7 +164,21 @@ impl ProbeField {
         std::array::from_fn(|c| e.iter().map(|v| v[c]).sum::<f32>() / 6.)
     }
 
+    pub fn add_table(&mut self, p: &Loaded, payload: usize, origin: [f32;3]) -> Result<()> {
+        let rows = read(p,payload)?;
+        if rows.is_empty() { return Ok(()); }
+        // In a streamed multi-level area the native work list includes per-table
+        // translations. Keep the old general path until that mapping is available.
+        let tree = if self.probes.is_empty() && origin == [0.;3] && rows.len() == p.u32(payload+0x18)? as usize {
+            ForegroundTree::read(p,payload,rows.len())
+        } else { None };
+        self.add(rows);
+        self.foreground = tree;
+        Ok(())
+    }
+
     pub fn add(&mut self, probes: impl IntoIterator<Item = Probe>) {
+        self.foreground = None;
         for p in probes {
             self.cells.entry(cell(p.position)).or_default().push(self.probes.len() as u32);
             self.probes.push(p);
@@ -92,6 +193,16 @@ impl ProbeField {
     /// probes.
     pub fn irradiance(&self, p: [f32; 3], n: [f32; 3]) -> Option<[f32; 3]> {
         self.coefficients(p).map(|sh| evaluate(&sh, n))
+    }
+
+    /// Coefficients already convolved with a cosine lobe, suitable for evaluating
+    /// across a drawable with its final world-space (including mapped) normal.
+    pub fn drawable_irradiance(&self, point: [f32; 3]) -> Option<[[f32;3];9]> {
+        use std::f32::consts::PI;
+        let sh = match &self.foreground { Some(tree) => tree.coefficients(point, &self.probes), None => self.coefficients(point)? };
+        let bands = [PI,2.*PI/3.,2.*PI/3.,2.*PI/3.,PI/4.,PI/4.,PI/4.,PI/4.,PI/4.];
+        let norm = [0.282095,0.488603,0.488603,0.488603,1.092548,1.092548,0.315392,1.092548,0.546274];
+        Some(std::array::from_fn(|k| sh[k].map(|c| c*bands[k]*norm[k])))
     }
 
     fn coefficients(&self, p: [f32; 3]) -> Option<[[f32; 3]; 9]> {
@@ -195,7 +306,7 @@ pub fn baked_material(base_color: Option<usize>, layer: Option<&Layer>) -> crysi
         occlusion_texture: layer.and_then(|l| l.mask).and_then(|m| m.0),
         metallic_factor: 0.,
         roughness_factor: 1.,
-        effect: Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance { intensity: 1., slope_layer, mask_layer }),
+        effect: Some(crysirror_scene::effect::ShaderEffect::BakedVertexIrradiance { intensity: 1., slope_layer, slope_response:None, mask_layer, resolved_diffuse: false, back_transmission: None }),
         ..Default::default()
     }
 }
@@ -266,6 +377,30 @@ mod tests {
         assert!(image.rgb[0][0] > lower[0] && lower[0] > 0.);
         assert!(image.rgb.iter().all(|c| (c[1] - 0.282095).abs() < 1e-5 && c[2] == 0.));
         assert!(field.reflection_environment(None).unwrap().rgb[0][2] > 1.);
+    }
+
+    #[test]
+    fn drawable_probe_preserves_world_direction_and_position() {
+        let mut field=ProbeField::default();
+        let mut a=[[0.;3];9];
+        let mut b=[[0.;3];9];
+        for k in 0..9 {
+            a[k]=[0.1+k as f32*0.03,0.2-k as f32*0.09,0.2];
+            b[k]=[0.1,0.6-k as f32*0.05,0.9];
+        }
+        field.add([Probe {position:[0.;3],sh:a},Probe {position:[20.,3.,10.],sh:b}]);
+        let at=[0.2,0.,0.];
+        let sh=field.drawable_irradiance(at).unwrap();
+        assert_ne!(sh,field.drawable_irradiance([20.,3.,10.]).unwrap());
+        for n in [[1.,0.,0.],[0.,1.,0.],[0.,0.,-1.],[-1.,0.,0.],[0.36,-0.48,0.8]] {
+            let [x,y,z]=n;
+            let basis=[1.,y,z,x,x*y,y*z,3.*z*z-1.,x*z,x*x-y*y];
+            let target=field.irradiance(at,n).unwrap();
+            for ch in 0..3 {
+                let got=(0..9).map(|k|basis[k]*sh[k][ch]).sum::<f32>().max(0.);
+                assert!((got-target[ch]).abs()<1e-5);
+            }
+        }
     }
 
     #[test]

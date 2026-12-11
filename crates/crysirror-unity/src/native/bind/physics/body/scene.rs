@@ -98,6 +98,7 @@ pub(super) fn actors(
             locked_translation: [2, 4, 8].map(|mask| bits & mask != 0),
             locked_rotation: [16, 32, 64].map(|mask| bits & mask != 0),
             ccd: f.int("m_CollisionDetection").unwrap_or(0) != 0,
+            mass_override: mass_override(f),
             ..Default::default()
         };
         actors.insert(
@@ -257,4 +258,21 @@ pub(super) fn actors(
     }
     meshes.retain(|id, _| active_meshes.contains(id));
     Ok(actors)
+}
+
+/// An explicit `centerOfMass`/`inertiaTensor(Rotation)` set from script
+/// (`m_ImplicitCom`/`m_ImplicitTensor` false) until the Reset calls.
+fn mass_override(f: &crate::managed::Fields) -> Option<crysirror_physics::MassOverride> {
+    use crate::native::bind::props::{field, floats};
+    let center = (f.bool("m_ImplicitCom") == Some(false))
+        .then(|| floats(field(f, "m_CenterOfMass"), 3).map(|v| Vec3::new(v[0], v[1], v[2])))
+        .flatten();
+    let inertia = (f.bool("m_ImplicitTensor") == Some(false))
+        .then(|| {
+            let i = floats(field(f, "m_InertiaTensor"), 3)?;
+            let r = floats(field(f, "m_InertiaRotation"), 4).unwrap_or(vec![0., 0., 0., 1.]);
+            Some((Vec3::new(i[0], i[1], i[2]).max(Vec3::ZERO), glam::Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize()))
+        })
+        .flatten();
+    (center.is_some() || inertia.is_some()).then_some(crysirror_physics::MassOverride { center, inertia })
 }

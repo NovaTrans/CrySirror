@@ -338,6 +338,9 @@ pub struct Material<T = String> {
     pub uv_mask_diffuse: Option<f32>,
     /// Opaque, mask (cutout) or one of the transparent blend modes.
     pub alpha_mode: AlphaMode,
+    /// This source subset is an invisible lighting proxy, even on an otherwise visible model.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub shadow_only: bool,
     /// Explicit raster queue and forward depth state. Omission keeps the alpha mode's default passes.
     pub raster_queue: Option<RasterQueue>,
     /// Alpha threshold for `mask`.
@@ -404,6 +407,7 @@ impl<T> Default for Material<T> {
             indirect_light_scale: 1.,
             uv_mask_diffuse: None,
             alpha_mode: AlphaMode::Opaque,
+            shadow_only: false,
             raster_queue: None,
             alpha_cutoff: 0.5,
             blend_alpha_test: 0.,

@@ -6,10 +6,12 @@
 use anyhow::{ensure, Result};
 use serde_json::{json, Map, Value};
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Primitive {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
+    /// glTF tangent and handedness. Empty keeps the UV-derived fallback.
+    pub tangents: Vec<[f32; 4]>,
     pub uvs: Vec<[f32; 2]>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
@@ -17,6 +19,8 @@ pub struct Primitive {
     /// Optional per-vertex auxiliary vector, written as the custom glTF
     /// attribute `_AUX` (see `PbrPrimitive::aux`).
     pub aux: Vec<[f32; 4]>,
+    /// Independent occlusion of directional light at a vertex, not a layer mask.
+    pub baked_sun: Vec<[f32; 1]>,
     pub material: Option<usize>,
     /// Morph targets: dense position deltas per vertex. Every primitive of a
     /// mesh carries the same targets; their names are the mesh's
@@ -268,6 +272,12 @@ impl Document {
                         json!(w.floats(&p.normals, "VEC3", false, Some(34962))),
                     );
                 }
+                if !p.tangents.is_empty() {
+                    ensure!(p.tangents.len() == n && p.tangents.iter().all(|t|
+                        t.iter().all(|v|v.is_finite()) && (t[3]==1. || t[3]==-1.)),
+                        "mesh `{name}`: invalid tangent stream");
+                    attributes.insert("TANGENT".into(),json!(w.floats(&p.tangents,"VEC4",false,Some(34962))));
+                }
                 if !p.uvs.is_empty() {
                     attributes.insert(
                         "TEXCOORD_0".into(),
@@ -277,6 +287,10 @@ impl Document {
                 if !p.aux.is_empty() {
                     ensure!(p.aux.len() == n, "mesh `{name}`: aux count");
                     attributes.insert("_AUX".into(), json!(w.floats(&p.aux, "VEC4", false, Some(34962))));
+                }
+                if !p.baked_sun.is_empty() {
+                    ensure!(p.baked_sun.len() == n && p.aux.len() == n && p.baked_sun.iter().all(|v| v[0].is_finite()), "mesh `{name}`: directional visibility");
+                    attributes.insert("_BAKED_SUN".into(), json!(w.floats(&p.baked_sun,"SCALAR",false,Some(34962))));
                 }
                 if !p.joints.is_empty() {
                     attributes.insert("JOINTS_0".into(), json!(w.joints(&p.joints)));

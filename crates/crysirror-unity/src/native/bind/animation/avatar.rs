@@ -49,6 +49,21 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(props::component_fields(e, id)?.0)
     }
     on(vm, e, AV, &["get_isValid"], 0, false, |e, _, a| Ok(Some(Value::I32(i32::from(props::field(&fields(e, &a[0])?, "m_Avatar").is_some())))));
+    // Editor-side tuning (muscle limits in degrees, human parameters such
+    // as twist and stretch): kept on the avatar; muscle-space retargeting
+    // does not consume them yet.
+    on(vm, e, AV, &["SetMuscleMinMax"], 3, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (muscle, min, max) = (a[1].as_i32()?, crate::native::math::f32_arg(&a[2])?, crate::native::math::f32_arg(&a[3])?);
+        props::update_fields(e, id, |f| props::set_field(f, &format!("crysirror.muscleLimit{muscle}"), managed::Value::Floats(vec![min, max])))?;
+        Ok(None)
+    });
+    on(vm, e, AV, &["SetParameter"], 2, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (parameter, value) = (a[1].as_i32()?, crate::native::math::f32_arg(&a[2])?);
+        props::update_fields(e, id, |f| props::set_field(f, &format!("crysirror.humanParameter{parameter}"), managed::Value::Float(f64::from(value))))?;
+        Ok(None)
+    });
     on(vm, e, AV, &["get_isHuman"], 0, false, |e, _, a| {
         Ok(Some(Value::I32(i32::from(!ints(props::field(&fields(e, &a[0])?, "m_Avatar.m_HumanSkeletonIndexArray")).is_empty()))))
     });

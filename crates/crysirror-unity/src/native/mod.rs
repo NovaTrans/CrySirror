@@ -78,6 +78,9 @@ pub(crate) struct Engine {
     pub nav_settings: Mutex<bind::nav_settings::Settings>,
     pub captures: Mutex<bind::capture::Captures>,
     pub probes: Mutex<bind::probes::Probes>,
+    pub font_engine: Mutex<bind::font_engine::FontEngineState>,
+    pub services: Mutex<bind::runtime_services::Services>,
+    pub devices: Mutex<bind::devices::Devices>,
     pub dynamics: Mutex<Option<bind::physics::body::Dynamics>>,
     pub physics_meshes: Mutex<bind::physics::MeshCache>,
     /// Receivers per broadcast message, keyed by `World::membership`.

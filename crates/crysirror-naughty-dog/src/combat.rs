@@ -127,6 +127,8 @@ pub struct CombatData {
     pub weapons: HashMap<u32, WeaponDef>,
     /// Retail weapons.bin art-group to pickup weapon map (0x4077a4a4).
     pub pickup_models: HashMap<u32,u32>,
+    /// SP player-weapon-settings.bin inclusive default collectible ranges, not magazine capacities.
+    pub pickup_amounts: HashMap<u32,[i32;2]>,
     pub bullets: HashMap<u32, BulletDef>,
     pub archetypes: HashMap<u32, Archetype>,
     pub skills: HashMap<u32, WeaponSkill>,
@@ -171,6 +173,20 @@ impl CombatData {
             for i in 0..n {
                 let e = a+8*i;
                 data.pickup_models.insert(dc.mem.u32(e)?,dc.mem.u32(dc.mem.u32(e+4)?)?);
+            }
+        }
+        // 0x86f5e0 selects the single-player settings symbol; do not instead scan
+        // weapons.bin (capacity) or multiplayer-weapon-settings.bin (different values).
+        if let Some(&map) = dc.symbols.get(&0x974cf651) {
+            let (n, a) = (dc.mem.u32(map)?, dc.mem.u32(map+4)?);
+            ensure!(n <= 4096, "invalid single-player weapon settings count");
+            for i in 0..n {
+                let (weapon,v) = (dc.mem.u32(a+8*i)?, dc.mem.u32(a+8*i+4)?);
+                if v == 0 { continue; }
+                let limits = [dc.mem.u32(v+0x94)? as i32, dc.mem.u32(v+0x98)? as i32];
+                if limits[0] >= 0 && limits[1] >= limits[0] {
+                    data.pickup_amounts.insert(weapon, limits);
+                }
             }
         }
         for module in ["weapons", "ai"] {
@@ -256,6 +272,15 @@ impl CombatData {
             }
         }
         Ok(data)
+    }
+
+    /// 0x86f840, standard SP with no bonus modifier: choose from min..=max.
+    /// Difficulty zero doubles the authored bounds except for five equipment IDs.
+    pub fn default_pickup_amount(weapon:u32, [lo,hi]:[i32;2], easy:bool, roll:f32) -> i32 {
+        let scale = if easy && !matches!(weapon, 0x2c3c79ff|0x365a20de|0x7f3fd992|0x25be4291|0x28fd6448) {2.0} else {1.0};
+        // A largest representable roll below 1 may round the f32 product up;
+        // the source performs the same multiply/add/truncate in single precision.
+        (scale*lo as f32 + (scale*(hi as f32-lo as f32)+1.0)*roll) as i32
     }
 
     /// Hit points one bullet of `weapon` takes from damage class `class`.

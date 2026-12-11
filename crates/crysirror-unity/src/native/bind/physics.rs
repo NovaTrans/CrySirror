@@ -252,6 +252,23 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         },
     );
+    // Every loaded scene shares the one physics world (handle 0).
+    on(vm, e, "UnityEngine.PhysicsSceneExtensions", &["GetPhysicsScene_Internal_Injected"], 2, true, |e, vm, a| {
+        let scene = named(e, vm, SCENE, &[("m_Handle", Value::I32(0))])?;
+        put(vm, &a[1], scene)?;
+        Ok(None)
+    });
+    on(vm, e, SCENE, &["IsEmpty_Internal_Injected"], 1, true, |e, _, _| Ok(crate::native::math::boolean(e.world()?.physics_colliders.is_empty())));
+    // Meshes are cooked when a collider first uses them, and the backend's
+    // broadphase needs no region subdivision.
+    on(vm, e, PHYS, &["BakeMesh"], 2, true, |_, _, _| Ok(None));
+    on(vm, e, PHYS, &["Internal_RebuildBroadphaseRegions_Injected", "INTERNAL_CALL_RebuildBroadphaseRegions"], 2, true, |_, _, _| Ok(None));
+    // Joints are serialized state, not simulated: they apply no force.
+    on(vm, e, "UnityEngine.Joint", &["GetCurrentForces"], 2, false, |e, vm, a| {
+        e.layouts.put_vec3(vm, &a[1], glam::Vec3::ZERO)?;
+        e.layouts.put_vec3(vm, &a[2], glam::Vec3::ZERO)?;
+        Ok(None)
+    });
     on(
         vm,
         e,

@@ -2,7 +2,7 @@
 //! State-script processes (PPU `game/state-script/ss-*.cpp`) and the
 //! script natives that act on them.
 //!
-//! DC layout: `state-script {name, ?, initial-state, ?, options, state
+//! DC layout: `state-script {name, variable dictionary, initial-state, ?, options, state
 //! count, states}`; a state is `{name, block count, blocks}`; a block is
 //! `{kind, event, 0, track-group}` with kinds 0 `begin`, 1 `end`, 2 event
 //! (name in `event`) and 3 `update` (names from `sub_7DEB70`); a track
@@ -111,12 +111,20 @@ pub trait World {
     fn kill(&mut self, name: u32) -> bool;
     /// Spawner position and rotation quaternion (x, y, z, w).
     fn locator(&self, name: u32) -> Option<([f32; 3], [f32; 4])>;
+    /// A named spawner may have a parented, physical locator separate from
+    /// its animation AP. Returns the original locator and its live owner.
+    fn spawner_locator(&self, name:u32)->Option<(([f32;3],[f32;4]),Option<u32>)> {
+        self.locator(name).map(|f|(f,None))
+    }
     fn binding_parent(&self, _object: u32) -> Option<u32> { None }
     fn binding_generation(&self, _object: u32) -> u64 { 0 }
     fn property(&self, spawner: u32, prop: u32) -> Option<Property>;
     /// Fade the screen to `color` at `alpha` (1 opaque) over `seconds`.
     fn fade(&mut self, color: [f32; 3], alpha: f32, seconds: f32);
     fn camera(&mut self, name: u32, seconds: f32);
+    fn named_follow_camera(&mut self,name:u32,seconds:f32){self.camera(name,seconds);}
+    fn semi_fixed_camera(&mut self,name:u32,seconds:f32){self.camera(name,seconds);}
+    fn camera_rail(&mut self,name:u32,_mode:u32,seconds:f32,_rate:f32,_duration:f32){ self.camera(name,seconds); }
     fn animated_camera(&mut self, name: u32) { self.camera(name, 0.); }
     fn set_e3_loading_screen(&mut self, _enabled: bool) {}
     fn reset_primary_actor(&mut self) {}
@@ -130,6 +138,7 @@ pub trait World {
     fn set_camera_aim_point(&mut self, _point: Option<[f32; 3]>) {}
     /// Release scripted camera `name` (`None`: every scripted camera).
     fn camera_disable(&mut self, _name: Option<u32>) {}
+    fn camera_fade_owner(&mut self,name:u32,_seconds:f32){self.camera_disable(Some(name));}
     /// Keep camera animation `name` (clip `clip`, blended in over
     /// `seconds`) offsetting the active camera; enabling a running one
     /// keeps its phase.
@@ -159,6 +168,11 @@ pub trait World {
     fn update_ap_ref(&mut self, _object: u32, _frame: ([f32; 3], [f32; 4]), _binding: Option<FrameBinding>) {}
     fn animation_phase(&self, _object: u32) -> Option<f32> {
         None
+    }
+    /// Identity of the request currently occupying a SimpleAnimator.
+    fn animation_token(&self,_object:u32)->u64 {0}
+    fn animation_request_finished(&self,object:u32,request:u64)->bool {
+        self.animation_token(object)!=request || self.animation_wait_complete(object)
     }
     /// Whether the first requested playthrough has reached its end event.
     /// A looping animation can continue playing after the waiting script wakes.
@@ -313,8 +327,8 @@ pub trait World {
     fn player_health(&self) -> f32 {
         1.
     }
-    /// End `object`'s script animation.
-    fn stop_animation(&mut self, _object: u32) {}
+    /// Stop the selected animation tracks; 6 is the original all-track selector.
+    fn stop_animation(&mut self, _object: u32, _selector:u32) {}
     fn set_animation_speed(&mut self, _object: u32, _speed: f32) -> bool {
         false
     }
@@ -445,6 +459,8 @@ pub struct FrameBinding {
     parent: u32,
     generation: u64,
     local: glam::Mat4,
+    /// Original get-spawner-locator (+0xC8 body, not the parent's AP).
+    source_spawner: Option<u32>,
 }
 
 impl FrameBinding {
@@ -456,6 +472,10 @@ impl FrameBinding {
 
     pub(crate) fn resolve(self, world: &dyn World) -> Option<glam::Mat4> {
         if world.binding_generation(self.parent) != self.generation { return None; }
+        if let Some(name)=self.source_spawner {
+            let ((t,q),owner)=world.spawner_locator(name)?;
+            return (owner==Some(self.parent)).then(||glam::Mat4::from_rotation_translation(glam::Quat::from_array(q),t.into()));
+        }
         Some(Self::parent_pose(world, self.parent)? * self.local)
     }
 }
@@ -466,6 +486,14 @@ impl FrameBinding {
 /// `get-spawner-locator`) and 11 (force loop).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Animate {
+    /// Script that issued this request and whether it waits for completion.
+    /// Used to identify the longer synchronized camera take, not as clip state.
+    pub producer: Option<u32>,
+    pub waited: bool,
+    /// PPU Animate request +0x24 (option 9). Mode 2 exits to a climb edge.
+    pub exit_mode: u32,
+    /// Option 8 selects the request track (+4); zero owns the full body.
+    pub track: u32,
     pub blend_in: Option<f32>,
     pub blend_out: Option<f32>,
     /// Option 11 forces the state loop bit even on a one-shot clip.
@@ -483,8 +511,8 @@ enum Wait {
     Signal(u32),
     /// Until process variable `var` of `process` equals `value`.
     Var { process: usize, var: u32, value: u32 },
-    /// Until the script animation of an object ends.
-    Animation(u32),
+    /// Wait for this request, not a future clip on the same object.
+    Animation(u32,u64),
     PlayerWalk(u64),
     /// Until NPC `name`'s scripted-skill order completes (or the NPC is
     /// gone).
@@ -507,6 +535,7 @@ struct Track {
     jump: Option<u32>,
 }
 
+#[derive(Clone)]
 enum EventArgs {
     Words(Vec<u32>),
     BoundFrame(u32),
@@ -543,7 +572,10 @@ pub struct Process {
     /// Spawner whose properties `tag-*` read.
     pub spawner: Option<u32>,
     pub state: Option<u32>,
+    common_state: Option<u32>,
     pub vars: HashMap<u32, u32>,
+    /// Immutable class tag defaults (zero discriminator at declaration +8).
+    tag_defaults: HashMap<u32, Option<Property>>,
     groups: Vec<Group>,
     events: VecDeque<(u32, EventArgs, Option<u32>)>,
     pending_go: Option<u32>,
@@ -634,6 +666,36 @@ struct Ctx<'a> {
     jump: Option<u32>,
 }
 
+/// PPU 0x7c96d4 tests declaration +8 as a discriminator, not an array
+/// length: zero is a class tag; nonzero is a process variable. 0x7c981c,
+/// 0x7c99a0 and 0x7c9fac fall back to the zero-kind typed value after
+/// looking for overrides. They do not share mutable variable storage.
+fn process_defaults(dc: &Dc, script: u32) -> Result<(HashMap<u32,u32>,HashMap<u32,Option<Property>>)> {
+    let (mut vars,mut tags)=(HashMap::new(),HashMap::new());
+    let dict=dc.mem.u32(script+4)?;
+    if dict==0 { return Ok((vars,tags)); }
+    let count=dc.mem.u32(dict)?;
+    ensure!(count<=65536,"state script declaration count");
+    if count==0 { return Ok((vars,tags)); }
+    let records=dc.mem.u32(dict+4)?;
+    dc.mem.bytes(records,count as usize*16)?;
+    for i in 0..count {
+        let row=records+i*16;
+        let (key,ty,variable,ptr)=(dc.mem.u32(row)?,dc.mem.u32(row+4)?,dc.mem.u32(row+8)?!=0,dc.mem.u32(row+12)?);
+        if ptr==0 {continue;}
+        if !variable {tags.insert(key,None);}
+        let (bits,value)=if ty==sid("boolean") || ty==sid("int32") {
+            let v=dc.mem.u32(ptr)?;(v,Property::Int(v as i32))
+        } else if ty==sid("float") {
+            let v=dc.mem.u32(ptr)?;(v,Property::Float(f32::from_bits(v)))
+        } else if ty==sid("identifier") {
+            let v=dc.mem.u32(ptr+4)?;(v,Property::Sid(v))
+        } else {continue};
+        if variable {vars.insert(key,bits);} else {tags.insert(key,Some(value));}
+    }
+    Ok((vars,tags))
+}
+
 fn state_by_name(dc: &Dc, script: u32, name: u32) -> Result<Option<u32>> {
     let (n, states) = (dc.mem.u32(script + 0x14)?, dc.mem.u32(script + 0x18)?);
     ensure!(n < 4096, "state count");
@@ -658,6 +720,15 @@ fn block(dc: &Dc, state: u32, kind: u32, event: u32) -> Result<Option<u32>> {
         }
     }
     Ok(None)
+}
+
+/// 0x7c8b74 -> 0x7ddfe0 looks up both the active state and --all--
+/// (0x29ba234b), in that order. This is a second listener, not a
+/// fallback, and events still carry their original sender and arguments.
+fn event_handlers(dc:&Dc,p:&Process,state:u32,event:u32)->Result<[Option<u32>;2]>{
+    Ok([block(dc,state,KIND_EVENT,event)?,match p.common_state.filter(|s|*s!=state){
+        Some(common)=>block(dc,common,KIND_EVENT,event)?,None=>None
+    }])
 }
 
 fn group(dc: &Dc, kind: u32, event: u32, args: EventArgs, g: u32) -> Result<Group> {
@@ -757,6 +828,44 @@ impl Runtime {
         }
     }
 
+    /// The native traversal contact path 0x59eaa8 reads the three-word
+    /// current feature used by 0x58c09c, resolves its owning object through
+    /// 0x3784ac and posts this message with no arguments via 0x820d0.
+    /// No broadcast: a script attached to the player or the scene isn't a
+    /// substitute for the matched feature's owner.
+    pub(crate) fn post_hold_acquired(&mut self, owner: u32) -> Result<bool> {
+        self.post_feature_event(owner,0xa337_5591)
+    }
+
+    /// Native 0x587000 / 0x58fbe8 post player-climb-up through 0x820d0
+    /// to the current collision feature's physical owner (0x3784ac).
+    /// This is a separate event from first touching the handhold.
+    pub(crate) fn post_pullup_started(&mut self,owner:u32)->Result<bool>{
+        self.post_feature_event(owner,sid("player-climb-up"))
+    }
+
+    /// 0x6cc6cc sends a separate notification to the selected obstacle as
+    /// the targeted ascent begins. Acquiring an arbitrary grip later is not it.
+    pub(crate) fn post_obstacle_targeted(&mut self,owner:u32)->Result<bool>{
+        self.post_feature_event(owner,0x68ca_61f4)
+    }
+
+    fn post_feature_event(&mut self,owner:u32,event:u32)->Result<bool>{
+        let Some(i)=self.process_by_name(owner) else {return Ok(false);};
+        let Some(active)=self.inner.procs[i].state else {return Ok(false);};
+        if !event_handlers(&self.dc,&self.inner.procs[i],active,event)?.iter().any(Option::is_some) {return Ok(false);}
+        self.inner.procs[i].events.push_back((event,EventArgs::Words(Vec::new()),None));
+        Ok(true)
+    }
+
+    /// Native player overhead-release (0x6EE100) posts a zero-argument
+    /// 0x380E50B8 to the process bound to the former hold's owning object.
+    pub(crate) fn post_hold_release(&mut self, owner: u32) -> bool {
+        let Some(i)=self.process_by_name(owner) else {return false;};
+        self.inner.procs[i].events.push_back((0x380e_50b8,EventArgs::Words(Vec::new()),None));
+        true
+    }
+
     /// Start a process running the state script named `script`.
     pub fn spawn(&mut self, name: u32, script: u32, spawner: Option<u32>) -> Result<usize> {
         let world_now = self.inner.now;
@@ -764,7 +873,8 @@ impl Runtime {
         ensure!(self.dc.mem.type_of(addr)? == TYPE_STATE_SCRIPT, "{script:#010x} is not a state-script");
         let initial = self.dc.mem.u32(addr + 8)?;
         let state = state_by_name(&self.dc, addr, initial)?.or(state_by_name(&self.dc, addr, 0)?);
-        let mut p = Process { name, script: addr, spawner, state: None, vars: HashMap::new(), groups: Vec::new(), events: VecDeque::new(), pending_go: None, dead: false, state_start: world_now };
+        let (vars,tag_defaults)=process_defaults(&self.dc,addr)?;
+        let mut p = Process { name, script: addr, spawner, state: None, common_state:state_by_name(&self.dc,addr,sid("--all--"))?, vars, tag_defaults, groups: Vec::new(), events: VecDeque::new(), pending_go: None, dead: false, state_start: world_now };
         if let Some(s) = state {
             p.state = Some(s);
             if let Some(g) = block(&self.dc, s, KIND_BEGIN, 0)? {
@@ -808,17 +918,31 @@ impl Runtime {
         // native NPC-death broadcaster (0x7cdab0) dispatches once per actor.
         // Do not replace an earlier actor's not-yet-run handler from this
         // same input batch. An older suspended handler may still be replaced.
+        let entry_state = self.inner.procs[i].state;
+        let mut activation_events = Vec::new();
         let mut received_death = false;
         while let Some((event, args, sender)) = self.inner.procs[i].events.pop_front() {
             if let Some(state) = self.inner.procs[i].state {
-                if let Some(g) = block(&self.dc, state, KIND_EVENT, event)? {
-                    let mut g = group(&self.dc, KIND_EVENT, event, args, g)?;
-                    g.sender = sender;
+                let listeners=event_handlers(&self.dc,&self.inner.procs[i],state,event)?;
+                if listeners.iter().any(Option::is_some) {
                     if event != EVENT_NPC_DEATH || !received_death {
                         self.inner.procs[i].groups.retain(|x| !(x.kind == KIND_EVENT && x.event == event));
                     }
                     received_death |= event == EVENT_NPC_DEATH;
-                    self.inner.procs[i].groups.push(g);
+                    let mut arg=Some(args);
+                    for (k,handler) in listeners.iter().enumerate().filter_map(|(i,g)|g.map(|g|(i,g))) {
+                        let data=if listeners[k+1..].iter().any(Option::is_some) {arg.as_ref().unwrap().clone()} else {arg.take().unwrap()};
+                        let mut g=group(&self.dc,KIND_EVENT,event,data,handler)?;
+                        g.sender=sender;
+                        self.inner.procs[i].groups.push(g);
+                    }
+                } else if sender.is_some()
+                    && self.dc.mem.u32(state)? == self.dc.mem.u32(self.inner.procs[i].script + 8)? {
+                    // A concurrently activating peer can post its event before
+                    // this receiver's first eligible update. Do not bind to an
+                    // arbitrary future state: inspect only the state selected
+                    // by this update and only for a directed script message.
+                    activation_events.push((event, args, sender));
                 }
             }
         }
@@ -835,8 +959,21 @@ impl Runtime {
         // states that keep changing continue on the next frame.
         for _ in 0..MAX_TRANSITIONS {
             self.run_groups(world, i)?;
-            let Some(next) = self.inner.procs[i].pending_go.take() else { return Ok(()) };
+            let Some(next) = self.inner.procs[i].pending_go.take() else { break };
             self.transition(world, i, next)?;
+        }
+        // The original sender addresses a process, not its boot state's
+        // handler table (send-event 0x83da8 -> 0x48c78 -> 0x81ffc).
+        // In the first train chapter the camera is earlier in our package
+        // traversal than the input controller. At t=89.57 it posts the
+        // wake-up while both leave their load-wait states. Preserve that
+        // single handoff, without replaying events across later gameplay.
+        if let Some(active) = self.inner.procs[i].state.filter(|s| Some(*s) != entry_state) {
+            for (ev, args, from) in activation_events {
+                if event_handlers(&self.dc,&self.inner.procs[i],active,ev)?.iter().any(Option::is_some) {
+                    self.inner.procs[i].events.push_back((ev,args,from));
+                }
+            }
         }
         Ok(())
     }
@@ -854,7 +991,7 @@ impl Runtime {
             // The loader accepts at most 64 tracks per group.
             let mut due = 0u64;
             for (index, track) in tracks.iter().enumerate() {
-                if matches!(track.wait, Wait::Animation(object) if world.animation_wait_complete(object)) {
+                if matches!(track.wait, Wait::Animation(object,token) if world.animation_request_finished(object,token)) {
                     due |= 1 << index;
                 }
             }
@@ -888,7 +1025,7 @@ impl Runtime {
             Wait::Signal(s) => self.inner.signals.contains(s),
             Wait::Var { process, var, value } => self.inner.procs.get(*process).is_none_or(|p| p.vars.get(var).copied().unwrap_or(0) == *value),
             // Resolved against the world in `run_track`.
-            Wait::PlayerWalk(_) | Wait::Animation(_) | Wait::Npc(_) | Wait::Speech(_) | Wait::Vehicle(_) | Wait::Spline { .. } => false,
+            Wait::PlayerWalk(_) | Wait::Animation(..) | Wait::Npc(_) | Wait::Speech(_) | Wait::Vehicle(_) | Wait::Spline { .. } => false,
         }
     }
 
@@ -898,7 +1035,7 @@ impl Runtime {
             let t = &self.inner.procs[i].groups[gi].tracks[ti];
             let done = match t.wait {
                 Wait::PlayerWalk(order) => !world.player_walk_pending(order),
-                Wait::Animation(object) => world.animation_wait_complete(object),
+                Wait::Animation(object,token) => world.animation_request_finished(object,token),
                 Wait::Speech(speaker) => !world.speaking(speaker),
                 Wait::Vehicle(name) => world.vehicles_ref().and_then(|v| v.vehicles.get(&name)).is_none_or(|v| v.order.is_none()),
                 Wait::Npc(name) => world.agents_ref().and_then(|a| a.get(name)).is_none_or(|a| a.order.is_none()),
@@ -1049,8 +1186,13 @@ impl Runtime {
         Ok(())
     }
 
-    /// Native names called but not implemented, with call counts.
-    /// A live script setting override.
+    /// Does this live foreground process currently consume native Attack?
+    pub(crate) fn listens_for_attack(&self, target:u32)->Result<bool>{
+        let Some(i)=self.process_by_name(target) else {return Ok(false)};
+        let proc=&self.inner.procs[i];let Some(state)=proc.state else{return Ok(false)};
+        Ok(!proc.dead && event_handlers(&self.dc,proc,state,EVENT_ATTACK)?.iter().any(Option::is_some))
+    }
+
     /// Queue the `Attack` event (0x0539335E) on `target`'s process with an
     /// attack record (`sub_81ADC` layout: +4 attack type, +8 the source,
     /// +24 whole damage). The type enum (`DC::kAttackType…`, 0–8) is not
@@ -1076,7 +1218,7 @@ impl Runtime {
     fn post_global_words(&mut self, event: u32, words: &[u32], sender: Option<u32>) -> Result<usize> {
         let mut n = 0;
         for p in &mut self.inner.procs {
-            if !p.dead && let Some(state) = p.state && block(&self.dc, state, KIND_EVENT, event)?.is_some() {
+            if !p.dead && let Some(state) = p.state && event_handlers(&self.dc,p,state,event)?.iter().any(Option::is_some) {
                 p.events.push_back((event, EventArgs::Words(words.to_vec()), sender));
                 n += 1;
             }
@@ -1161,14 +1303,13 @@ impl Ctx<'_> {
         let spawner = self.inner.procs.get(self.proc?)?.spawner?;
         self.world.property(spawner, prop)
     }
-    /// The value lookup of `tag-symbol`/`-int32`/`-boolean`/`-float`
-    /// (`sub_7C99A0`, `sub_7C9FAC`): the spawner's tags, then the process's
-    /// own variables (`sub_7C96D4`), as their stored word. The `hint`
-    /// script sets its display time with `(set-float 'display-time 5.0
-    /// self)` and reads it back with `tag-float`. The lookup's first table
-    /// (process +40 → +0x44) is not decoded.
+    /// The original scalar tag readers first search the instance (PPU
+    /// 0x7c981c/0x7c99a0/0x7c9fac), then the immutable class declaration
+    /// selected by 0x7c96d4(kind=0). Keep the runtime-variable fallback
+    /// for dynamically bound hints only after these authored sources.
     fn tag_value(&mut self, prop: u32) -> Option<Property> {
-        self.tag(prop).or_else(|| self.inner.procs.get(self.proc?)?.vars.get(&prop).map(|v| Property::Sid(*v)))
+        self.tag(prop).or_else(|| self.inner.procs.get(self.proc?)?.tag_defaults.get(&prop).and_then(Clone::clone))
+            .or_else(|| self.inner.procs.get(self.proc?)?.vars.get(&prop).map(|v| Property::Sid(*v)))
     }
     fn suspend(&mut self, wait: Wait) -> (u32, Status) {
         if self.proc.is_none() {
@@ -1386,16 +1527,23 @@ impl Natives for Ctx<'_> {
             }
             "wait-boolean" | "wait-int32" => {
                 let Some(p) = self.target(a, argc, 2) else { return ok(0) };
-                if n < 2 || self.inner.procs[p].vars.get(&a[0]).copied().unwrap_or(0) == a[1] {
-                    return ok(0);
-                }
-                Ok(self.suspend(Wait::Var { process: p, var: a[0], value: a[1] }))
+                if n==0 {return ok(0);}
+                // PPU 0x7d7450 converts the bytecode's boolean literal
+                // (often 0xffff) to a boolean before enqueuing the wait.
+                let expected=if name=="wait-boolean" {u32::from(n>=2 && a[1]!=0)} else {a[1]};
+                if self.inner.procs[p].vars.get(&a[0]).copied().unwrap_or(0)==expected {return ok(0);}
+                Ok(self.suspend(Wait::Var { process:p, var:a[0], value:expected }))
             }
-            "set-boolean" | "set-int32" | "set-float" | "set-symbol" => ok(self.set_var(a, argc)),
-            "get-boolean" | "get-int32" | "get-float" | "get-symbol" => ok(self.get_var(a, argc)),
+            "set-boolean" => {
+                let mut args=*a; args[1]=u32::from(args[1]!=0);ok(self.set_var(&args,argc))
+            }
+            "set-int32" | "set-float" | "set-symbol" => ok(self.set_var(a, argc)),
+            "get-boolean" => b(self.get_var(a,argc)!=0),
+            "get-int32" | "get-float" | "get-symbol" => ok(self.get_var(a, argc)),
             "tag-symbol" | "tag-int32" | "tag-boolean" | "tag-float" => {
                 let v = match self.tag_value(a[0]) {
                     Some(Property::Sid(s)) => s,
+                    Some(Property::Int(i)) if name=="tag-float" => (i as f32).to_bits(),
                     Some(Property::Int(i)) => i as u32,
                     Some(Property::Float(f)) => if name == "tag-float" { f.to_bits() } else { f as i32 as u32 },
                     Some(Property::Str(s)) => sid(&s),
@@ -1404,9 +1552,11 @@ impl Natives for Ctx<'_> {
                         0
                     }
                 };
-                ok(if name == "tag-float" && matches!(self.tag(a[0]), Some(Property::Int(_))) { (v as i32 as f32).to_bits() } else { v })
+                ok(v)
             }
-            "tag-specified?" => b(self.tag(a[0]).is_some()),
+            // PPU 0x7ca114: after an instance override, a class tag is
+            // specified iff its declaration carries a non-null data pointer.
+            "tag-specified?" => b(self.tag(a[0]).is_some() || self.proc.is_some_and(|i|self.inner.procs[i].tag_defaults.contains_key(&a[0]))),
             "send-event" => {
                 if n < 2 {
                     return ok(0);
@@ -1438,7 +1588,8 @@ impl Natives for Ctx<'_> {
                 }
                 let initial = dc.mem.u32(addr + 8)?;
                 let state = state_by_name(dc, addr, initial)?.or(state_by_name(dc, addr, 0)?);
-                let mut p = Process { name: a[0], script: addr, spawner: None, state, vars: HashMap::new(), groups: Vec::new(), events: VecDeque::new(), pending_go: None, dead: false, state_start: now };
+                let (vars,tag_defaults)=process_defaults(dc,addr)?;
+                let mut p = Process { name: a[0], script: addr, spawner: None, state, common_state:state_by_name(dc,addr,sid("--all--"))?, vars, tag_defaults, groups: Vec::new(), events: VecDeque::new(), pending_go: None, dead: false, state_start: now };
                 if let Some(s) = state {
                     if let Some(g) = block(dc, s, KIND_BEGIN, 0)? {
                         p.groups.push(group(dc, KIND_BEGIN, 0, EventArgs::Words(Vec::new()), g)?);
@@ -1627,11 +1778,13 @@ impl Natives for Ctx<'_> {
                     return ok(0);
                 }
                 let object = self.object(a[0]);
-                let mut options = Animate::default();
+                let mut options = Animate { producer: self.proc.map(|p| self.inner.procs[p].name), waited: name == "wait-animate", ..Animate::default() };
                 for k in (2..n.saturating_sub(1)).step_by(2) {
                     match a[k] {
                         2 => options.blend_in = Some(Self::arg_f(a, k + 1)),
                         4 => options.blend_out = Some(Self::arg_f(a, k + 1)),
+                        8 => options.track = a[k + 1],
+                        9 => options.exit_mode = a[k + 1],
                         11 => options.force_loop = a[k + 1] != 0,
                         7 if a[k + 1] != 0 => {
                             let f = |i: u32| dc.mem.f32(a[k + 1] + 4 * i).unwrap_or(f32::NAN);
@@ -1645,7 +1798,7 @@ impl Natives for Ctx<'_> {
                     }
                 }
                 let started = self.world.animate(object, a[1], &options);
-                if name == "wait-animate" && started { Ok(self.suspend(Wait::Animation(object))) } else { b(started) }
+                if name == "wait-animate" && started { Ok(self.suspend(Wait::Animation(object,self.world.animation_token(object)))) } else { b(started) }
             }
             // (get-animation-phase object): 0–1, 0 when nothing plays.
             "get-animation-phase" => {
@@ -1821,7 +1974,7 @@ impl Natives for Ctx<'_> {
             // the follow camera here has no such settings.
             "camera-local-space" => ok(0),
             "get-spawner-locator" | "get-spawner-position" => {
-                let Some((pos, rot)) = self.world.locator(a[0]) else {
+                let Some(((pos,rot),owner)) = self.world.spawner_locator(a[0]) else {
                     self.inner.error(format!("{name}: no spawner {:#010x}", a[0]));
                     return ok(0);
                 };
@@ -1829,6 +1982,9 @@ impl Natives for Ctx<'_> {
                 let at = dc.mem.alloc(32)?;
                 for (k, v) in pos.iter().chain(&[1.]).chain(&rot).enumerate() {
                     dc.mem.write_u32(at + 4 * k as u32, v.to_bits())?;
+                }
+                if name=="get-spawner-locator" && let Some(parent)=owner {
+                    self.inner.bound_frames.insert(at,FrameBinding{parent,generation:self.world.binding_generation(parent),local:glam::Mat4::IDENTITY,source_spawner:Some(a[0])});
                 }
                 ok(at)
             }
@@ -1850,7 +2006,15 @@ impl Natives for Ctx<'_> {
                 // distinct animated-camera controller for mode 0x9cbea779.
                 let owner = self.object(a[0]);
                 if n > 1 && a[1] == sid("animated") { self.world.animated_camera(owner); }
-                else { self.world.camera(owner, if n > 2 { Self::arg_f(a, 2) } else { 0. }); }
+                else {
+                    // Script defaults are PPU TOC floats at 0x14c978, 0x14c9ac, 0x14c9bc.
+                    let blend=if n>2{Self::arg_f(a,2)}else{0.5};
+                    let mode=if n>1{a[1]}else{0};
+                    if matches!(mode,crate::camera_rail::FOLLOW|crate::camera_rail::DAMPED|crate::camera_rail::TIMED) {
+                        self.world.camera_rail(owner,mode,blend,if n>4{Self::arg_f(a,4)}else{1.},if n>5{Self::arg_f(a,5)}else{10.});
+                    }else if mode==crate::camera_rail::SEMI_FIXED{ self.world.semi_fixed_camera(owner,blend); }
+                    else if mode==sid("follow"){ self.world.named_follow_camera(owner,blend); }else{self.world.camera(owner,blend);}
+                }
                 ok(0)
             }
             "camera-disable" | "camera-abandon" => {
@@ -2077,7 +2241,7 @@ impl Natives for Ctx<'_> {
             // the blend (`sub_3564E0`); the shared camera releases it.
             "camera-fade-out" => {
                 let camera = if n > 0 && a[0] != sid("self") { a[0] } else { self.proc.map_or(0, |p| self.inner.procs[p].name) };
-                self.world.camera_disable(Some(camera));
+                self.world.camera_fade_owner(camera,if n>1{Self::arg_f(a,1)}else{0.});
                 ok(0)
             }
             // The guarded natives above with missing or null arguments

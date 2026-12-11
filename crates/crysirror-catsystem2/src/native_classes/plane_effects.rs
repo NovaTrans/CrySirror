@@ -361,7 +361,7 @@ pub(crate) fn tick(host: &mut dyn HostServices, client: ClientId, tasks: &mut cr
         }
         let model = &run.model;
         let span = [(model.maximum[0] - model.minimum[0]).max(1.), (model.maximum[1] - model.minimum[1]).max(1.)];
-        let mut part = crysirror_puppet::FramePart { id: "kx2".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), invert_mask: false, visible: true };
+        let mut part = crysirror_puppet::FramePart { id: "kx2".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), screen: Vec::new(), invert_mask: false, visible: true };
         for (index, (position, argb)) in model.corners.iter().enumerate() {
             part.positions.push([position[0], position[1]]);
             part.uvs.push([(position[0] - model.minimum[0]) / span[0], (position[1] - model.minimum[1]) / span[1]]);
@@ -369,7 +369,7 @@ pub(crate) fn tick(host: &mut dyn HostServices, client: ClientId, tasks: &mut cr
             part.colors.push([f32::from(r) / 255., f32::from(g) / 255., f32::from(b) / 255., f32::from(a) / 255.]);
             part.indices.push(index as u32);
         }
-        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: span, parts: vec![part], textures: vec![run.asset.clone().unwrap()] };
+        let frame = crysirror_puppet::PuppetFrame { layers: Vec::new(), stored_rgb: false, coverage_masks: false, size: span, parts: vec![part], textures: vec![run.asset.clone().unwrap()] };
         host.present_puppet_frame(client, payload, &serde_json::to_vec(&frame)?)?;
     }
     for (plane_id, trail) in &mut state.trails {

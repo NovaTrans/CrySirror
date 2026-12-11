@@ -240,7 +240,7 @@ impl Ctx<'_> {
                     return ok(0);
                 }
                 let who = self.object(a[0]);
-                self.world.stop_animation(who);
+                self.world.stop_animation(who, if n>1 {a[1]} else {6});
                 ok(0)
             }
             // (spline-activate spline on?): bit 61 of the spline's flags

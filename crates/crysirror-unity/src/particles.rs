@@ -215,14 +215,14 @@ fn minmax_gradient(g: &Fields, t: f32) -> [f32; 4] {
     }
 }
 
-fn srgb_to_linear(c: f32) -> f32 {
+pub(crate) fn srgb_to_linear(c: f32) -> f32 {
     let c = c.clamp(0., 1.);
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
 /// How a particle shader blends and tints. `None`: not convertible.
 /// (blend, tint, soft-depth fade, approximation note).
-fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool, Option<String>)> {
+pub(crate) fn shader_blend(m: &UnityMaterial) -> Option<(BlendMode, [f32; 4], bool, Option<String>)> {
     let s = m.shader.as_str();
     // Legacy particle shaders: `2 · vertex colour · _TintColor · _MainTex`.
     let tint = |k: &str| {

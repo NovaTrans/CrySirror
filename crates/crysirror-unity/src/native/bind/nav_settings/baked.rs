@@ -78,6 +78,29 @@ pub(super) struct Instances {
     built: BTreeMap<i32, Arc<Surface>>,
 }
 
+/// A surface instance for low-level queries: stable key, surface, pose
+/// and agent type. Scene surfaces have the top bit set.
+pub(super) struct QuerySurface {
+    pub key: u32,
+    pub surface: Arc<Surface>,
+    pub position: Vec3,
+    pub rotation: Quat,
+    pub agent: i32,
+}
+
+pub(super) fn query_surfaces(e: &Engine) -> R<Vec<QuerySurface>> {
+    sync_scenes(e)?;
+    let settings = data(e)?;
+    let all = &settings.baked;
+    let of = |key: u32, b: &Baked| QuerySurface { key, surface: b.surface.clone(), position: b.position, rotation: b.rotation, agent: b.agent };
+    Ok(all
+        .scenes
+        .iter()
+        .filter_map(|(&h, b)| b.as_ref().map(|b| of(h as u32 | 0x8000_0000, b)))
+        .chain(all.entries.iter().map(|(&h, r)| of(h as u32, &r.baked)))
+        .collect())
+}
+
 /// The pose stored on a NavMeshData asset.
 pub(super) fn data_pose(e: &Engine, id: i32) -> R<(Vec3, Quat)> {
     let w = e.world()?;

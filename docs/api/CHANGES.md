@@ -1,5 +1,20 @@
 # API change log
 
+## `81d6303f60b434a7` (2026-12-10) — Cubism blends, puppet layers and screen colours
+
+`PartBlend::Cubism { color, alpha }` adds the Cubism 5.3 shader blends
+(reference: `crysirror_puppet::cubism_blend`). Not in this reference but in
+the same change: `PuppetFrame::layers` (offscreen layers addressed by
+texture slots past `textures`) and `FramePart::screen` (per-vertex screen
+colour); both default to empty and are omitted from JSON when empty, so
+existing serialized frames keep their meaning. Rust callers writing these
+structs as full literals add `layers: Vec::new()` / `screen: Vec::new()`;
+exhaustive `PartBlend` matches add the new arm (CPU snapshots composite it,
+bakes reject layers and screen colours). This generation also picks up
+World's `set_diffuse_probe`/`diffuse_probe` and material fields already in
+the tree (`baked_vertex_irradiance` options, `directional_probe_blinn`,
+`window_glass`). The previous generated fingerprint was `1616078e5038292c`.
+
 ## `1616078e5038292c` (2026-12-10) — Working-tree World and material fields
 
 Regenerated after the Live2D work, which adds no engine API (the

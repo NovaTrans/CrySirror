@@ -12,8 +12,11 @@ The adapter now uses the original checkpoint camera (with player/start-camera
 fallback) to select initial regions and the live camera to detect region entry.
 Entering another region can enqueue packages and register their records and
 region scripts without re-spawning the player. Loaded levels stay resident
-until a task unloads; unloading levels on region exit and refreshing a
-stationary region solely because script state changed are not established.
+until a task unloads. A natural subtask change now invalidates the prior
+selection even if the camera stays inside: the same first-train volume
+chooses different level sets for the climb and treadmill tasks. Unloading
+old levels on exit, and refreshing solely for non-task script variables,
+are not established.
 
 ## Reproduce
 

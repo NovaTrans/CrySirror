@@ -53,6 +53,8 @@ pub(crate) struct SkinSource {
 
 #[derive(Clone)]
 pub(crate) struct PbrRtDraw {
+    /// Bit 0: shadow rays; bit 1: visible surface (reflection/GI) rays.
+    pub ray_mask: u8,
     /// Geometry identity: the source primitive for static draws, the draw
     /// (instance + primitive) for dynamic ones.
     pub geometry: u64,
@@ -177,7 +179,7 @@ pub(crate) struct PbrRtStats {
 pub(crate) struct PbrRt {
     geometry: HashMap<u64, Geometry>,
     tlas: Option<wgpu::Tlas>,
-    tlas_signature: Vec<(u64, [u32; 12])>,
+    tlas_signature: Vec<(u64, u8, [u32; 12])>,
     tlas_submitted: bool,
     pending: bool,
     // UV gather for alpha-tested geometry: uv key → first corner.
@@ -976,7 +978,7 @@ impl PbrRt {
             table.push([self.uv_ranges[&d.uv_key], slot, 0, 0]);
         }
         // TLAS: rebuilt when instances moved, geometry changed or after a failed submission.
-        let signature: Vec<(u64, [u32; 12])> = draws.iter().map(|d| (d.geometry, tlas_transform(d.transform).map(f32::to_bits))).collect();
+        let signature: Vec<(u64, u8, [u32; 12])> = draws.iter().map(|d| (d.geometry, d.ray_mask, tlas_transform(d.transform).map(f32::to_bits))).collect();
         let rebuild_tlas = !to_build.is_empty() || signature != self.tlas_signature || !self.tlas_submitted;
         if signature.is_empty() {
             self.tlas = None;
@@ -989,7 +991,7 @@ impl PbrRt {
                 update_mode: wgpu::AccelerationStructureUpdateMode::Build,
             });
             for (i, d) in draws.iter().enumerate() {
-                tlas[i] = Some(wgpu::TlasInstance::new(&self.geometry[&d.geometry].blas, tlas_transform(d.transform), i as u32, 0xff));
+                tlas[i] = Some(wgpu::TlasInstance::new(&self.geometry[&d.geometry].blas, tlas_transform(d.transform), i as u32, d.ray_mask));
             }
             let sizes: Vec<_> = to_build
                 .iter()

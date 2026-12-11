@@ -14,6 +14,7 @@ mod exhibit;
 #[cfg(not(target_arch = "wasm32"))]
 mod rgss;
 mod rpg2k;
+mod wolf;
 mod rmmv;
 #[cfg(not(target_arch = "wasm32"))]
 mod vnm;
@@ -259,6 +260,7 @@ fn detect_layout(dir: &SourcePath, explicit_exe: Option<&str>) -> Result<Plan> {
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(plan) = rgss::detect(dir, &names, &name)? { return Ok(plan); }
     if let Some(plan) = rpg2k::detect(dir, &names, &name)? { return Ok(plan); }
+    if let Some(plan) = wolf::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(plan) = rmmv::detect(dir, &names, &name)? { return Ok(plan); }
     #[cfg(not(target_arch = "wasm32"))]

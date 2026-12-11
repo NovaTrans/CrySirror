@@ -159,8 +159,14 @@ fn stereo_weights(header: &[u8], channels: usize) -> Result<Vec<StereoFrame>> {
         }
         at = end;
     }
-    ensure!(channels == 2, "multichannel XVAG without cpan");
-    Ok(vec![[1., 0.], [0., 1.]])
+    // BCAS20097 sub_AAA9BC: on an absent cpan the original stream
+    // parser copies N roles from 0xE1BEA0, not WAVE channel-mask order.
+    // IDs 1..8 map to FL, FR, rear L/R, centre, LFE, side L/R.
+    // Explicit cpan above remains authoritative (including for films).
+    ensure!((2..=8).contains(&channels), "untagged XVAG speaker count");
+    let s = std::f32::consts::FRAC_1_SQRT_2;
+    Ok([[1., 0.], [0., 1.], [s, 0.], [0., s], [s, s], [0., 0.], [s, 0.], [0., s]]
+        [..channels].to_vec())
 }
 
 struct Stream {
@@ -335,6 +341,20 @@ mod tests {
         assert_eq!((h.channels, h.rate, h.frames), (2, 48000, 2));
         assert_eq!(decode(&b, &h).unwrap(), [1, -1, 0, 0]);
         assert_eq!(to_wave(&b).unwrap().len(), 44 + 8);
+    }
+
+    #[test]
+    fn untagged_six_planes_follow_retail_default_not_wave_order() {
+        let s=std::f32::consts::FRAC_1_SQRT_2;
+        let expected=[[1.,0.],[0.,1.],[s,0.],[0.,s],[s,s],[0.,0.]];
+        for (plane, mix) in expected.into_iter().enumerate() {
+            let mut row=vec![0u8;16*6];
+            row[plane*16+2..(plane+1)*16].fill(0x33);
+            let bytes=stream(6,28,&row);
+            let mut player=crate::decoder::open_memory(bytes.into(),None).unwrap();
+            let mut out=[[0.;2];28];assert_eq!(player.read(&mut out).unwrap(),28);
+            assert_eq!(out[8],mix.map(|x|x*0.375));
+        }
     }
 
     #[test]

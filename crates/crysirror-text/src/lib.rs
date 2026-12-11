@@ -57,6 +57,7 @@ mod glyph_coverage_offsets;
 mod glyph_quality;
 pub mod reveal;
 pub mod rich;
+pub mod font_face;
 pub mod sdf;
 pub mod decoration;
 pub mod pair_linebreak;

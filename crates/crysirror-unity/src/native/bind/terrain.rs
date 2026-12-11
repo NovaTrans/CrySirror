@@ -133,7 +133,173 @@ fn float_2d(vm: &mut Runtime, rows: usize, cols: usize, values: Vec<f32>) -> R<V
     Ok(Value::Object(vm.new_md_array(crysirror_dotnet::clr::TypeHandle::builtin(12), &[rows, cols], elements)?))
 }
 
+/// Quads per patch side for patch extents and LOD error tables.
+const PATCH: usize = 16;
+
+/// Script overrides of patch extents and height errors.
+fn float_overrides() -> R<std::sync::MutexGuard<'static, HashMap<(i32, &'static str), Vec<f32>>>> {
+    static O: std::sync::OnceLock<Mutex<HashMap<(i32, &'static str), Vec<f32>>>> = std::sync::OnceLock::new();
+    O.get_or_init(Default::default).lock().map_err(|_| host("terrain override lock"))
+}
+
+fn patches(d: &Data) -> (usize, usize) {
+    ((d.width.saturating_sub(1) / PATCH).max(1), (d.height.saturating_sub(1) / PATCH).max(1))
+}
+
+/// Normalized min/max height of each patch, row-major.
+fn patch_extents(d: &Data) -> Vec<(f32, f32)> {
+    let (px, pz) = patches(d);
+    let mut out = Vec::with_capacity(px * pz);
+    for j in 0..pz {
+        for i in 0..px {
+            let (mut lo, mut hi) = (f32::MAX, f32::MIN);
+            for z in j * PATCH..=((j + 1) * PATCH).min(d.height.saturating_sub(1)) {
+                for x in i * PATCH..=((i + 1) * PATCH).min(d.width.saturating_sub(1)) {
+                    let h = d.heights.get(z * d.width + x).copied().unwrap_or(0.0);
+                    lo = lo.min(h);
+                    hi = hi.max(h);
+                }
+            }
+            out.push(if lo <= hi { (lo, hi) } else { (0.0, 0.0) });
+        }
+    }
+    out
+}
+
+fn install_rest(vm: &mut Runtime, e: &Shared) {
+    fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
+    // The 2019.4 player's limits per BoundaryValueType.
+    on(vm, e, TD, &["GetBoundaryValue"], 1, true, |_, _, a| {
+        const LIMITS: [i32; 9] = [4097, 8, 128, 16384, 16, 16, 2048, 16, 2048];
+        Ok(Some(Value::I32(usize::try_from(a[0].as_i32()?).ok().and_then(|i| LIMITS.get(i)).copied().unwrap_or(0))))
+    });
+    on(vm, e, TD, &["GetPatchMinMaxHeights"], 0, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let stored = float_overrides()?.get(&(id, "patchExtents")).cloned();
+        let list = match stored {
+            Some(v) => v.chunks_exact(2).map(|c| (c[0], c[1])).collect(),
+            None => patch_extents(&load(e, id)?),
+        };
+        let ty = e.managed_type(vm, "UnityEngine.PatchExtents")?;
+        let mut items = Vec::with_capacity(list.len());
+        for (lo, hi) in list {
+            items.push(super::text::make_struct(e, vm, "UnityEngine.PatchExtents", &[("m_min", Value::F32(lo)), ("m_max", Value::F32(hi))])?);
+        }
+        Ok(Some(Value::Object(vm.new_array(ty, items)?)))
+    });
+    on(vm, e, TD, &["OverrideMinMaxPatchHeights"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
+        let mut flat = Vec::with_capacity(items.len() * 2);
+        for v in &items {
+            flat.push(crate::native::math::f32_arg(&super::extras::get_field(vm, v, "m_min")?)?);
+            flat.push(crate::native::math::f32_arg(&super::extras::get_field(vm, v, "m_max")?)?);
+        }
+        float_overrides()?.insert((id, "patchExtents"), flat);
+        Ok(None)
+    });
+    // Per-patch LOD error: the patch's height range in world units.
+    on(vm, e, TD, &["GetMaximumHeightError"], 0, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let stored = float_overrides()?.get(&(id, "heightError")).cloned();
+        let list = match stored {
+            Some(v) => v,
+            None => {
+                let d = load(e, id)?;
+                patch_extents(&d).into_iter().map(|(lo, hi)| (hi - lo) * size(&d).y).collect()
+            }
+        };
+        let ty = vm.builtin("System.Single");
+        Ok(Some(Value::Object(vm.new_array(ty, list.into_iter().map(Value::F32).collect())?)))
+    });
+    on(vm, e, TD, &["OverrideMaximumHeightError"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let v = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])?.iter().map(|x| crate::native::math::f32_arg(x)).collect::<R<Vec<_>>>()? };
+        float_overrides()?.insert((id, "heightError"), v);
+        Ok(None)
+    });
+    // GPU textures of the hole map are not kept: null.
+    on(vm, e, TD, &["GetHolesTexture", "GetCompressedHolesTexture"], 0, false, |_, _, _| Ok(Some(Value::Null)));
+    // Copy the active RenderTexture's red channel into the heightmap
+    // (heights are stored at half scale, as in the player's R16 texture).
+    on(vm, e, TD, &["Internal_CopyActiveRenderTextureToHeightmap_Injected"], 4, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let rect = crate::native::math::deref(vm, &a[1])?;
+        let g = |n: &str| super::extras::get_field(vm, &rect, n).and_then(|v| v.as_i32());
+        let (rx, ry, rw, rh) = (g("m_XMin")?, g("m_YMin")?, g("m_Width")?, g("m_Height")?);
+        let (dx, dy) = (a[2].as_i32()?, a[3].as_i32()?);
+        copy_active(e, id, (rx, ry, rw, rh), (dx, dy), false)?;
+        Ok(None)
+    });
+    on(vm, e, TD, &["Internal_CopyActiveRenderTextureToHoles_Injected"], 4, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let rect = crate::native::math::deref(vm, &a[1])?;
+        let g = |n: &str| super::extras::get_field(vm, &rect, n).and_then(|v| v.as_i32());
+        let (rx, ry, rw, rh) = (g("m_XMin")?, g("m_YMin")?, g("m_Width")?, g("m_Height")?);
+        let (dx, dy) = (a[2].as_i32()?, a[3].as_i32()?);
+        copy_active(e, id, (rx, ry, rw, rh), (dx, dy), true)?;
+        Ok(None)
+    });
+    // A new GameObject with Terrain and TerrainCollider sharing the data.
+    on(vm, e, T, &["CreateTerrainGameObject"], 1, true, |e, vm, a| {
+        let go_ty = e.managed_type(vm, "UnityEngine.GameObject")?;
+        let go = vm.new_object(&go_ty)?;
+        let _root = vm.root(go)?;
+        let string = vm.builtin("System.String");
+        let ctor = vm.find_method_by_signature(&go_ty, ".ctor", &[string])?;
+        let name = Value::Object(vm.string("Terrain")?);
+        vm.invoke(ctor, &[Value::Object(go), name])?;
+        let add = vm.find_method(go_ty.assembly, "UnityEngine.GameObject", "AddComponent", 1)?;
+        for (ty, setter) in [("UnityEngine.Terrain", "set_terrainData"), ("UnityEngine.TerrainCollider", "set_terrainData")] {
+            let t = e.managed_type(vm, ty)?;
+            let type_object = vm.type_object(&t)?;
+            let c = vm.invoke(add.clone(), &[Value::Object(go), Value::Object(type_object)])?.ok_or_else(|| host("AddComponent"))?;
+            let m = vm.find_method(t.assembly, ty, setter, 1)?;
+            vm.invoke(m, &[c, a[0].clone()])?;
+        }
+        Ok(Some(Value::Object(go)))
+    });
+    // No reflection probes affect terrain here.
+    on(vm, e, T, &["GetClosestReflectionProbes"], 1, false, |_, vm, a| {
+        vm.list_assign(a[1].as_object()?, Vec::new())?;
+        Ok(None)
+    });
+}
+
+fn copy_active(e: &Engine, id: i32, (rx, ry, rw, rh): (i32, i32, i32, i32), (dx, dy): (i32, i32), holes: bool) -> R<()> {
+    let Some(rt) = e.gfx()?.active_render_texture else { return Err(host("no active RenderTexture to copy from")) };
+    let px = e.gfx()?.textures.get(&rt).cloned().ok_or_else(|| host("active RenderTexture has no pixels"))?;
+    let d = load(e, id)?;
+    let (w, h) = (px.width as i32, px.height as i32);
+    update(id, |d| {
+        if holes && d.holes.len() != d.width * d.height {
+            d.holes = vec![false; d.width * d.height];
+        }
+        for j in 0..rh.max(0) {
+            for i in 0..rw.max(0) {
+                let (sx, sy) = (rx + i, ry + j);
+                let (tx, ty) = (dx + i, dy + j);
+                if sx < 0 || sy < 0 || sx >= w || sy >= h || tx < 0 || ty < 0 || tx as usize >= d.width || ty as usize >= d.height {
+                    continue;
+                }
+                // Pixel rows are stored top first; y counts from the bottom.
+                let at = (((h - 1 - sy) * w + sx) * 4) as usize;
+                let r = f32::from(px.rgba[at]) / 255.0;
+                let k = ty as usize * d.width + tx as usize;
+                if holes {
+                    d.holes[k] = r < 0.5;
+                } else {
+                    d.heights[k] = (r * 65535.0 / HEIGHT_SCALE).min(1.0);
+                }
+            }
+        }
+    })?;
+    let _ = d;
+    Ok(())
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    install_rest(vm, e);
     fn me(e: &Engine, a: &[Value]) -> R<i32> { e.world()?.id(&a[0]) }
     // ---- Terrain ----
     on(vm, e, T, &["get_activeTerrains"], 0, true, |e, vm, _| {

@@ -84,7 +84,7 @@ impl Spu {
 /// The shipped controller writes a 1008-byte big-endian input block. Run
 /// the two private compute entry points over local-store memory; only the
 /// deferred cell and packed-vertex transfer boundaries are handled here.
-pub(crate) fn geometry(job:&[u8],curves:&[[f32;3];96],packet:&[u8;1008])->Result<Vec<[u8;32]>>{
+pub(crate) fn geometry(job:&[u8],curves:&[[f32;3];96],packet:&[u8;1008],view_projection:glam::Mat4)->Result<Vec<[u8;32]>>{
     const CTX:usize=0xc000;const DESC:usize=0xc100;const PARAM:usize=0xc200;
     const CELLS:usize=0xd000;const OUT:usize=0x18000;const STOP:u32=0x3fff0;
     let mut m=Spu::from_job(job)?;
@@ -96,8 +96,9 @@ pub(crate) fn geometry(job:&[u8],curves:&[[f32;3];96],packet:&[u8;1008])->Result
     // It rejects cells only if the smallest plane distance + radius < 0.
     // Do not leave this DMA pointing into the executable's text at LS zero.
     const CAMERA:usize=0xc700;
-    let vp=glam::Mat4::from_cols_array(&std::array::from_fn(|i|f32::from_be_bytes(packet[256+i*4..260+i*4].try_into().unwrap())));
-    let [x,y,z,w]=vp.transpose().to_cols_array_2d().map(glam::Vec4::from_array);
+    // This is a separate pointer (CTX+8). PARAM+256 is an affine camera
+    // transform for flake motion, NOT the view-projection for frustum culling.
+    let [x,y,z,w]=view_projection.transpose().to_cols_array_2d().map(glam::Vec4::from_array);
     for(i,p)in [w+x,w-x,w+y,w-y,z,w-z].into_iter().enumerate(){
         let len=p.truncate().length();let p=if len>1e-8{p/len}else{glam::Vec4::W};
         m.put(CAMERA+16+i*16,&bytes(p.to_array().map(f32::to_bits)))?;

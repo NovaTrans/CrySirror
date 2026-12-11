@@ -327,10 +327,19 @@ pub enum OverflowPolicy {
 /// Birth positions in emitter-local coordinates before simulation-space conversion.
 pub enum SpawnShape {
     Point,
+    /// Emitter-local birth bounds for a finite, baked schedule. Offsets are
+    /// sampled at the actual birth time, not applied to already-live particles.
+    ScheduledBoxes { births: Vec<BirthBox> },
     Sphere { radius: f32, surface: bool },
     Box { half_extent: [f32; 3] },
     Cone { radius: f32, height: f32 },
     Line { end: [f32; 3] },
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BirthBox {
+    pub offset: [f32;3],
+    pub half_extent: [f32;3],
 }
 impl Default for SpawnShape {
     fn default() -> Self {
@@ -372,6 +381,19 @@ impl Default for SpawnSpec {
         }
     }
 }
+/// Additive launch components for a local emitter volume. Radial components
+/// use the sampled position relative to that birth's volume, not the translation
+/// of a later birth. Jitter is full peak-to-peak, per nonzero component.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VolumeMotion {
+    pub shape:VolumeProfile, pub sweep:f32, pub rotation:[f32;4],
+    pub direction:[f32;3], pub directional:f32, pub radial:f32,
+    pub horizontal:f32, pub upward:f32, pub jitter:f32,
+}
+#[derive(Clone,Copy,Debug,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum VolumeProfile {Ball,Cylinder}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 /// Birth attributes. Size is full world width/height; rotation is radians.
@@ -392,6 +414,8 @@ pub struct InitSpec {
     /// Emit away from the shape origin through the spawn position (sphere and
     /// disc shells); `direction` and spread apply at the origin only.
     pub radial: bool,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub volume_motion: Option<VolumeMotion>,
     /// Optional typed user color binding sampled at birth.
     pub color_parameter: Option<String>,
     /// Optional vector parameter whose XY components define full birth width/height.
@@ -412,6 +436,7 @@ impl Default for InitSpec {
             color_max: None,
             size_max: None,
             radial: false,
+            volume_motion: None,
             color_parameter: None,
             size_parameter: None,
         }
@@ -544,6 +569,107 @@ pub struct TriplanarCoverage {
     pub scroll: [f32; 3],
     pub scale: f32,
 }
+/// A three-sampler animated density field. Texture masks are carried in
+/// linear alpha; the main sprite texture supplies the clamped edge mask.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DistortedCoverage {
+    pub detail: [String; 2],
+    pub uv_scale_offset: [f32; 4],
+    pub warp_intensity: [f32; 2],
+    pub weights_zoom: [[f32; 4]; 16],
+    /// Colour the emission with the scene's particle tint; never with ambient light.
+    #[serde(default)] pub scene_tint: bool,
+    /// Interpolate this material into the authored forward distance + floor haze
+    /// before applying its density coverage; additive destination alpha is unchanged.
+    #[serde(default)] pub forward_density_fog: bool,
+    /// A finite sprite sequence may supply distinct colour, size and UV
+    /// density lanes for each logical birth, not a mean over the population.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub children: Option<std::sync::Arc<[DensityChild]>>,
+}
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DensityChild {
+    pub lifetime:f32,
+    /// age-normalized samples: RGBA threshold, full XY extent, two
+    /// independent density weight/zoom pairs. The last key is at death.
+    pub samples:Vec<[f32;10]>,
+}
+impl DensityChild {
+    pub fn at(&self,age:f32)->[f32;10] {
+        let k=(age/self.lifetime).clamp(0.,1.)*(self.samples.len()-1) as f32;
+        let i=k as usize;let a=self.samples[i];let b=self.samples[(i+1).min(self.samples.len()-1)];
+        std::array::from_fn(|j|a[j]+k.fract()*(b[j]-a[j]))
+    }
+}
+/// Per-birth material inputs. Unlike DensityChild these do not replace the
+/// particle lifetime, colour, size or simulated motion.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialChild {
+    pub duration:f32,
+    pub samples:Vec<[f32;4]>,
+}
+impl MaterialChild {
+    pub fn at(&self,age:f32)->[f32;4] {
+        let k=(age/self.duration).clamp(0.,1.)*(self.samples.len()-1) as f32;let i=k as usize;
+        let a=self.samples[i];let b=self.samples[(i+1).min(self.samples.len()-1)];
+        std::array::from_fn(|j|a[j]+k.fract()*(b[j]-a[j]))
+    }
+}
+impl RenderSpec {
+    pub fn volume_material_children(&self)->Option<&[MaterialChild]> {
+        match self {Self::Sprite{triplanar_coverage:Some(SpriteCoverage::LitVolume(c)),..}=>c.material_children.as_deref(),_=>None}
+    }
+    pub fn density_children(&self)->Option<&[DensityChild]> {
+        match self {Self::Sprite{triplanar_coverage:Some(SpriteCoverage::Distorted(c)),..}=>c.children.as_deref(),_=>None}
+    }
+}
+/// Bump-lit fire cooling into volumetric smoke. The main image supplies the
+/// hot RGB; displacement, ramp, sphere normal, billow normal, radial coverage
+/// and scrolling cellular density are independent *linear* material inputs.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LitVolume {
+    /// Linear cooling source: authored height texel, not a V5.z step ramp.
+    #[serde(default)] pub linear_heat:bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub material_children:Option<std::sync::Arc<[MaterialChild]>>,
+    pub detail: [String;6],
+    /// Color, density A, density B, parallax ramp, detail normal: UV scales.xy and scroll.zw.
+    pub uv: [[f32;4];5],
+    /// height gain/bias, sphere-normal strength, transition width; local light color, light direction;
+    /// smoke diffuse color; emitted fire color; cooling mask gain.
+    pub params: [[f32;4];6],
+    pub life_keys: [[f32;4];16],
+}
+/// Three-UV ambient smoke with offset, edge and opacity textures, plus base colour.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WispyCoverage {
+    pub detail:[String;3], pub uv:[[f32;4];3], pub warp:[f32;4], pub life_keys:[[f32;4];16],
+}
+/// A material whose colour is a displacement in output-pixel units. These
+/// are the two untouched source textures, not a generic RGBA sprite with a
+/// resized mask in alpha. Routing to a field is selected by the source draw.
+#[derive(Clone,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HeatFieldSource {
+    /// RGB from the first image (sRGB texture view), G from the second (linear).
+    pub color_and_mask:[String;2],
+    pub depth_blend:f32,
+}
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SpriteCoverage { Triplanar(TriplanarCoverage), Distorted(Box<DistortedCoverage>), LitVolume(Box<LitVolume>), Wispy(Box<WispyCoverage>), HeatField(Box<HeatFieldSource>) }
+impl SpriteCoverage {
+    pub fn resources(&self) -> impl Iterator<Item=&str> {
+        let paths:&[String]=match self { Self::Triplanar(t)=>std::slice::from_ref(&t.texture),
+            Self::Distorted(t)=>&t.detail, Self::LitVolume(t)=>&t.detail, Self::Wispy(t)=>&t.detail, Self::HeatField(t)=>&t.color_and_mask };
+        paths.iter().map(String::as_str)
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 /// Device-independent renderer configuration. Ribbon width is explicit full width.
@@ -562,7 +688,7 @@ pub enum RenderSpec {
         #[serde(default)]
         soft_distance: f32,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        triplanar_coverage: Option<TriplanarCoverage>,
+        triplanar_coverage: Option<SpriteCoverage>,
         #[serde(default)]
         blend: BlendMode,
         #[serde(default)]
@@ -623,11 +749,38 @@ pub struct EventHandler {
     #[serde(default = "one")]
     pub probability: f32,
 }
+/// World-particle scheduling is independent of blend state. Most clients
+/// use automatic ordering; authored passes may place an additive foreground
+/// after a darkening volume, or classify individual particles by distance.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Eq,Serialize,Deserialize)]
+#[serde(rename_all="snake_case")]
+pub enum ParticleDrawStage { #[default] Auto, Background, Far, Middle, Near, Distance, Foreground }
+impl ParticleDrawStage {
+    pub fn sort_key(self, distance_sq:f32, thresholds:Option<[f32;2]>)->u8 {
+        match self {
+            Self::Background=>0, Self::Far=>1, Self::Middle=>2, Self::Foreground=>4,
+            Self::Distance=>match thresholds {
+                Some([mid,far]) if mid.is_finite() && far.is_finite() && mid>=0. && far>=mid =>
+                    if distance_sq>far*far {1} else if distance_sq>mid*mid {2} else {3},
+                _=>3,
+            }, Self::Auto|Self::Near=>3,
+        }
+    }
+}
+/// Optional sibling order from an authored effect group. The root has its
+/// own world-space placement, independent from a child billboard's offset.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParticleRootPriority {
+    pub root:u32, pub position:[f32;3], pub priority:u8, pub bucket:ParticleDrawStage,
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 /// Named data-driven emitter: schedule, initialization, typed module stack and renderer.
 pub struct EmitterSpec {
     pub id: String,
+    pub draw_stage: ParticleDrawStage,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub root_priority:Option<ParticleRootPriority>,
     /// Explicit monotonic pool restart epoch. A higher value can replace this
     /// emitter while preserving other pools and their shared sequence stream.
     pub revision: u64,
@@ -672,6 +825,7 @@ impl Default for EmitterSpec {
     fn default() -> Self {
         Self {
             id: "emitter".into(),
+            draw_stage: ParticleDrawStage::Auto,root_priority:None,
             revision: 0,
             enabled: true,
             paused: false,
@@ -815,9 +969,34 @@ impl RenderSpec {
                     "VFX sprite parameters"
                 );
                 if let Some(coverage) = triplanar_coverage {
-                    logical_asset(&coverage.texture)?;
-                    finite(&coverage.scroll)?;
-                    ensure!(coverage.scale.is_finite() && coverage.scale > 0., "VFX triplanar coverage scale");
+                    for asset in coverage.resources(){logical_asset(asset)?;}
+                    match coverage {
+                        SpriteCoverage::HeatField(c)=>ensure!(c.depth_blend.is_finite() && c.depth_blend>0.,"invalid heat field depth blend"),
+                        SpriteCoverage::Triplanar(c)=>{finite(&c.scroll)?;ensure!(c.scale.is_finite() && c.scale>0., "VFX triplanar coverage scale");}
+                        SpriteCoverage::Wispy(c)=>{for row in c.uv.iter().chain(&c.life_keys){finite(row)?;}finite(&c.warp)?;}
+                        SpriteCoverage::LitVolume(c)=>{
+                            for row in c.uv.iter().chain(&c.params).chain(&c.life_keys){finite(row)?;}
+                            ensure!(if c.linear_heat {c.params[0][3]==0.} else {c.params[0][3]>0. && c.params[0][3]<1.0e6},"invalid VFX cooling transition width");
+                            if let Some(seq)=&c.material_children {
+                                ensure!((1..=64).contains(&seq.len()),"VFX volume material child limit");
+                                for child in seq.iter(){
+                                    ensure!(child.duration.is_finite() && child.duration>0. && child.duration<=16. && (2..=961).contains(&child.samples.len()),"invalid VFX volume material child duration");
+                                    for k in &child.samples {finite(k)?;}
+                                }
+                            }
+                        }
+                        SpriteCoverage::Distorted(c)=>{finite(&c.uv_scale_offset)?;finite(&c.warp_intensity)?;
+                            ensure!(c.warp_intensity[1]>=0.,"VFX negative density gain");
+                            for key in &c.weights_zoom{finite(key)?;}
+                            if let Some(seq)=&c.children {
+                                ensure!((1..=64).contains(&seq.len()),"VFX density child limit");
+                                for c in seq.iter(){
+                                    ensure!(c.lifetime.is_finite() && c.lifetime>0. && (2..=256).contains(&c.samples.len()),"invalid VFX density child timeline");
+                                    for k in &c.samples{finite(k)?;ensure!(k[..3].iter().all(|v|*v>=0.) && (0. ..=1.).contains(&k[3]) && k[4]>=0. && k[5]>=0.,"invalid VFX density child visual data");}
+                                }
+                            }
+                        }
+                    }
                 }
                 if let FacingMode::Axis { axis } = facing {
                     finite(axis)?;
@@ -913,6 +1092,15 @@ impl EmitterSpec {
             finite(v)?;
             ensure!(v.iter().all(|x| *x >= 0.), "VFX birth size range");
         }
+        if let Some(m)=&s.volume_motion {
+            finite(&m.direction)?;finite(&m.rotation)?;
+            ensure!(m.sweep.is_finite() && (m.rotation.iter().map(|x|x*x).sum::<f32>()-1.).abs()<0.001,
+                "invalid local-volume rotation or sweep");
+            finite(&[m.directional,m.radial,m.horizontal,m.upward,m.jitter])?;
+            ensure!(!s.radial && self.target==SimulationTarget::Cpu && m.jitter>=0. &&
+                matches!(s.shape,SpawnShape::ScheduledBoxes{..}),
+                "additive local-volume launch requires a compatible CPU shape");
+        }
         finite(&s.lifetime)?;
         finite(&s.speed)?;
         finite(&s.color)?;
@@ -957,6 +1145,15 @@ impl EmitterSpec {
         );
         match &s.shape {
             SpawnShape::Point => {}
+            SpawnShape::ScheduledBoxes { births } => {
+                ensure!(self.target==SimulationTarget::Cpu && !self.spawn.looping &&
+                    !self.spawn.burst_looping && !births.is_empty() && births.len()<=256 &&
+                    self.spawn.bursts.iter().map(|b|u64::from(b.count)).sum::<u64>()==births.len() as u64,
+                    "per-birth bounds require a finite CPU burst schedule");
+                for b in births { finite(&b.offset)?; finite(&b.half_extent)?;
+                    ensure!(b.half_extent.iter().all(|v| (0.0..=10000.0).contains(v)), "invalid scheduled VFX bounds");
+                }
+            }
             SpawnShape::Sphere { radius, .. } => {
                 ensure!(
                     radius.is_finite() && (0.0..=10000.).contains(radius),
@@ -1097,6 +1294,14 @@ impl EmitterSpec {
                     && (0.0..=1.).contains(&h.probability),
                 "VFX event handler"
             );
+        }
+        if let Some(seq)=self.render.volume_material_children() {
+            ensure!(self.target==SimulationTarget::Cpu && !self.spawn.looping && self.spawn.rate==ScalarValue::Constant(0.)
+                && self.spawn.bursts.iter().map(|v|u64::from(v.count)).sum::<u64>()==seq.len() as u64,"volume material children require matching finite CPU schedule");
+        }
+        if let Some(seq)=self.render.density_children() {
+            ensure!(self.target==SimulationTarget::Cpu && !self.spawn.looping && self.spawn.rate==ScalarValue::Constant(0.)
+                && self.spawn.bursts.iter().map(|v|u64::from(v.count)).sum::<u64>()==seq.len() as u64,"density child profiles require a finite matching CPU sprite schedule");
         }
         self.render.validate()?;
         if let Some(node) = &self.falling_atlas {

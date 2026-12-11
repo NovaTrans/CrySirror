@@ -651,9 +651,10 @@ fn mesh_coverage_preserves_fractional_edges_and_clears_between_mask_sets() {
         positions: vec![[range[0],0.], [range[1],0.], [range[1],16.], [range[0],16.]],
         uvs: vec![[0.,0.], [1.,0.], [1.,1.], [0.,1.]],
         indices: vec![0,1,2,0,2,3], colors: vec![[1.,1.,1.,alpha]; 4],
-        blend: PartBlend::Normal, masks, invert_mask, visible,
+        blend: PartBlend::Normal, masks, screen: Vec::new(), invert_mask, visible,
     };
     let mut frame = PuppetFrame {
+        layers: Vec::new(),
         stored_rgb: false, coverage_masks: true, size: [16.; 2], textures: vec![asset.into()],
         parts: vec![
             quad("quarter", [0.,16.], 0.25, vec![], false, false),
@@ -727,7 +728,7 @@ fn native_stored_grid_selects_the_adjacent_texel_at_a_normalized_boundary() {
         positions: vec![[left, 0.], [right, 0.], [right, 250.], [left, 250.]],
         uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
         indices: vec![0, 1, 2, 0, 2, 3], colors: vec![color; 4],
-        blend, masks: vec![], invert_mask: false, visible: true,
+        blend, masks: vec![], screen: Vec::new(), invert_mask: false, visible: true,
     };
     let frame = PuppetFrame {
         size: [300., 250.], stored_rgb: true, textures: vec![asset.into()],
@@ -761,7 +762,7 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         positions: vec![[left, 2.], [right, 2.], [right, 12.], [left, 12.]],
         uvs: vec![[0., 0.], [1., 0.], [1., 1.], [0., 1.]],
         indices: vec![0, 1, 2, 0, 2, 3], colors: vec![color; 4],
-        blend, masks: vec![], invert_mask: false, visible: true,
+        blend, masks: vec![], screen: Vec::new(), invert_mask: false, visible: true,
     };
     // Bright MODULATE2X over opaque black. Preserve the same pre-alpha
     // saturation when this colour pass also samples a half-coverage mask.
@@ -771,6 +772,7 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
         coverage.visible = false;
         if covered { paint.masks.push(1); }
         let frame = PuppetFrame {
+            layers: Vec::new(),
             stored_rgb: true, coverage_masks: true, size: [16.;2], textures: vec![asset.into()],
             parts: vec![quad("black", 0., 15., [0.,0.,0.,1.], PartBlend::Normal), coverage, paint],
         };
@@ -786,6 +788,7 @@ fn darken_mesh_reads_previous_parts_at_the_clipped_masked_destination() {
     let mut shade = quad("shade", 3., 14., [0.25, 1., 0.5, 0.5], PartBlend::Darken);
     shade.masks.push(2);
     let frame = PuppetFrame {
+        layers: Vec::new(),
         stored_rgb: false,
         coverage_masks: false,
         size: [16., 16.], textures: vec![asset.into()],
@@ -992,12 +995,13 @@ fn completed_dynamic_mesh_freezes_geometry_and_uses_shared_renderer_after_source
         {"op":"put","layer":{"id":2,"parent":1,"rect":[0,0,16,16],"paint":{"kind":"solid","color":[0,0,0,0]},"order":[0,1]}}
     ]}));
     let frame=crysirror_puppet::PuppetFrame {
+        layers: Vec::new(),
         stored_rgb: false,
         coverage_masks: false,
         size:[16.,16.],textures:vec![asset.into()],parts:vec![crysirror_puppet::FramePart{
             id:"quad".into(),texture:0,positions:vec![[2.,2.],[10.,2.],[10.,10.],[2.,10.]],
             uvs:vec![[0.,0.],[1.,0.],[1.,1.],[0.,1.]],indices:vec![0,1,2,0,2,3],
-            colors:vec![[1.,0.,0.,1.];4],blend:crysirror_puppet::PartBlend::Normal,
+            colors:vec![[1.,0.,0.,1.];4],screen:Vec::new(),blend:crysirror_puppet::PartBlend::Normal,
             masks:vec![],invert_mask:false,visible:true,
         }],
     };

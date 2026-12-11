@@ -17,6 +17,7 @@ pub(super) fn render(
 ) -> Result<bool> {
     if part.positions.len() != 4
         || part.indices.len() != 6
+        || !part.screen.is_empty()
         || !part.colors.iter().all(|c| *c == part.colors[0])
     {
         return Ok(false);

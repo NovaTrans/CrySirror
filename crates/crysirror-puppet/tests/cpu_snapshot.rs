@@ -14,12 +14,14 @@ fn quad(color: [f32; 4], blend: PartBlend) -> FramePart {
         colors: vec![color; 4],
         blend,
         masks: vec![],
+        screen: Vec::new(),
         invert_mask: false,
         visible: true,
     }
 }
 fn frame(parts: Vec<FramePart>) -> PuppetFrame {
     PuppetFrame {
+        layers: Vec::new(),
         stored_rgb: false,
         coverage_masks: false,
         size: [4., 2.],

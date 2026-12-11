@@ -90,7 +90,7 @@ pub(crate) fn rdp_keep(points: &[Vec3], tolerance: f32) -> Vec<usize> {
     keep.iter().enumerate().filter(|(_, k)| **k).map(|(i, _)| i).collect()
 }
 
-fn curve_object(e: &Engine, vm: &mut Runtime, id: i32, path: &str) -> R<Value> {
+pub(crate) fn curve_object(e: &Engine, vm: &mut Runtime, id: i32, path: &str) -> R<Value> {
     let (f, _) = props::component_fields(e, id)?;
     let fields = match props::field(&f, path) { Some(managed::Value::Struct(s)) => s.clone(), _ => Fields::default() };
     let ty = e.managed_type(vm, "UnityEngine.AnimationCurve")?;
@@ -99,7 +99,7 @@ fn curve_object(e: &Engine, vm: &mut Runtime, id: i32, path: &str) -> R<Value> {
     Ok(Value::Object(obj))
 }
 
-fn store_curve(e: &Engine, vm: &mut Runtime, id: i32, path: &str, curve: &Value) -> R<()> {
+pub(crate) fn store_curve(e: &Engine, vm: &mut Runtime, id: i32, path: &str, curve: &Value) -> R<()> {
     if curve.is_null() {
         return Ok(());
     }

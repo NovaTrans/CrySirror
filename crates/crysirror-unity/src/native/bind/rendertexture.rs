@@ -14,6 +14,12 @@ use crate::native::{
 use crysirror_dotnet::clr::{Runtime, Value, value::StructValue};
 
 pub(crate) const CLASS_RENDER_TEXTURE: i32 = 84;
+pub(crate) const CLASS_CUSTOM_RENDER_TEXTURE: i32 = 86;
+
+/// RenderTexture and its CustomRenderTexture subclass.
+pub(crate) fn is_render_texture(class: i32) -> bool {
+    matches!(class, CLASS_RENDER_TEXTURE | CLASS_CUSTOM_RENDER_TEXTURE)
+}
 const RT: &str = "UnityEngine.RenderTexture";
 
 pub(crate) struct Temporary {
@@ -76,7 +82,7 @@ fn field_for(member: &str) -> Option<&'static str> {
     })
 }
 
-fn defaults(width: i32, height: i32) -> Fields {
+pub(crate) fn defaults(width: i32, height: i32) -> Fields {
     let mut f = Fields::default();
     for (k, v) in [
         ("m_Width", width),
@@ -94,7 +100,7 @@ fn defaults(width: i32, height: i32) -> Fields {
     f
 }
 
-pub(super) fn ensure_pixels(e: &Engine, id: i32) -> R<()> {
+pub(crate) fn ensure_pixels(e: &Engine, id: i32) -> R<()> {
     let (w, h) = {
         let (f, _) = props::component_fields(e, id)?;
         (f.int("m_Width").unwrap_or(1).clamp(1, 8192) as u32, f.int("m_Height").unwrap_or(1).clamp(1, 8192) as u32)

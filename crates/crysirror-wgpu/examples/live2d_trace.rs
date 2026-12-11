@@ -1,6 +1,7 @@
 //! Offline, fixed-clock capture of a Live2D model with the desktop renderer:
-//! a model3.json (Cubism 4) or model.json (Cubism 2), an optional motion (`<group>_<index>` or
-//! `expression:<name>`), a frame count at 60 Hz and an output PNG.
+//! a model3.json (Cubism 4) or model.json (Cubism 2), an optional motion (`<group>_<index>`,
+//! `expression:<name>`, or a JSON object of parameter values held from the first frame), a
+//! frame count at 60 Hz and an output PNG.
 //!
 //!     cargo run --release -p crysirror-wgpu --example live2d_trace -- MODEL.model3.json [MOTION] FRAMES OUT.png
 use anyhow::{Context, Result, ensure};
@@ -27,7 +28,12 @@ fn main() -> Result<()> {
     } else {
         Box::new(Live2dPuppet2::new(UserModel2::load(&fs::read(settings)?, &mut |p: &str| Ok(fs::read(dir.join(p))?))?))
     };
-    if let Some(m) = motion {
+    if let Some(m) = motion.filter(|m| m.starts_with('{')) {
+        let values: serde_json::Map<String, serde_json::Value> = serde_json::from_str(m)?;
+        for (id, v) in values {
+            puppet.set_parameter(&id, v.as_f64().context("parameter value")? as f32, 0.)?;
+        }
+    } else if let Some(m) = motion {
         puppet.play(m, PlayOptions::default())?;
     }
     for _ in 0..frames {

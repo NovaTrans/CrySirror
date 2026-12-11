@@ -598,6 +598,13 @@ fn queued_transform_and_parameter_boundaries_match_per_frame_offline_simulation(
 
 #[test]
 fn a_full_input_history_fails_visibly_instead_of_dropping_temporal_controls() {
+    full_owner_history(false);
+}
+#[test]
+fn an_unpaced_offline_cpu_producer_fences_instead_of_losing_a_control() {
+    full_owner_history(true);
+}
+fn full_owner_history(offline: bool) {
     let spec = system(SimulationTarget::Cpu);
     let (_tmp, mut rt) = runtime(spec.clone(), 1);
     rt.finish_vfx_offline().unwrap();
@@ -650,13 +657,24 @@ fn a_full_input_history_fails_visibly_instead_of_dropping_temporal_controls() {
             .unwrap()
             <= 2048
     );
-    drop(release);
-    for job in jobs {
-        job.wait().unwrap();
+    let now = rt.now_ms();
+    if offline {
+        rt.vfx.set_offline_cpu_fences(true);
+        std::thread::scope(|threads| {
+            threads.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                drop(release);
+            });
+            // As in an offline tick, admit the current attempted sample;
+            // draining must not advance the VM/owner clock.
+            rt.vfx.update(&rt.host.engine.world, now, &pool).unwrap();
+        });
+    } else {
+        drop(release);
+        rt.finish_vfx_offline().unwrap();
     }
-    // A fence drains accepted history, then admits the current owner sample
-    // that overflowed, preserving its temporal boundary without resetting.
-    rt.finish_vfx_offline().unwrap();
+    for job in jobs { job.wait().unwrap(); }
+    assert_eq!(rt.now_ms(), now);
     assert_eq!(rt.vfx.inspect(None)["pending_input_samples"], 0);
     assert_eq!(rt.vfx.inspect(None)["sampled_at_ms"], rt.now_ms());
 }

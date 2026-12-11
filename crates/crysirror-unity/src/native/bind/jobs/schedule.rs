@@ -324,6 +324,36 @@ fn complete(e: &Engine, vm: &mut Runtime, group: isize) -> R<()> {
     Ok(())
 }
 
+/// The job struct type of a reflection-data handle.
+pub(super) fn reflection_type(e: &Engine, handle: isize) -> R<TypeHandle> {
+    let arrays = lock(&e.transform_arrays, "transform arrays")?;
+    let i = usize::try_from(handle - 1).map_err(|_| host("invalid job reflection data"))?;
+    arrays.scheduler.reflections.get(i).map(|r| r.job_ty.clone()).ok_or_else(|| host("invalid job reflection data"))
+}
+
+/// Run a reflection's producer on job data held in native memory at
+/// `address` with the two pointer arguments its ExecuteJobFunction takes
+/// (animation jobs: the AnimationStream address and the method index).
+pub(super) fn run_producer(e: &Engine, vm: &mut Runtime, handle: isize, address: usize, arg0: isize, arg1: isize) -> R<()> {
+    let reflection = {
+        let arrays = lock(&e.transform_arrays, "transform arrays")?;
+        let i = usize::try_from(handle - 1).map_err(|_| host("invalid job reflection data"))?;
+        arrays.scheduler.reflections.get(i).cloned().ok_or_else(|| host("invalid job reflection data"))?
+    };
+    let range_ty = e.managed_type(vm, RANGES)?;
+    let ranges = record(e, vm, RANGES, &[("NumJobs", Value::I32(1)), ("NumPhases", Value::I32(1)), ("BatchSize", Value::I32(1)), ("TotalIterationCount", Value::I32(1))])?;
+    let (_range_root, range) = boxed_ref(vm, &range_ty, ranges)?;
+    // The job runs on a copy that is stored back afterwards.
+    let value = vm.native_typed_read(address, &reflection.job_ty)?;
+    let (_job_root, data) = boxed_ref(vm, &reflection.job_ty, value)?;
+    let (delegate, invoke) = producer_invoke(vm, &reflection)?;
+    let result = vm.invoke(invoke, &[delegate, data.clone(), Value::NativeInt(arg0), Value::NativeInt(arg1), range, Value::I32(0)]).map(|_| ());
+    let Value::ByRef(r) = &data else { return result };
+    let after = vm.read_byref(r)?;
+    vm.native_typed_write(address, &reflection.job_ty, &after)?;
+    result
+}
+
 pub(crate) fn flush(e: &Engine, vm: &mut Runtime) -> R<()> {
     loop {
         let id = lock(&e.transform_arrays, "transform arrays")?
@@ -564,4 +594,66 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::I32(1)))
         },
     );
+
+    // Combining handles completes the inputs: jobs run synchronously when
+    // completed or flushed, so the combined handle is already complete.
+    fn group_of(vm: &mut Runtime, h: &Value) -> R<isize> {
+        let h = deref(vm, h)?;
+        field(vm, &h, "jobGroup")?.as_native_int()
+    }
+    for (name, n) in [("CombineDependenciesInternal2_Injected", 2usize), ("CombineDependenciesInternal3_Injected", 3)] {
+        on(vm, e, HANDLE, &[name], n + 1, true, move |e, vm, a| {
+            for h in &a[..n] {
+                let g = group_of(vm, h)?;
+                complete(e, vm, g)?;
+            }
+            let empty = handle(e, vm, 0)?;
+            put(vm, &a[n], empty)?;
+            Ok(None)
+        });
+    }
+    // JobHandle arrays in guest memory: (IntPtr jobGroup, int version).
+    fn handle_array(vm: &mut Runtime, ptr: &Value, count: &Value) -> R<Vec<isize>> {
+        let (base, n) = (ptr.as_native_int()? as usize, count.as_i32()?.max(0) as usize);
+        let stride = std::mem::size_of::<usize>() * 2;
+        (0..n).map(|i| {
+            let raw = vm.read_native(base + i * stride, std::mem::size_of::<usize>())?;
+            Ok(isize::from_le_bytes(raw.try_into().map_err(|_| host("job handle read"))?))
+        }).collect()
+    }
+    on(vm, e, HANDLE, &["CombineDependenciesInternalPtr_Injected"], 3, true, |e, vm, a| {
+        for g in handle_array(vm, &a[0], &a[1])? {
+            complete(e, vm, g)?;
+        }
+        let empty = handle(e, vm, 0)?;
+        put(vm, &a[2], empty)?;
+        Ok(None)
+    });
+    on(vm, e, HANDLE, &["ScheduleBatchedJobsAndCompleteAll"], 2, true, |e, vm, a| {
+        for g in handle_array(vm, &a[0], &a[1])? {
+            complete(e, vm, g)?;
+        }
+        Ok(None)
+    });
+    // IJobParallelForDefer: the iteration count is the list's length (the
+    // int after the list's data pointer) when the job is scheduled.
+    on(vm, e, UTILITY, &["ScheduleParallelForDeferArraySize_Injected"], 5, true, |e, vm, a| {
+        let list = a[2].as_native_int()? as usize;
+        let length = if list == 0 { 0 } else {
+            let raw = vm.read_native(list + std::mem::size_of::<usize>(), 4)?;
+            i32::from_le_bytes(raw.try_into().map_err(|_| host("deferred list length"))?).max(0)
+        };
+        let h = schedule_plain(e, vm, &a[0], Some(length))?;
+        put(vm, &a[4], h)?;
+        Ok(None)
+    });
+    // Jobs execute synchronously on the main thread: one logical worker
+    // (the managed setter accepts 1…maximum), no job compiler.
+    on(vm, e, UTILITY, &["GetJobQueueWorkerThreadCount", "get_JobWorkerMaximumCount"], 0, true, |_, _, _| Ok(Some(Value::I32(1))));
+    on(vm, e, UTILITY, &["SetJobQueueMaximumActiveThreadCount"], 1, true, |_, _, _| Ok(None));
+    on(vm, e, UTILITY, &["ResetJobWorkerCount"], 0, true, |_, _, _| Ok(None));
+    on(vm, e, UTILITY, &["get_JobCompilerEnabled"], 0, true, |_, _, _| Ok(Some(Value::I32(0))));
+    on(vm, e, UTILITY, &["set_JobCompilerEnabled"], 1, true, |_, _, _| Ok(None));
+    // Safety-system range patching only matters to the job debugger.
+    on(vm, e, UTILITY, &["PatchBufferMinMaxRanges"], 4, true, |_, _, _| Ok(None));
 }

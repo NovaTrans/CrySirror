@@ -32,6 +32,22 @@ impl WetMask {
         self.sample = 0;
     }
 
+    /// 0x37b034 selects positive add (0x383ff8) or absolute-value
+    /// subtract (0x384090). Both parity masks are updated in-place and
+    /// saturate, including when drying is disabled. No UV selection.
+    pub(crate) fn add_uniform(&mut self, change:f32) {
+        if !change.is_finite() {return;}
+        let magnitude=(change.abs()*255.) as i32;
+        // Positive fctiwz -> lbz, not an implicit normalized float clamp.
+        let step=if change>0. {magnitude as u8} else {magnitude.min(255) as u8};
+        if step==0 {return;}
+        for buf in &mut self.buffers {
+            if change<=0. && buf.is_empty(){continue;}
+            buf.resize(TEXELS,0);
+            for v in buf { *v=if change>0. {v.saturating_add(step)} else {v.saturating_sub(step)}; }
+        }
+    }
+
     /// The script entry passes zero for both mode bytes (0x13E7A8).
     /// In this mode sub_384748 paints 0xff, inclusive of the last texel.
     pub(crate) fn paint(&mut self, uv: [f32; 4]) -> anyhow::Result<()> {
@@ -134,6 +150,14 @@ impl WetMasks {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn snow_fire_melt_changes_both_live_masks_without_filling_unmarked_texels() {
+        let mut m=WetMask::default();
+        m.fill(0.); m.buffers[0][0]=128; m.buffers[1][0]=8;
+        m.add_uniform(-0.0625); assert_eq!([m.buffers[0][0],m.buffers[1][0],m.buffers[0][1]],[113,0,0]);
+        m.add_uniform(1.); assert!(m.buffers.iter().all(|b| b.iter().all(|&v|v==255)));
+    }
 
     #[test]
     fn snow_contact_increment_is_additive_double_buffered_and_bounded() {

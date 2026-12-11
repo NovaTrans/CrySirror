@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 struct Face {
     metrics: PackedFont,
     atlas: String,
+    symbols: bool,
 }
 
 /// The two root-page styles are calibrated to the visible BCAS20097 title in
@@ -22,6 +23,7 @@ struct Face {
 #[derive(Clone, Copy)]
 pub(super) enum LabelStyle {
     Menu(u16),
+    Tutorial(u16),
     PressStart,
     Legal,
 }
@@ -29,7 +31,7 @@ pub(super) enum LabelStyle {
 impl LabelStyle {
     pub fn height(self) -> u16 {
         match self {
-            Self::Menu(size) => size,
+            Self::Menu(size) | Self::Tutorial(size) => size,
             Self::PressStart => 34,
             Self::Legal => 22,
         }
@@ -44,20 +46,33 @@ impl LabelStyle {
 
     fn tracking(self) -> f32 {
         match self {
-            Self::Menu(_) => 0.,
+            Self::Menu(_) | Self::Tutorial(_) => 0.,
             Self::PressStart | Self::Legal => 1.,
         }
     }
 
     fn shadow(self) -> Option<(f32, u8)> {
         match self {
-            Self::Menu(_) => None,
+            Self::Menu(_) | Self::Tutorial(_) => None,
             Self::PressStart => Some((3.5, 105)),
             Self::Legal => Some((2.5, 48)),
         }
     }
 }
 
+/// Retail token parser 0x73dd3c. These are original symbol-face glyph
+/// indices for the standard pad layout; no invented button artwork.
+fn controller_token(text: &str) -> Option<(usize,u8,f32)> {
+    let rest=text.strip_prefix('|')?; let end=rest.find('|')?;
+    let (id,scale)=match &rest[..end] {
+        "X"=>(5,1.), "C"=>(2,1.), "T"=>(4,1.), "S"=>(3,1.),
+        "D-PAD"=>(1,0.8), "D-PAD-UD"=>(13,0.8), "D-PAD-LR"=>(12,0.8),
+        "L1"|"L1-NOSWAP"=>(8,1.), "R1"|"R1-NOSWAP"=>(6,1.),
+        "L2"=>(9,1.), "R2"=>(7,1.), "A"=>(10,1.), "LA"=>(15,1.),
+        "RA"=>(16,1.), "START"=>(11,1.), "SELECT"=>(14,1.), _=>return None,
+    };
+    Some((end+2,id,scale))
+}
 #[derive(Default)]
 pub(super) struct MenuFont(Vec<Face>);
 
@@ -115,7 +130,31 @@ impl MenuFont {
                 .upload_rgba(client, 0x4e44_4600 + i as u32, w, h * 4, &planes)?
                 .relative()
                 .to_owned();
-            faces.push(Face { metrics, atlas });
+            faces.push(Face { metrics, atlas, symbols: false });
+        }
+        // 0x20ce8 loads symbol3.fnt as face 2. Its two installed DXT1
+        // pages are colour and a separate grayscale mask, not packed glyph
+        // planes. Only accept the identified BCAS20097 pair; never turn
+        // failure to load this optional face into missing ordinary text.
+        if let Some((colour, mask)) = textures.iter().find(|t|t.id==0x294a1d96)
+            .zip(textures.iter().find(|t|t.id==0xd77fd2a0))
+            .filter(|(a,b)| [a,b].iter().all(|d|d.name.contains("/font/symbol3_00.tga/"))) {
+            let load = || -> Result<(PackedFont, Vec<u8>)> {
+                let desc=storage.open_asset(&VfsPath::new(Mount::Asset,"PS3_GAME/USRDIR/data/fonts/symbol3.fnt")?)?;
+                let bytes=read_all(desc.as_ref(),1<<20)?;
+                let metrics=PackedFont::parse_rgba(std::str::from_utf8(&bytes)?)?;
+                ensure!([colour.width,colour.height]==metrics.dimensions && [mask.width,mask.height]==metrics.dimensions, "symbol atlas dimensions");
+                let mut page=colour.decode(root.as_ref(),dir.texture_base)?;
+                let coverage=mask.decode(root.as_ref(),dir.texture_base)?;
+                for (dst,src) in page.rgba.chunks_exact_mut(4).zip(coverage.rgba.chunks_exact(4)) { dst[3]=src[0]; }
+                crate::hud::ammo_quad_uv(&mut page);
+                Ok((metrics,page.rgba))
+            };
+            if let Ok((metrics, rgba))=load() {
+                let [w,h]=metrics.dimensions;
+                let atlas=host.upload_rgba(client,0x4e444620,w,h,&rgba)?.relative().to_owned();
+                faces.push(Face{metrics,atlas,symbols:true});
+            }
         }
         Ok(Self(faces))
     }
@@ -140,15 +179,20 @@ impl MenuFont {
             let y = line as f32 * line_height;
             let mut previous = None;
             let mut placed = Vec::new();
-            for ch in text.chars() {
+            let mut remaining=text;
+            while let Some(first)=remaining.chars().next() {
+                let token=if matches!(style,LabelStyle::Tutorial(_)) { controller_token(remaining) } else { None };
+                let (ch,symbol,stretch,n)=token.map_or((first,false,1.,first.len_utf8()), |(n,idx,stretch)| (char::from(idx), true, stretch, n));
+                remaining=&remaining[n..];
                 let (idx, glyph) = self
                     .0
                     .iter()
                     .enumerate()
+                    .filter(|(_,f)| f.symbols == symbol)
                     .find_map(|(i, f)| f.metrics.glyph(ch).map(|g| (i, g)))?;
                 let face = &self.0[idx];
-                let scale = size / face.metrics.size as f32;
-                let x_scale = style.width() / face.metrics.size as f32;
+                let scale = stretch * size / face.metrics.size as f32;
+                let x_scale = stretch * style.width() / face.metrics.size as f32;
                 if previous.is_some() {
                     x += style.tracking();
                 }
@@ -160,17 +204,20 @@ impl MenuFont {
                 let [sx, sy, sw, sh] = glyph.texel.map(|v| v as f32);
                 let [w, h] = face.metrics.dimensions.map(|v| v as f32);
                 let v = sy + glyph.plane as f32 * h;
-                if !ch.is_whitespace() && sw > 0. && sh > 0. {
+                if (symbol || !ch.is_whitespace()) && sw > 0. && sh > 0. {
+                    let ah = if symbol {h} else {4.*h};
                     placed.push((
-                        ch,
+                        if symbol { char::from_u32(0xe000+u32::from(ch)).unwrap() } else { ch },
                         face,
                         [
                             x + glyph.offset[0] as f32 * x_scale,
-                            y + baseline + (glyph.offset[1] - face.metrics.base) as f32 * scale,
+                            if symbol { // Original 0x73dd3c: center the two glyph heights; baseline bias +2.
+                                y + (primary.metrics.line_height as f32 * size / primary.metrics.size as f32 - sh*scale)*0.5 + (2.+glyph.offset[1] as f32)*scale
+                            } else { y + baseline + (glyph.offset[1] - face.metrics.base) as f32 * scale },
                             sw * x_scale,
                             sh * scale,
                         ],
-                        [sx / w, v / (4. * h), (sx + sw) / w, (v + sh) / (4. * h)],
+                        [sx / w, v / ah, (sx + sw) / w, (v + sh) / ah],
                     ));
                 }
                 x += glyph.advance as f32 * x_scale;
@@ -207,11 +254,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn tutorial_tokens_select_the_original_symbol_face() -> Result<()> {
+        assert_eq!(controller_token("|LA| to move"),Some((4,15,1.)));
+        assert_eq!(controller_token("|X| to jump"),Some((3,5,1.)));
+        assert_eq!(controller_token("|R1-NOSWAP|"),Some((11,6,1.)));
+        assert_eq!(controller_token("|missing|"),None);
+        let ordinary="info size=20\ncommon lineHeight=20 base=15 scaleW=4 scaleH=4 pages=1 packed=1\npage id=0 file=\"a.tga\"\nchars count=1\nchar id=65 x=0 y=0 width=2 height=2 xoffset=0 yoffset=0 xadvance=3 page=0 chnl=1";
+        let symbols="info size=20\ncommon lineHeight=20 base=15 scaleW=8 scaleH=8 pages=1 packed=0\npage id=0 file=\"symbols.tga\"\nchars count=1\nchar id=15 x=2 y=3 width=4 height=4 xoffset=0 yoffset=0 xadvance=4 page=0 chnl=15";
+        let f=MenuFont(vec![Face{metrics:PackedFont::parse(ordinary)?,atlas:"regular".into(),symbols:false},
+            Face{metrics:PackedFont::parse_rgba(symbols)?,atlas:"pad".into(),symbols:true}]);
+        let draw=f.layer(1,[0,0,1280,64],"A|LA|A",[255;4],LabelStyle::Tutorial(20),false).unwrap();
+        let glyphs=draw["layer"]["paint"]["glyphs"].as_array().unwrap();
+        assert_eq!(glyphs.len(),3);
+        assert_eq!(glyphs[1]["image"]["asset"],"pad");
+        assert_eq!(glyphs[1]["image"]["uv"],json!([0.25,0.375,0.75,0.875]));
+        assert_eq!(glyphs[2]["image"]["rect"][0],7.0);
+        Ok(())
+    }
+    #[test]
     fn kerned_glyphs_use_the_native_plane_bearing_and_center() -> Result<()> {
         let data = "info size=20\ncommon lineHeight=20 base=15 scaleW=4 scaleH=4 pages=1 packed=1\npage id=0 file=\"test.tga\"\nchars count=2\nchar id=65 x=0 y=0 width=2 height=3 xoffset=-1 yoffset=1 xadvance=10 page=0 chnl=4\nchar id=86 x=2 y=1 width=2 height=3 xoffset=1 yoffset=2 xadvance=10 page=0 chnl=1\nkernings count=1\nkerning first=65 second=86 amount=-2";
         let font = MenuFont(vec![Face {
             metrics: PackedFont::parse(data)?,
-            atlas: "character_atlas".into(),
+            atlas: "character_atlas".into(), symbols: false,
         }]);
         let command = font
             .layer(
@@ -306,7 +371,7 @@ mod tests {
         }
         let menu = MenuFont(vec![Face {
             metrics: font,
-            atlas: "disc_font".into(),
+            atlas: "disc_font".into(), symbols: false,
         }]);
         let command = menu
             .layer(

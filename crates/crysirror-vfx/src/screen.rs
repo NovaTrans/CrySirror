@@ -132,6 +132,7 @@ pub fn pack_screen_emitter(
         "VFX screen projection requires finite affine transform"
     );
     let mut output = PuppetFrame {
+        layers: Vec::new(),
         stored_rgb: false,
         coverage_masks: false,
         size: [options.canvas[0] as f32, options.canvas[1] as f32],
@@ -215,6 +216,7 @@ pub fn pack_screen_emitter(
             colors: vec![particle.color; 4],
             blend,
             masks: vec![],
+            screen: Vec::new(),
             invert_mask: false,
             visible: true,
         });
@@ -229,6 +231,7 @@ mod tests {
     use std::sync::Arc;
     fn fixture() -> EmitterFrame {
         EmitterFrame {
+        draw_stage: Default::default(), root_priority:None,
             system_key: 1,
             key: 2,
             client: 3,

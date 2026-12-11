@@ -121,6 +121,40 @@ pub struct Drawable {
     /// 4.02+ colours (multiply 1 and screen 0 before).
     pub multiply_color: [f32; 3],
     pub screen_color: [f32; 3],
+    /// Packed blend mode as the core reports it: colour blend in bits 0..8,
+    /// alpha blend in bits 8..16 (see [`BlendMode`]).
+    pub blend: u32,
+}
+
+/// One 5.3 offscreen after an update.
+#[derive(Clone, Debug, Default)]
+pub struct Offscreen {
+    pub opacity: f32,
+    pub multiply_color: [f32; 3],
+    pub screen_color: [f32; 3],
+    /// Its place among drawables and offscreens: drawn before its subtree,
+    /// which follows it.
+    pub render_order: i32,
+}
+
+/// Colour blends of the packed blend mode (`ColorBlendType_*` of Core 6).
+pub const COLOR_NORMAL: u32 = 0;
+pub const COLOR_ADD_COMPATIBLE: u32 = 1;
+pub const COLOR_MULTIPLY_COMPATIBLE: u32 = 2;
+pub const COLOR_COLOR: u32 = 17;
+/// Alpha blends (`AlphaBlendType_*`).
+pub const ALPHA_DISJOINT_OVER: u32 = 4;
+
+/// A packed blend mode split into its colour and alpha blends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlendMode {
+    pub color: u32,
+    pub alpha: u32,
+}
+impl BlendMode {
+    pub fn unpack(v: u32) -> Self {
+        Self { color: v & 0xff, alpha: (v >> 8) & 0xff }
+    }
 }
 impl Drawable {
     pub fn visible(&self) -> bool {
@@ -143,7 +177,8 @@ pub struct Model {
     shape_weights: Vec<ShapeWeight>,
     pub part_valid: Vec<bool>,
     pub part_draw_order: Vec<i32>,
-    /// Part opacities multiplied down the part tree.
+    /// Part opacities multiplied down the part tree (from 5.3, from the
+    /// nearest offscreen down).
     pub part_computed_opacity: Vec<f32>,
     deformer_valid: Vec<bool>,
     deformer_opacity: Vec<f32>,
@@ -153,6 +188,8 @@ pub struct Model {
     warps: Vec<WarpState>,
     rotations: Vec<RotationState>,
     pub drawables: Vec<Drawable>,
+    /// 5.3 offscreens (empty before).
+    pub offscreens: Vec<Offscreen>,
     glue_intensity: Vec<f32>,
 }
 
@@ -166,6 +203,17 @@ impl Model {
         let rotations = moc.rotations.base_angle.iter().map(|&a| RotationState { base_angle: a, scale: 1., opacity: 1., multiply: [1.; 3], ..Default::default() }).collect();
         let drawables = moc.meshes.vertex_count.iter().map(|&n| Drawable { positions: vec![0.; n as usize * 2], multiply_color: [1.; 3], ..Default::default() }).collect();
         let e = &moc.extensions;
+        let mut drawables: Vec<Drawable> = drawables;
+        for (i, d) in drawables.iter_mut().enumerate() {
+            // Before 5.3 the core derives the blend from the constant flags.
+            d.blend = if moc.version >= moc3::V5_03 {
+                e.offscreens.mesh_blend[i]
+            } else {
+                let f = moc.meshes.flags[i];
+                if f & 1 != 0 { COLOR_ADD_COMPATIBLE } else { u32::from(f & 2) }
+            };
+        }
+        let offscreens = vec![Offscreen { opacity: 1., multiply_color: [1.; 3], ..Default::default() }; e.offscreens.owner.len()];
         Ok(Self {
             parameters: p.default.clone(),
             part_opacities: moc.parts.visible.iter().map(|&v| if v { 1. } else { 0. }).collect(),
@@ -186,6 +234,7 @@ impl Model {
             warps,
             rotations,
             drawables,
+            offscreens,
             glue_intensity: vec![0.; moc.glue.ids.len()],
             moc,
         })
@@ -202,6 +251,7 @@ impl Model {
         self.update_deformer_keyforms();
         self.update_mesh_keyforms();
         self.update_glue_keyforms();
+        self.update_offscreen_keyforms();
         self.apply_blend_shapes();
         self.update_part_opacity();
         for i in 0..self.deformer_valid.len() {
@@ -487,6 +537,26 @@ impl Model {
                 self.glue_intensity[t] = clamp01(self.shape_sum(s, i, self.glue_intensity[t], &|k| m.glue_intensity[k]));
             }
         }
+        if m.version >= moc3::V5_03 {
+            let o = &e.offscreens;
+            let s = &o.blend_shapes;
+            for i in 0..s.target.len() {
+                let t = s.target[i] as usize;
+                self.offscreens[t].opacity = clamp01(self.shape_sum(s, i, self.offscreens[t].opacity, &|k| o.keyform_opacity[k]));
+            }
+            for i in 0..s.target.len() {
+                let t = s.target[i] as usize;
+                let mut c = self.offscreens[t].multiply_color;
+                self.shape_colors(s, i, &o.keyform_multiply, &e.multiply, &mut c);
+                self.offscreens[t].multiply_color = c;
+            }
+            for i in 0..s.target.len() {
+                let t = s.target[i] as usize;
+                let mut c = self.offscreens[t].screen_color;
+                self.shape_colors(s, i, &o.keyform_screen, &e.screen, &mut c);
+                self.offscreens[t].screen_color = c;
+            }
+        }
     }
 
     /// An object's keyform colours (4.02+): `colour_begin + k` for its
@@ -675,6 +745,27 @@ impl Model {
         }
     }
 
+    /// 5.3: an offscreen's opacity and colours blend over its owner part's
+    /// keyforms.
+    fn update_offscreen_keyforms(&mut self) {
+        let m = self.moc.clone();
+        let o = &m.extensions.offscreens;
+        let k = &m.parts.keyed;
+        let e = &m.extensions;
+        for i in 0..o.owner.len() {
+            let p = o.owner[i] as usize;
+            if !self.part_valid[p] {
+                continue;
+            }
+            let (kb, begin) = (k.keyform_binding[p], k.keyform_begin[p]);
+            let at = |f: usize| o.part_keyform[f] as usize;
+            let opacity = self.blend(kb, begin, |f| o.keyform_opacity[at(f)]);
+            let multiply = [&e.multiply.r, &e.multiply.g, &e.multiply.b].map(|c| self.blend(kb, begin, |f| c[o.keyform_multiply[at(f)] as usize]));
+            let screen = [&e.screen.r, &e.screen.g, &e.screen.b].map(|c| self.blend(kb, begin, |f| c[o.keyform_screen[at(f)] as usize]));
+            self.offscreens[i] = Offscreen { opacity, multiply_color: multiply, screen_color: screen, render_order: self.offscreens[i].render_order };
+        }
+    }
+
     fn update_glue_keyforms(&mut self) {
         let m = self.moc.clone();
         let g = &m.glue.keyed;
@@ -683,13 +774,22 @@ impl Model {
         }
     }
 
+    /// Part opacities multiply down the tree. From 5.3 the chain stops at a
+    /// part with an offscreen: the offscreen composites with it, and the
+    /// part's subtree restarts at 1.
     fn update_part_opacity(&mut self) {
-        let parents = &self.moc.parts.parent;
+        let m = self.moc.clone();
+        let parents = &m.parts.parent;
+        let part_offscreen = &m.extensions.offscreens.part_offscreen;
         for i in 0..parents.len() {
             if self.part_valid[i] {
                 let mut o = self.part_opacities[i];
                 if parents[i] != -1 {
                     o *= self.part_computed_opacity[parents[i] as usize];
+                }
+                if let Some(&s) = part_offscreen.get(i).filter(|&&s| s >= 0) {
+                    self.offscreens[s as usize].opacity *= o;
+                    o = 1.;
                 }
                 self.part_computed_opacity[i] = o;
             }
@@ -849,6 +949,10 @@ impl Model {
         let objects = &m.draw_order_objects;
         let count = groups.object_begin.len();
         let mut start = vec![0i32; count];
+        // 5.3: each offscreen takes a slot ahead of its part's subtree (the
+        // group totals count it).
+        let part_offscreen = &m.extensions.offscreens.part_offscreen;
+        let offscreen = |part: usize| part_offscreen.get(part).copied().unwrap_or(-1);
         for gi in 0..count {
             let (min, max) = (groups.min_order[gi] as i32, groups.max_order[gi] as i32);
             let range = (max - min + 1).max(0) as usize;
@@ -871,6 +975,11 @@ impl Model {
             let mut at = start[gi];
             for o in buckets.into_iter().flatten() {
                 if objects.kind[o] == moc3::ORDER_OBJECT_PART {
+                    let s = offscreen(objects.index[o] as usize);
+                    if s >= 0 {
+                        self.offscreens[s as usize].render_order = at;
+                        at += 1;
+                    }
                     let child = objects.self_index[o];
                     if child >= 0 {
                         start[child as usize] = at;

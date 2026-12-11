@@ -687,3 +687,7 @@ mod installed_profiles;
 #[cfg(test)]
 #[path = "native/bind/graphics/installed.rs"]
 mod installed_graphics_tests;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[path = "native/bind/runtime_api_installed.rs"]
+mod installed_runtime_api_tests;

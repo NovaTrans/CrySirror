@@ -34,6 +34,7 @@ percent-encoding = { version = "2.3", optional = true }
 crysirror-core.workspace = true
 crysirror-image.workspace = true
 crysirror-dxbc.workspace = true
+crysirror-flex.workspace = true
 bytemuck.workspace = true
 crysirror-audio = { workspace = true, optional = true }
 crysirror-physics = { workspace = true, optional = true }

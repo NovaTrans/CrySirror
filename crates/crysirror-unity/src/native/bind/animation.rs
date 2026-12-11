@@ -16,6 +16,7 @@ mod pose;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) use pose::verify_raycast_target;
 mod runtime_state;
+pub(crate) mod stream;
 
 use super::{on, props};
 use crate::PPtr;
@@ -471,6 +472,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     legacy::install(vm, e);
     overrides::install(vm, e);
     runtime_state::install(vm, e);
+    stream::install(vm, e);
     props::table(
         vm,
         e,

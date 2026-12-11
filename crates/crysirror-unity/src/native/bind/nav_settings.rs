@@ -4,6 +4,7 @@ mod agent;
 mod asset;
 mod baked;
 mod builder;
+mod query;
 /// Test access to runtime building and queries.
 #[cfg(test)]
 pub(crate) mod test_hooks {
@@ -183,6 +184,7 @@ fn build_value(e: &Engine, vm: &mut Runtime, agent: Option<&Fields>) -> R<Value>
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     asset::install(vm, e);
     baked::install(vm, e);
+    query::install(vm, e);
     builder::install(vm, e);
     agent::install(vm, e);
     on(

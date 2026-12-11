@@ -5,6 +5,18 @@ use crate::dc::{Dc, sid};
 use crate::script::{MAX_ARGS, Status};
 use anyhow::Result;
 
+/// PPU 0x14d574: the radial controller dead zone is 0.2 (0xad2bc);
+/// compare the normalized camera-space heading with the target at dot > 0.7.
+/// Pad::left is right/up, unlike the hardware's raw negative-Y forward.
+fn stick_towards(stick:[f32;2],camera:[f32;3],player:[f32;3],target:[f32;3])->bool {
+    let s=glam::Vec2::from_array(stick);
+    if s.length_squared()<=0.2_f32.powi(2){return false;}
+    let Some(f)=glam::Vec2::new(camera[0],camera[2]).try_normalize() else{return false;};
+    let wish=(glam::Vec2::new(-f.y,f.x)*s.x+f*s.y).normalize_or_zero();
+    let offset=glam::Vec2::new(target[0]-player[0],target[2]-player[2]).normalize_or_zero();
+    wish.dot(offset)>0.7
+}
+
 /// Original fresh-game/chapter loadout (PPU 0x7e84cc). Not invoked on
 /// natural subnode or level changes; an empty saved loadout is legitimate.
 pub(super) fn reset_starting_weapons(dc: &Dc, inner: &mut super::Inner) -> Result<()> {
@@ -80,7 +92,9 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("force-stealth-off", 0x00e1_63f4),
     ("player-disable-jump", 0x00f5_04e4),
     ("player-disable-jump-from-edge", SETTING_DISABLE_EDGE_JUMP),
+    ("player-disable-edge-180", SETTING_DISABLE_EDGE_180),
     ("player-force-dyno-jump-up", 0x00f5_04e0),
+    ("player-train-wreck-dyno-jump-hack", SETTING_DYNO_TRAIN_SLOPE_BYPASS),
     ("player-force-medium-combo-tutorial", 0x00f4_0e1b),
     ("player-force-stealth", 0x00f5_047c),
     ("player-hide-weapons", 0x00f5_0536),
@@ -96,8 +110,21 @@ pub const FLAG_SETTINGS: &[(&str, u32)] = &[
     ("sla-force-tackle", 0x00ec_6294),
     ("camera-shake-in-zoom-camera", 0x00f5_0532),
 ];
+// Native wrappers 0x67287C / 0x6728F4 write these independent settings
+// through sub_15F480 (bool) and sub_15F934 (float), for the same nine ticks.
+// They are not an instruction to teleport or forcibly trigger a jump.
+pub const SETTING_DYNO_TRAIN_SLOPE_BYPASS: u32 = 0x00f5_0553;
+/// Server slot (TOC 0xdbe410) refreshed by 0x67314c for nine script ticks.
+pub const SETTING_JUMP_SPAWNER: u32=0x00f5_0548;
+pub const SETTING_TARGET_SPAWNER_ANGLE: u32=0x00f5_0524;
+/// The disc default at 0xdbe444. 0x6fefd0 compares a dot product against
+/// this scalar times PI/180, not cos(degrees).
+pub const DEFAULT_TARGET_SPAWNER_ANGLE: f32=f32::from_bits(0x42206d9d);
+pub const SETTING_DYNO_AIM_ANGLE: u32 = 0x00f5_04d0;
 pub const SETTING_FORCE_HANG: u32 = 0x00f5_04e2;
 pub const SETTING_DISABLE_EDGE_JUMP: u32 = 0x00f5_042d;
+/// 0x67305C -> 0x15F480: independently gates the opposed-edge query at 0x5AD27C.
+pub const SETTING_DISABLE_EDGE_180: u32 = 0x00f5_04e3;
 pub const SETTING_DISABLE_JUMP: u32 = 0x00f5_04e4;
 pub const SETTING_DISABLE_COVER: u32 = 0x00f5_04ea;
 pub const SETTING_NO_RELOAD: u32 = 0x00f5_041c;
@@ -137,6 +164,13 @@ impl Ctx<'_> {
         }
         match name {
             "set-player-max-fall-height" => self.set_setting(SETTING_MAX_FALL_HEIGHT, if n > 0 { a[0] } else { DEFAULT_MAX_FALL_HEIGHT.to_bits() }),
+            "player-set-dyno-jump-aim-angle" => {
+                if n > 0 { self.set_setting(SETTING_DYNO_AIM_ANGLE, a[0]); }
+            }
+            "set-player-jump-spawner" => { if n>0 { self.set_setting(SETTING_JUMP_SPAWNER,a[0]); } }
+            "set-target-spawner-angle" => {
+                self.set_setting(SETTING_TARGET_SPAWNER_ANGLE,if n>0{a[0]}else{DEFAULT_TARGET_SPAWNER_ANGLE.to_bits()});
+            }
             "set-reverse-jump-enable" if n == 1 => self.set_setting(SETTING_REVERSE_JUMP, u32::from(a[0] != 0)),
             "player-force-aiming-time" if n == 1 => {
                 let t = f32::from_bits(a[0]);
@@ -464,15 +498,7 @@ impl Ctx<'_> {
             "is-stick-pressed-towards" => {
                 let (Some((p, _)), Some(cam), true) = (player, self.world.camera_forward(), n > 0 && a[0] != 0) else { return ok(0) };
                 let s = self.world.sticks(0);
-                let stick = glam::Vec2::new(s[0], s[1]);
-                if stick.length() < 0.3 {
-                    return ok(0);
-                }
-                let fwd = glam::Vec3::new(cam[0], 0., cam[2]).normalize_or(glam::Vec3::Z);
-                let right = fwd.cross(glam::Vec3::Y);
-                let wish = (right * stick.x + fwd * -stick.y).normalize_or_zero();
-                let d = glam::Vec3::from_array(point(dc, a[0])?) - glam::Vec3::from_array(p);
-                ok(u32::from(wish.dot(glam::Vec3::new(d.x, 0., d.z).normalize_or_zero()) > std::f32::consts::FRAC_1_SQRT_2))
+                ok(u32::from(stick_towards([s[0],s[1]],cam,p,point(dc,a[0])?)))
             }
             // (pad-get-button-press-interval pad button).
             "pad-get-button-press-interval" => okf(self.world.button_press_interval(if n > 0 { a[0] } else { 0 }, if n > 1 { a[1] } else { 0 })),
@@ -533,6 +559,7 @@ impl Ctx<'_> {
                         {
                             let world = glam::Mat4::from_rotation_translation(rot, victim.into());
                             self.inner.bound_frames.insert(address, super::FrameBinding {
+                                source_spawner: None,
                                 parent, generation: self.world.binding_generation(parent), local: basis.inverse() * world,
                             });
                         }
@@ -560,9 +587,9 @@ impl Ctx<'_> {
                 }
                 ok(0)
             }
-            // Still without a consumer: animation update rate, jump spawner,
+            // Still without a consumer: animation update rate,
             // binoculars and health regeneration.
-            "player-lerp-anim-update-rate" | "set-player-jump-spawner" | "show-binoculars" | "set-health-parameters" => ok(0),
+            "player-lerp-anim-update-rate" | "show-binoculars" | "set-health-parameters" => ok(0),
             _ => Ok(None),
         }
     }
@@ -587,7 +614,14 @@ pub enum PlayerRequest {
 
 #[cfg(test)]
 mod move_tracker_tests {
-    use super::MoveTracker;
+    use super::{MoveTracker,stick_towards};
+    #[test]
+    fn snow_cliff_wake_input_agrees_with_the_displayed_camera_and_pad_up() {
+        // Real burning-tree camera, prone Drake root and leap-dest-pos-1.
+        let cam=[0.14598,-0.15932,-0.97637]; let p=[13.0165,3.8497,-4.9316]; let to=[12.11,3.59,-6.06];
+        assert!(stick_towards([-1.,1.],cam,p,to)); assert!(!stick_towards([-1.,-1.],cam,p,to));
+        assert!(!stick_towards([-0.1,0.1],cam,p,to)); assert!(!stick_towards([0.,0.],cam,p,to));
+    }
     #[test]
     fn native_distance_is_strict_and_both_edges_have_a_defined_order() {
         let t = MoveTracker::new([4., 5., 6.], 5., 2., 10.);

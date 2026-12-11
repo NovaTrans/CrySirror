@@ -28,6 +28,11 @@ const MAX_SAMPLE: usize = 16 << 20;
 /// Grain command playing a tone.
 const GRAIN_TONE: u32 = 1;
 const GRAIN_SOUND: u32 = 5;
+// Scream command 45 points into the sample section, but the bytes are a
+// NUL-terminated filename in streams.psarc, not compressed audio frames.
+const GRAIN_STREAM: u32 = 45;
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stream { pub file:String, pub volume:i8 }
 /// Sound references followed before giving up.
 const MAX_REF_DEPTH: usize = 4;
 /// Codec word of MP3 tones.
@@ -126,6 +131,7 @@ pub struct BankSound {
     /// Volume 0–127 (sound byte 0).
     pub volume: u8,
     pub tones: Vec<Tone>,
+    pub streams: Vec<Stream>,
     pub refs: Vec<SoundRef>,
 }
 
@@ -174,10 +180,24 @@ impl Bank {
             let n = *b.get(s + 4).context("SBlk sound")? as usize;
             let first = grain_base + be(&b, s + 8)? as usize;
             let (mut tones, mut refs) = (Vec::new(), Vec::new());
+            let mut streams = Vec::new();
             for g in 0..n {
                 let w = be(&b, first + 8 * g)?;
                 let t = data + (w & 0x00ff_ffff) as usize;
                 match w >> 24 {
+                    GRAIN_STREAM => {
+                        let off=be(&b,t+16)?;
+                        if off<s1 {
+                            let mut name=vec![0; ((s1-off) as usize).min(256)];
+                            reader.read_at(u64::from(o1)+u64::from(off),&mut name)?;
+                            if let Some(n)=name.iter().position(|&v|v==0)
+                                && let Ok(file)=std::str::from_utf8(&name[..n])
+                                && file.to_ascii_lowercase().ends_with(".xvag")
+                                && !file.contains(['/', '\\', ':']) && !file.starts_with('.') {
+                                streams.push(Stream{file:file.to_owned(),volume:b[t+1] as i8});
+                            }
+                        }
+                    }
                     GRAIN_TONE => {
                         let (offset, size) = (be(&b, t + 16)?, be(&b, t + 20)?);
                         ensure!(u64::from(offset) + u64::from(size) <= u64::from(s1), "tone outside the sample data");
@@ -193,7 +213,7 @@ impl Bank {
                 }
             }
             by_index[index] = sound_name.clone();
-            out.insert(sound_name, BankSound { volume, tones, refs });
+            out.insert(sound_name, BankSound { volume, tones, streams, refs });
         }
         Ok(Self { name: name.to_owned(), sounds: out, by_index, samples: (u64::from(o1), u64::from(s1)), reader })
     }
@@ -281,7 +301,7 @@ impl Banks {
     pub fn playable(&self, name: &str) -> Option<(&Bank, &BankSound)> {
         let mut at = self.sound(name)?;
         for _ in 0..MAX_REF_DEPTH {
-            if !at.1.tones.is_empty() {
+            if !at.1.tones.is_empty() || !at.1.streams.is_empty() {
                 return Some(at);
             }
             at = at.1.refs.iter().find_map(|r| match r {
@@ -289,7 +309,7 @@ impl Banks {
                 SoundRef::Index(i) => at.0.by_index.get(usize::from(*i)).and_then(|n| at.0.sounds.get(n)).map(|s| (at.0, s)),
             })?;
         }
-        (!at.1.tones.is_empty()).then_some(at)
+        (!at.1.tones.is_empty() || !at.1.streams.is_empty()).then_some(at)
     }
 }
 

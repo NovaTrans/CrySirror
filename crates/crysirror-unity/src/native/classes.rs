@@ -15,13 +15,16 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         8 => "Behaviour",
         9 => "GameManager",
         11 => "AudioManager",
+        12 => "ParticleAnimator",
         13 => "InputManager",
+        15 => "EllipsoidParticleEmitter",
         18 => "EditorExtension",
         19 => "Physics2DSettings",
         20 => "Camera",
         21 => "Material",
         23 => "MeshRenderer",
         25 => "Renderer",
+        26 => "ParticleRenderer",
         27 => "Texture",
         28 => "Texture2D",
         29 => "OcclusionCullingSettings",
@@ -52,12 +55,15 @@ pub(crate) fn name(id: i32) -> Option<&'static str> {
         72 => "ComputeShader",
         74 => "AnimationClip",
         75 => "ConstantForce",
+        76 => "WorldParticleCollider",
         78 => "TagManager",
         81 => "AudioListener",
         82 => "AudioSource",
         83 => "AudioClip",
         84 => "RenderTexture",
         86 => "CustomRenderTexture",
+        87 => "MeshParticleEmitter",
+        88 => "ParticleEmitter",
         89 => "Cubemap",
         90 => "Avatar",
         91 => "AnimatorController",
@@ -238,7 +244,7 @@ pub(crate) fn managed(id: i32) -> Option<String> {
 pub(crate) fn is_component(id: i32) -> bool {
     matches!(
         id,
-        2 | 4 | 8 | 20 | 23 | 25 | 33 | 45 | 50 | 53..=61 | 64..=70 | 75 | 81 | 82 | 92 | 95
+        2 | 4 | 8 | 12 | 15 | 20 | 23 | 25 | 26 | 33 | 45 | 50 | 53..=61 | 64..=70 | 75 | 76 | 81 | 82 | 87 | 88 | 92 | 95
             | 96 | 102 | 108 | 111 | 114 | 119..=125 | 135..=138 | 143..=146 | 148 | 154
             | 164..=170 | 180..=183 | 191..=193 | 195 | 198 | 199 | 205 | 208 | 210 | 212
             | 215 | 218 | 220 | 222..=225 | 227 | 229..=235 | 246..=257 | 259 | 320 | 328

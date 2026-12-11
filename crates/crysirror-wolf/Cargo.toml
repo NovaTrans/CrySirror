@@ -1,0 +1,23 @@
+[package]
+name = "crysirror-wolf"
+description = "WOLF RPG Editor 2.x/3.x adapter: original data files, event interpreter, maps and pictures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+crysirror-audio.workspace = true
+crysirror-core.workspace = true
+crysirror-image.workspace = true
+crysirror-runtime.workspace = true
+crysirror-resource.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+encoding_rs = "0.8"
+log = "0.4"
+regex = "1"
+lz4_flex = { version = "=0.11.6", default-features = false, features = ["safe-decode"] }

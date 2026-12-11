@@ -59,7 +59,65 @@ fn set_config(e: &Engine, vm: &mut Runtime, v: &Value) -> R<bool> {
     Ok(true)
 }
 
+/// AudioSourceCurveType → serialized curve.
+const CURVES: [&str; 4] = ["rolloffCustomCurve", "panLevelCustomCurve", "reverbZoneMixCustomCurve", "spreadCustomCurve"];
+
+fn curve_path(t: &Value) -> R<&'static str> {
+    usize::try_from(t.as_i32()?).ok().and_then(|i| CURVES.get(i)).copied().ok_or_else(|| host("AudioSourceCurveType out of range"))
+}
+
+fn source_curves(vm: &mut Runtime, e: &Shared) {
+    const AS: &str = "UnityEngine.AudioSource";
+    // Spatial blend, spread (degrees) and reverb mix: a script value, else
+    // the serialized curve's value at distance 0.
+    for (prop, key, curve, scale, default) in [("spatialBlend", "crysirror.spatialBlend", "panLevelCustomCurve", 1.0f32, 0.0f32), ("spread", "crysirror.spread", "spreadCustomCurve", 360.0, 0.0), ("reverbZoneMix", "crysirror.reverbZoneMix", "reverbZoneMixCustomCurve", 1.0, 1.0)] {
+        on(vm, e, AS, &[&format!("get_{prop}")], 0, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            let (f, _) = props::component_fields(e, id)?;
+            let v = f.float(key).map(|v| v as f32).or_else(|| f.fields(curve).and_then(|c| crate::particles::curve(c, 0.)).map(|v| v * scale)).unwrap_or(default);
+            Ok(Some(Value::F32(v)))
+        });
+        on(vm, e, AS, &[&format!("set_{prop}")], 1, false, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            let v = f64::from(crate::native::math::f32_arg(&a[1])?);
+            props::update_fields(e, id, |f| props::set_field(f, key, crate::managed::Value::Float(v)))?;
+            Ok(None)
+        });
+    }
+    on(vm, e, AS, &["GetCustomCurve"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(super::super::lines::curve_object(e, vm, id, curve_path(&a[1])?)?))
+    });
+    on(vm, e, AS, &["GetCustomCurveHelper"], 2, true, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(super::super::lines::curve_object(e, vm, id, curve_path(&a[1])?)?))
+    });
+    on(vm, e, AS, &["SetCustomCurve"], 2, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let path = curve_path(&a[1])?;
+        super::super::lines::store_curve(e, vm, id, path, &a[2])?;
+        // A curve replaces an explicit constant of the same property.
+        let key = match path { "panLevelCustomCurve" => Some("crysirror.spatialBlend"), "spreadCustomCurve" => Some("crysirror.spread"), "reverbZoneMixCustomCurve" => Some("crysirror.reverbZoneMix"), _ => None };
+        if let Some(key) = key {
+            props::update_fields(e, id, |f| f.0.retain(|(k, _)| k != key))?;
+        }
+        Ok(None)
+    });
+    on(vm, e, AS, &["SetCustomCurveHelper"], 3, true, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        super::super::lines::store_curve(e, vm, id, curve_path(&a[1])?, &a[2])?;
+        Ok(None)
+    });
+    // 2017.4 obsolete volume properties: kept, without effect.
+    props::table(vm, e, AS, &[
+        ("minVolume", "crysirror.minVolume", props::P::Float(0.0)),
+        ("maxVolume", "crysirror.maxVolume", props::P::Float(1.0)),
+        ("rolloffFactor", "crysirror.rolloffFactor", props::P::Float(1.0)),
+    ]);
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    source_curves(vm, e);
     const SET: &str = "UnityEngine.AudioSettings";
     on(vm, e, SET, &["GetConfiguration_Injected", "INTERNAL_CALL_GetConfiguration"], 1, true, |e, vm, a| { put_config(e, vm, &a[0])?; Ok(None) });
     on(vm, e, SET, &["SetConfiguration_Injected", "INTERNAL_CALL_Reset"], 1, true, |e, vm, a| Ok(boolean(set_config(e, vm, &a[0])?)));

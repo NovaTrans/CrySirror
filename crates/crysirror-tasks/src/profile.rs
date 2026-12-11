@@ -95,6 +95,13 @@ impl Profiler {
         }).collect();
         serde_json::json!({"frame":self.frame(),"retained_samples":s.0.len(),"dropped_samples":s.1,"stages":stages,"gpu_cpu_clocks_calibrated":false})
     }
+    /// Relative GPU durations only. These clocks cannot be aligned to the CPU
+    /// trace; callers correlate by the frame ID, never by a fictitious origin.
+    pub fn gpu_frame_samples(&self, first:u64,last:u64)->Vec<(u64,f64)>{
+        self.0.samples.lock().unwrap().0.iter().filter(|s|
+            s.gpu && s.name=="frame" && s.frame>=first && s.frame<=last
+        ).map(|s|(s.frame,s.duration_us)).collect()
+    }
     pub fn chrome_trace(&self) -> serde_json::Value {
         let s = self.0.samples.lock().unwrap();
         let events:Vec<_>=s.0.iter().filter(|v|!v.gpu).map(|v|serde_json::json!({"name":v.name,"cat":"engine","ph":"X","pid":1,"tid":v.thread,"ts":v.start_us,"dur":v.duration_us,"args":{"frame":v.frame}})).collect();

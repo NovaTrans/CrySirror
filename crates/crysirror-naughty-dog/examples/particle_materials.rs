@@ -27,6 +27,11 @@ fn main() -> Result<()> {
         }
         let data = p.ptr(p.ptr(m + 0x10)?).and_then(|pass| p.ptr(pass + 0x10))?;
         println!("{} blend {:#x}/{:#x} soft {:?}", material.name, material.blend.0, material.blend.1, material.depth_blend);
+        if let Some(source) = &material.billow_source {
+            println!("  FP73 source separate T1 slot {} ({:#010x}), T0 slot {} ({:#010x}), global T{}, soft {}",
+                source.color_slot,material.samplers[source.color_slot],source.mask_slot,material.samplers[source.mask_slot],
+                source.current_depth_unit,source.depth_blend);
+        }
         println!("  bindings {:?}", rsx::binding_names(&p, data)?);
         println!("  parameters {:?}", rsx::pass_parameters(&p, data)?);
         if args.iter().any(|a| a == "--raw") {

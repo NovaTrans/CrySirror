@@ -668,7 +668,7 @@ pub(crate) fn destroy_now(engine: &Engine, vm: &mut Runtime, id: i32) -> R<()> {
     for t in targets {
         if let Some(o) = w.forget(vm, t)? {
             match o.class {
-                super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
+                super::bind::material::CLASS_TEXTURE_2D | super::bind::material::volume::CLASS | super::bind::rendertexture::CLASS_RENDER_TEXTURE | super::bind::rendertexture::CLASS_CUSTOM_RENDER_TEXTURE => engine.gfx()?.forget_texture(t),
                 super::bind::mesh::CLASS_MESH => engine.gfx()?.forget_mesh(t),
                 super::bind::audio::CLASS_AUDIO_CLIP => { engine.audio()?.forget_clip(t); }
                 super::bind::audio::CLASS_AUDIO_SOURCE => { engine.audio()?.voices.remove(&t); }
@@ -742,7 +742,9 @@ pub(crate) fn frame(engine: &Engine, vm: &mut Runtime) -> R<()> {
     super::bind::video::frame(engine, vm)?;
     super::bind::culling::frame(engine, vm)?;
     super::bind::animation::frame(engine, vm)?;
+    super::bind::animation::stream::frame(engine, vm)?;
     broadcast(engine, vm, "LateUpdate")?;
+    super::bind::cloth::frame(engine, vm)?;
     will_render_canvases(engine, vm)?;
     super::bind::imgui::on_gui(engine, vm)?;
     run_coroutines(engine, vm, CoroutinePhase::End)?;

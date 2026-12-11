@@ -216,19 +216,23 @@ impl LightBuffers {
         }
     }
     pub fn upload(&mut self, d: &wgpu::Device, q: &wgpu::Queue, data: &ClusterData) {
-        self.upload_with_normals(d,q,data,&[],0);
+        self.upload_with_normals(d,q,data,&[],0,&[]);
     }
     /// Normal projection reuses the tail of the index SSBO. Downlevel PBR
     /// already consumes the four guaranteed fragment-storage bindings.
     /// The last word is zero if inactive, otherwise its payload's word offset.
-    pub fn upload_with_normals(&mut self, d: &wgpu::Device, q: &wgpu::Queue, data: &ClusterData, normals:&[u32], revision:u64) {
+    pub fn upload_with_normals(&mut self, d: &wgpu::Device, q: &wgpu::Queue, data: &ClusterData, normals:&[u32], revision:u64, diffuse_probes: &[u32]) {
         let lb: &[u8] = bytemuck::cast_slice(&data.lights);
         if lb.len() as u64 > self.lights.size() {
             self.lights = storage(d, "lights", (lb.len() as u64).next_power_of_two());
         }
         let ib: &[u8] = bytemuck::cast_slice(&data.indices);
         let base=if normals.is_empty() {0} else {data.indices.len().max(1)};
-        let needed=(data.indices.len().max(base+normals.len())+1) as u64*4;
+        let probe_base = data.indices.len().max(base + normals.len());
+        // The last two words point to the local diffuse coefficients and
+        // projected normals respectively. Keep the penultimate word reserved
+        // even when no object has a local probe.
+        let needed = (probe_base + diffuse_probes.len() + 2) as u64 * 4;
         if needed > self.indices.size() {
             self.indices = storage(d, "light indices / surface prints", needed.next_power_of_two());
             self.normal_payload=None;
@@ -237,6 +241,10 @@ impl LightBuffers {
             if !normals.is_empty() {q.write_buffer(&self.indices,base as u64*4,bytemuck::cast_slice(normals));}
             q.write_buffer(&self.indices,self.indices.size()-4,bytemuck::bytes_of(&(base as u32)));
             self.normal_payload=Some((revision,base));
+        }
+        if !diffuse_probes.is_empty() {
+            q.write_buffer(&self.indices, probe_base as u64 * 4, bytemuck::cast_slice(diffuse_probes));
+            q.write_buffer(&self.indices, self.indices.size()-8, bytemuck::bytes_of(&(probe_base as u32)));
         }
         if !lb.is_empty() {
             q.write_buffer(&self.lights, 0, lb);

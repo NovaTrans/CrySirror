@@ -86,6 +86,7 @@ windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "W
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 crysirror-rgss.workspace = true
 crysirror-rpg2k.workspace = true
+crysirror-wolf.workspace = true
 crysirror-rmmv.workspace = true
 crysirror-vnm.workspace = true
 bzip2 = "0.6.1"

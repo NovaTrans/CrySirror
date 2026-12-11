@@ -146,6 +146,15 @@ impl Lookup for dyn ClientStorage + '_ {
     }
 }
 
+/// A guest path's writable mount (the game's own files are read-only).
+pub(crate) fn scope_write(path: &str) -> Result<(Mount, String), Error> {
+    let (mount, relative) = scope(path)?;
+    if mount == Mount::Asset {
+        return Err(Error::Unsupported("the player's game files are read-only".into()));
+    }
+    Ok((mount, relative))
+}
+
 pub(crate) fn scope_read(storage: &(impl Lookup + ?Sized), path: &str) -> Result<(Mount, String), Error> {
     let (mount, relative) = scope(path)?;
     if mount == Mount::Save

@@ -43,6 +43,8 @@ pub struct SystemInstance {
 #[derive(Clone, Debug, PartialEq)]
 /// Immutable CPU particle snapshot. The renderer owns all device resources.
 pub struct EmitterFrame {
+    pub draw_stage:crate::ParticleDrawStage,
+    pub root_priority:Option<crate::ParticleRootPriority>,
     pub system_key: u64,
     pub key: u64,
     pub client: u32,
@@ -191,6 +193,11 @@ pub fn sample_shape(shape: &SpawnShape, seed: u32, id: u64) -> [f32; 3] {
     let c = random_f32(seed, id, 6);
     let out = match shape {
         SpawnShape::Point => Vec3::ZERO,
+        SpawnShape::ScheduledBoxes { births } => {
+            if let Some(k)=births.get(id as usize).or_else(||births.last()) {
+                Vec3::from_array(k.offset)+Vec3::from_array(k.half_extent)*Vec3::new(2.*a-1.,2.*b-1.,2.*c-1.)
+            } else { Vec3::ZERO }
+        }
         SpawnShape::Sphere { radius, surface } => {
             let y = 1. - 2. * a;
             let r = (1. - y * y).max(0.).sqrt();
@@ -212,6 +219,20 @@ pub fn sample_shape(shape: &SpawnShape, seed: u32, id: u64) -> [f32; 3] {
     out.to_array()
 }
 /// Birth dimensions: life 0, speed 1, cone 2/3, shape 4/5/6, rotation 7.
+/// Local-store shape/launch kernel translated from real volume births.
+pub fn sample_volume_motion(m:&VolumeMotion,extent:Vec3,mut state:u16)->(Vec3,Vec3){
+    let mut random=||{let a=f32::from(state)/65536.;state=state.wrapping_mul(25173).wrapping_add(13849);a};
+    let u=random();let v=random();let w=random();
+    let local=match m.shape{
+        VolumeProfile::Cylinder=>{let (ss,cc)=(u*std::f32::consts::TAU).sin_cos();Vec3::new(v*cc,2.*w-1.,v*ss)}
+        VolumeProfile::Ball=>{let (ss,cc)=(u*m.sweep).sin_cos();let(s,c)=(std::f32::consts::PI*(v-0.5)).sin_cos();w*Vec3::new(c*cc,s,c*ss)}
+    };
+    let rotation=Quat::from_array(m.rotation);let pos=rotation*(extent*local);
+    let mut term=|n:f32|if n==0.{0.}else{n+(random()-0.5)*m.jitter};
+    let speed=Vec3::from_array(m.direction)*term(m.directional) + pos.normalize_or_zero()*term(m.radial)
+        + Vec3::new(pos.x,0.,pos.z).normalize_or_zero()*term(m.horizontal) + Vec3::Y*term(m.upward);
+    (pos,rotation*speed)
+}
 pub fn spawn_particle(
     emitter: &CompiledEmitter,
     id: u64,
@@ -220,7 +241,8 @@ pub fn spawn_particle(
     let s = &emitter.spec;
     let p = &emitter.parameters;
     let init = &s.initialize;
-    let life = init.lifetime[0] + (init.lifetime[1] - init.lifetime[0]) * random_f32(s.seed, id, 0);
+    let child=s.render.density_children().and_then(|c|c.get(id as usize));
+    let life=child.map_or_else(||init.lifetime[0]+(init.lifetime[1]-init.lifetime[0])*random_f32(s.seed,id,0),|c|c.lifetime);
     let speed = init.speed[0] + (init.speed[1] - init.speed[0]) * random_f32(s.seed, id, 1);
     let cosine = 1. - random_f32(s.seed, id, 2) * (1. - init.spread_degrees.to_radians().cos());
     let sine = (1. - cosine * cosine).max(0.).sqrt();
@@ -231,13 +253,23 @@ pub fn spawn_particle(
     let mut position = Vec3::from_array(sample_shape(&init.shape, s.seed, id));
     let direction = if init.radial && position.length_squared() > 1e-12 { position.normalize() } else { direction };
     let mut velocity = direction * speed;
+    if let Some(m)=&init.volume_motion {
+        if let SpawnShape::ScheduledBoxes{births}=&init.shape
+            && let Some(k)=births.get(id as usize).or_else(||births.last()){
+            let (offset,vel)=sample_volume_motion(m,Vec3::from_array(k.half_extent)*2.,random_u32(s.seed,id,29) as u16);
+            position=Vec3::from_array(k.offset)+offset;
+            velocity=vel;
+        }
+    }
     if s.space == SimulationSpace::World {
         let matrix = Mat4::from_cols_array_2d(&transform);
         position = matrix.transform_point3(position);
-        velocity = matrix.transform_vector3(direction).normalize_or(Vec3::Y) * speed;
+        velocity = if init.volume_motion.is_some(){matrix.transform_vector3(velocity)}
+            else{matrix.transform_vector3(direction).normalize_or(Vec3::Y)*speed};
     }
-    let color = birth_color(emitter, id);
-    let size = birth_size(emitter, id);
+    let (color,size)=child.map_or_else(||(birth_color(emitter,id),birth_size(emitter,id)),|c|{
+        let [r,g,b,a,x,y,..]=c.samples[0];([r,g,b,a],[x,y])
+    });
     Ok(Particle {
         id,
         position: position.to_array(),
@@ -481,6 +513,9 @@ fn update_particle_with_birth(
             }
             _ => {}
         }
+    }
+    if let Some(c)=emitter.spec.render.density_children().and_then(|v|v.get(particle.id as usize)){
+        let [r,g,b,a,x,y,..]=c.at(age);particle.color=[r,g,b,a];particle.size=[x,y];
     }
     particle.age = age;
     particle.position = p.to_array();
@@ -893,6 +928,7 @@ impl CpuWorld {
                     };
                     frame.stats.live_particles += particles.len();
                     frame.emitters.push(EmitterFrame {
+                        draw_stage:spec.draw_stage,root_priority:spec.root_priority,
                         system_key: input.key,
                         key: emitter.key,
                         client: input.client,

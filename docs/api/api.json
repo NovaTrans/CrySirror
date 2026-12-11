@@ -22874,6 +22874,12 @@
         },
         {
           "default": null,
+          "doc": "World-direction cosine-convolved RGB irradiance polynomial (Y,Z,X order). Per entity, not a new copy of the material or of the skinned mesh.",
+          "name": "diffuse_probe",
+          "rust_type": "Option<Box<[[f32; 3]; 9]>>"
+        },
+        {
+          "default": null,
           "doc": "Local light (ADR 0018).",
           "name": "light",
           "rust_type": "Option<crate::components::LightSpec>"
@@ -23562,13 +23568,25 @@
           "default": null,
           "doc": "Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`.",
           "name": "baked_vertex_irradiance",
-          "rust_type": "intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>"
+          "rust_type": "resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>"
         },
         {
           "default": null,
           "doc": "Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots.",
           "name": "layered_blinn",
           "rust_type": "intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Foreground albedo multiplied by direct + ambient light buffers; the two authored Blinn lobes are masked by the *red albedo* channel.",
+          "name": "directional_probe_blinn",
+          "rust_type": "strength: f32, exponent: f32"
+        },
+        {
+          "default": null,
+          "doc": "Translucent late-pass glass with authored local cubemap and opacity mask.",
+          "name": "window_glass",
+          "rust_type": "env: f32, gloss: [f32;2], exponent: f32, clamp: [f32;2], incidence: [f32;2], sun: bool"
         },
         {
           "default": null,
@@ -29295,6 +29313,12 @@
           "doc": "Sample the preceding canvas at the center of each square grid cell. The column count sets the cell size in target pixels. Preserve destination alpha.",
           "name": "pixelate",
           "rust_type": "columns: std::num::NonZeroU32"
+        },
+        {
+          "default": null,
+          "doc": "A Cubism 5.3 colour blend combined with an alpha blend, composited from the straight source and destination ([`cubism_blend`]).",
+          "name": "cubism",
+          "rust_type": "color: u8, alpha: u8"
         }
       ],
       "name": "PartBlend",
@@ -29829,6 +29853,12 @@
           "doc": "Replace the per-entity part of a program draw (constant data, textures, samplers, state); the entity's geometry becomes it.",
           "name": "set_program",
           "rust_type": "id: u32, program: crate::program::ProgramSpec"
+        },
+        {
+          "default": null,
+          "doc": "",
+          "name": "set_diffuse_probe",
+          "rust_type": "id: u32, probe: Option<Box<[[f32; 3]; 9]>>"
         },
         {
           "default": null,
@@ -31360,7 +31390,7 @@
       "used_by": "UiEvent.widget client/local identity"
     }
   ],
-  "fingerprint": "1616078e5038292c",
+  "fingerprint": "81d6303f60b434a7",
   "generated_by": "crysirror-engine api_doc (tests/api_docs.rs)",
   "globals": [
     {

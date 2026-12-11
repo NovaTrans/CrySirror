@@ -1,13 +1,24 @@
 // SPDX-License-Identifier: MPL-2.0
 //! Deterministic frontend input for native VM/service regression runs.
 use anyhow::{ensure, Context, Result};
-use crysirror_core::service::{buttons, InputFrame};
+use crysirror_core::service::{buttons, ControllerInputSample, InputSourcesFrame, InputFrame};
 use serde::Deserialize;
 use std::{io::Read, path::Path};
 
+/// Optional single port-1 device specimen, in the same normalized button
+/// and axis order as ControllerInputSample. No OS permissions or live device
+/// impersonation: this structure exists only for a caller's input replay.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecordedPad {
+    #[serde(default)] axes:[f32;8],
+    #[serde(default)] buttons:[f32;17],
+}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Entry {
+    #[serde(default)]
+    pad:Option<RecordedPad>,
     frame: u32,
     #[serde(default)]
     down: Option<Vec<String>>,
@@ -22,6 +33,7 @@ pub struct Entry {
 pub struct InputTrack(
     Vec<(u32, InputFrame)>,
     std::collections::BTreeMap<u32, String>,
+    Vec<(u32,ControllerInputSample)>,
 );
 impl InputTrack {
     pub fn load(path: Option<&Path>) -> Result<Self> {
@@ -40,6 +52,7 @@ impl InputTrack {
         ensure!(entries.len() <= 100_000, "input track event limit");
         let mut state = InputFrame::default();
         let mut result = Vec::new();
+        let mut pads=Vec::new();
         let mut text = std::collections::BTreeMap::new();
         let bits = |names: &[String]| -> Result<u64> {
             ensure!(
@@ -61,6 +74,11 @@ impl InputTrack {
                 result.last().is_none_or(|(f, _)| *f < entry.frame),
                 "input frames must strictly increase"
             );
+            if let Some(pad)=entry.pad {
+                let sample=ControllerInputSample{id:0,axes:pad.axes,buttons:pad.buttons};
+                InputSourcesFrame{controller_backend:true,controllers:vec![sample.clone()],..Default::default()}.validate()?;
+                pads.push((entry.frame,sample));
+            }
             if let Some(down) = entry.down {
                 state.buttons_down = bits(&down)?;
             }
@@ -78,7 +96,14 @@ impl InputTrack {
             }
             result.push((entry.frame, state));
         }
-        Ok(Self(result, text))
+        Ok(Self(result, text, pads))
+    }
+    /// Preserve the actual keyboard independently from the physical controller;
+    /// do not manufacture WASD keypresses for an analogue-stick replay.
+    pub fn sources_at(&self,frame:u32,keyboard:InputFrame)->InputSourcesFrame {
+        let n=self.2.partition_point(|(f,_)|*f<=frame);
+        InputSourcesFrame{keyboard_pointer:keyboard,controller_backend:n!=0,
+            controllers:if n!=0{vec![self.2[n-1].1.clone()]}else{Vec::new()},extended_keys:0}
     }
     pub fn has_text(&self) -> bool {
         !self.1.is_empty()
@@ -101,6 +126,15 @@ impl InputTrack {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_samples_stay_separate_from_keyboard_and_persist_until_neutral() {
+        let track=InputTrack::parse(br#"[{"frame":2,"pad":{"axes":[-0.75,0,0.25,0,0,0,0,0]}},{"frame":5,"pad":{}}]"#).unwrap();
+        assert!(!track.sources_at(1,track.at(1)).controller_backend);
+        assert_eq!(track.at(3).buttons_down,0);
+        assert_eq!(track.sources_at(3,track.at(3)).controllers[0].axes[0],-0.75);
+        assert_eq!(track.sources_at(5,track.at(5)).controllers[0].axes,[0.;8]);
+        assert!(InputTrack::parse(br#"[{"frame":1,"pad":{"axes":[2,0,0,0,0,0,0,0]}}]"#).is_err());
+    }
     #[test]
     fn holds_pointer_and_keys_but_not_pulses() {
         let track = InputTrack::parse(br#"[{"frame":2,"down":["mouse_left"],"pressed":["4"],"pointer":[200,330]},{"frame":5,"down":[]}]"#).unwrap();

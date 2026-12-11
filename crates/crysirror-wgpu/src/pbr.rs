@@ -69,6 +69,7 @@ struct VfxResident {
 
 fn vfx_draw_metadata(g: &crysirror_vfx::GpuEmitterFrame) -> crysirror_vfx::EmitterFrame {
     crysirror_vfx::EmitterFrame {
+        draw_stage:g.emitter.spec.draw_stage,root_priority:g.emitter.spec.root_priority,
         screen:None,screen_uvs:None,
         key: g.key,
         system_key: g.system_key,
@@ -257,6 +258,14 @@ struct FrameUniform {
     planar_vp: [[f32;4];4],
     planar_clip: [f32;4],
     planar_mode: [f32;4],
+    material_directional_radiance: [f32;4],
+    fog_noise: [f32;4],
+    snow_rim:[f32;4],
+    snow_scatter:[f32;4],
+    snow_angles:[f32;4],
+    raster_inverse:[[f32;4];4],
+    reduced_fog:[f32;4],
+    post_fog_bank:[[f32;4];6],
 }
 /// Byte offset of the irradiance probes in the shadow-data buffer
 /// (after 64 tile matrices and the virtual shadow page table).
@@ -585,6 +594,8 @@ struct ObjectUniform {
     uv: [f32; 4],
     /// Liquid levels of the four regions (`AnimationState::liquid_levels`).
     liquid: [f32; 4],
+    // Last 16 bytes of the existing 256-byte object stride; unobserved in production.
+    diagnostic: [u32; 4],
 }
 
 struct GpuPrim {
@@ -798,6 +809,12 @@ struct GpuEnv {
     sh: [[f32; 4]; 9],
     _textures: [wgpu::Texture; 2],
 }
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct FogPatternUniform {
+    inverse_vp:[[f32;4];4], view:[[f32;4];4],
+    eye:[f32;4], far_scale:[f32;4], near_scale:[f32;4], far_offset:[f32;4], near_offset:[f32;4],
+}
 struct Targets {
     size: [u32; 2],
     msaa_color: Option<wgpu::TextureView>,
@@ -805,6 +822,7 @@ struct Targets {
     resolved: wgpu::TextureView,
     composite: wgpu::TextureView,
     pre_depth: wgpu::TextureView,
+    dof_targets: Option<[wgpu::TextureView; 2]>,
     transparency_depth: Option<wgpu::TextureView>,
     normal: wgpu::TextureView,
     rt_ao: Option<wgpu::TextureView>,
@@ -818,8 +836,12 @@ struct Targets {
     ssr: wgpu::TextureView,
     pixel_gi: wgpu::TextureView,
     lighting_array: wgpu::TextureView,
+    screen_surface: Option<wgpu::TextureView>,
+    reduced_particles:Option<(wgpu::TextureView,wgpu::TextureView)>,
+    normal_read: wgpu::TextureView,
     lighting_no_planar: wgpu::TextureView,
     planar_color: Option<wgpu::TextureView>,
+    fog_pattern: Option<wgpu::TextureView>,
     prev_hdr: wgpu::TextureView,
     prev_valid: bool,
 }
@@ -868,6 +890,8 @@ pub struct PbrRenderer {
     gi: GiGpu,
     local_shadows: LocalShadows,
     pipelines: SurfacePipelines,
+    screen_surface_pipe: wgpu::RenderPipeline,
+    reduced_pipes:Option<(wgpu::RenderPipeline,crate::vfx_reduced::HalfParticleDepth,crate::vfx_reduced::ReducedParticleComposite)>,
     custom_pipelines: HashMap<String, SurfacePipelines>,
     programs: crate::program::ProgramRenderer,
     program_errors: std::collections::HashSet<String>,
@@ -895,8 +919,13 @@ pub struct PbrRenderer {
     /// Per-draw morphed vertex buffers keyed by draw key: (weights hash, buffer, vertex count).
     morph_buffers: HashMap<u64, (u64, wgpu::Buffer, usize)>,
     ssao_bgl: wgpu::BindGroupLayout,
+    fog_pattern_bgl:wgpu::BindGroupLayout,
+    fog_pattern_pipe:wgpu::RenderPipeline,
+    fog_pattern_image:Option<(u32,String,wgpu::TextureView)> ,
     blur_bgl: wgpu::BindGroupLayout,
     taa_bgl: wgpu::BindGroupLayout,
+    dof_bgl: wgpu::BindGroupLayout,
+    dof_pipes: [wgpu::RenderPipeline; 2],
     ssao_pipe: wgpu::RenderPipeline,
     ssr_bgl: wgpu::BindGroupLayout,
     ssr_pipe: wgpu::RenderPipeline,
@@ -1006,8 +1035,8 @@ fn vertex_layout() -> wgpu::VertexBufferLayout<'static> {
 }
 /// `_AUX` stream of `vs_aux` (location 6).
 fn aux_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 1] = wgpu::vertex_attr_array![6 => Float32x4];
-    wgpu::VertexBufferLayout { array_stride: 16, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
+    const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![6 => Float32x4, 7 => Float32];
+    wgpu::VertexBufferLayout { array_stride: 20, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
 }
 fn skin_layout() -> wgpu::VertexBufferLayout<'static> {
     const ATTRS: [wgpu::VertexAttribute; 2] =
@@ -1933,6 +1962,17 @@ impl PbrRenderer {
                 unfiltered(4),
             ],
         });
+        let dof_bgl = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{
+            label:Some("camera depth of field"),
+            entries:&[uniform_entry(0,frag,false),unfiltered(1),depth_tex(2),unfiltered(3)],
+        });
+        let dof_sh=shader(d,"depth of field",format!("{fs}\n{}",crysirror_shaders::wgsl::DOF));
+        let dof_pipes=["fs_horizontal","fs_vertical"].map(|name|fullscreen("depth of field",&dof_sh,name,&dof_bgl,HDR,None));
+        let fog_pattern_bgl=d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor{
+            label:Some("fog pattern"),entries:&[uniform_entry(0,frag,false),depth_tex(1),float_tex(2),sampler_entry(3,wgpu::SamplerBindingType::Filtering)]
+        });
+        let fog_sh=shader(d,"fog pattern",format!("{fs}\n{}",include_str!("../../crysirror-shaders/wgsl/fog_pattern.wgsl")));
+        let fog_pattern_pipe=fullscreen("fog pattern",&fog_sh,"fs_fog",&fog_pattern_bgl,HDR,None);
         let ao_format = wgpu::TextureFormat::Rgba8Unorm;
         let ssao_pipe = fullscreen("ssao", &ssao_sh, "fs_ssao", &ssao_bgl, ao_format, None);
         let blur_pipe = fullscreen("ssao blur", &ssao_sh, "fs_blur", &blur_bgl, ao_format, None);
@@ -1992,7 +2032,7 @@ impl PbrRenderer {
         let cascade_bufs: Vec<wgpu::Buffer> = (0..CASCADES)
             .map(|_| uniform("cascade light", std::mem::size_of::<ShadowUniform>() as u64))
             .collect();
-        let post_buf = uniform("post", 96);
+        let post_buf = uniform("post", 112);
         let object_capacity = 256;
         let object_buf = uniform("pbr objects", OBJECT_STRIDE * object_capacity);
         let particles = crate::particles::Particles::new(d, HDR, samples)?;
@@ -2113,6 +2153,14 @@ impl PbrRenderer {
             None,
             samples,
         )?;
+        let screen_layout=d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("shared surface lighting"),
+            bind_group_layouts:&[Some(&frame_bgl)],immediate_size:0});
+        let screen_surface_pipe=d.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+            label:Some("shared surface lighting"),layout:Some(&screen_layout),cache:None,
+            vertex:wgpu::VertexState{module:&pipelines.forward_module,entry_point:Some("vs_screen_light"),buffers:&[],compilation_options:Default::default()},
+            fragment:Some(wgpu::FragmentState{module:&pipelines.forward_module,entry_point:Some("fs_screen_light"),targets:&[Some(HDR.into())],compilation_options:Default::default()}),
+            primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,
+        });
         let lines_pipe = line_pipelines(d, &frame_bgl);
         Ok(Self {
             quality,
@@ -2169,10 +2217,10 @@ impl PbrRenderer {
             bound_clips: HashMap::new(),
             spring_states: HashMap::new(),
             morph_buffers: HashMap::new(),
-            ssao_bgl,
+            ssao_bgl, fog_pattern_bgl, fog_pattern_pipe, fog_pattern_image:None,
             blur_bgl,
-            taa_bgl,
-            ssao_pipe,
+            taa_bgl, dof_bgl, dof_pipes,
+            ssao_pipe, screen_surface_pipe, reduced_pipes:None,
             ssr_bgl,
             ssr_pipe,
             blur_pipe,
@@ -2317,6 +2365,7 @@ impl PbrRenderer {
     pub fn set_scene(&mut self, scene: Option<PbrScene>) {
         if scene.is_none() {
             self.gpu_particles.clear();
+            self.fog_pattern_image=None;
             self.models.clear();
             self.model_textures.clear();
             self.overrides.clear();
@@ -2743,9 +2792,12 @@ impl PbrRenderer {
         GpuPrim {
             lod,
             aux: p.aux.as_ref().filter(|a| a.len() == p.vertices.len()).map(|a| {
+                // A negative visibility marks legacy assets without the separate attribute.
+                let stream: Vec<[f32;5]> = a.iter().enumerate().map(|(i, v)|
+                    [v[0],v[1],v[2],v[3],p.baked_sun.as_ref().map_or(-1.,|s| s[i].clamp(0.,1.))]).collect();
                 d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("pbr aux"),
-                    contents: bytemuck::cast_slice(a.as_slice()),
+                    contents: bytemuck::cast_slice(stream.as_slice()),
                     usage: wgpu::BufferUsages::VERTEX,
                 })
             }),
@@ -3230,8 +3282,8 @@ impl PbrRenderer {
         Ok(())
     }
 
-    fn ensure_targets(&mut self, size: [u32; 2], planar:bool) {
-        if self.targets.as_ref().is_some_and(|t| t.size == size && t.planar_color.is_some()==planar) {
+    fn ensure_targets(&mut self, size: [u32; 2], planar:bool, fog_pattern:bool,shared:bool) {
+        if self.targets.as_ref().is_some_and(|t| t.size == size && t.planar_color.is_some()==planar && t.fog_pattern.is_some()==fog_pattern && t.screen_surface.is_some()==shared) {
             return;
         }
         let d = &self.gpu.device;
@@ -3268,7 +3320,7 @@ impl PbrRenderer {
             size: wgpu::Extent3d {
                 width: size[0],
                 height: size[1],
-                depth_or_array_layers: if planar {3} else {2},
+                depth_or_array_layers: 3 + u32::from(planar) + u32::from(fog_pattern) + u32::from(shared),
             },
             mip_level_count: 1,
             sample_count: 1,
@@ -3299,9 +3351,12 @@ impl PbrRenderer {
             msaa_depth: mk("depth msaa", size, DEPTH, self.quality.samples, ra),
             resolved: mk("hdr resolved", size, HDR, 1, rs),
             composite: mk("HDR transparency composite", size, HDR, 1, rs),
+            dof_targets: None, reduced_particles:None,
             pre_depth: mk("prepass depth", size, DEPTH, 1, rs | wgpu::TextureUsages::COPY_SRC),
             transparency_depth: None,
-            normal: mk("view normals", size, HDR, 1, rs),
+            // Reuse the allocation of the pre-existing normal attachment as the
+            // last sampled layer. No extra surface, binding, or copy at 720p.
+            normal: lighting_layer(2+u32::from(planar)+u32::from(fog_pattern)),
             rt_ao: self.hardware_rt.as_ref().map(|_| {
                 mk(
                     "hardware RT AO/visibility",
@@ -3332,6 +3387,12 @@ impl PbrRenderer {
                 dimension:Some(wgpu::TextureViewDimension::D2Array),array_layer_count:Some(2),..Default::default()
             }),
             planar_color:planar.then(||lighting_layer(2)),
+            fog_pattern:fog_pattern.then(||lighting_layer(2+u32::from(planar))),
+            screen_surface:shared.then(||lighting_layer(3+u32::from(planar)+u32::from(fog_pattern))),
+            normal_read:lighting.create_view(&wgpu::TextureViewDescriptor{
+                dimension:Some(wgpu::TextureViewDimension::D2Array),base_array_layer:2+u32::from(planar)+u32::from(fog_pattern),
+                array_layer_count:Some(1),..Default::default()
+            }),
             lighting_array,
             prev_hdr: mk("previous HDR frame", size, HDR, 1, rs),
             prev_valid: false,
@@ -3416,6 +3477,7 @@ impl PbrRenderer {
                 PbrDrawable::Triangles { .. } | PbrDrawable::Lines { .. } | PbrDrawable::Program { .. } => {}
             }
         }
+        if self.programs.surface_frame.is_none(){self.programs.surface_frame=Some(self.frame_bgl.clone());}
         for error in self.programs.prepare(&self.gpu, assets, &scene, self.quality.samples)? {
             if self.program_errors.len() < 256 {
                 self.program_errors.insert(error);
@@ -3614,7 +3676,18 @@ impl PbrRenderer {
         for pipelines in self.custom_pipelines.values_mut() {
             if !pipelines.validation.ready()? { return Err(crate::pipeline::PreparationPending.into()); }
         }
-        self.ensure_targets(canvas,env.planar_reflection.is_some());
+        let pattern=env.fog.as_ref().and_then(|f|f.texture_modulation.as_ref()).filter(|n|n.strength>0.);
+        if let Some(n)=pattern {
+            if !self.fog_pattern_image.as_ref().is_some_and(|(c,p,_)|*c==scene.environment_client && p==&n.texture) {
+                let image=crysirror_image::decode_standard(&assets.read_for(ClientId(scene.environment_client), &n.texture)?)?;
+                // The post texture is a scalar data texture, not a colour map.
+                let mips=cpu::mip_chain(image.width,image.height,image.rgba,false);
+                let (_,v)=Self::upload_rgba(&self.gpu,image.width,image.height,&mips,false);
+                self.fog_pattern_image=Some((scene.environment_client,n.texture.clone(),v));
+            }
+        } else {self.fog_pattern_image=None;}
+        let fog_size=canvas.map(|n|n.div_ceil(8));
+        self.ensure_targets(canvas,env.planar_reflection.is_some(),pattern.is_some(),env.screen_surface_lighting);
 
         // Flat drawables get transient buffers/materials for this frame.
         let mut flat: Vec<(GpuPrim, GpuMaterial)> = Vec::new();
@@ -3641,6 +3714,7 @@ impl PbrRenderer {
             morph: bool,
         }
         let mut palettes: Vec<[[f32; 4]; 4]> = Vec::new();
+        let mut diffuse_probe_words = Vec::<u32>::new();
         let mut next_prev_palettes: HashMap<u64, Vec<[[f32; 4]; 4]>> = HashMap::new();
         // Morph targets: (draw key, weights hash, blended vertices to upload).
         let mut morph_uploads: Vec<(u64, u64, Vec<cpu::PbrVertex>)> = Vec::new();
@@ -3661,13 +3735,21 @@ impl PbrRenderer {
             let obj = objects.len() as u32;
             let prev_model = *self.prev_models.get(&inst.key).unwrap_or(&inst.matrix);
             next_prev_models.insert(inst.key, inst.matrix);
+            // Fragment-visible clustered-light storage already exists on downlevel
+            // renderers. Only instances with an authored local probe append words.
+            let probe_slot = if let Some(sh) = &inst.diffuse_probe {
+                let slot = diffuse_probe_words.len() as u32 + 1;
+                diffuse_probe_words.extend(sh.iter().flatten().map(|v| v.to_bits()));
+                slot
+            } else { 0 };
             objects.push(ObjectUniform {
                 model: inst.matrix,
                 normal: m.inverse().transpose().to_cols_array_2d(),
                 prev_model,
-                skin: [0; 4],
+                skin: [0,0,0,probe_slot],
                 uv: [0.; 4],
                 liquid: [0.; 4],
+                diagnostic: [0;4],
             });
             let grow = |b: (Vec3, Vec3), lo: &mut Vec3, hi: &mut Vec3| {
                 for i in 0..8 {
@@ -3762,6 +3844,17 @@ impl PbrRenderer {
                     let global = poses
                         .remove(&inst.key)
                         .context("prepared animation pose missing")?;
+                    // Optional actual evaluated bones, not bind locations or character proxies.
+                    static POSE_PROBE_DIR:std::sync::OnceLock<Option<std::path::PathBuf>>=std::sync::OnceLock::new();
+                    if let Some(dir)=POSE_PROBE_DIR.get_or_init(||std::env::var_os("ND_POSE_PROBE_DIR").map(Into::into)){
+                        let bones:Vec<_>=model.nodes.iter().zip(&global).filter(|(n,_)|
+                            ["pelvis","spine","neck","head","hand","forearm","elbow","knee","calf","foot","ankle",
+                             "hip","thigh","clavicle","chest","wrist","upperarm"].iter().any(|part|n.name.to_lowercase().contains(part)))
+                            .map(|(n,t)|(&n.name,(m* *t).transform_point3(Vec3::ZERO).to_array())).collect();
+                        if !bones.is_empty() && let Ok(b)=serde_json::to_vec(&bones){
+                            let _=std::fs::write(std::path::PathBuf::from(dir).join(format!("bones-{}.json",inst.key as u32)),b);
+                        }
+                    }
                     // Subtrees of hidden nodes are not drawn.
                     let mut skip = vec![false; model.nodes.len()];
                     if !hidden.is_empty() {
@@ -3814,6 +3907,7 @@ impl PbrRenderer {
                             palettes.extend_from_slice(&prev_pal);
                             next_prev_palettes.insert(sub, pal);
                         }
+                        skin[3] = probe_slot;
                         let obj = objects.len() as u32;
                         let blend = base_blend.iter().find(|(n, _)| *n == node.name).map_or(0., |(_, w)| *w);
                         let [u, v] = uv_offsets.iter().find(|(n, _)| *n == node.name).map_or([0.; 2], |(_, uv)| *uv);
@@ -3825,8 +3919,15 @@ impl PbrRenderer {
                             skin,
                             uv,
                             liquid: liquid_levels.iter().find(|(n, _)| *n == node.name).map_or([0.; 4], |(_, l)| *l),
+                            diagnostic:[0;4],
                         });
                         for (pi, p) in self.models[&key].meshes[mesh].iter().enumerate() {
+                            // Per-subset authored shadow proxies still cast but must not write
+                            // the colour/prepass, probes or reflections. Entity-level Off wins.
+                            let casting = if self.models[&key].cpu.materials[p.material].shadow_only {
+                                if !inst.shadow_casting.casts() { continue; }
+                                crysirror_scene::components::ShadowCasting::Only
+                            } else { inst.shadow_casting };
                             let dk = draw_key(sub, pi as u64);
                             let mut morph = false;
                             if let Some(cp) = model.meshes.get(mesh).and_then(|m| m.get(pi)) {
@@ -3866,7 +3967,7 @@ impl PbrRenderer {
                             }
                             draws.push(DrawRef {
                                 raster: RasterPolicy::default(),
-                                casting: inst.shadow_casting,
+                                casting,
                                 key: dk,
                                 override_key: if opacity.is_some() || tone_mapped.is_some() {
                                     Some(Self::fade_key(&key, p.material, opacity, tone_mapped))
@@ -4061,6 +4162,7 @@ impl PbrRenderer {
                     0
                 };
                 out.push(crate::rt_pbr::PbrRtDraw {
+                    ray_mask: u8::from(draw.casting.casts()) | (u8::from(draw.casting.visible()) << 1),
                     geometry: if dynamic {
                         hash(("dynamic", draw.key))
                     } else {
@@ -4090,6 +4192,19 @@ impl PbrRenderer {
         } else {
             None
         };
+        if let Some(dir)=hdr_probe::draw_table_dir(scene.time) {
+            use std::fmt::Write;
+            let mut table=String::from("id\tmodel\tmesh\tprimitive\tmaterial\tflat\tobject\n");
+            for (i,d) in draws.iter_mut().enumerate() {
+                let id=i as u32+1;
+                let mut u=objects[d.object as usize];
+                u.diagnostic=[id,0,0,0];
+                let mat=d.model.as_ref().and_then(|k|self.models.get(k)).and_then(|m|m.meshes.get(d.mesh as usize)).and_then(|m|m.get(d.prim)).map(|p|p.material);
+                let _=writeln!(table,"{id}\t{}\t{}\t{}\t{mat:?}\t{}\t{}",d.model.as_deref().unwrap_or("flat"),d.mesh,d.prim,d.flat,d.object);
+                d.object=objects.len() as u32;objects.push(u);
+            }
+            let _=std::fs::write(dir.join("draws.tsv"),table);
+        }
         // Object uniforms with dynamic offsets.
         if objects.len() as u64 > self.object_capacity {
             self.object_capacity = (objects.len() as u64).next_power_of_two();
@@ -4356,6 +4471,9 @@ impl PbrRenderer {
             prev_split = *split;
         }
         let e = self.env.as_ref().unwrap();
+        // Keep ordinary MSAA for world geometry. Reduced particles and the post-
+        // resolve foreground use independent single-sample raster pipelines.
+        let reduced_edge=env.reduced_particle_edge.filter(|x|x.is_finite() && *x>=0. && !self.photo_alpha && hdr_probe::surface_channel(scene.time)==0. && !hdr_probe::geometry_only(scene.time));
         let mut fu = FrameUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: inv_vp.to_cols_array_2d(),
@@ -4450,7 +4568,22 @@ impl PbrRenderer {
             },
             // y/z: the tone mapping and exposure materials exempt from it undo.
             planar_vp:mirrored.map_or(Mat4::IDENTITY, |(_,m,_)|proj*m).to_cols_array_2d(),
-            planar_clip:[0.;4],planar_mode:[if mirrored.is_some(){1.}else{0.},0.,0.,0.],
+            planar_clip:[0.;4],planar_mode:[if mirrored.is_some(){1.}else{0.},0.,hdr_probe::surface_channel(scene.time),f32::from(env.screen_surface_lighting)],
+            material_directional_radiance: env.material_directional_radiance.map_or([0.;4],|[r,g,b]|[r,g,b,1.]),
+            snow_rim:env.snow_sheen.map_or([0.;4],|s|[s.rim[0],s.rim[1],s.rim[2],0.]),
+            snow_scatter:env.snow_sheen.map_or([0.;4],|s|[s.scatter[0],s.scatter[1],s.scatter[2],0.]),
+            raster_inverse:view_proj.inverse().to_cols_array_2d(),
+            reduced_fog:[f32::from(reduced_edge.is_some()),f32::from(reduced_edge.is_some() && env.post_fog_layers.is_some()),0.,0.],
+            post_fog_bank:env.post_fog_layers.map_or([[0.;4];6],|p|[
+                p.range,p.density,[p.color[0],p.color[1],p.color[2],0.],
+                [p.floor_height[0],p.floor_height[1],0.,0.],p.remote_range,
+                [p.remote_color[0],p.remote_color[1],p.remote_color[2],p.remote_density]]),
+            snow_angles:env.snow_sheen.map_or([0.;4],|s|{
+                let [a,b,c,d]=s.cosines;
+                let inv=|v:f32|if v.abs()>1e-6 {v.recip()}else{0.};
+                [inv(b-a),-a*inv(b-a),inv(d-c),-c*inv(d-c)]
+            }),
+            fog_noise:pattern.map_or([0.;4],|n|[n.strength,fog_size[0] as f32,fog_size[1] as f32,2.+u32::from(env.planar_reflection.is_some()) as f32]),
             baked_lighting: [env.baked_vertex_scale, match env.tonemap {
                 Tonemap::PbrNeutral => 0.,
                 Tonemap::Aces => 1.,
@@ -4864,7 +4997,7 @@ impl PbrRenderer {
         }
         fu.clusters[2] = clusters.lights.len() as f32;
         self.light_bufs
-            .upload_with_normals(&self.gpu.device, &self.gpu.queue, &clusters, &self.projected_normal_words,self.projected_normal_revision);
+            .upload_with_normals(&self.gpu.device, &self.gpu.queue, &clusters, &self.projected_normal_words,self.projected_normal_revision, &diffuse_probe_words);
         self.gpu
             .queue
             .write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&fu));
@@ -4908,7 +5041,7 @@ impl PbrRenderer {
                 0.,
                 grading.contrast,
                 grading.saturation,
-                0.,
+                grading.pre_filter_desaturation,
                 0.,
                 curve[0][0],
                 curve[0][1],
@@ -4918,12 +5051,42 @@ impl PbrRenderer {
                 curve[1][1],
                 curve[1][2],
                 curve[1][3],
+                grading.color_offset[0],
+                grading.color_offset[1],
+                grading.color_offset[2],
+                0.,
             ]),
         );
 
         let d = &self.gpu.device;
         let late_writer = draws.iter().any(|r| r.raster.queue.is_some_and(|q| q.order > 2500 && q.depth_write));
+        if reduced_edge.is_some() && self.reduced_pipes.is_none(){
+            let screen_layout=d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor{label:Some("reduced particle fog"),bind_group_layouts:&[Some(&self.frame_bgl)],immediate_size:0});
+        let reduced_fog_pipe=d.create_render_pipeline(&wgpu::RenderPipelineDescriptor{
+            label:Some("reduced target initial fog"),layout:Some(&screen_layout),cache:None,
+            vertex:wgpu::VertexState{module:&self.pipelines.forward_module,entry_point:Some("vs_screen_light"),buffers:&[],compilation_options:Default::default()},
+            fragment:Some(wgpu::FragmentState{module:&self.pipelines.forward_module,entry_point:Some("fs_reduced_scene_fog"),targets:&[Some(HDR.into())],compilation_options:Default::default()}),
+            primitive:Default::default(),depth_stencil:None,multisample:Default::default(),multiview_mask:None,
+        });
+        let reduced_depth_pipe=crate::vfx_reduced::HalfParticleDepth::new(d);
+        let reduced_resolve_pipe=crate::vfx_reduced::ReducedParticleComposite::new(d,HDR,1);
+            self.reduced_pipes=Some((reduced_fog_pipe,reduced_depth_pipe,reduced_resolve_pipe));
+        }
         let targets = self.targets.as_mut().unwrap();
+        if reduced_edge.is_some() && targets.reduced_particles.is_none() {
+            let size=wgpu::Extent3d{width:targets.size[0].div_ceil(2),height:targets.size[1].div_ceil(2),depth_or_array_layers:1};
+            let mk=|label,format|d.create_texture(&wgpu::TextureDescriptor{label:Some(label),size,mip_level_count:1,sample_count:1,dimension:wgpu::TextureDimension::D2,format,usage:wgpu::TextureUsages::RENDER_ATTACHMENT|wgpu::TextureUsages::TEXTURE_BINDING|hdr_probe::copy_usage(),view_formats:&[]}).create_view(&Default::default());
+            targets.reduced_particles=Some((mk("reduced scene fog and particles",HDR),mk("reduced scene depth",DEPTH)));
+        } else if reduced_edge.is_none() {targets.reduced_particles=None;}
+        self.particles.configure_reduced(d,targets.reduced_particles.as_ref().map(|(_,z)|z));
+        let dof=env.depth_of_field.filter(|opt|opt.active());
+        if dof.is_some() && targets.dof_targets.is_none() {
+            targets.dof_targets=Some(["depth of field horizontal","depth of field resolved"].map(|name|d.create_texture(&wgpu::TextureDescriptor{
+                label:Some(name),size:targets.pre_depth.texture().size(),mip_level_count:1,sample_count:1,
+                dimension:wgpu::TextureDimension::D2,format:HDR,
+                usage:wgpu::TextureUsages::TEXTURE_BINDING|wgpu::TextureUsages::RENDER_ATTACHMENT,view_formats:&[],
+            }).create_view(&Default::default())));
+        } else if dof.is_none() { targets.dof_targets=None; }
         if late_writer && targets.transparency_depth.is_none() {
             let texture = d.create_texture(&wgpu::TextureDescriptor {
                 label: Some("transparent forward depth"),
@@ -4952,6 +5115,10 @@ impl PbrRenderer {
                 camera: Vec3::from_array(cam.eye),
                 viewport: canvas,
                 time: scene.time,
+                particle_tint: env.particle_tint.unwrap_or([1.;3]),
+                particle_ambient_tint: env.particle_ambient_tint.unwrap_or([1.;3]),
+                particle_field_lighting:env.particle_field_lighting,
+                particle_layer_distances:env.particle_layer_distances,
                 fog_color: fog.map_or([0.; 3], |f| f.color),
                 fog: fog.map_or([0.; 4], |f| match f.model {
                     // Smoothstep: active flag, end distance, unused, start.
@@ -5069,7 +5236,7 @@ impl PbrRenderer {
         }
         self.morph_buffers.retain(|k, _| morph_live.contains(k));
         // Do not bind the writable prepass attachment as a sampled texture.
-        let pre_frame_bind = frame_bind_for(&self.cascade_layers[0]);
+        let pre_frame_bind = frame_bind_with(&self.cascade_layers[0],&self.frame_buf,&self.light_bufs,&t.lighting_no_planar);
         let morph_buffers = &self.morph_buffers;
         let vertex_buffer = |r: &DrawRef, p: &'_ GpuPrim| -> wgpu::Buffer {
             if r.morph {
@@ -5976,6 +6143,29 @@ impl PbrRenderer {
                 vsm_marked = Some(centers.clone());
             }
         }
+        // The reduced fog-pattern resolve consumes the opaque depth prepass.
+        // A separate layer of the existing lighting array avoids an additional
+        // sampled texture in the forward stage (already at the 16-slot limit).
+        if let (Some(pattern),Some(dst),Some((_,_,texture)))=(pattern,&t.fog_pattern,&self.fog_pattern_image) {
+            let scale=|v:[f32;3]| [1./v[0],1./v[1],1./v[2],0.];
+            let offset=|v:[f32;3],s:[f32;3]|[v[0]*scene.time/s[0],v[1]*scene.time/s[1],v[2]*scene.time/s[2],0.];
+            let u=FogPatternUniform{inverse_vp:view_proj.inverse().to_cols_array_2d(),view:view.to_cols_array_2d(),
+                eye:[cam.eye[0],cam.eye[1],cam.eye[2],pattern.near_fade],
+                far_scale:scale(pattern.far_range),near_scale:scale(pattern.near_range),
+                far_offset:offset(pattern.far_velocity,pattern.far_range),near_offset:offset(pattern.near_velocity,pattern.near_range)};
+            let ub=d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("fog pattern"),contents:bytemuck::bytes_of(&u),usage:wgpu::BufferUsages::UNIFORM});
+            let bind=d.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("fog pattern"),layout:&self.fog_pattern_bgl,entries:&[
+                wgpu::BindGroupEntry{binding:0,resource:ub.as_entire_binding()},
+                wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(&t.pre_depth)},
+                wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(texture)},
+                wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::Sampler(&self.material_sampler)}]});
+            let mut pass=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("fog pattern"),multiview_mask:None,
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:dst,depth_slice:None,resolve_target:None,
+                    ops:wgpu::Operations{load:wgpu::LoadOp::Clear(wgpu::Color::BLACK),store:wgpu::StoreOp::Store}})],
+                depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None});
+            pass.set_viewport(0.,0.,fog_size[0] as f32,fog_size[1] as f32,0.,1.);
+            pass.set_pipeline(&self.fog_pattern_pipe);pass.set_bind_group(0,&bind,&[]);pass.draw(0..3,0..1);
+        }
         // 3. SSAO + blur.
         {
             let ubuf = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -6218,12 +6408,28 @@ impl PbrRenderer {
             });
             simple_pass(encoder, "ssr", &t.ssr, &self.ssr_pipe, &bind);
         }
+        // The producer sees the existing normal attachment as a one-layer
+        // array. Never bind a sampled view overlapping the writable resolve.
+        if let Some(dst)=&t.screen_surface {
+            let source=frame_bind_with(&t.pre_depth,&self.frame_buf,&self.light_bufs,&t.normal_read);
+            simple_pass(encoder,"local irradiance + solar visibility",dst,&self.screen_surface_pipe,&source);
+        }
         // Program draws that receive sun shadows sample them screen-space.
         if self.programs.needs_shadow_mask() {
             self.programs.bind_shadow_mask(&self.gpu, encoder, &self.frame_bgl, &frame_bind, t.pre_depth.texture().size())?;
         }
         // 4. Opaque + sky, with an HDR resolve when multisampling is enabled.
-        self.particles.render_coverage_layer(d, encoder, &t.pre_depth);
+        if let Some((low,z))=&t.reduced_particles {
+            let (fog,depth,_) = self.reduced_pipes.as_ref().expect("selected reduced mode");
+            depth.encode(d,encoder,&t.pre_depth,z)?;
+            let source=frame_bind_for(z);
+            simple_pass(encoder,"write fog before reduced particles",low,fog,&source);
+            let mut lp=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("far / middle / near world particles"),
+                color_attachments:&[Some(wgpu::RenderPassColorAttachment{view:low,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}})],
+                depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:z,depth_ops:None,stencil_ops:None}),
+                timestamp_writes:None,occlusion_query_set:None,multiview_mask:None});
+            self.particles.draw_bucket_range(&mut lp,1);
+        } else {self.particles.render_coverage_layer(d, encoder, &t.pre_depth);}
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 multiview_mask: None,
@@ -6305,13 +6511,27 @@ impl PbrRenderer {
                 pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                 draw_prim!(pass, r, p, 0);
             }
-            self.programs.draw(&mut pass, false);
+            self.programs.draw(&mut pass, false,&frame_bind);
             if env.show_sky {
                 pass.set_pipeline(&self.sky);
                 pass.set_bind_group(0, &frame_bind, &[]);
                 pass.draw(0..3, 0..1);
             }
-            self.particles.draw(&mut pass);
+            // A surface readback must not mix translucent particle radiance into
+            // albedo, world coordinates, or the measured shadow visibility.
+            if hdr_probe::surface_channel(scene.time) == 0. && !hdr_probe::geometry_only(scene.time) {
+                if reduced_edge.is_some(){self.particles.draw_bucket_range(&mut pass,0);}
+                else {self.particles.draw(&mut pass);}
+            }
+        }
+        if let (Some(edge),Some((low,z)))=(reduced_edge,&t.reduced_particles) {
+            let (_,_,resolve)=self.reduced_pipes.as_ref().expect("selected reduced mode");
+            let source=resolve.bind(d,low,&t.pre_depth,z,edge)?;
+            let color=||Some(wgpu::RenderPassColorAttachment{view:&t.resolved,depth_slice:None,resolve_target:None,ops:wgpu::Operations{load:wgpu::LoadOp::Load,store:wgpu::StoreOp::Store}});
+            {let mut rp=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("composite reduced fog and world effects"),color_attachments:&[color()],depth_stencil_attachment:None,timestamp_writes:None,occlusion_query_set:None,multiview_mask:None});
+                resolve.draw(&mut rp,&source);}
+            {let mut rp=encoder.begin_render_pass(&wgpu::RenderPassDescriptor{label:Some("full resolution foreground effects"),color_attachments:&[color()],depth_stencil_attachment:Some(wgpu::RenderPassDepthStencilAttachment{view:&t.pre_depth,depth_ops:None,stencil_ops:None}),timestamp_writes:None,occlusion_query_set:None,multiview_mask:None});
+                self.particles.draw_bucket_range(&mut rp,2);}
         }
         // 5. TAA resolve into the history ping-pong.
         let write = (self.frame_index % 2) as usize;
@@ -6385,6 +6605,14 @@ impl PbrRenderer {
                 &self.copy_hdr,
                 &bind,
             );
+            // Later blended world draws must still be fogged at *their own*
+            // depth; the earlier half-resolution layer only covers opaque depth.
+            let transparent_bind=reduced_edge.map(|_|{
+                let mut f=fu;f.reduced_fog=[0.;4];
+                let b=d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("late-surface fog frame"),contents:bytemuck::bytes_of(&f),usage:wgpu::BufferUsages::UNIFORM});
+                frame_bind_with(&t.pre_depth,&b,&self.light_bufs,&t.lighting_array)
+            });
+            let transparent_frame=transparent_bind.as_ref().unwrap_or(&frame_bind);
             self.programs.bind_scene(&self.gpu, encoder, hdr_out, &t.pre_depth, t.pre_depth.texture().size());
             let depth_attachment = if let Some(writable) = &t.transparency_depth {
                 let source = t.pre_depth.texture();
@@ -6411,7 +6639,7 @@ impl PbrRenderer {
                     timestamp_writes: None,
                     occlusion_query_set: None,
                 });
-                pass.set_bind_group(0, &frame_bind, &[]);
+                pass.set_bind_group(0, transparent_frame, &[]);
                 for r in transparent_draws {
                     let (p, mat, double, alpha, pipelines) = get(r);
                     let mode = match alpha {
@@ -6444,7 +6672,7 @@ impl PbrRenderer {
                     pass.set_vertex_buffer(0, vertex_buffer(r, p).slice(..));
                     draw_prim!(pass, r, p, 0);
                 }
-                self.programs.draw(&mut pass, true);
+                self.programs.draw(&mut pass, true,transparent_frame);
                 // Lines after the blended stage: depth-tested, then overlays.
                 for (list, overlay) in [(&lines, false), (&overlay_lines, true)] {
                     if list.is_empty() {
@@ -6462,6 +6690,8 @@ impl PbrRenderer {
             }
             &t.composite
         };
+        let warped=self.particles.encode_heat(d,encoder,hdr_out,&t.pre_depth)?;
+        let hdr_out=warped.as_ref().unwrap_or(hdr_out);
         // 5b. Keep this frame's HDR color for next frame's reflections.
         let reflections = env.reflections.is_some();
         if reflections {
@@ -6642,6 +6872,27 @@ impl PbrRenderer {
             self.exposure.valid = false;
             self.exposure.last_time = None;
         }
+        // Optics operate on the scene, including transparent scene draws, not on
+        // composited HUD. The thresholded bloom pyramid and exposure meter remain separate.
+        let camera_hdr=if let (Some(opt),Some(views))=(dof,t.dof_targets.as_ref()){
+            let mut packed=[0f32;24];
+            packed[..4].copy_from_slice(&opt.distances);
+            packed[4..6].copy_from_slice(&opt.strengths);
+            packed[8..12].copy_from_slice(&[proj.z_axis.z,proj.w_axis.z,proj.z_axis.w,proj.w_axis.w]);
+            packed[12..21].copy_from_slice(&opt.kernel);
+            let ub=d.create_buffer_init(&wgpu::util::BufferInitDescriptor{label:Some("camera focus curve"),contents:bytemuck::cast_slice(&packed),usage:wgpu::BufferUsages::UNIFORM});
+            for j in 0..2 {
+                let source=if j==0 {hdr_out}else{&views[0]};
+                let bind=d.create_bind_group(&wgpu::BindGroupDescriptor{label:Some("camera focus"),layout:&self.dof_bgl,entries:&[
+                    wgpu::BindGroupEntry{binding:0,resource:ub.as_entire_binding()},
+                    wgpu::BindGroupEntry{binding:1,resource:wgpu::BindingResource::TextureView(source)},
+                    wgpu::BindGroupEntry{binding:2,resource:wgpu::BindingResource::TextureView(&t.pre_depth)},
+                    wgpu::BindGroupEntry{binding:3,resource:wgpu::BindingResource::TextureView(hdr_out)},
+                ]});
+                run(encoder,&views[j],&self.dof_pipes[j],&bind,wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT));
+            }
+            &views[1]
+        } else {hdr_out};
         // 7. Tonemap into the caller's target.
         let post_bind = d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("tonemap"),
@@ -6653,7 +6904,7 @@ impl PbrRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(hdr_out),
+                    resource: wgpu::BindingResource::TextureView(camera_hdr),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -6693,7 +6944,14 @@ impl PbrRenderer {
             pass.set_bind_group(0, &post_bind, &[]);
             pass.draw(0..3, 0..1);
         }
-        hdr_probe::record(d, encoder, scene.time, &[("scene", hdr_out), ("opaque", &t.resolved), ("bloom", &t.bloom[0].0), ("meter", &self.exposure.state[self.exposure.current].1), ("final", target)]);
+        if hdr_probe::enabled() {
+            let normal_layer=2+u32::from(env.planar_reflection.is_some())+u32::from(pattern.is_some());
+            let mut views=vec![("scene",hdr_out,0),("opaque",&t.resolved,0),("bloom",&t.bloom[0].0,0),("meter",&self.exposure.state[self.exposure.current].1,0),("final",target,0),("pre-normal",&t.normal,normal_layer)];
+            if let Some(light)=&t.screen_surface{views.push(("surface-diffuse-sun",light,normal_layer+1));}
+            if let Some(field)=self.particles.heat_probe(){views.push(("effect-heat-field",field,0));}
+            if let Some((low,z))=&t.reduced_particles{views.push(("fog-particles-rgba",low,0));views.push(("particle-half-depth",z,0));}
+            hdr_probe::record(d,encoder,scene.time,&views);
+        }
         // History for the next frame.
         self.targets.as_mut().unwrap().history_valid = env.temporal_aa;
         self.targets.as_mut().unwrap().prev_valid = reflections;
@@ -6824,6 +7082,7 @@ fn fog_model(f: &crysirror_scene::view::Fog) -> f32 {
     match f.model {
         crysirror_scene::view::FogModel::Exponential => 0.,
         crysirror_scene::view::FogModel::Gaussian => 1.,
+        crysirror_scene::view::FogModel::GaussianViewDepth => 3.,
         crysirror_scene::view::FogModel::Smoothstep => 2.,
     }
 }

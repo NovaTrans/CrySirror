@@ -22,6 +22,7 @@ fn original(
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    install_mass(vm, e);
     props::table(
         vm,
         e,
@@ -341,6 +342,83 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+}
+
+/// Mass distribution: script-set centre of mass and inertia replace the
+/// collider-implied values until the Reset calls; `SetDensity` sets the
+/// mass from the colliders' volume.
+fn install_mass(vm: &mut Runtime, e: &Shared) {
+    use crate::managed::Value as M;
+    use crate::native::math::f32_arg;
+    let floats = |v: &[f32]| M::Floats(v.to_vec());
+    for (new, old) in [("set_centerOfMass_Injected", "INTERNAL_set_centerOfMass")] {
+        on(vm, e, OWNER, &[new, old], 1, false, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let c = e.layouts.vec3(vm, &a[1])?;
+            props::update_fields(e, id, |f| {
+                props::set_field(f, "m_CenterOfMass", floats(&c.to_array()));
+                props::set_field(f, "m_ImplicitCom", M::Bool(false));
+            })?;
+            Ok(None)
+        });
+    }
+    on(vm, e, OWNER, &["set_inertiaTensor_Injected", "INTERNAL_set_inertiaTensor"], 1, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let i = e.layouts.vec3(vm, &a[1])?.max(Vec3::ZERO);
+        let r = access(e, vm, id, |w, b, _| w.local_mass(b.handle).map_err(anyhow_err))?.inertia_rotation;
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_InertiaTensor", floats(&i.to_array()));
+            if props::field(f, "m_InertiaRotation").is_none() {
+                props::set_field(f, "m_InertiaRotation", floats(&r.to_array()));
+            }
+            props::set_field(f, "m_ImplicitTensor", M::Bool(false));
+        })?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["set_inertiaTensorRotation_Injected", "INTERNAL_set_inertiaTensorRotation"], 1, false, move |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let r = e.layouts.quat(vm, &a[1])?.normalize();
+        let i = access(e, vm, id, |w, b, _| w.local_mass(b.handle).map_err(anyhow_err))?.inertia;
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_InertiaRotation", floats(&r.to_array()));
+            if props::field(f, "m_InertiaTensor").is_none() {
+                props::set_field(f, "m_InertiaTensor", floats(&i.to_array()));
+            }
+            props::set_field(f, "m_ImplicitTensor", M::Bool(false));
+        })?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["get_inertiaTensor_Injected", "INTERNAL_get_inertiaTensor"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let m = access(e, vm, id, |w, b, _| w.local_mass(b.handle).map_err(anyhow_err))?;
+        e.layouts.put_vec3(vm, &a[1], m.inertia)?;
+        Ok(None)
+    });
+    on(vm, e, OWNER, &["get_inertiaTensorRotation_Injected", "INTERNAL_get_inertiaTensorRotation"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let m = access(e, vm, id, |w, b, _| w.local_mass(b.handle).map_err(anyhow_err))?;
+        e.layouts.put_quat(vm, &a[1], m.inertia_rotation)?;
+        Ok(None)
+    });
+    for (field, names) in [("m_ImplicitCom", ["ResetCenterOfMass", "INTERNAL_CALL_ResetCenterOfMass"]), ("m_ImplicitTensor", ["ResetInertiaTensor", "INTERNAL_CALL_ResetInertiaTensor"])] {
+        original(vm, e, names[0], names[1], 0, move |e, _, a| {
+            let id = e.world()?.id(&a[0])?;
+            props::update_fields(e, id, |f| props::set_field(f, field, M::Bool(true)))?;
+            Ok(None)
+        });
+    }
+    original(vm, e, "SetDensity", "INTERNAL_CALL_SetDensity", 1, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let density = f32_arg(&a[1])?;
+        if !density.is_finite() || density <= 0. {
+            return Ok(None);
+        }
+        let volume = access(e, vm, id, |w, b, _| w.collider_volume(b.handle).map_err(anyhow_err))?;
+        if volume > 0. {
+            props::update_fields(e, id, |f| props::set_field(f, "m_Mass", M::Float(f64::from(density * volume))))?;
+        }
+        Ok(None)
+    });
 }
 
 fn install_bounds_and_explosions(vm: &mut Runtime, e: &Shared) {

@@ -8,6 +8,25 @@ use anyhow::{Result, ensure};
 use glam::Vec3;
 use rapier3d::prelude::{Isometry, Ray, SharedShape};
 
+/// Sweep a sphere over one already broad-phase-selected triangle. The return
+/// fraction is relative to `delta`, not a world distance. Unlike constructing a
+/// temporary TriMesh per candidate, both the ball and triangle are stack values.
+pub fn sweep_ball_triangle(from: Vec3, delta: Vec3, radius: f32, vertices: [Vec3; 3], max_t: f32) -> Result<Option<(f32,Vec3)>> {
+    use rapier3d::parry::{query::{cast_shapes,PointQuery,ShapeCastOptions},shape::{Ball,Triangle}};
+    let [a,b,c]=vertices;
+    let tri=Triangle::new(point(a),point(b),point(c));
+    let near=vec3(tri.project_local_point(&point(from),false).point.coords);
+    let gap=from-near;
+    if gap.length_squared()<=radius*radius {
+        let n=gap.try_normalize().unwrap_or_else(||(b-a).cross(c-a).normalize_or_zero());
+        return Ok((n.dot(delta)<0.).then_some((0.,n)));
+    }
+    let pose=Isometry::translation(from.x,from.y,from.z);
+    let hit=cast_shapes(&pose,&vector(delta),&Ball::new(radius),&Isometry::identity(),&vector(Vec3::ZERO),&tri,
+        ShapeCastOptions::with_max_time_of_impact(max_t)).map_err(|_|anyhow::anyhow!("unsupported ball-triangle sweep"))?;
+    Ok(hit.map(|h|(h.time_of_impact,vec3(*h.normal2))))
+}
+
 #[derive(Clone)]
 pub struct ShapeQuery {
     shape: SharedShape,

@@ -196,3 +196,50 @@ fn installed_request_uses_scoped_http_and_exposes_protocol_failure() -> Result<(
     }
     Ok(())
 }
+
+/// DownloadHandlerTexture decodes a fetched PNG; DownloadHandlerFile writes
+/// the body to a guest save file.
+#[test]
+#[ignore = "UNITY_MONO_DATA and UNITY_QA_STATE point to an installed 2019.4 game and isolated storage"]
+fn installed_texture_and_file_download_handlers() -> Result<()> {
+    let (live, _) = super::installed_profiles::boot("web-handlers")?;
+    let e = &live.session.as_ref().context("Mono session")?.engine;
+    let mut vm = live.domain.lock()?;
+    let surface = crysirror_image::ImageSurface { width: 3, height: 2, rgba: vec![255; 3 * 2 * 4] };
+    let png = crysirror_image::encode_png_channels(&surface, crysirror_image::PngChannels::Rgba)?;
+    let source = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Save, "web/img.png")?;
+    e.storage.write_atomic(&source, &png)?;
+    let url = || -> String { "file:///C:/save/web/img.png".into() };
+    // Texture.
+    let tex_req_ty = e.managed_type(&vm, "UnityEngine.Networking.UnityWebRequestTexture")?;
+    let get_texture = vm.find_method_by_signature(&tex_req_ty, "GetTexture", &[TypeHandle::builtin(14)])?;
+    let u = Value::Object(vm.string(&url())?);
+    let req = vm.invoke(get_texture, &[u])?.context("GetTexture")?;
+    let _root = vm.root(req.as_object()?)?;
+    let ty = e.managed_type(&vm, "UnityEngine.Networking.UnityWebRequest")?;
+    run_request(e, &mut vm, &ty, &req, &mut |_| panic!("file URL escaped to HTTP transport"))?;
+    let dh_ty = e.managed_type(&vm, "UnityEngine.Networking.DownloadHandlerTexture")?;
+    let content = vm.find_method_by_signature(&dh_ty, "GetContent", &[ty.clone()])?;
+    let texture = vm.invoke(content, &[req.clone()])?.context("texture")?;
+    let tex_ty = e.managed_type(&vm, "UnityEngine.Texture")?;
+    let width = vm.find_method_by_signature(&tex_ty, "get_width", &[])?;
+    ensure!(vm.invoke(width, &[texture])? == Some(Value::I32(3)), "decoded texture width");
+    // File.
+    let file_ty = e.managed_type(&vm, "UnityEngine.Networking.DownloadHandlerFile")?;
+    let handler = vm.new_object(&file_ty)?;
+    let _h = vm.root(handler)?;
+    let ctor = vm.find_method_by_signature(&file_ty, ".ctor", &[TypeHandle::builtin(14)])?;
+    let target = Value::Object(vm.string("C:/save/web/copy.png")?);
+    vm.invoke(ctor, &[Value::Object(handler), target])?;
+    let get = vm.find_method_by_signature(&ty, "Get", &[TypeHandle::builtin(14)])?;
+    let u = Value::Object(vm.string(&url())?);
+    let req = vm.invoke(get, &[u])?.context("Get")?;
+    let _r2 = vm.root(req.as_object()?)?;
+    let set = vm.find_method_by_signature(&ty, "set_downloadHandler", &[e.managed_type(&vm, "UnityEngine.Networking.DownloadHandler")?])?;
+    vm.invoke(set, &[req.clone(), Value::Object(handler)])?;
+    run_request(e, &mut vm, &ty, &req, &mut |_| panic!("file URL escaped to HTTP transport"))?;
+    let copy = crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Save, "web/copy.png")?;
+    let reader = e.storage.open_read(&copy)?;
+    ensure!(crysirror_resource::io::read_all(reader.as_ref(), 1 << 20)? == png, "written file differs");
+    Ok(())
+}

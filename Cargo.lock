@@ -2566,6 +2566,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-flex"
+version = "0.2.0"
+
+[[package]]
 name = "crysirror-formats-arc"
 version = "0.2.0"
 dependencies = [
@@ -2762,6 +2766,7 @@ dependencies = [
  "crysirror-vnm",
  "crysirror-wgpu",
  "crysirror-willplus",
+ "crysirror-wolf",
  "encoding_rs",
  "image 0.24.9",
  "log",
@@ -2922,8 +2927,10 @@ dependencies = [
  "crysirror-resource",
  "crysirror-runtime",
  "crysirror-scene",
+ "crysirror-shaders",
  "crysirror-vfx",
  "glam 0.27.0",
+ "naga",
  "serde",
  "serde_json",
 ]
@@ -3780,6 +3787,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-dotnet",
  "crysirror-dxbc",
+ "crysirror-flex",
  "crysirror-il2cpp",
  "crysirror-image",
  "crysirror-network",
@@ -3996,6 +4004,26 @@ dependencies = [
  "unicode-bidi",
  "unicode-general-category",
  "unicode-normalization",
+]
+
+[[package]]
+name = "crysirror-wolf"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "crysirror-audio",
+ "crysirror-core",
+ "crysirror-image",
+ "crysirror-resource",
+ "crysirror-runtime",
+ "encoding_rs",
+ "log",
+ "lz4_flex",
+ "regex",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

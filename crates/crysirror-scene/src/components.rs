@@ -323,7 +323,8 @@ impl AnimationState {
                     && (0.0..=1.).contains(&l.target_weight)
                     && (0.0..=1000.).contains(&l.fade)
                     && l.time.abs() <= 1_000_000.,
-                "invalid animation layer"
+                "invalid animation layer {:?}: time={}, speed={}, weight={}, target={}, fade={}",
+                l.clip, l.time, l.speed, l.weight, l.target_weight, l.fade
             );
         }
         for l in &self.layers {

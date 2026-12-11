@@ -587,7 +587,7 @@ fn present(host: &mut dyn HostServices, client: ClientId, canvas: [u32; 2], id: 
     let mut order: Vec<(f32, usize)> = (0..particles.count).map(|i| (particles.positions[i][2] + float(&particles.quads, i * QUAD_BYTES + 8), i)).collect();
     order.sort_by(|a, b| a.0.total_cmp(&b.0));
     let center = [(canvas[0] >> 1) as f32, (canvas[1] >> 1) as f32];
-    let mut part = FramePart { id: "particles".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: if particles.blend == 1 { PartBlend::Add } else { PartBlend::Normal }, masks: Vec::new(), invert_mask: false, visible: true };
+    let mut part = FramePart { id: "particles".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: if particles.blend == 1 { PartBlend::Add } else { PartBlend::Normal }, masks: Vec::new(), screen: Vec::new(), invert_mask: false, visible: true };
     for (_, index) in order {
         if particles.visible[index] == 0 {
             continue;
@@ -617,7 +617,7 @@ fn present(host: &mut dyn HostServices, client: ClientId, canvas: [u32; 2], id: 
         part.indices.extend([base, base + 1, base + 2, base + 2, base + 1, base + 3]);
     }
     let size = [canvas[0] as f32, canvas[1] as f32];
-    let frame = PuppetFrame { stored_rgb: false, coverage_masks: false, size, parts: vec![part], textures: vec![particles.texture.clone()] };
+    let frame = PuppetFrame { layers: Vec::new(), stored_rgb: false, coverage_masks: false, size, parts: vec![part], textures: vec![particles.texture.clone()] };
     let layer_id = layer(id)?;
     let mut commands = Vec::new();
     if !particles.shown {

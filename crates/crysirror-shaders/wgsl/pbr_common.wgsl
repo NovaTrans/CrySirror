@@ -58,6 +58,15 @@ struct Frame {
     planar_vp: mat4x4<f32>,
     planar_clip: vec4<f32>,
     planar_mode: vec4<f32>,
+    material_directional_radiance: vec4<f32>,
+    // x strength, yz reduced target dimensions, w shared lighting-array layer.
+    fog_noise: vec4<f32>,
+    snow_rim: vec4<f32>,
+    snow_scatter: vec4<f32>,
+    snow_angles: vec4<f32>,
+    raster_inverse:mat4x4<f32>,
+    reduced_fog:vec4<f32>, // reduced graph selected, separate post-fog bank supplied
+    post_fog_bank:array<vec4<f32>,6>,
 };
 
 @group(0) @binding(0) var<uniform> frame: Frame;
@@ -104,12 +113,13 @@ struct Object {
     model: mat4x4<f32>,
     normal: mat4x4<f32>,
     prev_model: mat4x4<f32>,
-    // x: palette offset, y: previous-frame palette offset, z: 1 when skinned
+    // x/y: current/previous palettes, z: skinned, w: one-based local light-probe offset
     skin: vec4<u32>,
     // xy: UV0 offset of the node's meshes, z: toon blend-texture weight
     uv: vec4<f32>,
     // Liquid levels of the four regions
     liquid: vec4<f32>,
+    draw_probe: vec4<u32>,
 };
 @group(2) @binding(0) var<uniform> object: Object;
 @group(2) @binding(1) var<storage, read> palettes: array<mat4x4<f32>>;
@@ -137,6 +147,13 @@ struct VertexIn {
 // ray. Gaussian model (fog_sun.z = 1): max·(1 − e^(−(density·d·b)²)) with
 // the linear height ramp b = (1 − falloff·(h−base))⁺.
 fn height_fog(world: vec3<f32>) -> vec4<f32> {
+    if frame.reduced_fog.x>0.5 && frame.misc.w==0. && frame.planar_mode.y<0.5 {
+        return vec4<f32>(0.);
+    }
+    return evaluated_height_fog(world);
+}
+
+fn evaluated_height_fog(world: vec3<f32>) -> vec4<f32> {
     if frame.fog_params.w <= 0.0 {
         return vec4<f32>(0.0);
     }
@@ -146,12 +163,16 @@ fn height_fog(world: vec3<f32>) -> vec4<f32> {
     let dist = max(len - frame.fog_params.z, 0.0);
     let falloff = frame.fog_params.x;
     var opacity = 0.0;
-    if frame.fog_sun.z > 1.5 {
+    if frame.fog_sun.z > 1.5 && frame.fog_sun.z < 2.5 {
         let depth = -(frame.view * vec4<f32>(world, 1.0)).z;
         opacity = frame.fog_params.w * smoothstep(frame.fog_params.z, frame.fog_sun.w, depth);
     } else if frame.fog_sun.z > 0.5 {
         let b = max(1.0 - falloff * (world.y - frame.fog_params.y), 0.0);
-        let x = frame.fog_color.a * dist * b;
+        // Depth-buffer resolves reconstruct view Z. A radial distance
+        // would thicken a flat wall's fog toward both edges of the screen.
+        let forward_depth = -(frame.view * vec4<f32>(world, 1.0)).z;
+        let d = select(dist, max(forward_depth - frame.fog_params.z, 0.0), frame.fog_sun.z > 2.5);
+        let x = frame.fog_color.a * d * b;
         opacity = frame.fog_params.w * (1.0 - exp(-x * x));
     } else {
         let dy = ray.y * dist / max(len, 1e-4);
@@ -163,6 +184,17 @@ fn height_fog(world: vec3<f32>) -> vec4<f32> {
         opacity = min(1.0 - exp(-max(integral, 0.0)), frame.fog_params.w);
     }
     var color = frame.fog_color.rgb;
+    if frame.fog_noise.x > 0.0 && frame.misc.w == 0.0 && frame.planar_mode.y < 0.5 {
+        // The fog kernel lives in a reduced rectangle of its own array layer,
+        // sampled bilinearly exactly like the native post resolve. Keep the
+        // half-texel clamp inside this rectangle at viewport edges.
+        let clip = frame.view_proj * vec4<f32>(world, 1.0);
+        let uv = clip.xy / max(clip.w, 1e-6) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+        let px = clamp(uv * frame.fog_noise.yz, vec2<f32>(0.5), frame.fog_noise.yz - vec2<f32>(0.5));
+        let tex_uv = px / vec2<f32>(textureDimensions(ssr_texture));
+        let noise = textureSampleLevel(ssr_texture, env_sampler, tex_uv, i32(frame.fog_noise.w), 0.0).r;
+        color *= (1.0 + frame.fog_noise.x * noise);
+    }
     if frame.fog_sun.x > 0.0 && frame.sun_dir.w > 0.0 {
         let cos_sun = max(dot(ray / max(len, 1e-4), -frame.sun_dir.xyz), 0.0);
         color = color + frame.sun_color.rgb * frame.fog_sun.x * pow(cos_sun, frame.fog_sun.y);

@@ -121,6 +121,9 @@ pub fn bake(source: &mut dyn PuppetSource, options: &BakeOptions) -> Result<(Pup
     let mut all_frames: Vec<&PuppetFrame> = vec![&base];
     all_frames.extend(samples.iter().flat_map(|(_, f)| f.iter().map(|(_, fr)| fr)));
     for frame in &all_frames {
+        // A rig has neither offscreen layers nor screen colours.
+        ensure!(frame.layers.is_empty(), "baking does not support offscreen layers");
+        ensure!(frame.parts.iter().all(|p| p.screen.is_empty()), "baking does not support screen colours");
         for (i, fp) in frame.parts.iter().enumerate() {
             if parts.iter().any(|p| p.id == fp.id) {
                 continue;

@@ -33,6 +33,10 @@ pub struct VfxView {
     pub viewport: [u32; 2],
     pub time: f32,
     pub fog_color: [f32; 3],
+    pub particle_tint:[f32;3],
+    pub particle_ambient_tint:[f32;3],
+    pub particle_field_lighting:Option<crysirror_scene::view::ParticleFieldLighting>,
+    pub particle_layer_distances:Option<[f32;2]>,
     /// density, height falloff, base height, start distance.
     pub fog: [f32; 4],
     /// Largest fog opacity (`Fog::max_opacity`).
@@ -49,6 +53,7 @@ impl Default for VfxView {
             viewport: [1, 1],
             time: 0.,
             fog_color: [0.; 3],
+            particle_ambient_tint:[1.;3], particle_field_lighting:None, particle_tint:[1.;3], particle_layer_distances:None,
             fog: [0.; 4],
             fog_max_opacity: 1.,
             fog_model: 0.,
@@ -87,6 +92,9 @@ pub struct RenderStats {
     /// Transient coverage texture allocated for this view.
     pub coverage_layer_bytes: u64,
     pub coverage_layer_batches: usize,
+    /// Background, far/mid/near world, foreground after binning.
+    pub reduced_target_active:bool,
+    pub ordered_draw_batches:[usize;5],
     pub mesh_bytes: u64,
     pub particle_buffer_bytes: u64,
     /// Per-emitter sorting followed by emitter distance ordering, not OIT.
@@ -110,6 +118,12 @@ struct Uniform {
     fog_color: [f32; 4],
     fog_params: [f32; 4],
     coverage: [f32; 4],
+    density_uv: [f32; 4],
+    density: [f32; 4],
+    density_keys: [[f32; 4];16],
+    volume_uv:[[f32;4];5], volume_params:[[f32;4];6],
+    // Lin-heat material uses the authored particle ambient, separate from receiver lighting.
+    volume_bank:[[f32;4];5],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -140,6 +154,7 @@ struct CullUniform {
 }
 
 struct Image {
+    linear:wgpu::TextureView,
     _texture: wgpu::Texture,
     view: wgpu::TextureView,
     bytes: u64,
@@ -168,12 +183,25 @@ struct VisibleBuffer {
     capacity: u32,
     index_offset: u64,
 }
+#[derive(Clone)]
 enum Shape {
     Sprite,
     Mesh(String),
     Ribbon(wgpu::Buffer, u32),
 }
+#[derive(Clone)]
+struct RankedParticles { bucket:u8, root_distance:f32, root:u32, priority:u8, distances:Arc<[f32]> }
+// Optional read-only fixed-time draw ledger. It never changes rendering.
+fn trace_batch_at(time:f32)->bool {
+    static AT:std::sync::OnceLock<Option<f32>>=std::sync::OnceLock::new();
+    AT.get_or_init(||std::env::var("CRYSIRROR_VFX_TRACE_TIME").ok()?.parse::<f32>().ok())
+        .is_some_and(|at|(time-at).abs()<0.0006)
+}
+#[derive(Clone)]
 struct Batch {
+    trace_name:Option<Arc<str>>,
+    ranked:Option<RankedParticles>,
+    stage:u8, reduced: bool, first_instance:u32,
     view: wgpu::BindGroup,
     material: wgpu::BindGroup,
     shape: Shape,
@@ -185,8 +213,13 @@ struct Batch {
 
 /// A submitted frame owns bind-group references; caches retain only used data.
 pub struct VfxRenderer {
+    heat_batches:Vec<crate::heat_displacement::HeatBatch>,
+    heat_scene:Option<crate::heat_displacement::HeatScene>,
+    pub(crate) reduced_depth:Option<wgpu::TextureView>,
     coverage_layer: Option<CoverageLayer>,
     composite_pipeline: wgpu::RenderPipeline,
+    samples:u32,
+    resolved_rasters:Option<Vec<wgpu::RenderPipeline>>,
     color_format: wgpu::TextureFormat,
     particle_layout: wgpu::BindGroupLayout,
     ribbon_layout: wgpu::BindGroupLayout,
@@ -298,69 +331,7 @@ fn blend_state(blend: BlendMode) -> wgpu::BlendState {
 }
 
 impl VfxRenderer {
-    pub fn new(d: &wgpu::Device, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
-        ensure!(
-            matches!(samples, 1 | 2 | 4 | 8),
-            "invalid VFX raster sample count"
-        );
-        ensure!(
-            d.limits().max_storage_buffers_per_shader_stage >= 4,
-            "VFX alpha sorting requires four storage bindings"
-        );
-        ensure!(
-            d.limits().max_compute_workgroup_size_x >= 256
-                && d.limits().max_compute_invocations_per_workgroup >= 256,
-            "VFX view culling/sorting requires a 256-invocation compute workgroup"
-        );
-        let particle_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("VFX particle view"),
-            entries: &[
-                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
-                storage(1, wgpu::ShaderStages::VERTEX, true),
-                storage(2, wgpu::ShaderStages::VERTEX, true),
-            ],
-        });
-        let ribbon_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("VFX ribbon view"),
-            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
-        });
-        let material_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("VFX material"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
-                    count: None,
-                },
-            ],
-        });
+    fn raster_pipelines(d:&wgpu::Device, color:wgpu::TextureFormat,samples:u32,particle_layout:&wgpu::BindGroupLayout,ribbon_layout:&wgpu::BindGroupLayout,material_layout:&wgpu::BindGroupLayout)->Vec<wgpu::RenderPipeline>{
         let shader = d.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("VFX shared render"),
             source: wgpu::ShaderSource::Wgsl(crysirror_shaders::wgsl::VFX_RENDER.into()),
@@ -451,6 +422,109 @@ impl VfxRenderer {
                 }));
             }
         }
+        pipelines
+    }
+    pub(crate) fn configure_reduced(&mut self, d:&wgpu::Device,z:Option<&wgpu::TextureView>){
+        self.reduced_depth=z.cloned();
+        if z.is_some() && self.samples>1 && self.resolved_rasters.is_none(){
+            self.resolved_rasters=Some(Self::raster_pipelines(d,self.color_format,1,&self.particle_layout,&self.ribbon_layout,&self.material_layout));
+        }
+    }
+
+    pub fn new(d: &wgpu::Device, color: wgpu::TextureFormat, samples: u32) -> Result<Self> {
+        ensure!(
+            matches!(samples, 1 | 2 | 4 | 8),
+            "invalid VFX raster sample count"
+        );
+        ensure!(
+            d.limits().max_storage_buffers_per_shader_stage >= 4,
+            "VFX alpha sorting requires four storage bindings"
+        );
+        ensure!(
+            d.limits().max_compute_workgroup_size_x >= 256
+                && d.limits().max_compute_invocations_per_workgroup >= 256,
+            "VFX view culling/sorting requires a 256-invocation compute workgroup"
+        );
+        let particle_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("VFX particle view"),
+            entries: &[
+                uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                storage(1, wgpu::ShaderStages::VERTEX, true),
+                storage(2, wgpu::ShaderStages::VERTEX, true),
+            ],
+        });
+        let ribbon_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("VFX ribbon view"),
+            entries: &[uniform(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
+        });
+        let material_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("VFX material"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 7,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 8,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture { sample_type: wgpu::TextureSampleType::Float { filterable: true }, view_dimension: wgpu::TextureViewDimension::D2, multisampled: false },
+                    count: None,
+                },
+            ],
+        });
+        let pipelines=Self::raster_pipelines(d,color,samples,&particle_layout,&ribbon_layout,&material_layout);
         let sort_layout = d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("VFX alpha sort"),
             entries: &[
@@ -539,7 +613,7 @@ impl VfxRenderer {
             multiview_mask: None, cache: None,
         });
         Ok(Self {
-            color_format: color, composite_pipeline, coverage_layer: None,
+            samples, resolved_rasters:None, color_format: color, composite_pipeline, coverage_layer: None, reduced_depth:None,
             particle_layout,
             ribbon_layout,
             material_layout,
@@ -560,6 +634,7 @@ impl VfxRenderer {
             wanted_meshes: BTreeSet::new(),
             wanted_emitters: BTreeSet::new(),
             wanted_gpu_emitters: BTreeSet::new(),
+            heat_batches:vec![],heat_scene:None,
             batches: vec![],
             view: Default::default(),
             stats: Default::default(),
@@ -568,6 +643,7 @@ impl VfxRenderer {
         })
     }
     pub fn clear(&mut self) {
+        self.heat_batches.clear();self.heat_scene=None;
         self.coverage_layer = None;
         self.batches.clear();
         self.images.clear();
@@ -596,6 +672,7 @@ impl VfxRenderer {
             self.epoch = Some(epoch);
         }
         self.view = view.clone();
+        self.heat_batches.clear();
         self.batches.clear();
         self.wanted_images.clear();
         self.wanted_meshes.clear();
@@ -613,6 +690,24 @@ impl VfxRenderer {
         }
         self.store = Some(assets.store_id());
     }
+    pub(crate) fn encode_heat(&mut self,d:&wgpu::Device,enc:&mut wgpu::CommandEncoder,color:&wgpu::TextureView,depth:&wgpu::TextureView)->Result<Option<wgpu::TextureView>> {
+        if self.heat_batches.is_empty(){return Ok(None)}
+        let f=self.view.particle_field_lighting.context("field draws require native scene constants")?;
+        let size=[color.texture().width(),color.texture().height()];
+        if self.heat_scene.as_ref().is_none_or(|h|h.size()!=size) {self.heat_scene=Some(crate::heat_displacement::HeatScene::new(d,self.color_format,size));}
+        let h=self.heat_scene.as_ref().unwrap();
+        let projection=self.view.view_projection*self.view.view.inverse();
+        let extend=|v:[f32;3]|[v[0],v[1],v[2],0.];
+        let field_size=size.map(|v|v.div_ceil(4));
+        let params=crate::heat_displacement::HeatBillowParams{
+            view_projection:self.view.view_projection.to_cols_array_2d(),particle_tint:extend(f.tint),particle_ambient:extend(f.ambient),
+            fog_range:f.range,fog_height:[0.,0.,f.floor_height[0],f.floor_height[1]],fog_density:[f.density[0],f.density[1],0.,0.],fog_color:extend(f.fog_color),
+            depth_inverse_projection:[-projection.z_axis.z,projection.w_axis.z,0.,0.],depth_uv:[1./field_size[0]as f32,1./field_size[1]as f32,0.,0.],
+            draw:[1.,0.,0.,0.]};
+        let items=self.heat_batches.iter().map(|q|(q,&self.images[&q.textures[0]].view,&self.images[&q.textures[1]].linear));
+        Ok(Some(h.encode(d,enc,color,depth,params,items)?))
+    }
+    pub(crate) fn heat_probe(&self)->Option<&wgpu::TextureView>{(!self.heat_batches.is_empty()).then(||self.heat_scene.as_ref().map(|s|&s.field)).flatten()}
     pub fn stats(&self) -> &RenderStats {
         &self.stats
     }
@@ -636,13 +731,55 @@ impl VfxRenderer {
             .sum::<u64>()
             + self.sorted.values().map(|r| r.buffer.size()).sum::<u64>()
             + self.visible.values().map(|r| r.buffer.size()).sum::<u64>();
+        self.stats.reduced_target_active=self.reduced_depth.is_some();
+        for b in &self.batches {self.stats.ordered_draw_batches[b.stage as usize]+=1;}
         self.batches
-            .sort_by(|a, b| match (is_sorted(a.blend), is_sorted(b.blend)) {
+            .sort_by(|a,b|a.stage.cmp(&b.stage).then_with(||match (is_sorted(a.blend), is_sorted(b.blend)) {
                 (true, true) => b.distance.total_cmp(&a.distance),
                 (true, false) => std::cmp::Ordering::Less,
                 (false, true) => std::cmp::Ordering::Greater,
                 _ => std::cmp::Ordering::Equal,
-            });
+            }));
+        self.apply_root_priorities();
+        if trace_batch_at(self.view.time) {
+            for (i,b) in self.batches.iter().enumerate() {
+                if let Some(name)=&b.trace_name {
+                    eprintln!("[vfx-draw-order] t={:.4} row={} stage={} native={:?} range={}+{} blend={:?} name={}",self.view.time,i,b.stage,b.ranked.as_ref().map(|r|(r.bucket,r.root,r.priority)),b.first_instance,b.count,b.blend,name);
+                }
+            }
+        }
+
+    }
+
+    // Preserve other clients and independently scheduled effects. Only permute
+    // eligible batches within their existing contiguous render/stage envelope.
+    fn apply_root_priorities(&mut self){
+        if !self.batches.iter().any(|b|b.ranked.is_some()){return}
+        let input=std::mem::take(&mut self.batches);let mut start=0usize;
+        while start<input.len(){
+            let a=&input[start];
+            if a.ranked.is_none(){self.batches.push(a.clone());start+=1;continue}
+            let end=start+input[start..].iter().take_while(|b|b.ranked.is_some() && b.stage==a.stage && b.reduced==a.reduced).count();
+            let mut ranks=Vec::new();
+            for (j,b) in input[start..end].iter().enumerate(){
+                let k=b.ranked.as_ref().unwrap();
+                for i in b.first_instance..b.first_instance+b.count {ranks.push((j,i,k.bucket,k.root_distance,k.root,k.priority,k.distances[i as usize]));}
+            }
+            // Native PPU assigns higher ranks to farther placements. An exact
+            // tie between distinct roots lacks the original pool handle here;
+            // retain deterministic owner order only in this tie, never instead
+            // of a known radius/priority. The original SPU stable-radix then
+            // compares child priority, followed by that individual's distance.
+            ranks.sort_by(|a,b|a.2.cmp(&b.2).then_with(||b.3.total_cmp(&a.3)).then(a.4.cmp(&b.4)).then(b.5.cmp(&a.5)).then_with(||b.6.total_cmp(&a.6)));
+            let old=self.batches.len();let mut previous=None;
+            for (j,i,_,_,_,_,_) in ranks{
+                if let Some((j0,i0))=previous && j0==j && i0+1==i{self.batches.last_mut().unwrap().count+=1}
+                else {let mut b=input[start+j].clone();b.first_instance=i;b.count=1;b.ranked=None;self.batches.push(b);}
+                previous=Some((j,i));
+            }
+            self.stats.draw_calls=self.stats.draw_calls.saturating_sub(end-start)+(self.batches.len()-old);
+            start=end;
+        }
     }
     fn image(
         &mut self,
@@ -706,7 +843,7 @@ impl VfxRenderer {
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8UnormSrgb,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
+                view_formats: &[wgpu::TextureFormat::Rgba8Unorm],
             });
             gpu.queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -731,6 +868,7 @@ impl VfxRenderer {
             self.images.insert(
                 key.clone(),
                 Image {
+                    linear:texture.create_view(&wgpu::TextureViewDescriptor{format:Some(wgpu::TextureFormat::Rgba8Unorm),..Default::default()}),
                     _texture: texture,
                     view,
                     bytes,
@@ -837,7 +975,7 @@ impl VfxRenderer {
                 self.view.fog_max_opacity,
             ],
             fog_params: self.view.fog,
-            coverage: [0.; 4],
+            coverage: [0.; 4], density_uv:[0.;4],density:[0.;4],density_keys:[[0.;4];16],volume_uv:[[0.;4];5],volume_params:[[0.;4];6],volume_bank:[[0.;4];5],
         };
         let (texture, blend) = match &e.render {
             RenderSpec::Sprite {
@@ -866,8 +1004,35 @@ impl VfxRenderer {
                     texture.is_some() || (*columns == 1 && *rows == 1 && *frames == 1),
                     "VFX flipbooks require an image resource"
                 );
-                if let Some(coverage) = triplanar_coverage {
-                    u.coverage = [coverage.scroll[0], coverage.scroll[1], coverage.scroll[2], coverage.scale];
+                match triplanar_coverage {
+                    Some(crysirror_vfx::SpriteCoverage::Triplanar(c))=>u.coverage=[c.scroll[0],c.scroll[1],c.scroll[2],c.scale],
+                    Some(crysirror_vfx::SpriteCoverage::Wispy(v))=>{
+                        u.density[2]=3.;u.volume_uv[..3].copy_from_slice(&v.uv);u.volume_params[0]=v.warp;u.density_keys=v.life_keys;
+                        u.volume_params[1]=[self.view.particle_ambient_tint[0],self.view.particle_ambient_tint[1],self.view.particle_ambient_tint[2],0.];
+                    }
+                    Some(crysirror_vfx::SpriteCoverage::LitVolume(v))=>{
+                        u.density[2]=2.;u.density[3]=if v.material_children.is_some(){1.}else{0.};u.density_keys=v.life_keys;u.volume_uv=v.uv;u.volume_params=v.params;
+                        if v.linear_heat {
+                            let [r,g,b]=self.view.particle_ambient_tint;
+                            let [tr,tg,tb]=self.view.particle_tint;
+                            u.volume_bank[0]=[r,g,b,1.];u.volume_bank[1]=[tr,tg,tb,0.];
+                            // No forward bank: pass through native source without inventing fog.
+                            u.volume_bank[3]=[0.,0.,0.,1.];
+                            if let Some(l)=self.view.particle_field_lighting.filter(|l|l.finite()){
+                                u.volume_bank[2]=l.range;u.volume_bank[3]=[l.floor_height[0],l.floor_height[1],l.density[0],l.density[1]];
+                                u.volume_bank[4]=[l.fog_color[0],l.fog_color[1],l.fog_color[2],l.fog_scatter_add];
+                            }
+                        }
+                    }
+                    Some(crysirror_vfx::SpriteCoverage::Distorted(c))=>{
+                        let [r,g,b]=if c.scene_tint{self.view.particle_tint}else{[1.;3]};
+                        u.volume_params[0]=[r,g,b,1.];
+                        if c.forward_density_fog && let Some(l)=self.view.particle_field_lighting.filter(|l|l.finite()){
+                            u.volume_params[1]=l.range;u.volume_params[2]=[l.floor_height[0],l.floor_height[1],l.density[0],l.density[1]];
+                            u.volume_params[3]=[l.fog_color[0],l.fog_color[1],l.fog_color[2],1.];
+                        }
+                        u.density_uv=c.uv_scale_offset;u.density=[c.warp_intensity[0],c.warp_intensity[1],1.,if c.children.is_some(){1.}else{0.}];u.density_keys=c.weights_zoom;
+                    },Some(crysirror_vfx::SpriteCoverage::HeatField(_))|None=>{}
                 }
                 u.mode[2] = *columns;
                 u.mode[3] = *rows;
@@ -918,7 +1083,7 @@ impl VfxRenderer {
         };
         Ok((u, texture, blend))
     }
-    fn material(&self, d: &wgpu::Device, key: &str, coverage_key: &str, depth: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn material(&self, d: &wgpu::Device, key: &str, detail: &[String;6], gamma_offset: bool, depth: &wgpu::TextureView) -> wgpu::BindGroup {
         d.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("VFX material bind"),
             layout: &self.material_layout,
@@ -935,10 +1100,12 @@ impl VfxRenderer {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(depth),
                 },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.images[coverage_key].view),
-                },
+                wgpu::BindGroupEntry {binding:3,resource:wgpu::BindingResource::TextureView(if gamma_offset{&self.images[&detail[0]].view}else{&self.images[&detail[0]].linear})},
+                wgpu::BindGroupEntry {binding:4,resource:wgpu::BindingResource::TextureView(&self.images[&detail[1]].linear)},
+                wgpu::BindGroupEntry {binding:5,resource:wgpu::BindingResource::TextureView(&self.images[&detail[2]].linear)},
+                wgpu::BindGroupEntry {binding:6,resource:wgpu::BindingResource::TextureView(&self.images[&detail[3]].linear)},
+                wgpu::BindGroupEntry {binding:7,resource:wgpu::BindingResource::TextureView(&self.images[&detail[4]].linear)},
+                wgpu::BindGroupEntry {binding:8,resource:wgpu::BindingResource::TextureView(&self.images[&detail[5]].linear)},
             ],
         })
     }
@@ -1023,13 +1190,15 @@ impl VfxRenderer {
             let Some(image) = self.image(gpu, assets, e.client, path.as_deref())? else {
                 continue;
             };
-            let coverage_image = match &e.render {
-                RenderSpec::Sprite { triplanar_coverage: Some(coverage), .. } => {
-                    let Some(key) = self.image(gpu, assets, e.client, Some(&coverage.texture))? else { continue };
-                    key
+            let mut coverage_images:[String;6]=std::array::from_fn(|_|image.clone());
+            if let RenderSpec::Sprite { triplanar_coverage: Some(c), .. }=&e.render {
+                let mut ok=true;
+                for (i,path) in c.resources().enumerate(){
+                    if let Some(k)=self.image(gpu,assets,e.client,Some(path))?{coverage_images[i]=k;}
+                    else{ok=false;break}
                 }
-                _ => image.clone(),
-            };
+                if !ok { continue }
+            }
             ensure!(
                 u.mode[0] != 0
                     || u.animation[3] > 0.5
@@ -1037,7 +1206,9 @@ impl VfxRenderer {
                         && self.images[&image].size[1] >= u.mode[3]),
                 "VFX flipbook cells must contain at least one source texel"
             );
-            let material = self.material(&gpu.device, &image, &coverage_image, depth);
+            let reduced=matches!(e.draw_stage,crysirror_vfx::ParticleDrawStage::Far|crysirror_vfx::ParticleDrawStage::Middle|crysirror_vfx::ParticleDrawStage::Near|crysirror_vfx::ParticleDrawStage::Distance);
+            let bound_z=if reduced {self.reduced_depth.as_ref().unwrap_or(depth)} else {depth};
+            let material = self.material(&gpu.device, &image, &coverage_images, u.density[2]==3., bound_z);
             let model = Mat4::from_cols_array_2d(&u.model);
             if let RenderSpec::Ribbon {
                 width,
@@ -1075,7 +1246,8 @@ impl VfxRenderer {
                     .iter()
                     .fold(Vec3::ZERO, |a, v| a + Vec3::from(v.position))
                     / vertices.len() as f32;
-                self.batches.push(Batch {
+                self.batches.push(Batch {trace_name:trace_batch_at(self.view.time).then(||Arc::from(e.emitter_id.as_str())),ranked:None,reduced,
+                    stage:e.draw_stage.sort_key(center.distance_squared(self.view.camera),self.view.particle_layer_distances),first_instance:0,
                     view: self.view_bind(&gpu.device, &u, None),
                     material,
                     shape: Shape::Ribbon(buffer, count),
@@ -1122,7 +1294,66 @@ impl VfxRenderer {
             if visible.is_empty() {
                 continue;
             }
-            let particles = visible.iter().map(|p| gpu_particle(p)).collect::<Vec<_>>();
+            // Route only an asset-identified field emitter with a complete scene
+            // constant bank. Preserve the authenticated field rather than painting
+            // it as radiance. The A/B reuses the *same* live particle list,
+            // UVs and host billboard basis, changing only its target/consumer.
+            if self.view.particle_field_lighting.is_some() &&
+                let RenderSpec::Sprite{triplanar_coverage:Some(crysirror_vfx::SpriteCoverage::HeatField(v)),facing,columns:1,rows:1,frames:1,..}=&e.render &&
+                std::env::var_os("ND_DIAG_LEGACY_HEAT_BILLBOARD").is_none() {
+                let iv=self.view.view.transpose();
+                let right=iv.x_axis.truncate();let up=iv.y_axis.truncate();
+                let emitter=Mat4::from_cols_array_2d(&e.transform);
+                let block=Vec::with_capacity(visible.len()*6);
+                let mut batch=crate::heat_displacement::HeatBatch{vertices:block,textures:[coverage_images[0].clone(),coverage_images[1].clone()],depth_blend:v.depth_blend};
+                for p in &visible {
+                    let center=model.transform_point3(Vec3::from(p.position));
+                    let norm=|v:Vec3,fallback:Vec3|if v.length_squared()>1e-10{v.normalize()}else{fallback};
+                    let (r,u)=match facing{
+                        FacingMode::Camera=>(right,up),
+                        FacingMode::Local=>(norm(emitter.x_axis.truncate(),right),norm(emitter.y_axis.truncate(),up)),
+                        FacingMode::Velocity|FacingMode::Axis{..}=>{
+                            let dir=match facing{FacingMode::Axis{axis}=>Vec3::from(*axis),_=>model.transform_vector3(Vec3::from(p.velocity))};
+                            let vert=norm(dir,up);(norm(vert.cross(self.view.camera-center),right),vert)
+                        }
+                    };
+                    let(s,c)=p.rotation.sin_cos();
+                    for(x,y)in [(-1.,-1.),(1.,-1.),(1.,1.),(-1.,-1.),(1.,1.),(-1.,1.)]{
+                        let [dx,dy]=[x*p.size[0]*0.5,y*p.size[1]*0.5];
+                        let w=center+r*((c*dx-s*dy)*model.x_axis.truncate().length())+u*((s*dx+c*dy)*model.y_axis.truncate().length());
+                        batch.vertices.push(crate::heat_displacement::HeatBillowVertex{world:w.to_array(),uv:[x*0.5+0.5,0.5-y*0.5],color:p.color});
+                    }
+                }
+                self.stats.cpu_particles_drawn+=visible.len();self.stats.draw_calls+=1;
+                self.heat_batches.push(batch);continue
+            }
+            let native=e.root_priority.filter(|s| matches!(&e.render, RenderSpec::Sprite{..}) && s.position.iter().all(|f|f.is_finite())
+                && self.view.particle_layer_distances.is_some() && blend!=BlendMode::AdditiveCoverageLayer);
+            let particle_d=|p:&Particle|model.transform_point3(Vec3::from(p.position)).distance_squared(self.view.camera);
+            if native.is_some(){visible.sort_by(|a,b|particle_d(b).total_cmp(&particle_d(a)).then(a.id.cmp(&b.id)));}
+            let bucket=native.map_or(e.draw_stage,|s|s.bucket);
+            let key_for=|p:&Particle|bucket.sort_key(particle_d(p),self.view.particle_layer_distances);
+            // The CPU engine retains individual particles. A single emitter's
+            // births can be in three depth buckets. Stable binning preserves
+            // existing sorted order *inside* each bucket and reuses one upload.
+            let mut segments=[(0u8,0usize);3];
+            if bucket==crysirror_vfx::ParticleDrawStage::Distance && self.view.particle_layer_distances.is_some() {
+                visible.sort_by_cached_key(|p|key_for(p));
+                for (dst,src) in segments.iter_mut().zip(visible.chunk_by(|a,b|key_for(a)==key_for(b))) { *dst=(key_for(src[0]),src.len()); }
+            }else{segments[0]=(bucket.sort_key(0.,None),visible.len());}
+            let per_child=e.render.density_children();let material_children=e.render.volume_material_children();
+            let particles = visible.iter().map(|p|{
+                let mut g=gpu_particle(p);
+                if let Some(c)=per_child.and_then(|v|v.get(p.id as usize)){
+                    let s=c.at(p.age);
+                    // CPU-uploaded sprite only: ZW of size and ZW of metadata
+                    // are not read by the regular sprite vertex path.
+                    g.size[2]=s[6];g.size[3]=s[7];g.metadata[2]=s[8].to_bits();g.metadata[3]=s[9].to_bits();
+                }else if let Some(c)=material_children.and_then(|v|v.get(p.id as usize)){
+                    let [x,y,z,w]=c.at(p.age);g.size[2]=x;g.size[3]=y;g.metadata[2]=z.to_bits();g.metadata[3]=w.to_bits();
+                }
+                g
+            }).collect::<Vec<_>>();
             let count = particles.len();
             if !self.cpu.get(&key).is_some_and(|b| b.capacity >= count) {
                 let capacity = count.next_power_of_two();
@@ -1164,17 +1395,17 @@ impl VfxRenderer {
             let center = visible.iter().fold(Vec3::ZERO, |a, p| {
                 a + model.transform_point3(Vec3::from(p.position))
             }) / count as f32;
-            self.batches.push(Batch {
-                view,
-                material,
-                shape,
-                blend,
-                count: count as u32,
-                indirect: None,
-                distance: center.distance_squared(self.view.camera),
-            });
-            self.stats.cpu_particles_drawn += count;
-            self.stats.draw_calls += 1;
+            let mut first=0;
+            let distances=native.map(|_|Arc::<[f32]>::from(visible.iter().map(|p|particle_d(p)).collect::<Vec<_>>()));
+            for (bucket,n) in segments.into_iter().take_while(|(_,n)|*n>0) {
+                let ranked=native.map(|o|RankedParticles{bucket,root_distance:Vec3::from(o.position).distance_squared(self.view.camera),root:o.root,priority:o.priority,distances:distances.clone().unwrap()});
+                let stage=if e.draw_stage==crysirror_vfx::ParticleDrawStage::Auto{3}else{bucket};
+                self.batches.push(Batch {trace_name:trace_batch_at(self.view.time).then(||Arc::from(e.emitter_id.as_str())),ranked,reduced,view:view.clone(),material:material.clone(),shape:shape.clone(),blend,
+                    count:n as u32,indirect:None,distance:center.distance_squared(self.view.camera),
+                    stage, first_instance:first});
+                self.stats.draw_calls+=1;first+=n as u32;
+            }
+            self.stats.cpu_particles_drawn+=count;
         }
         Ok(())
     }
@@ -1212,13 +1443,15 @@ impl VfxRenderer {
             let Some(image) = self.image(gpu, assets, e.client, path.as_deref())? else {
                 continue;
             };
-            let coverage_image = match &e.render {
-                RenderSpec::Sprite { triplanar_coverage: Some(coverage), .. } => {
-                    let Some(key) = self.image(gpu, assets, e.client, Some(&coverage.texture))? else { continue };
-                    key
+            let mut coverage_images:[String;6]=std::array::from_fn(|_|image.clone());
+            if let RenderSpec::Sprite { triplanar_coverage: Some(c), .. }=&e.render {
+                let mut ok=true;
+                for (i,path) in c.resources().enumerate(){
+                    if let Some(k)=self.image(gpu,assets,e.client,Some(path))?{coverage_images[i]=k;}
+                    else{ok=false;break}
                 }
-                _ => image.clone(),
-            };
+                if !ok { continue }
+            }
             ensure!(
                 u.mode[0] != 0
                     || u.animation[3] > 0.5
@@ -1254,12 +1487,15 @@ impl VfxRenderer {
                 &u,
                 Some((input.particles, indices, index_offset)),
             );
-            let material = self.material(&gpu.device, &image, &coverage_image, depth);
-            self.batches.push(Batch {
+            let reduced=matches!(e.draw_stage,crysirror_vfx::ParticleDrawStage::Far|crysirror_vfx::ParticleDrawStage::Middle|crysirror_vfx::ParticleDrawStage::Near|crysirror_vfx::ParticleDrawStage::Distance);
+            let bound_z=if reduced {self.reduced_depth.as_ref().unwrap_or(depth)} else {depth};
+            let material = self.material(&gpu.device, &image, &coverage_images, u.density[2]==3., bound_z);
+            self.batches.push(Batch {trace_name:trace_batch_at(self.view.time).then(||Arc::from(e.emitter_id.as_str())),ranked:None,reduced,
                 view,
                 material,
                 shape,
                 blend,
+                stage:e.draw_stage.sort_key(Mat4::from_cols_array_2d(&e.transform).w_axis.truncate().distance_squared(self.view.camera),self.view.particle_layer_distances),first_instance:0,
                 count: 0,
                 indirect: Some(self.visible[&key].buffer.clone()),
                 distance: Mat4::from_cols_array_2d(&e.transform)
@@ -1521,14 +1757,21 @@ impl VfxRenderer {
         self.draw_batches(pass, false);
     }
 
+    pub(crate) fn draw_bucket_range<'a>(&'a self, pass:&mut wgpu::RenderPass<'a>, group:u8){
+        self.draw_filtered(pass,group!=0,|b|match group {0=>!b.reduced && b.stage==0,1=>b.reduced,_=>!b.reduced && b.stage!=0});
+    }
     fn draw_batches<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, layer: bool) {
-        for batch in self.batches.iter().filter(|b| (b.blend == BlendMode::AdditiveCoverageLayer) == layer) {
+        self.draw_filtered(pass,false,|b|(b.blend==BlendMode::AdditiveCoverageLayer)==layer);
+    }
+    fn draw_filtered<'a>(&'a self,pass:&mut wgpu::RenderPass<'a>,single:bool,include:impl Fn(&Batch)->bool) {
+        let pipelines=if single {self.resolved_rasters.as_ref().unwrap_or(&self.pipelines)} else {&self.pipelines};
+        for batch in self.batches.iter().filter(|b| include(b)) {
             let kind = match &batch.shape {
                 Shape::Sprite => 0,
                 Shape::Mesh(_) => 1,
                 Shape::Ribbon(_, _) => 2,
             };
-            pass.set_pipeline(&self.pipelines[kind * 6 + blend_index(batch.blend)]);
+            pass.set_pipeline(&pipelines[kind * 6 + blend_index(batch.blend)]);
             pass.set_bind_group(0, &batch.view, &[]);
             pass.set_bind_group(1, &batch.material, &[]);
             let vertices = match &batch.shape {
@@ -1546,7 +1789,7 @@ impl VfxRenderer {
             if let Some(indirect) = &batch.indirect {
                 pass.draw_indirect(indirect, 0);
             } else {
-                pass.draw(0..vertices, 0..batch.count);
+                pass.draw(0..vertices,batch.first_instance..batch.first_instance+batch.count);
             }
         }
     }
@@ -1879,6 +2122,7 @@ mod tests {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDIRECT,
             });
         let emitter = EmitterFrame {
+        draw_stage: Default::default(), root_priority:None,
             screen:None,screen_uvs:None,
             system_key: 1,
             key: 1,

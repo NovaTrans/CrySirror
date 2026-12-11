@@ -91,7 +91,51 @@ fn add_frame(m: &mut MeshData, name: String, weight: f32, d: Vec<BlendDelta>) ->
     Ok(())
 }
 
+/// Native `BoneWeight1` rows (weight f32, bone i32; heaviest first, zero
+/// weights left out) and per-vertex counts of a mesh's skin, kept while the
+/// skin data is unchanged.
+fn skin_view(e: &Engine, vm: &mut Runtime, id: i32) -> R<(usize, usize)> {
+    let (_, skin) = mesh_skin(e, id)?;
+    let Some(skin) = skin else { return Ok((0, 0)) };
+    let identity = Arc::as_ptr(&skin) as usize;
+    let previous = e.gfx()?.skin_views.get(&id).copied();
+    if let Some((i, w, c)) = previous {
+        if i == identity {
+            return Ok((w, c));
+        }
+        // The skin changed: the old arrays (invalid after a mesh edit, as
+        // in the player) are released.
+        vm.release_domain_storage(w)?;
+        vm.release_domain_storage(c)?;
+    }
+    let mut rows = Vec::new();
+    let mut counts = Vec::with_capacity(skin.weights.len());
+    for (w, j) in skin.weights.iter().zip(&skin.joints) {
+        let mut pairs: Vec<(f32, u16)> = w.iter().copied().zip(j.iter().copied()).filter(|(w, _)| *w > 0.).collect();
+        pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+        counts.push(pairs.len() as u8);
+        for (w, b) in pairs {
+            rows.extend_from_slice(&w.to_le_bytes());
+            rows.extend_from_slice(&i32::from(b).to_le_bytes());
+        }
+    }
+    let weights = vm.allocate_domain_storage(rows.len().max(1), 16)?;
+    vm.write_native(weights, &rows)?;
+    let per_vertex = vm.allocate_domain_storage(counts.len().max(1), 16)?;
+    vm.write_native(per_vertex, &counts)?;
+    e.gfx()?.skin_views.insert(id, (identity, weights, per_vertex));
+    Ok((weights, per_vertex))
+}
+
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    on(vm, e, M, &["GetAllBoneWeightsArray"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::NativeInt(skin_view(e, vm, id)?.0 as isize)))
+    });
+    on(vm, e, M, &["GetBonesPerVertexArray"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        Ok(Some(Value::NativeInt(skin_view(e, vm, id)?.1 as isize)))
+    });
     for name in [
         "get_blendShapeCount",
         "GetBindposeCount",

@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, MutexGuard};
 
 const CB: &str = "UnityEngine.ComputeBuffer";
+const GB: &str = "UnityEngine.GraphicsBuffer";
 const CS: &str = "UnityEngine.ComputeShader";
 
 struct Buffer {
@@ -19,6 +20,9 @@ struct Buffer {
     stride: usize,
     kind: i32,
     elements: Vec<Value>,
+    /// Elements written from native memory (`SetData(NativeArray)`), kept
+    /// as bytes until read back as the destination's element type.
+    raw: BTreeMap<usize, Vec<u8>>,
     counter: u32,
 }
 
@@ -33,7 +37,7 @@ fn new_buffer(count: i32, stride: i32, kind: i32) -> R<isize> {
         return Err(host(format!("ComputeBuffer count {count} stride {stride} is invalid")));
     }
     let p = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
-    buffers()?.insert(p, Buffer { count: count as usize, stride: stride as usize, kind, elements: Vec::new(), counter: 0 });
+    buffers()?.insert(p, Buffer { count: count as usize, stride: stride as usize, kind, elements: Vec::new(), raw: BTreeMap::new(), counter: 0 });
     Ok(p)
 }
 
@@ -113,14 +117,29 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             b.elements.resize(to + count, Value::I32(0));
         }
         b.elements[to..to + count].clone_from_slice(&items[from..from + count]);
+        for i in to..to + count {
+            b.raw.remove(&i);
+        }
         Ok(None)
     });
     on(vm, e, CB, &["InternalGetData"], 5, false, |_, vm, a| {
         let p = ptr(vm, &a[0])?;
         let array = a[1].as_object()?;
         let (to, from, count) = (a[2].as_i32()?.max(0) as usize, a[3].as_i32()?.max(0) as usize, a[4].as_i32()?.max(0) as usize);
-        let src: Vec<Value> = buffers()?.get(&p).map(|b| b.elements.iter().skip(from).take(count).cloned().collect()).unwrap_or_default();
-        let len = match vm.heap.get(array)? { ObjectData::Array { elements, .. } => elements.len(), _ => 0 };
+        let (mut src, raw): (Vec<Value>, Vec<(usize, Vec<u8>)>) = buffers()?.get(&p).map(|b| (b.elements.iter().skip(from).take(count).cloned().collect(), b.raw.range(from..from + count).map(|(i, v)| (i - from, v.clone())).collect())).unwrap_or_default();
+        let (len, element) = match vm.heap.get(array)? { ObjectData::Array { elements, element_type, .. } => (elements.len(), Some(element_type.clone())), _ => (0, None) };
+        if let Some(ty) = element.filter(|_| !raw.is_empty()) {
+            src.resize(count.min(len.saturating_sub(to)).max(src.len()), Value::I32(0));
+            for (i, bytes) in raw {
+                let tmp = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
+                vm.write_native(tmp, &bytes)?;
+                let v = vm.native_typed_read(tmp, &ty);
+                vm.release_domain_storage(tmp)?;
+                if let Some(slot) = src.get_mut(i) {
+                    *slot = v?;
+                }
+            }
+        }
         for (i, v) in src.into_iter().enumerate().take(len.saturating_sub(to)) {
             vm.write_byref(&ManagedByRef::ArrayElement { array, index: to + i }, v)?;
         }
@@ -145,6 +164,59 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 b.elements.resize(index + 1, Value::I32(0));
             }
             b.elements[index] = Value::I32(counter as i32);
+        }
+        Ok(None)
+    });
+    // From native memory (NativeArray): elements kept as bytes.
+    for owner in [CB, GB] {
+        on(vm, e, owner, &["InternalSetNativeData"], 5, false, |_, vm, a| {
+            let p = ptr(vm, &a[0])?;
+            let (base, from, to, count, size) = (a[1].as_native_int()? as usize, a[2].as_i32()?.max(0) as usize, a[3].as_i32()?.max(0) as usize, a[4].as_i32()?.max(0) as usize, a[5].as_i32()?.max(1) as usize);
+            let bytes = vm.read_native(base + from * size, count * size)?;
+            let mut g = buffers()?;
+            let b = g.get_mut(&p).ok_or_else(|| host("buffer handle"))?;
+            if to + count > b.count {
+                return Err(host("SetData range exceeds the buffer"));
+            }
+            if b.elements.len() < to + count {
+                b.elements.resize(to + count, Value::I32(0));
+            }
+            for i in 0..count {
+                b.raw.insert(to + i, bytes[i * size..(i + 1) * size].to_vec());
+            }
+            Ok(None)
+        });
+        // No native graphics buffer object is exposed.
+        on(vm, e, owner, &["GetNativeBufferPtr"], 0, false, |_, _, _| Ok(Some(Value::NativeInt(0))));
+    }
+    // Buffer names are a graphics-debugger label.
+    on(vm, e, CB, &["SetName"], 1, false, |_, _, _| Ok(None));
+    // GraphicsBuffer (2019.4) shares the CPU buffers.
+    on(vm, e, GB, &["InitBuffer"], 3, true, |_, _, a| Ok(Some(Value::NativeInt(new_buffer(a[1].as_i32()?, a[2].as_i32()?, a[0].as_i32()?)?))));
+    on(vm, e, GB, &["DestroyBuffer"], 1, true, |_, vm, a| {
+        if let Value::NativeInt(p) = vm.get_field(a[0].as_object()?, "m_Ptr")? {
+            buffers()?.remove(&p);
+        }
+        vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(0))?;
+        Ok(None)
+    });
+    on(vm, e, GB, &["get_count"], 0, false, |_, vm, a| { let p = ptr(vm, &a[0])?; Ok(Some(Value::I32(buffers()?.get(&p).map_or(0, |b| b.count) as i32))) });
+    on(vm, e, GB, &["get_stride"], 0, false, |_, vm, a| { let p = ptr(vm, &a[0])?; Ok(Some(Value::I32(buffers()?.get(&p).map_or(0, |b| b.stride) as i32))) });
+    on(vm, e, GB, &["InternalSetData"], 5, false, |_, vm, a| {
+        let p = ptr(vm, &a[0])?;
+        let items = vm.array_values(&a[1])?;
+        let (from, to, count) = (a[2].as_i32()?.max(0) as usize, a[3].as_i32()?.max(0) as usize, a[4].as_i32()?.max(0) as usize);
+        let mut g = buffers()?;
+        let b = g.get_mut(&p).ok_or_else(|| host("GraphicsBuffer handle"))?;
+        if from + count > items.len() || to + count > b.count {
+            return Err(host("GraphicsBuffer.SetData range exceeds the buffer"));
+        }
+        if b.elements.len() < to + count {
+            b.elements.resize(to + count, Value::I32(0));
+        }
+        b.elements[to..to + count].clone_from_slice(&items[from..from + count]);
+        for i in to..to + count {
+            b.raw.remove(&i);
         }
         Ok(None)
     });
@@ -218,6 +290,19 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
+    // 2019.4 SetTexture(kernel, name, texture, mip) / SetRenderTexture(…,
+    // mip, element): the bound texture (the mip/sub-element are not used
+    // as kernels do not execute).
+    on(vm, e, CS, &["SetTexture"], 4, false, |e, _, a| {
+        let target = e.world()?.try_id(&a[3]).map_or(0, i64::from);
+        param(e, &a[0], format!("{}.{}", a[1].as_i32()?, a[2].as_i32()?), managed::Value::Int(target))?;
+        Ok(None)
+    });
+    on(vm, e, CS, &["SetRenderTexture"], 5, false, |e, _, a| {
+        let target = e.world()?.try_id(&a[3]).map_or(0, i64::from);
+        param(e, &a[0], format!("{}.{}", a[1].as_i32()?, a[2].as_i32()?), managed::Value::Int(target))?;
+        Ok(None)
+    });
     on(vm, e, CS, &["SetTextureFromGlobal"], 3, false, |e, _, a| {
         param(e, &a[0], format!("{}.{}", a[1].as_i32()?, a[2].as_i32()?), managed::Value::Int(-i64::from(a[3].as_i32()?)))?;
         Ok(None)

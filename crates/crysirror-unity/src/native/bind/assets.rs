@@ -579,20 +579,7 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let ty = type_arg(vm, &a[1])?;
             Ok(Some(object_array(e, vm, found, &ty)?))
         });
-        on(vm, e, owner, &["FindObjectsOfTypeAll"], 1, true, |e, vm, a| {
-            let ty = type_arg(vm, &a[0])?;
-            let candidates: Vec<(i32, TypeHandle)> = {
-                let w = e.world()?;
-                w.order.iter().filter_map(|&i| w.objects.get(&i).map(|o| (i, o.ty.clone()))).collect()
-            };
-            let mut values = Vec::new();
-            for (i, t) in candidates {
-                if ty.as_ref().is_none_or(|ty| vm.type_assignable(&t, ty).unwrap_or(false)) {
-                    values.push(e.world()?.wrapper(i)?);
-                }
-            }
-            Ok(Some(object_array(e, vm, values, &ty)?))
-        });
+        on(vm, e, owner, &["FindObjectsOfTypeAll"], 1, true, find_objects_of_type_all);
         on(vm, e, owner, &["UnloadAsset"], 1, true, |_, _, _| Ok(None));
         on(vm, e, owner, &["UnloadUnusedAssets"], 0, true, |e, vm, _| {
             let (obj, id) = e.new_operation(vm, "UnityEngine.AsyncOperation", Operation::default())?;
@@ -616,7 +603,10 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(Some(Value::Null))
         });
     }
-    on(vm, e, "UnityEngine.ResourcesAPIInternal", &["LoadAsyncInternal"], 2, true, move |e, vm, a| {
+    on(vm, e, "UnityEngine.Object", &["FindObjectsOfTypeIncludingAssets"], 1, true, find_objects_of_type_all);
+    // 2017.4–2019.4 `Resources.LoadAsyncInternal`, later moved to
+    // `ResourcesAPIInternal`.
+    let load_async = move |e: &Engine, vm: &mut Runtime, a: &[Value]| -> R<Option<Value>> {
         let found = resources_load(e, vm, &a[0], &a[1], false)?;
         let first = match found.first() {
             Some(Value::Object(o)) => Some(vm.root(*o)?),
@@ -625,5 +615,25 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let (obj, id) = e.new_operation(vm, "UnityEngine.ResourceRequest", Operation { result: first, ..Operation::default() })?;
         e.defer_op(id)?;
         Ok(Some(Value::Object(obj)))
-    });
+    };
+    on(vm, e, "UnityEngine.Resources", &["LoadAsyncInternal"], 2, true, load_async);
+    on(vm, e, "UnityEngine.ResourcesAPIInternal", &["LoadAsyncInternal"], 2, true, load_async);
+}
+
+/// `Resources.FindObjectsOfTypeAll` (and the obsolete
+/// `Object.FindObjectsOfTypeIncludingAssets`): loaded objects of the type,
+/// assets and inactive objects included.
+fn find_objects_of_type_all(e: &Engine, vm: &mut Runtime, a: &[Value]) -> R<Option<Value>> {
+    let ty = type_arg(vm, &a[0])?;
+    let candidates: Vec<(i32, TypeHandle)> = {
+        let w = e.world()?;
+        w.order.iter().filter_map(|&i| w.objects.get(&i).map(|o| (i, o.ty.clone()))).collect()
+    };
+    let mut values = Vec::new();
+    for (i, t) in candidates {
+        if ty.as_ref().is_none_or(|ty| vm.type_assignable(&t, ty).unwrap_or(false)) {
+            values.push(e.world()?.wrapper(i)?);
+        }
+    }
+    Ok(Some(object_array(e, vm, values, &ty)?))
 }

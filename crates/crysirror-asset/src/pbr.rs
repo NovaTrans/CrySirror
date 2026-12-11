@@ -31,6 +31,8 @@ pub struct PbrPrimitive {
     /// for material effects that read vertex data, such as layer masks.
     /// `None` leaves the primitive's draws unchanged.
     pub aux: Option<Vec<[f32; 4]>>,
+    /// Optional independent per-vertex sun visibility (unitless).
+    pub baked_sun: Option<Vec<f32>>,
 }
 
 /// One morph target of a primitive: displaced vertex indices and their
@@ -459,6 +461,7 @@ pub fn flat_primitive(positions: &[[f32; 3]], indices: &[u32]) -> PbrPrimitive {
         bounds,
         morphs: Vec::new(),
         aux: None,
+        baked_sun: None,
     }
 }
 
@@ -787,7 +790,17 @@ fn load_pbr_with(
                     Some(values)
                 }
             };
+            let baked_sun = match prim.attributes().find(|(s, _)| matches!(s, gltf::Semantic::Extras(n) if n == "BAKED_SUN")) {
+                Some((_, a)) => {
+                    let v: Vec<f32> = gltf::accessor::Iter::<f32>::new(a, |b| buffers.get(b.index()).map(Vec::as_slice))
+                        .context("_BAKED_SUN accessor")?.collect();
+                    ensure!(aux.is_some() && v.len() == pos.len() && v.iter().all(|x| x.is_finite()), "_BAKED_SUN attribute count");
+                    Some(v)
+                }
+                None => None,
+            };
             prims.push(PbrPrimitive {
+                baked_sun,
                 skin_attrs,
                 vertices,
                 indices,

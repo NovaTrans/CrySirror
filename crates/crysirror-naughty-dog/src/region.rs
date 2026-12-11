@@ -49,6 +49,9 @@ pub fn package_origin(p: &Loaded) -> Result<glam::Vec3> {
 
 /// Classify a load volume by its serialized level-list properties. Names
 /// are artist labels: the temple's main streaming volume is regionshape-6539.
+pub(crate) fn no_display_key(k:u32)->bool{
+    k==sid("level-no-display") || (1..=8).any(|i|k==sid(&format!("level-no-display-{i}")))
+}
 fn level_key(k:u32)->bool{
     k==KEY_ALWAYS || k==sid("level") || k==sid("level-no-display") ||
         (1..=8).any(|i|k==sid(&format!("level-{i}"))||k==sid(&format!("level-no-display-{i}")))

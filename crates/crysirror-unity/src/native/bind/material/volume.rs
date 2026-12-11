@@ -618,10 +618,21 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CUBE, &["SetPixelImpl_Injected"], 4, false, move |e, vm, a| set_texel(e, vm, &a[0], &a[1], &a[2], &a[3], &a[4]));
     on(vm, e, CUBE, &["INTERNAL_CALL_SetPixel"], 5, true, move |e, vm, a| set_texel(e, vm, &a[0], &a[1], &a[2], &a[3], &a[4]));
     // SetPixelData from managed arrays of uncompressed texels.
-    let set_data = |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, mip: i32, slice_index: i32, element_size: i32, start: i32| -> R<Option<Value>> {
+    // `data` is a managed array, or (pointer forms, NativeArray sources) an
+    // address with `count` elements of `element_size` bytes.
+    let set_data_from = |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, count: Option<i32>, mip: i32, slice_index: i32, element_size: i32, start: i32| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         require_readable(e, id)?;
-        let bytes = element_range(vm, data, start, element_size)?;
+        let bytes = match count {
+            None => element_range(vm, data, start, element_size)?,
+            Some(count) => {
+                let size = usize::try_from(element_size.max(1)).map_err(|_| host("element size"))?;
+                let (start, count) = (usize::try_from(start).map_err(|_| host("negative start"))?, usize::try_from(count).map_err(|_| host("negative count"))?);
+                let len = count.checked_sub(start).and_then(|n| n.checked_mul(size)).ok_or_else(|| host("SetPixelData start index out of range"))?;
+                let address = (data.as_native_int()? as usize).checked_add(start * size).ok_or_else(|| host("pixel source address overflow"))?;
+                vm.read_native(address, len)?
+            }
+        };
         let format = asset_fields(e, id)?.0.int("m_TextureFormat").unwrap_or(4) as i32;
         let mut g = e.gfx()?;
         let v = g.volumes.get_mut(&id).ok_or_else(|| host("texture has no CPU pixel copy"))?;
@@ -635,6 +646,16 @@ pub(super) fn install_cube(vm: &mut Runtime, e: &Shared) {
         }
         Ok(boolean(true))
     };
+    let set_data = move |e: &Engine, vm: &mut Runtime, this: &Value, data: &Value, mip: i32, slice_index: i32, element_size: i32, start: i32| set_data_from(e, vm, this, data, None, mip, slice_index, element_size, start);
+    // Pointer forms (2019.4 NativeArray): data, mip, [face/slice…],
+    // element size, element count, start element.
+    on(vm, e, OWNER, &["SetPixelDataImpl"], 5, false, move |e, vm, a| set_data_from(e, vm, &a[0], &a[1], Some(a[4].as_i32()?), a[2].as_i32()?, -1, a[3].as_i32()?, a[5].as_i32()?));
+    on(vm, e, ARRAY, &["SetPixelDataImpl"], 6, false, move |e, vm, a| set_data_from(e, vm, &a[0], &a[1], Some(a[5].as_i32()?), a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, a[6].as_i32()?));
+    on(vm, e, CUBE, &["SetPixelDataImpl"], 6, false, move |e, vm, a| set_data_from(e, vm, &a[0], &a[1], Some(a[5].as_i32()?), a[2].as_i32()?, slice(&a[3], 0)?, a[4].as_i32()?, a[6].as_i32()?));
+    on(vm, e, CUBE_ARRAY, &["SetPixelDataImpl"], 7, false, move |e, vm, a| {
+        let s = slice(&a[3], a[4].as_i32()?)?;
+        set_data_from(e, vm, &a[0], &a[1], Some(a[6].as_i32()?), a[2].as_i32()?, s, a[5].as_i32()?, a[7].as_i32()?)
+    });
     on(vm, e, OWNER, &["SetPixelDataImplArray"], 5, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, -1, a[3].as_i32()?, a[5].as_i32()?));
     on(vm, e, ARRAY, &["SetPixelDataImplArray"], 6, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, a[3].as_i32()?, a[4].as_i32()?, a[6].as_i32()?));
     on(vm, e, CUBE, &["SetPixelDataImplArray"], 6, false, move |e, vm, a| set_data(e, vm, &a[0], &a[1], a[2].as_i32()?, slice(&a[3], 0)?, a[4].as_i32()?, a[6].as_i32()?));

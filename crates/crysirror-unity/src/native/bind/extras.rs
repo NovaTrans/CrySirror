@@ -130,11 +130,15 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
     // Texture coordinate of a MeshCollider hit: the barycentric hit (u, v)
     // weights the face's three vertices as (1 - u - v, u, v).
-    on(vm, e, "UnityEngine.RaycastHit", &["CalculateRaycastTexCoord_Injected"], 6, true, |e, vm, a| {
-        let collider = e.world()?.try_id(&a[0]);
-        let uv = e.layouts.vec2(vm, &a[1])?;
-        let face = a[3].as_i32()? as u32 as usize;
-        let channel = a[4].as_i32()?.clamp(0, 7) as usize;
+    // 2018.2+: (collider, uv, point, face, channel, out); 2017.4: (out,
+    // collider, uv, point, face, channel).
+    on(vm, e, "UnityEngine.RaycastHit", &["CalculateRaycastTexCoord_Injected"], 6, true, |e, vm, a| tex_coord(e, vm, &a[0], &a[1], &a[3], &a[4], &a[5]));
+    on(vm, e, "UnityEngine.RaycastHit", &["INTERNAL_CALL_CalculateRaycastTexCoord"], 6, true, |e, vm, a| tex_coord(e, vm, &a[1], &a[2], &a[4], &a[5], &a[0]));
+    fn tex_coord(e: &Engine, vm: &mut Runtime, collider: &Value, uv: &Value, face: &Value, channel: &Value, output: &Value) -> R<Option<Value>> {
+        let collider = e.world()?.try_id(collider);
+        let uv = e.layouts.vec2(vm, uv)?;
+        let face = face.as_i32()? as u32 as usize;
+        let channel = channel.as_i32()?.clamp(0, 7) as usize;
         let mut out = glam::Vec2::ZERO;
         if let Some(c) = collider
             && let Some(mesh) = props::object_id(e, vm, c, "m_Mesh")?
@@ -147,9 +151,9 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
                 out = t(tri[0]) * (1.0 - uv.x - uv.y) + t(tri[1]) * uv.x + t(tri[2]) * uv.y;
             }
         }
-        e.layouts.put_vec2(vm, &a[5], out)?;
+        e.layouts.put_vec2(vm, output, out)?;
         Ok(None)
-    });
+    }
     on(vm, e, "UnityEngine.RenderSettings", &["get_ambientProbe_Injected", "INTERNAL_get_ambientProbe"], 1, true, |e, vm, a| {
         let sh = ambient_sh(e)?;
         let v = e.layouts.make(vm, "UnityEngine.Rendering.SphericalHarmonicsL2", &sh)?;

@@ -288,6 +288,7 @@ impl MotionModel {
             "motion total vertex limit exceeded"
         );
         let frame = PuppetFrame {
+            layers: Vec::new(),
             stored_rgb: false,
             coverage_masks: false,
             size,

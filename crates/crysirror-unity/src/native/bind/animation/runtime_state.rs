@@ -68,6 +68,11 @@ fn ints(v: Option<&managed::Value>) -> Vec<i64> {
     }
 }
 
+/// Whether `animator`'s avatar is humanoid.
+pub(super) fn animator_is_human(e: &Engine, animator: i32) -> R<bool> {
+    Ok(avatar(e, animator)?.is_some_and(|f| is_human(&f)))
+}
+
 fn is_human(avatar: &managed::Fields) -> bool {
     !ints(props::field(avatar, "m_Avatar.m_HumanSkeletonIndexArray")).is_empty()
 }
@@ -287,6 +292,76 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
         let element = e.managed_type(vm, "UnityEngine.ScriptableObject")?;
         Ok(Some(Value::Object(vm.new_array(element, found)?)))
     });
+    // Behaviours of one state: the controller's behaviour ranges by
+    // (state full-path hash, layer) index into m_StateMachineBehaviours.
+    on(vm, e, ANIMATOR, &["InternalGetBehavioursByKey"], 3, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let (hash, layer) = (a[1].as_i32()? as u32, a[2].as_i32()?);
+        let want = vm.type_of_object(&a[3])?.ok_or_else(|| host("GetBehaviours requires a type"))?;
+        let all = behaviours(e, vm, id)?;
+        let mut found = Vec::new();
+        if prepare(e, id)? {
+            let source = e.animators()?.instances[&id].source;
+            let fields = e.files()?.decode(source).map_err(anyhow_err)?;
+            let indices: Vec<usize> = match props::field(&fields, "m_StateMachineBehaviourVectorDescription.m_StateMachineBehaviourIndices") {
+                Some(managed::Value::Array(items)) => items.iter().map(|v| props::num(Some(v)).unwrap_or(0.0) as usize).collect(),
+                _ => Vec::new(),
+            };
+            if let Some(managed::Value::Array(ranges)) = props::field(&fields, "m_StateMachineBehaviourVectorDescription.m_StateMachineBehaviourRanges") {
+                for r in ranges {
+                    let managed::Value::Struct(r) = r else { continue };
+                    let key = props::field(r, "first");
+                    let state = key.and_then(|k| if let managed::Value::Struct(k) = k { props::num(props::field(k, "m_StateID")) } else { None });
+                    let index = key.and_then(|k| if let managed::Value::Struct(k) = k { props::num(props::field(k, "m_LayerIndex")) } else { None });
+                    if state.map(|v| v as i64 as u32) != Some(hash) || index.map(|v| v as i32) != Some(layer) {
+                        continue;
+                    }
+                    let start = props::num(props::field(r, "second.m_StartIndex")).unwrap_or(0.0) as usize;
+                    let count = props::num(props::field(r, "second.m_Count")).unwrap_or(0.0) as usize;
+                    for &k in indices.iter().skip(start).take(count) {
+                        let Some(&b) = all.get(k) else { continue };
+                        let (wrapper, ty) = { let w = e.world()?; let o = w.obj(b)?; (o.wrapper.object(), o.ty.clone()) };
+                        if crate::player_resources::derives(vm, &ty, &want).map_err(anyhow_err)? {
+                            found.push(Value::Object(wrapper));
+                        }
+                    }
+                }
+            }
+        }
+        // StateMachineBehaviour[] is also a ScriptableObject[] (2019).
+        let element = e.managed_type(vm, "UnityEngine.StateMachineBehaviour")?;
+        Ok(Some(Value::Object(vm.new_array(element, found)?)))
+    });
+    // The graph standing for the Animator's own controller graph.
+    for (name, arity, is_static) in [("GetCurrentGraph", 1usize, false), ("INTERNAL_CALL_InternalGetCurrentGraph", 2, true)] {
+        on(vm, e, ANIMATOR, &[name], arity, is_static, move |e, vm, a| {
+            let id = e.world()?.id(&a[0])?;
+            let h = crate::native::bind::playables::owned_graph(id, "Animator", true)?;
+            crate::native::bind::playables::put_handle_value(vm, &a[arity], h)?;
+            Ok(None)
+        });
+    }
+    on(vm, e, ANIMATOR, &["ClearInternalControllerPlayable"], 0, false, |_, _, _| Ok(None));
+    on(vm, e, ANIMATOR, &["EvaluateController"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        super::update(e, vm, id, crate::native::math::f32_arg(&a[1])?)?;
+        Ok(None)
+    });
+    on(vm, e, ANIMATOR, &["GetStats"], 0, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let text = if prepare(e, id)? {
+            let layers = e.animators()?.instances[&id].motion.controller.layers.len();
+            let behaviours = behaviours(e, vm, id)?.len();
+            format!("Layers: {layers}\nBehaviours: {behaviours}")
+        } else {
+            String::new()
+        };
+        Ok(Some(Value::Object(vm.string(&text)?)))
+    });
+    // Defaults are the values animated channels had when bound; the
+    // controller samples write every bound channel, so there is nothing
+    // separate to restore.
+    on(vm, e, ANIMATOR, &["WriteDefaultValues"], 0, false, |_, _, _| Ok(None));
     install_more(vm, e);
 }
 

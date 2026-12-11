@@ -53,6 +53,14 @@ fn decode_normal(t: vec4<f32>) -> vec3<f32> {
     }
     return vec3<f32>(xy, sqrt(max(1.0 - dot(xy, xy), 0.0)));
 }
+// FP35 normal prepass: T,N and the signed cross are normalised separately.
+// The composed vector is NOT normalised until the receiver has checked its length.
+fn layered_prepass_normal(world_n:vec3<f32>, tangent:vec4<f32>, tn:vec3<f32>) -> vec3<f32> {
+    let n=world_n/max(length(world_n),1e-8);
+    let t=tangent.xyz/max(length(tangent.xyz),1e-8);
+    let b=cross(n,t);
+    return mat3x3<f32>(t,tangent.w*b/max(length(b),1e-8),n)*normalize(tn);
+}
 fn material_uv(uv:vec2<f32>)->vec2<f32>{return uv*material.uv_transform.xy+material.uv_transform.zw;}
 // AL/hair_outline, forward vertex blob 3. Expand after skinning in the
 // shell mesh's own coordinate system. The zero-width fallback is independent

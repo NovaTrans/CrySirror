@@ -10,6 +10,8 @@
 //! system's particles with the script's: they are presented as given (the
 //! emitter's explicit particles) and read back until playback restarts;
 //! unlike Unity, the system does not simulate them further.
+pub(crate) mod legacy;
+mod rest;
 mod sub_emitters;
 use super::{on, props};
 use crate::managed::{self, Fields};
@@ -70,6 +72,8 @@ pub(crate) struct Particles {
     values_revision: u64,
     /// TriggerSubEmitter was reported.
     reported: bool,
+    /// Legacy particle emitters by component.
+    pub(crate) legacy: HashMap<i32, legacy::Emitter>,
 }
 
 impl Engine {
@@ -402,6 +406,7 @@ fn owner(e: &Engine, vm: &mut Runtime, first: &Value, by_module: bool) -> R<Opti
 }
 
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
+    rest::install(vm, e);
     on(vm, e, PS, &["Play"], 1, false, |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         let now = e.clock()?.time;
@@ -813,6 +818,11 @@ fn live(e: &Engine, id: i32) -> R<Vec<crysirror_vfx::Particle>> {
 
 fn particle_layout(e: &Engine, vm: &mut Runtime) -> R<crate::native::math::Layout> {
     e.layouts.get(vm, "UnityEngine.ParticleSystem+Particle").or_else(|_| e.layouts.get(vm, "UnityEngine.ParticleSystem/Particle"))
+}
+
+/// The frames of `id`'s presented system, if it was published.
+fn published_frame(e: &Engine, id: i32) -> R<Option<Published>> {
+    Ok(e.particles()?.published.get(&id).map(|p| Published { system: crysirror_vfx::SystemSpec::default(), engine: p.engine, unity: p.unity, local: p.local }))
 }
 
 fn srgb(e: &Engine) -> R<bool> {

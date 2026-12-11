@@ -59,6 +59,7 @@ pub fn adapter_registry() -> Result<AdapterRegistry> {
     #[cfg(not(target_arch = "wasm32"))]
     crysirror_rgss::register(&mut registry)?;
     crysirror_rpg2k::register(&mut registry)?;
+    crysirror_wolf::register(&mut registry)?;
     #[cfg(not(target_arch = "wasm32"))]
     crysirror_rmmv::register(&mut registry)?;
     #[cfg(not(target_arch = "wasm32"))]

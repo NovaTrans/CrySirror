@@ -8,11 +8,12 @@ struct Post {
     adapt: vec4<f32>,
     // rgb: colour filter, w: unused
     tint: vec4<f32>,
-    // x: contrast, y: saturation (1 neutral)
+    // x: contrast, y: saturation (1 neutral), z: pre-RGB-levels desaturation
     grade: vec4<f32>,
     // Filmic curve: A shoulder, B linear, C angle, D toe; E, F, white, 2^bias.
     curve: vec4<f32>,
     curve2: vec4<f32>,
+    color_offset: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> post: Post;
 @group(0) @binding(1) var hdr: texture_2d<f32>;
@@ -88,6 +89,14 @@ fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, c <= vec3<f32>(0.04045));
 }
 
+// In the retail SPU local constants the coefficient comes from bank +48:
+ // first mix exposed linear HDR toward its luminance, then apply the three
+ // independent RGB gains/lifts. Do not desaturate the already tinted result.
+fn pre_filter_desaturate(c:vec3<f32>, amount:f32) -> vec3<f32> {
+    let lum=fma(c.b,0.07210,fma(c.g,0.71540,c.r*0.21250));
+    return fma(vec3<f32>(1.0-amount),c,vec3<f32>(amount*lum));
+}
+
 @fragment
 fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
     let sample = textureSampleLevel(hdr, hdr_sampler, i.uv, 0.0);
@@ -104,7 +113,8 @@ fn fs_tonemap(i: FsOut) -> @location(0) vec4<f32> {
         c = c * (0.18 * exp2(post.adapt.y - avg_log));
     }
     // Colour adjustments: filter, contrast around middle grey, saturation.
-    c = c * post.tint.rgb;
+    if post.grade.z > 0.0 { c = pre_filter_desaturate(c,post.grade.z); }
+    c = c * post.tint.rgb + post.color_offset.rgb;
     c = 0.18 * pow(max(c, vec3<f32>(0.0)) / 0.18, vec3<f32>(post.grade.x));
     let luma = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
     c = max(mix(vec3<f32>(luma), c, post.grade.y), vec3<f32>(0.0));

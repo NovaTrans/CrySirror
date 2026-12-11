@@ -47,15 +47,18 @@ pub enum Shape {
 }
 
 impl Shape {
-    pub fn contains(&self, p: Vec3) -> bool {
+    pub fn contains(&self, p: Vec3) -> bool {self.contains_with_margin(p,0.)}
+    /// sub_114d60's caller-dependent distance threshold (0 for ordinary
+    /// triggers; the particle manager supplies +0.1m).
+    pub fn contains_with_margin(&self,p:Vec3,margin:f32)->bool {
         match self {
-            Self::Planes(planes) => !planes.is_empty() && planes.iter().map(|(n, d)| n.dot(p) + d).fold(f32::MIN, f32::max) < 0.,
-            Self::Sphere(c, r) => (p - *c).length() <= *r,
+            Self::Planes(planes) => !planes.is_empty() && planes.iter().map(|(n, d)| n.dot(p) + d).fold(f32::MIN, f32::max) < margin,
+            Self::Sphere(c, r) => (p - *c).length() <= *r+margin,
             Self::Cylinder { base, rotation, radius, height } => {
                 let d = p - *base;
                 let (x, y, z) = (*rotation * Vec3::X, *rotation * Vec3::Y, *rotation * Vec3::Z);
                 let (a, b, c) = (d.dot(z), d.dot(y), d.dot(x));
-                (a * a + c * c).sqrt() <= *radius && b >= 0. && b <= *height
+                (a * a + c * c).sqrt() <= *radius+margin && b >= -margin && b <= *height+margin
             }
             Self::Quads => false,
         }

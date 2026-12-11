@@ -347,13 +347,20 @@ fn follow(position: &mut [f32; 3], yaw: &mut f32, path: &mut Vec<[f32; 3]>, mut 
 #[derive(Clone, Debug, Default)]
 pub struct Agents {
     pub agents: HashMap<u32, Agent>,
+    /// A scripted party role and its task-specific continue spawner name the
+    /// same live NPC. Keep one agent/order, including when polling a wait.
+    pub(crate) party_roles: HashMap<u32, u32>,
 }
 
 impl Agents {
+    pub(crate) fn object_name(&self, name: u32) -> u32 {
+        self.party_roles.get(&name).copied().unwrap_or(name)
+    }
     pub fn get(&self, name: u32) -> Option<&Agent> {
-        self.agents.get(&name)
+        self.agents.get(&self.object_name(name))
     }
     pub fn get_mut(&mut self, name: u32) -> Option<&mut Agent> {
+        let name = self.object_name(name);
         self.agents.get_mut(&name)
     }
     /// Step every order; returns the agents whose order completed.
@@ -436,6 +443,18 @@ mod tests {
         assert_eq!(contact_status(3), None);
     }
 
+    #[test]
+    fn party_role_shares_live_agent_and_cannot_revive_a_removed_spawner() {
+        let mut npcs = Agents::default();
+        npcs.party_roles.insert(1, 2);
+        assert!(npcs.get(1).is_none());
+        npcs.agents.insert(2, Agent::new([0.;3], [0.,0.,0.,1.]));
+        npcs.get_mut(1).unwrap().faction = Some(5);
+        assert_eq!(npcs.get(2).unwrap().faction, Some(5));
+        assert_eq!(npcs.agents.len(), 1);
+        npcs.agents.remove(&2);
+        assert!(npcs.get(1).is_none());
+    }
     #[test]
     fn move_order_follows_corners_then_faces() {
         let mut a = Agent::new([0.; 3], [0., 0., 0., 1.]);

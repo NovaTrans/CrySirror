@@ -161,6 +161,52 @@ pub(crate) fn put_handle_value(vm: &mut Runtime, out: &Value, h: isize) -> R<()>
     put_handle(vm, out, h)
 }
 
+/// A playable as the animation evaluator sees it.
+pub(crate) struct NodeView {
+    pub kind: Option<&'static str>,
+    pub time: f64,
+    pub inputs: Vec<(isize, f32)>,
+    pub clip: Option<Arc<RootedObject>>,
+    /// Job reflection data and job storage of an AnimationScriptPlayable.
+    pub job: isize,
+    pub job_data: isize,
+    pub process_inputs: bool,
+    pub normalize: bool,
+    /// Per-input additive flags of a layer mixer.
+    pub additive: Vec<bool>,
+}
+
+pub(crate) fn node(h: isize) -> R<Option<NodeView>> {
+    let t = tables()?;
+    let Some(p) = t.playables.get(&h) else { return Ok(None) };
+    let ptr = |k: &str| match p.props.get(k) { Some(kinds::Prop::Ptr(v)) => *v, _ => 0 };
+    let flag = |k: &str, d: bool| match p.props.get(k) { Some(kinds::Prop::Bool(b)) => *b, _ => d };
+    Ok(Some(NodeView {
+        kind: p.kind,
+        time: p.time,
+        inputs: p.inputs.clone(),
+        clip: match p.props.get("clip") { Some(kinds::Prop::Obj(o)) => o.clone(), _ => None },
+        job: ptr("job"),
+        job_data: ptr("jobData"),
+        process_inputs: flag("processInputs", true),
+        normalize: flag("normalize", false),
+        additive: (0..p.inputs.len()).map(|i| flag(&format!("additive:{i}"), false)).collect(),
+    }))
+}
+
+/// Animation outputs of `graph` (all graphs when `None`).
+pub(crate) fn animation_outputs(graph: Option<isize>) -> R<Vec<outputs::AnimationOutputView>> {
+    Ok(outputs::animation_views(&*tables()?, graph))
+}
+
+/// Playing graphs that advance with game time.
+pub(crate) fn playing_graphs() -> R<Vec<isize>> {
+    let t = tables()?;
+    let mut g: Vec<isize> = t.graphs.iter().filter(|(_, g)| g.playing && g.update_mode != 3).map(|(&h, _)| h).collect();
+    g.sort_unstable();
+    Ok(g)
+}
+
 /// Playing graphs in game-time mode advance with the frame.
 pub(crate) fn frame(e: &Engine) -> R<()> {
     let delta = f64::from(e.clock()?.delta);
@@ -214,9 +260,11 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             Ok(None)
         });
     }
-    on(vm, e, GRAPH, &["Evaluate_Injected"], 2, true, |_, vm, a| {
+    on(vm, e, GRAPH, &["Evaluate_Injected"], 2, true, |e, vm, a| {
         let h = handle(vm, &a[0])?;
-        advance(&mut *tables()?, h, f64::from(f32_arg(&a[1])?));
+        let delta = f32_arg(&a[1])?;
+        advance(&mut *tables()?, h, f64::from(delta));
+        super::animation::stream::evaluate(e, vm, Some(h), delta)?;
         Ok(None)
     });
     on(vm, e, GRAPH, &["GetTimeUpdateMode_Injected"], 1, true, |_, vm, a| Ok(Some(Value::I32(tables()?.graphs.get(&handle(vm, &a[0])?).map_or(1, |g| g.update_mode)))));
@@ -415,6 +463,17 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         };
         Ok(Some(Value::Object(vm.type_object(&ty)?)))
     });
-    on(vm, e, HANDLE, &["GetAdditionalPayload_Injected", "GetJobData_Injected"], 1, true, |_, _, _| Ok(Some(Value::NativeInt(0))));
-    on(vm, e, HANDLE, &["GetJobType_Injected"], 1, true, |_, _, _| Ok(Some(Value::Null)));
+    on(vm, e, HANDLE, &["GetAdditionalPayload_Injected"], 1, true, |_, _, _| Ok(Some(Value::NativeInt(0))));
+    // AnimationScriptPlayable job storage and its job struct type.
+    on(vm, e, HANDLE, &["GetJobData_Injected"], 1, true, |_, vm, a| {
+        Ok(Some(Value::NativeInt(playable(vm, &a[0], |p| match p.props.get("jobData") { Some(kinds::Prop::Ptr(v)) => *v, _ => 0 })?)))
+    });
+    on(vm, e, HANDLE, &["GetJobType_Injected"], 1, true, |e, vm, a| {
+        let job = playable(vm, &a[0], |p| match p.props.get("job") { Some(kinds::Prop::Ptr(v)) => *v, _ => 0 })?;
+        if job == 0 {
+            return Ok(Some(Value::Null));
+        }
+        let ty = super::jobs::reflection_type(e, job)?;
+        Ok(Some(Value::Object(vm.type_object(&ty)?)))
+    });
 }

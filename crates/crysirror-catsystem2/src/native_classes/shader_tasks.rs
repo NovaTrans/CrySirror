@@ -577,7 +577,7 @@ pub(crate) fn tick(
         }
         let alpha = 1. - elapsed / shatter.duration;
         let [w, h] = shatter.size;
-        let mut part = crysirror_puppet::FramePart { id: "shards".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), invert_mask: false, visible: true };
+        let mut part = crysirror_puppet::FramePart { id: "shards".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), screen: Vec::new(), invert_mask: false, visible: true };
         for shard in &mut shatter.shards {
             let (sx, cx) = (shard.spin[0] * step).sin_cos();
             let (sy, cy) = (shard.spin[1] * step).sin_cos();
@@ -598,7 +598,7 @@ pub(crate) fn tick(
             }
             part.indices.extend([base, base + 1, base + 2]);
         }
-        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: [w, h], parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
+        let frame = crysirror_puppet::PuppetFrame { layers: Vec::new(), stored_rgb: false, coverage_masks: false, size: [w, h], parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
         host.present_puppet_frame(client, mesh, &serde_json::to_vec(&frame)?)?;
     }
     // 5FFA60, 601030: the grid at this moment of its travel; 5FF8C0 case 5 ends it.
@@ -611,7 +611,7 @@ pub(crate) fn tick(
             host.submit_engine(client, 1, &serde_json::to_vec(&json!({"layers":[{"op":"remove","id":effect_layer(*task)?},{"op":"remove","id":mesh}]}))?)?;
             continue;
         }
-        let mut part = crysirror_puppet::FramePart { id: "sheet".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), invert_mask: false, visible: true };
+        let mut part = crysirror_puppet::FramePart { id: "sheet".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(), indices: Vec::new(), colors: Vec::new(), blend: crysirror_puppet::PartBlend::Normal, masks: Vec::new(), screen: Vec::new(), invert_mask: false, visible: true };
         for (corners, uvs) in grid.triangles(elapsed / grid.duration) {
             let base = part.positions.len() as u32;
             part.positions.extend(corners);
@@ -619,7 +619,7 @@ pub(crate) fn tick(
             part.colors.extend([[1., 1., 1., 1.]; 3]);
             part.indices.extend([base, base + 1, base + 2]);
         }
-        let frame = crysirror_puppet::PuppetFrame { stored_rgb: false, coverage_masks: false, size: grid.size, parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
+        let frame = crysirror_puppet::PuppetFrame { layers: Vec::new(), stored_rgb: false, coverage_masks: false, size: grid.size, parts: vec![part], textures: vec!["backdrop:frame".to_owned()] };
         host.present_puppet_frame(client, mesh, &serde_json::to_vec(&frame)?)?;
     }
     // 5EDD30: the raster clock wraps at its period.

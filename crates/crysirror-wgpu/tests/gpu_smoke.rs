@@ -1065,22 +1065,25 @@ fn shader_presets_and_authored_uv_custom_waves_animate_in_native_data_project() 
 #[ignore = "requires a real wgpu adapter; execute explicitly"]
 fn clustered_point_and_spot_lights_light_only_their_regions() {
     let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
-    let shot = |lights_on: bool| {
+    let shot = |lights_on: bool, resolve: Option<bool>| {
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path();
         std::fs::create_dir_all(dir.join("assets")).unwrap();
-        let p = serde_json::json!({"schema":2,"name":"lights","content_revision":"1","canvas":[320,180],"assets":"assets",
+        let mut p = serde_json::json!({"schema":2,"name":"lights","content_revision":"1","canvas":[320,180],"assets":"assets",
             "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"lights","systems":{"entities":[
                 {"id":1,"name":"floor","geometry":{"kind":"cube"},"transform":{"translation":[0,-0.05,0],"scale":[10,0.1,10]},"color":[230,230,230,255]},
                 {"id":2,"name":"red point","transform":{"translation":[-2,0.5,0]},
                  "light":{"color":[1,0.1,0.05],"intensity":0.6,"range":4,"enabled":lights_on}},
                 {"id":3,"name":"blue spot","transform":{"translation":[2,2,0],"rotation_degrees":[-90,0,0]},
                  "light":{"shape":{"kind":"spot","inner_degrees":15,"outer_degrees":25},"color":[0.1,0.3,1],"intensity":12,"range":6,"enabled":lights_on}}]}}]});
+        if resolve.is_some() {
+            p["clients"][0]["systems"]["entities"][0]["material"]=serde_json::json!({"effect":{"kind":"screen_local_diffuse"},"base_color_factor":[0.65,0.65,0.65,1],"metallic_factor":0.,"specular_factor":0.});
+        }
         std::fs::write(dir.join("project.json"), serde_json::to_vec(&p).unwrap()).unwrap();
         let mut rt = Runtime::load(&dir.join("project.json"), &dir.join("state")).unwrap();
         let env = serde_json::json!({"world":[
             {"op":"set_camera","camera":{"eye":[0,6,6],"target":[0,0,0],"up":[0,1,0],"fov_y_degrees":50,"near":0.05,"far":100}},
-            {"op":"set_environment","environment":{"sun":null,"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false}}]});
+            {"op":"set_environment","environment":{"screen_surface_lighting":resolve.unwrap_or(false),"sun":null,"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false}}]});
         let batch: crysirror_scene::ServiceBatch = serde_json::from_value(env).unwrap();
         rt.host.engine.submit(rt.client_id("game").unwrap(), &batch).unwrap();
         rt.tick(0, InputFrame::default()).unwrap();
@@ -1090,8 +1093,8 @@ fn clustered_point_and_spot_lights_light_only_their_regions() {
         renderer.set_pbr_scene(Some(scene)).unwrap();
         renderer.capture(&rt.host.scene, &mut rt.assets, rt.project.canvas, rt.project.background).unwrap()
     };
-    let lit = shot(true);
-    let dark = shot(false);
+    let lit = shot(true,None);
+    let dark = shot(false,None);
     std::fs::create_dir_all(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist")).ok();
     lit.save(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../dist/lights-test.png")).ok();
     let view = glam::Mat4::look_at_rh(glam::Vec3::new(0., 6., 6.), glam::Vec3::ZERO, glam::Vec3::Y);
@@ -1117,6 +1120,16 @@ fn clustered_point_and_spot_lights_light_only_their_regions() {
     // Beyond the point light's range: dark.
     let far = at(&lit, px(-4.8, -3.5));
     assert!(far[0] < 10, "range window must end the light: {far:?}");
+    // The same sphere must not be added again in the material after
+    // resolving it; the separate spot branch must remain active.
+    let f=shot(true,Some(false));
+    let s=shot(true,Some(true));
+    for (x,z) in [(-2.,0.),(-1.6,0.),(2.,0.),(-4.8,-3.5)] {
+        let original=at(&f,px(x,z));let screen=at(&s,px(x,z));
+        eprintln!("screen surface at {x},{z}: inline={original:?}, resolved={screen:?}");
+        assert!((0..3).all(|i|original[i].abs_diff(screen[i])<=3),"double-count, wrong units, or an unexpected spot contribution at {x},{z}: {original:?} vs {screen:?}");
+    }
+    assert!(at(&s,px(-2.,0.))[0]>120 && at(&s,px(2.,0.))[2]>120);
 }
 
 #[test]
@@ -1234,16 +1247,43 @@ fn layered_blinn_lobes_and_green_specular_masks_reach_pixels() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path();
     std::fs::create_dir(path.join("assets")).unwrap();
-    for (name, color) in [("low.png", [255, 0, 0, 255]), ("high.png", [0, 255, 0, 255])] {
+    for (name, color) in [("low.png", [255, 0, 0, 255]), ("high.png", [0, 255, 0, 255]), ("shifted.png", [0, 102, 0, 255]), ("center.png", [0, 128, 0, 255]),
+        ("n-flat.png",[128,128,255,255]),("n-against.png",[38,128,255,255]),("n-with.png",[217,128,255,255])] {
         image::RgbaImage::from_pixel(1, 1, image::Rgba(color)).save(path.join("assets").join(name)).unwrap();
     }
-    let shot = |sun: bool, height: &str, side: &str, top: &str| {
-        let material = json!({"base_color_factor":[0,0,0,1],
+    // A real _AUX.w of 0.5 instead of the primitive fallback of 1.
+    // The original result scale puts height .3 at zero, .5 at half and .7 at one.
+    let mut bin = Vec::new();
+    for v in [-1f32,-1.,0., 1.,-1.,0., 0.,1.,0., 0.,0.,1., 0.,0.,1., 0.,0.,1.,
+        1.,1.,1.,0.5, 1.,1.,1.,0.5, 1.,1.,1.,0.5,
+        0.8,0.,0.6,1., 0.8,0.,0.6,1., 0.8,0.,0.6,1.] { bin.extend_from_slice(&v.to_le_bytes()); }
+    let geometry = json!({"asset":{"version":"2.0"},"buffers":[{"uri":"panel.bin","byteLength":bin.len()}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":36},
+                       {"buffer":0,"byteOffset":72,"byteLength":48},{"buffer":0,"byteOffset":120,"byteLength":48}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]},
+                     {"bufferView":1,"componentType":5126,"count":3,"type":"VEC3"},
+                     {"bufferView":2,"componentType":5126,"count":3,"type":"VEC4"},
+                     {"bufferView":3,"componentType":5126,"count":3,"type":"VEC4"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1,"_AUX":2,"TANGENT":3}}]}],
+        "nodes":[{"mesh":0}],"scenes":[{"nodes":[0]}],"scene":0});
+    std::fs::write(path.join("assets/panel.bin"),bin).unwrap();
+    std::fs::write(path.join("assets/panel.gltf"),serde_json::to_vec(&geometry).unwrap()).unwrap();
+    let normal_shot = |sun: bool, height: &str, side: &str, top: &str, normal: &str, first_normal: Option<&str>| {
+        let material = json!({"base_color_factor":[0,0,0,1],"normal_texture":normal,"normal_encoding":"rg",
             "effect":{"kind":"layered_blinn","softness":0.2,"mask_power":1,"intensity":if sun {0} else {1},"specular_scale":1,"specular_exponent":8},
             "occlusion_texture":height,"metallic_roughness_texture":side,"opacity_texture":top});
+        let panel=|id,mat|json!({"id":id,"name":format!("panel-{id}"),"geometry":{"kind":"model","asset":"panel.gltf","mesh":0},"material":mat});
+        let mut entities=Vec::new();
+        if let Some(name)=first_normal {
+            let mut writer=material.clone();
+            writer["normal_texture"]=json!(name);
+            writer["metallic_roughness_texture"]=json!("low.png");
+            writer["opacity_texture"]=json!("low.png");
+            entities.push(panel(1,writer));
+        }
+        entities.push(panel(2,material));
         let project = json!({"schema":2,"name":"blinn","content_revision":"1","canvas":[96,96],"assets":"assets",
-            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"blinn","systems":{"entities":[
-            {"id":1,"name":"panel","geometry":{"kind":"cube"},"material":material}]}}]});
+            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"blinn","systems":{"entities":entities}}]});
         let file = path.join("project.json");
         std::fs::write(&file, serde_json::to_vec(&project).unwrap()).unwrap();
         let mut rt = Runtime::load(&file, &path.join("state")).unwrap();
@@ -1257,12 +1297,31 @@ fn layered_blinn_lobes_and_green_specular_masks_reach_pixels() {
         renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
         renderer.capture(&rt.host.scene, &mut rt.assets, rt.project.canvas, rt.project.background).unwrap().get_pixel(48, 48).0[0]
     };
+    let shot = |sun,height,side,top| normal_shot(sun,height,side,top,"n-flat.png",None);
     for sun in [true, false] {
         let off = shot(sun, "low.png", "high.png", "low.png");
-        let mixed = shot(sun, "high.png", "high.png", "low.png");
+        let mixed = shot(sun, "center.png", "high.png", "low.png");
         let upper = shot(sun, "low.png", "low.png", "high.png");
-        assert!(off < 8 && mixed > off + 20 && upper > mixed + 8, "sun={sun} disabled={off} mixed={mixed} upper={upper}");
+        let quarter = shot(sun, "shifted.png","high.png","low.png");
+        let full = shot(sun,"high.png","high.png","low.png");
+        let inv = shot(sun,"center.png","low.png","high.png");
+        assert!(off < 8 && quarter > off + 8 && mixed > quarter + 8 && upper > mixed + 8 && full.abs_diff(upper)<3 && mixed.abs_diff(inv)<3,
+            "sun={sun} disabled={off} quarter={quarter} half={mixed} inverse half={inv} full={full} upper={upper}");
     }
+    // Original FP35 leaves the composed T12 direction unnormalised. With
+    // T·N=0.6, the negative-X map gives |T12|²≈0.4; FP34 therefore
+    // reuses N. The positive-X map gives ≈1.6 and must remain perturbed.
+    let spec = |name| normal_shot(true, "high.png","high.png","high.png",name,None);
+    let (flat,against,with) = (spec("n-flat.png"),spec("n-against.png"),spec("n-with.png"));
+    assert!(flat.abs_diff(against)<=3 && with+15<against,"flat={flat}, against={against}, with={with}");
+    // Two exactly coplanar draws. First writer wins the strict depth prepass;
+    // second colour draw wins LEQUAL. A forward recalculation would incorrectly
+    // produce the receiver's alone result for both of these inversions.
+    let split=|writer,reader|normal_shot(true,"high.png","high.png","high.png",reader,Some(writer));
+    let (mapped,canonical)=(split("n-with.png","n-flat.png"),split("n-flat.png","n-with.png"));
+    eprintln!("layered screen normal: solo flat={flat}, accepted={with}, rejected={against}; split mapped={mapped} flat={canonical}");
+    assert!(mapped.abs_diff(with)<4 && canonical.abs_diff(flat)<4 && mapped+15<canonical,
+        "split writer/receiver got {mapped}/{canonical}; expected {with}/{flat}");
 }
 
 #[test]
@@ -1311,6 +1370,248 @@ fn local_point_and_spot_shadows_darken_only_occluded_floor() {
         let (o_lit, o_sh) = (lum(&lit, 2.0, 0.), lum(&shadowed, 2.0, 0.));
         assert!(o_lit > 30 && o_sh.abs_diff(o_lit) * 10 <= o_lit, "{name} open floor: lit {o_lit} shadowed {o_sh}");
     }
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn gaussian_view_depth_fog_is_constant_across_a_flat_wall() {
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let shot = |model: &str, reduced:Option<f32>| {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        std::fs::create_dir_all(dir.join("assets")).unwrap();
+        let p=serde_json::json!({"schema":2,"name":"fog-depth","content_revision":"1","canvas":[160,90],"assets":"assets",
+            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"fog-depth","systems":{"entities":[
+                {"id":1,"name":"wall","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-10],"scale":[60,35,0.05]},"color":[0,0,0,255]}]}}]});
+        std::fs::write(dir.join("project.json"),serde_json::to_vec(&p).unwrap()).unwrap();
+        let mut rt=Runtime::load(&dir.join("project.json"),&dir.join("state")).unwrap();
+        let batch:crysirror_scene::ServiceBatch=serde_json::from_value(serde_json::json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,0],"target":[0,0,-1],"up":[0,1,0],"fov_y_degrees":70,"near":0.1,"far":100}},
+            {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none",
+                "reduced_particle_edge":reduced,"fog":{"color":[1,0,0],"density":0.08,"height_falloff":0,"start_distance":0,"max_opacity":1,"model":model}}}]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(),&batch).unwrap();rt.tick(0,InputFrame::default()).unwrap();
+        let mut renderer=Renderer::new(gpu.clone(),wgpu::TextureFormat::Rgba8UnormSrgb);
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap()
+    };
+    let z=shot("gaussian_view_depth",None);let radial=shot("gaussian",None);let reduced=shot("gaussian_view_depth",Some(0.1));
+    let red=|img:&image::RgbaImage,x|img.get_pixel(x,45)[0];
+    assert!(red(&z,80)>70 && red(&z,80).abs_diff(red(&z,12))<=2,"view Z should match across a wall");
+    for x in [12,79,80,81,146] {
+        let (before,after)=(red(&z,x),red(&reduced,x));
+        assert!(before.abs_diff(after)<=2,"x={x}: fog must be transferred (not doubled or omitted), direct={before}, reduced={after}");
+    }
+    assert!(red(&radial,80).abs_diff(red(&z,80))<=2 && red(&radial,12)>red(&radial,80)+8,"radial model stays radial");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn fog_pattern_modulates_scattered_rgb_not_visibility_or_fill() {
+    use serde_json::json;
+    let gpu=Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(),None)).unwrap());
+    let dir=tempfile::tempdir().unwrap();let path=dir.path();std::fs::create_dir(path.join("assets")).unwrap();
+    for (name,v) in [("zero",0),("one",255)] {
+        image::RgbaImage::from_pixel(4,4,image::Rgba([v,v,v,255])).save(path.join(format!("assets/{name}.png"))).unwrap();
+    }
+    let p=json!({"schema":2,"name":"fog pattern","content_revision":"1","canvas":[128,64],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"test","systems":{"entities":[
+            {"id":1,"name":"far","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-12],"scale":[32,16,0.05]},
+             "material":{"emissive_factor":[0,0,0.2]}},
+            {"id":2,"name":"near","geometry":{"kind":"cube"},"transform":{"translation":[0.9,0,-2.0],"scale":[0.5,1.5,0.05]},
+             "material":{"emissive_factor":[0,0,0.2]}}]}}]});
+    let f=path.join("project.json");std::fs::write(&f,serde_json::to_vec(&p).unwrap()).unwrap();
+    let mut rt=Runtime::load(&f,&path.join("state")).unwrap();
+    let mut renderer=Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    let mut imgs=Vec::new();
+    for tex in [None,Some("zero.png"),Some("one.png")] {
+        let mut fog=json!({"color":[0.15,0.05,0],"density":0.13,"height_falloff":0,"start_distance":4.,"max_opacity":0.5,"model":"gaussian_view_depth"});
+        if let Some(tex)=tex { fog["texture_modulation"]=json!({"texture":tex,"strength":2.0,"near_range":[7,8,9],"far_range":[11,12,13],
+            "near_velocity":[0,0,0],"far_velocity":[0,0,0],"near_fade":40}); }
+        let batch:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,0],"target":[0,0,-1],"up":[0,1,0],"fov_y_degrees":60,"near":0.1,"far":100}},
+            {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none","fog":fog}}]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(),&batch).unwrap();rt.tick(0,InputFrame::default()).unwrap();
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        imgs.push(renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap());
+    }
+    let pixels=|x|imgs.iter().map(|i|i.get_pixel(x,32).0).collect::<Vec<_>>();
+    let far=pixels(52);let near=pixels(89);
+    assert_eq!(far[0],far[1],"zero-valued texture must match untextured fog");
+    assert!(far[2][0]>far[1][0]+20 && far[2][1]>far[1][1]+10,"{far:?}: scattered red/green increase");
+    assert!(far[0][2]>24 && far[0][2].abs_diff(far[2][2])<=1,"{far:?}: surface-only blue must not be attenuated a second time");
+    assert_eq!(near[0],near[2],"{near:?}: surface before fog start");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter; execute explicitly"]
+fn resolved_foreground_cube_is_not_divided_by_pi_a_second_time() {
+    use serde_json::json;
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    std::fs::create_dir(path.join("assets")).unwrap();
+    let mut probe = [[0f32;3];9]; probe[0] = [0.25, 0.5, 0.];
+    let p = json!({"schema":2,"name":"resolved-cube","content_revision":"1","canvas":[64,64],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"resolved-cube","systems":{"entities":[
+            {"id":1,"name":"white diffusor","geometry":{"kind":"cube"},"color":[255,255,255,255],"diffuse_probe":probe,
+             "material":{"base_color_factor":[1,1,1,1],"metallic_factor":0,"effect":{"kind":"foreground_diffuse","occluded":[1,1,1]}}}]}}]});
+    let file = path.join("project.json");
+    std::fs::write(&file,serde_json::to_vec(&p).unwrap()).unwrap();
+    let mut rt = Runtime::load(&file,&path.join("state")).unwrap();
+    let batch: crysirror_scene::ServiceBatch = serde_json::from_value(json!({"world":[
+        {"op":"set_camera","camera":{"eye":[0,0,3],"target":[0,0,0],"up":[0,1,0],"fov_y_degrees":45,"near":0.05,"far":20}},
+        {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none"}}]})).unwrap();
+    rt.host.engine.submit(rt.client_id("game").unwrap(),&batch).unwrap();
+    rt.tick(0,InputFrame::default()).unwrap();
+    let mut renderer = Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+    let img = renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
+    // Directly resolved 0.25/0.5 linear channels, in the sRGB presentation target.
+    let [r,g,b,_] = img.get_pixel(32,32).0;
+    assert!(r.abs_diff(137)<=2 && g.abs_diff(188)<=2 && b<=2,"actual {r},{g},{b}");
+}
+
+#[test]
+#[ignore = "requires a real wgpu adapter"]
+fn injured_actor_ambient_uses_its_per_model_cube_and_preserves_controls() {
+    use serde_json::json;
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    std::fs::create_dir(path.join("assets")).unwrap();
+    let mut probe = [[0f32;3];9]; probe[0] = [0.25, 0.5, 0.];
+    let mut p = json!({"schema":2,"name":"resolved-cube","content_revision":"1","canvas":[64,64],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"resolved-cube","systems":{"entities":[
+            {"id":1,"name":"white diffusor","geometry":{"kind":"cube"},"color":[255,255,255,255],"diffuse_probe":probe,
+             "material":{"base_color_factor":[1,1,1,1],"metallic_factor":0,"effect":{"kind":"foreground_diffuse","occluded":[1,1,1]}}}]}}]});
+    let effect=json!({"kind":"actor_contact_frost","slope":[0.1,0.8,0.,1.],"snow_in":[1,1,1],"snow_out":[0,0,0],"diffuse":[1,-1,1],"per_model_ambient":true});
+    let e=&mut p["clients"][0]["systems"]["entities"][0];e["material"]["effect"]=effect;
+    e["material"]["specular_factor"]=json!(0.);
+    let file = path.join("project.json");
+    std::fs::write(&file,serde_json::to_vec(&p).unwrap()).unwrap();
+    let mut rt = Runtime::load(&file,&path.join("state")).unwrap();
+    let batch: crysirror_scene::ServiceBatch = serde_json::from_value(json!({"world":[
+        {"op":"set_camera","camera":{"eye":[0,0,3],"target":[0,0,0],"up":[0,1,0],"fov_y_degrees":45,"near":0.05,"far":20}},
+        {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none"}}]})).unwrap();
+    rt.host.engine.submit(rt.client_id("game").unwrap(),&batch).unwrap();
+    rt.tick(0,InputFrame::default()).unwrap();
+    let mut renderer = Renderer::new(gpu.clone(),wgpu::TextureFormat::Rgba8UnormSrgb);
+    renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+    let img = renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
+    // Directly resolved 0.25/0.5 linear channels, in the sRGB presentation target.
+    let [r,g,b,_] = img.get_pixel(32,32).0;
+    assert!(r.abs_diff(137)<=2 && g.abs_diff(188)<=2 && b<=2,"actor got {r},{g},{b}");
+    // Remove the specific model's received data; scene supplies zero ambient.
+    let q:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[{"op":"set_diffuse_probe","id":1,"probe":null}]})).unwrap();
+    rt.host.engine.submit(rt.client_id("game").unwrap(),&q).unwrap();
+    rt.tick(0,InputFrame::default()).unwrap();
+    renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+    let off=renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
+    let [rr,gg,bb,_]=off.get_pixel(32,32).0;
+    assert!(rr<=2 && gg<=2 && bb<=2,"no model probe got {rr},{gg},{bb}");
+    eprintln!("actor T6: received {r},{g},{b} vs disconnected {rr},{gg},{bb}");
+}
+
+#[test]
+#[ignore = "requires a real GPU; verifies both independent directional-light paths"]
+fn legacy_material_light_database_is_not_the_generic_sun() {
+    use serde_json::json;
+    let gpu = Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(), None)).unwrap());
+    let mut renderer = Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    for family in [0,1,2] {
+        let dir=tempfile::tempdir().unwrap(); let path=dir.path();
+        std::fs::create_dir(path.join("assets")).unwrap();
+        let mut mat=json!({"base_color_factor":[1,1,1,1],"metallic_factor":0,"roughness_factor":1});
+        if family==1 {mat["effect"]=json!({"kind":"foreground_diffuse","occluded":[1,1,1]});}
+        if family==2 {mat["effect"]=json!({"kind":"baked_vertex_irradiance","intensity":0,"resolved_diffuse":true,"back_transmission":[0.75,0.75,0.75,1]});}
+        let p=json!({"schema":2,"name":"key-consumer","content_revision":"1","canvas":[64,64],"assets":"assets",
+            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"key-consumer","systems":{"entities":[
+                {"id":1,"name":"diffusor","geometry":{"kind":"cube"},"color":[255,255,255,255],"material":mat}]}}]});
+        let f=path.join("project.json");std::fs::write(&f,serde_json::to_vec(&p).unwrap()).unwrap();
+        let mut rt=Runtime::load(&f,&path.join("state")).unwrap();
+        let mut pixels=Vec::new();
+        for override_key in [serde_json::Value::Null,json!([0.25,0.5,0])] {
+            let batch:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[
+              {"op":"set_camera","camera":{"eye":[0,0,3],"target":[0,0,0],"up":[0,1,0],"fov_y_degrees":45,"near":0.05,"far":20}},
+              {"op":"set_environment","environment":{"sun":{"direction":[0,0,-1],"intensity":1,"color":[0.5,0.25,0],"shadows":false},
+                "material_directional_radiance":override_key,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none"}}]})).unwrap();
+            rt.host.engine.submit(rt.client_id("game").unwrap(),&batch).unwrap();rt.tick(0,InputFrame::default()).unwrap();
+            renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+            let img=renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
+            pixels.push(img.get_pixel(32,32).0);
+        }
+        assert!(pixels[0][0]>pixels[0][1],"{pixels:?}: original generic sun is redder");
+        if family!=0 { assert!(pixels[1][0].abs_diff(137)<=2 && pixels[1][1].abs_diff(188)<=2,"{pixels:?}: original material buffer is greener"); }
+        else { assert_eq!(pixels[0],pixels[1],"regular PBR must ignore the alternate colour"); }
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU; verifies the recovered native single-point response"]
+fn depth_of_field_matches_sharp_and_authored_far_point() {
+    use serde_json::json;
+    let gpu=Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(),None)).unwrap());
+    let tmp=tempfile::tempdir().unwrap();let path=tmp.path();std::fs::create_dir(path.join("assets")).unwrap();
+    let p=json!({"schema":2,"name":"camera optics","content_revision":"1","canvas":[64,64],"assets":"assets",
+        "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"point","systems":{"entities":[
+            {"id":1,"name":"black screen","geometry":{"kind":"cube"},"transform":{"translation":[0,0,-25.02],"scale":[80,80,0.01]},
+             "material":{"unlit":true,"base_color_factor":[0,0,0,1]}},
+            {"id":2,"name":"single pixel","geometry":{"kind":"cube"},"transform":{"translation":[0.5,-0.5,-25.0],"scale":[1,1,0.01]},
+             "material":{"unlit":true,"base_color_factor":[1,1,1,1]}}
+        ]}}]});
+    let input=path.join("project.json");std::fs::write(&input,serde_json::to_vec(&p).unwrap()).unwrap();
+    let mut rt=Runtime::load(&input,&path.join("state")).unwrap();
+    let mut renderer=Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    let kernel=std::array::from_fn::<_,9,_>(|i|(9-i) as f32/9.);
+    for depth in [7.0,15.0,25.0] {
+        let cam_z=depth-25.0;
+        let b:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,cam_z],"target":[0,0,cam_z-1.0],"up":[0,1,0],"near":0.1,"far":100,"fov_y_degrees":60,"orthographic":[-32,32,32,-32]}},
+            {"op":"set_environment","environment":{"sun":null,"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,
+                "ambient_occlusion":0,"raster_quality":{"samples":1},"temporal_aa":false,"tonemap":"none",
+                "depth_of_field":{"distances":[2,4.09781,10,21],"strengths":[1,0.55],"kernel":kernel}}}
+        ]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(),&b).unwrap();rt.tick(0,InputFrame::default()).unwrap();
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        let image=renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap();
+        let linear=|x:u32,y:u32|{let v=image.get_pixel(x,y)[0]as f32/255.;if v<=0.04045 {v/12.92}else{((v+0.055)/1.055).powf(2.4)}};
+        let mid=linear(32,32);let spread=(0..64).filter(|&x|linear(x,32)>0.0005).count();
+        let (expected,n)=if depth<10. {(1.,1)}else if depth<20. {(0.18368,5)}else{(0.04066,9)};
+        assert!((mid-expected).abs()<0.006 && spread==n,"depth={depth} center={mid} footprint={spread}, expected {expected} / {n}");
+        assert!((linear(32-1,32)-linear(32+1,32)).abs()<0.004);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU, verifies original colored cube is masked and not emissive"]
+fn placed_cube_blinn_respects_illumination_and_green_mask() {
+    use serde_json::json;
+    let gpu=Arc::new(pollster::block_on(Gpu::request(&wgpu::Instance::default(),None)).unwrap());
+    let mut renderer=Renderer::new(gpu,wgpu::TextureFormat::Rgba8UnormSrgb);
+    let shot=|renderer:&mut Renderer,mask:u8,lit:bool| {
+        let tmp=tempfile::tempdir().unwrap();let dir=tmp.path();let assets=dir.join("assets");std::fs::create_dir(&assets).unwrap();
+        image::RgbaImage::from_pixel(24,16,image::Rgba([0,255,0,255])).save(assets.join("cube.png")).unwrap();
+        let mask_name=format!("mask-{mask}.png");
+        image::RgbaImage::from_pixel(4,4,image::Rgba([255,mask,255,255])).save(assets.join(&mask_name)).unwrap();
+        let mat=json!({"base_color_factor":[0,0,0,1],"metallic_factor":0,"roughness_factor":1,
+            "emissive_texture":"cube.png","metallic_roughness_texture":mask_name,"effect":{"kind":"placed_cube_blinn","tint":[1,1,1],"scale":0,"exponent":16,"metalness":0,"cube_scale":1}});
+        let project=json!({"schema":2,"name":"placedcube","content_revision":"1","canvas":[64,64],"assets":"assets",
+            "clients":[{"name":"game","adapter":"crysirror-script-v1","game":"placedcube","systems":{"entities":[
+            {"id":1,"name":"surface","geometry":{"kind":"cube"},"color":[255,255,255,255],"material":mat}]}}]});
+        let p=dir.join("project.json");std::fs::write(&p,serde_json::to_vec(&project).unwrap()).unwrap();
+        let mut rt=Runtime::load(&p,&dir.join("state")).unwrap();
+        let key=if lit {0.2}else{0.};
+        let b:crysirror_scene::ServiceBatch=serde_json::from_value(json!({"world":[
+            {"op":"set_camera","camera":{"eye":[0,0,3],"target":[0,0,0],"up":[0,1,0],"near":0.05,"far":20,"fov_y_degrees":45}},
+            {"op":"set_environment","environment":{"sun":{"direction":[0,0,-1],"intensity":1,"color":[1,1,1],"shadows":false},"baked_vertex_scale":0,
+                "material_directional_radiance":[key,key,key],"ambient":[0,0,0],"intensity":0,"show_sky":false,"bloom":0,"ambient_occlusion":0,"temporal_aa":false,"tonemap":"none"}}]})).unwrap();
+        rt.host.engine.submit(rt.client_id("game").unwrap(),&b).unwrap();rt.tick(0,InputFrame::default()).unwrap();
+        renderer.set_pbr_scene(Some(rt.render_pbr().unwrap().unwrap())).unwrap();
+        renderer.capture(&rt.host.scene,&mut rt.assets,rt.project.canvas,rt.project.background).unwrap().get_pixel(32,32).0
+    };
+    let a=shot(&mut renderer,0,true);let b=shot(&mut renderer,255,true);let c=shot(&mut renderer,255,false);
+    assert!(b[1] as i32-a[1] as i32>25 && b[0].abs_diff(a[0])<=2 && b[2].abs_diff(a[2])<=2,"green mask gates the green cubemap {a:?} {b:?}");
+    assert!(c[1].abs_diff(c[0])<=2 && c[0].abs_diff(c[2])<=2,"cube must not glow without incident light {c:?}");
 }
 
 #[test]

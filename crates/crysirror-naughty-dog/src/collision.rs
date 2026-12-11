@@ -98,10 +98,57 @@ pub const EDGE_CAN_STAND: u16 = 0x2;
 pub const EDGE_CAN_HANG: u16 = 0x4;
 pub const EDGE_LADDER: u16 = 0x20;
 
+/// A necessary condition for the retail 0x587d08 pull-up off an unflagged
+/// grip. 0x6c5f50 (and the alternate 0x6c56b0) submit that same grip to
+/// 0x59aa48: candidate projection follows the original feature links
+/// (0x5072e4 copies the owner and selects +0x38/+0x3a). Both paths test
+/// bit 1 on the resulting feature. A nearby surface or *another* feature
+/// database is never a substitute. Passing this gate alone is not a pull-up.
+pub(crate) fn chain_has_standing_edge(edges: &[Edge], start: usize) -> bool {
+    if start >= edges.len() { return false; }
+    // Small prop DBs include the prologue's 12-edge handrail. Stay entirely
+    // on the stack for those. Keep the general path bounded even on cycles.
+    if edges.len() <= 64 {
+        let mut todo = 1u64 << start;
+        let mut seen = 0u64;
+        while todo != 0 {
+            let i = todo.trailing_zeros() as usize;
+            seen |= 1u64 << i;
+            let e = &edges[i];
+            if e.flags & EDGE_CAN_STAND != 0 { return true; }
+            for n in [e.prev, e.next].into_iter().flatten().filter(|&n| n < edges.len()) {
+                todo |= 1u64 << n;
+            }
+            todo &= !seen;
+        }
+    } else {
+        let mut todo = vec![start];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(i) = todo.pop() {
+            if !seen.insert(i) { continue; }
+            let Some(e) = edges.get(i) else { continue };
+            if e.flags & EDGE_CAN_STAND != 0 { return true; }
+            todo.extend([e.prev, e.next].into_iter().flatten());
+        }
+    }
+    false
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct FeatureDb {
     pub edges: Vec<Edge>,
     pub corners: Vec<Edge>,
+    /// Per-edge native neighborhood membership. The unindexed path checks the
+    /// moving top normal at query time; an indexed DB visits its actual leaves.
+    pub(crate) query: Vec<EdgeQuery>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum EdgeQuery { #[default] Linear, TreeLeaf, NotInTree }
+impl EdgeQuery {
+    pub(crate) fn accepts(self, edge: &Edge) -> bool {
+        match self { Self::Linear => edge.n0.y >= 0.707, Self::TreeLeaf => true, Self::NotInTree => false }
+    }
 }
 
 impl Edge {
@@ -113,7 +160,7 @@ impl Edge {
 
 impl FeatureDb {
     pub fn transformed(&self, m: Mat4) -> Self {
-        Self { edges: self.edges.iter().map(|e| e.transformed(m)).collect(), corners: self.corners.iter().map(|e| e.transformed(m)).collect() }
+        Self { query: self.query.clone(), edges: self.edges.iter().map(|e| e.transformed(m)).collect(), corners: self.corners.iter().map(|e| e.transformed(m)).collect() }
     }
 }
 
@@ -165,7 +212,28 @@ pub fn feature_db(p: &Loaded, at: usize) -> Result<FeatureDb> {
             })
             .collect::<Result<_>>()?
     };
-    Ok(FeatureDb { edges, corners })
+    // 0x4f8318 takes two distinct paths. In an authored sphere tree only
+    // the leaf ids participate (0x4f5b38 child-pointer table +0x10).
+    // Without one the scan checks dot(transform^-1 * up, n0) >= 0.707.
+    let mut query = vec![EdgeQuery::Linear; edges.len()];
+    if !edges.is_empty() && let Ok(root) = p.ptr(at + 20) {
+        query.fill(EdgeQuery::NotInTree);
+        let mut seen = std::collections::HashSet::new();
+        let mut stack = vec![root];
+        while let Some(node) = stack.pop() {
+            if !seen.insert(node) { continue; }
+            ensure!(seen.len() <= MAX_FEATURES as usize * 2, "ND edge tree node count");
+            let count = usize::from(p.u16(node + 20)?);
+            if count == 0 {
+                let index = usize::from(p.u16(node + 22)?);
+                *query.get_mut(index).context("ND edge tree leaf outside edge table")? = EdgeQuery::TreeLeaf;
+            } else {
+                let children = p.ptr(node + 16)?;
+                for i in 0..count { stack.push(p.ptr(children + i*4)?); }
+            }
+        }
+    }
+    Ok(FeatureDb { edges, corners, query })
 }
 
 /// A Havok 6.1.0 binary packfile (big-endian, 4-byte pointers) inside
@@ -542,6 +610,7 @@ pub fn level_object(p: &Loaded) -> Result<Object> {
         let db = feature_db(p, item.payload_offset as usize)?;
         append_edges(&mut features.edges, &db.edges);
         features.corners.extend(db.corners);
+        features.query.extend(db.query);
     }
     Ok(Object { attachments:vec![],render_joint:None,mass_frame:None, motion_type:None, joint: None, triangles, features })
 }
@@ -549,6 +618,22 @@ pub fn level_object(p: &Loaded) -> Result<Object> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standing_requires_a_link_from_the_original_grip_even_on_coincident_geometry() {
+        let e = |prev, next, flags| Edge { p0: Vec3::ZERO, p1: Vec3::X,
+            n0: Vec3::Y, n1: Vec3::Z, prev, next, flags };
+        for n in [4, 66] {
+            let mut db = vec![e(None, None, 0xa005); n];
+            db[0].next = Some(1); db[1].next = Some(0); // Closed non-standing rail.
+            db[2].flags |= EDGE_CAN_STAND; // Coincident, but unrelated.
+            assert!(!chain_has_standing_edge(&db, 0));
+            db[1].prev = Some(2);
+            assert!(chain_has_standing_edge(&db, 0)); // Linked, including second hop.
+            db[1].prev = Some(n + 1);
+            assert!(!chain_has_standing_edge(&db, 0));
+        }
+    }
 
     #[test]
     fn hull_of_a_cube_has_twelve_outward_triangles() {

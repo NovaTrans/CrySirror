@@ -238,7 +238,7 @@ fn get_channel(e: &Engine, vm: &mut Runtime, id: i32, ch: i32, dim: usize, color
     Ok((name.to_owned(), rows))
 }
 
-fn bounds_value(e: &Engine, vm: &mut Runtime, center: Vec3, extents: Vec3) -> R<Value> {
+pub(crate) fn bounds_value(e: &Engine, vm: &mut Runtime, center: Vec3, extents: Vec3) -> R<Value> {
     let layout = e.layouts.get(vm, "UnityEngine.Bounds")?;
     let mut bounds = crysirror_dotnet::clr::value::StructValue::new(layout.ty);
     let values = [e.layouts.new_vec3(vm, center)?, e.layouts.new_vec3(vm, extents)?];
@@ -545,6 +545,28 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             on(vm, e, M, &[name], arity, false, |_, _, _| Ok(None));
         }
     }
+    // Texture streaming's UV distribution metric: total triangle area over
+    // total area in the UV channel (0 without UV area).
+    on(vm, e, M, &["GetUVDistributionMetric"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let m = mesh(e, id)?;
+        let channel = a[1].as_i32()?.clamp(0, 7) as usize;
+        let uv = &m.uv[channel];
+        let (mut area, mut uv_area) = (0f64, 0f64);
+        for s in m.submeshes.iter().filter(|s| s.topology == 0) {
+            for t in s.indices.chunks_exact(3) {
+                let i = [t[0], t[1], t[2]].map(|i| (i + s.base_vertex) as usize);
+                let (Some(p0), Some(p1), Some(p2)) = (m.positions.get(i[0]), m.positions.get(i[1]), m.positions.get(i[2])) else { continue };
+                let (p0, p1, p2) = (Vec3::from(*p0), Vec3::from(*p1), Vec3::from(*p2));
+                area += f64::from((p1 - p0).cross(p2 - p0).length() * 0.5);
+                if let (Some(a), Some(b), Some(c)) = (uv.get(i[0]), uv.get(i[1]), uv.get(i[2])) {
+                    let (a, b, c) = (a.truncate().truncate(), b.truncate().truncate(), c.truncate().truncate());
+                    uv_area += f64::from((b - a).perp_dot(c - a).abs() * 0.5);
+                }
+            }
+        }
+        Ok(Some(Value::F32(if uv_area > 0. { (area / uv_area) as f32 } else { 0. })))
+    });
     on(vm, e, M, &["get_bounds_Injected", "INTERNAL_get_bounds"], 1, false, |e, vm, a| {
         let id = e.world()?.id(&a[0])?;
         let (c, x) = mesh(e, id)?.bounds;

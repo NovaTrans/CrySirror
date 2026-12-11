@@ -238,7 +238,7 @@ impl ElunaPuppet {
             parts[i].masks = masks;
         }
         self.diagnostics.set(diag);
-        Ok(PuppetFrame { stored_rgb: false, coverage_masks: false, size: self.size, parts, textures: self.texture_names() })
+        Ok(PuppetFrame { layers: Vec::new(), stored_rgb: false, coverage_masks: false, size: self.size, parts, textures: self.texture_names() })
     }
 }
 
@@ -250,6 +250,7 @@ fn append_empty_stencil(parts: &mut Vec<FramePart>) -> usize {
     parts.push(FramePart {
         id: "__empty_stencil".into(), texture: 0, positions: Vec::new(), uvs: Vec::new(),
         indices: Vec::new(), colors: Vec::new(), blend: PartBlend::Normal, masks: Vec::new(),
+        screen: Vec::new(),
         invert_mask: false, visible: false,
     });
     index
@@ -409,6 +410,7 @@ fn sprite_part(s: &EmoteStaticSprite, texture: u32) -> Result<FramePart> {
         colors,
         blend: frame_blend(s.blend_mode, s.blend_parameter)?,
         masks: Vec::new(),
+        screen: Vec::new(),
         invert_mask: false,
         visible: true,
     })

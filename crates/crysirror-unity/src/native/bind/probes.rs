@@ -37,6 +37,14 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     } else {
         ("ScheduleRender", 2)
     };
+    // A render is finished once the probe was published at (or after) that
+    // render id.
+    on(vm, e, OWNER, &["IsFinishedRendering"], 1, false, |e, _, a| {
+        let id = e.world()?.id(&a[0])?;
+        let render = a[1].as_i32()?;
+        let probes = e.probes.lock().map_err(|_| host("reflection probe lock"))?;
+        Ok(crate::native::math::boolean(probes.published.get(&id).is_some_and(|(_, s)| s.revision as i64 >= i64::from(render))))
+    });
     on(vm, e, OWNER, &[name], arity, false, move |e, _, a| {
         let id = e.world()?.id(&a[0])?;
         if !a[arity].is_null() {

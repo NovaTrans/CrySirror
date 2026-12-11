@@ -554,7 +554,8 @@ impl Runtime {
         Ok(value)
     }
 
-    pub(crate) fn native_typed_write(
+    /// Write a reference-free CIL value at a validated live domain address.
+    pub fn native_typed_write(
         &mut self,
         address: usize,
         ty: &TypeHandle,

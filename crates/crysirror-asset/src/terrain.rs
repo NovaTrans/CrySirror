@@ -110,6 +110,7 @@ pub fn mesh(spec: &TerrainSpec, grid: &Grid) -> (PbrPrimitive, MipImage, PbrMate
         skin_attrs: None,
         morphs: Vec::new(),
         aux: None,
+        baked_sun: None,
         vertices,
         indices,
         material: 0,

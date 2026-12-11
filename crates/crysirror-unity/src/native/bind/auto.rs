@@ -33,6 +33,9 @@ const CLASSES: &[&str] = &[
     "UnityEngine.LightmapSettings", "UnityEngine.Rendering.GraphicsSettings", "UnityEngine.RenderTexture", "UnityEngine.Texture",
 ];
 
+/// Key of the BuildSettings object (globalgamemanagers) for `static_fields`.
+pub(crate) const BUILD_SETTINGS: &str = "crysirror:BuildSettings";
+
 /// Serialized settings object behind a static class.
 fn settings_class(ty: &str) -> Option<i32> {
     Some(match ty {
@@ -42,6 +45,8 @@ fn settings_class(ty: &str) -> Option<i32> {
         "UnityEngine.Physics2D" => 19,
         "UnityEngine.LightmapSettings" => 157,
         "UnityEngine.Rendering.GraphicsSettings" => 30,
+        // Not a managed class: the player's build settings.
+        BUILD_SETTINGS => 141,
         _ => return None,
     })
 }

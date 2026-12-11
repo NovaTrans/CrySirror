@@ -73,7 +73,7 @@ fn sample(p: &Pixels, u: f32, v: f32) -> [u8; 4] {
 }
 
 /// Copy `src` into `dst` sampling `uv * scale + offset` per destination texel.
-fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec2) -> R<()> {
+pub(crate) fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec2) -> R<()> {
     let dst = match dst.or(e.gfx()?.active_render_texture) {
         Some(d) => d,
         None => return Ok(()),
@@ -88,7 +88,7 @@ fn blit(e: &Engine, src: Option<i32>, dst: Option<i32>, scale: Vec2, offset: Vec
     }
     let Some((w, h)) = ({
         if !e.gfx()?.textures.contains_key(&dst) {
-            if e.world()?.obj(dst)?.class == super::rendertexture::CLASS_RENDER_TEXTURE {
+            if super::rendertexture::is_render_texture(e.world()?.obj(dst)?.class) {
                 super::rendertexture::ensure_pixels(e, dst)?;
             } else {
                 super::material::pixels(e, dst)?;
@@ -137,7 +137,7 @@ fn blit_target(e: &Engine, src: Option<i32>, dest: Option<i32>, scale: Vec2, off
     blit(e, src, dest, scale, offset)
 }
 
-fn note_shader(e: &Engine, material: Option<i32>) {
+pub(crate) fn note_shader(e: &Engine, material: Option<i32>) {
     let Some(m) = material else { return };
     let name = e.gfx().ok().and_then(|g| g.materials.get(&m).and_then(|md| md.shader)).and_then(|s| super::material::shader_name(e, s).ok()).unwrap_or_default();
     static SEEN: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());

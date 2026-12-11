@@ -20,14 +20,20 @@ fn main() -> anyhow::Result<()> {
             model.parameters[i] = v as f32;
         }
     }
+    for (i, id) in moc.parts.ids.iter().enumerate() {
+        if let Some(v) = params.get(&format!("part:{id}")).and_then(|v| v.as_f64()) {
+            model.part_opacities[i] = v as f32;
+        }
+    }
     model.update();
     let drawables: Vec<_> = model
         .drawables
         .iter()
         .enumerate()
-        .map(|(i, d)| serde_json::json!({"id": moc.meshes.ids[i], "visible": d.visible(), "opacity": d.opacity, "order": d.draw_order, "render": d.render_order, "mul": d.multiply_color, "scr": d.screen_color, "pos": d.positions}))
+        .map(|(i, d)| serde_json::json!({"id": moc.meshes.ids[i], "visible": d.visible(), "opacity": d.opacity, "order": d.draw_order, "render": d.render_order, "mul": d.multiply_color, "scr": d.screen_color, "blend": d.blend, "pos": d.positions}))
         .collect();
     let parts: Vec<_> = (0..moc.parts.ids.len()).map(|i| serde_json::json!([moc.parts.ids[i], model.part_computed_opacity[i]])).collect();
-    println!("{}", serde_json::json!({"drawables": drawables, "parts": parts}));
+    let offscreens: Vec<_> = model.offscreens.iter().map(|o| serde_json::json!({"opacity": o.opacity, "mul": o.multiply_color, "scr": o.screen_color, "render": o.render_order})).collect();
+    println!("{}", serde_json::json!({"drawables": drawables, "parts": parts, "offscreens": offscreens}));
     Ok(())
 }

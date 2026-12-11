@@ -106,6 +106,15 @@ pub fn lower_legacy(s: &EmitterSpec) -> Result<SystemSpec> {
     Ok(system)
 }
 
+#[derive(Debug)]
+struct OwnerInputHistoryFull;
+impl std::fmt::Display for OwnerInputHistoryFull {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VFX owner input history is full; producer must fence/throttle or explicitly reset rather than discard temporal controls")
+    }
+}
+impl std::error::Error for OwnerInputHistoryFull {}
+
 struct Completed {
     world: CpuWorld,
     frame: Result<FrameSnapshot>,
@@ -119,6 +128,7 @@ struct InputSample {
     bytes: usize,
 }
 pub struct VfxRuntime {
+    offline_cpu_fences: bool,
     pending_screen: bool,
     screen_layers: BTreeMap<(u32, u32), ScreenPublication>,
     screen_frame: Option<Arc<FrameSnapshot>>,
@@ -145,6 +155,7 @@ pub struct VfxRuntime {
 impl Default for VfxRuntime {
     fn default() -> Self {
         Self {
+            offline_cpu_fences: false,
             pending_screen: false,
             screen_layers: BTreeMap::new(),
             screen_frame: None,
@@ -176,7 +187,7 @@ impl VfxRuntime {
     pub(crate) fn visit_image_dependencies(&self,visitor:&mut dyn FnMut(crysirror_core::state::ClientId,&str)) {
         fn render(client:u32,spec:&crysirror_vfx::RenderSpec,visitor:&mut dyn FnMut(crysirror_core::state::ClientId,&str)) {
             if let crysirror_vfx::RenderSpec::Sprite { triplanar_coverage: Some(coverage), .. } = spec {
-                visitor(crysirror_core::state::ClientId(client), &coverage.texture);
+                for asset in coverage.resources() { visitor(crysirror_core::state::ClientId(client),asset); }
             }
             match spec {crysirror_vfx::RenderSpec::Sprite{texture,..}|crysirror_vfx::RenderSpec::Mesh{texture,..}|crysirror_vfx::RenderSpec::Ribbon{texture,..}=>if let Some(asset)=texture {visitor(crysirror_core::state::ClientId(client),asset);}}
         }
@@ -561,8 +572,9 @@ impl VfxRuntime {
                     + serde_json::to_vec(&s.spec)?.len() * 4
                     + 256)
             })?;
-        ensure!(self.input_history.len()<MAX_INPUT_SAMPLES && self.input_bytes.saturating_add(bytes)<=MAX_INPUT_BYTES,
-            "VFX owner input history is full; producer must fence/throttle or explicitly reset rather than discard temporal controls");
+        if self.input_history.len() >= MAX_INPUT_SAMPLES || self.input_bytes.saturating_add(bytes) > MAX_INPUT_BYTES {
+            return Err(OwnerInputHistoryFull.into());
+        }
         self.input_history.push_back(InputSample {
             time_ms: now_ms,
             inputs: self.inputs.clone(),
@@ -674,8 +686,25 @@ impl VfxRuntime {
         }
         Ok(())
     }
+    /// An unpaced capture host may wait on CPU simulation rather than dropping
+    /// recorded state when it outruns its workers. The interactive producer
+    /// remains non-blocking and GPU timelines still require real submission.
+    pub fn set_offline_cpu_fences(&mut self, enabled: bool) {
+        self.offline_cpu_fences = enabled;
+    }
     pub fn update(&mut self, world: &World, now_ms: u64, pool: &TaskPool) -> Result<()> {
-        self.update_inner(world, now_ms, pool, true)
+        match self.update_inner(world, now_ms, pool, true) {
+            Err(e) if e.is::<OwnerInputHistoryFull>() && self.offline_cpu_fences &&
+                !self.input_history.is_empty() && self.gpu_history.is_empty() &&
+                self.inputs.iter().chain(&self.accepted_inputs)
+                    .chain(self.input_history.iter().flat_map(|s| &s.inputs))
+                    .all(|s| s.spec.emitters.iter().all(|e| e.target == crysirror_vfx::SimulationTarget::Cpu)) => {
+                // A fence drains every already-admitted interval, then records
+                // *this* owner sample once. Never tick the VM or skip a control.
+                self.finish_offline(world, now_ms, pool)
+            }
+            result => result,
+        }
     }
     fn update_inner(
         &mut self,

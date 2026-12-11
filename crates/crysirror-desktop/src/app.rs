@@ -772,7 +772,7 @@ impl App {
                 // Replay at simulation boundaries. Presentation and GPU-readiness
                 // polls may occur more often; none may advance the track.
                 frame_input=replay.at(self.replay_tick);
-                sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:frame_input,..Default::default()};
+                sources=replay.sources_at(self.replay_tick,frame_input);
             }
             self.core.rt().host.publish_input_sources(sources)?;
             self.core.begin_tick(

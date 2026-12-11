@@ -52,6 +52,23 @@ pub(super) struct Output {
     stream_source: i32,
 }
 
+/// An AnimationPlayableOutput as the animation evaluator sees it.
+pub(crate) struct AnimationOutputView {
+    pub source: isize,
+    pub port: i32,
+    pub weight: f32,
+    pub target: Option<Arc<RootedObject>>,
+}
+
+pub(super) fn animation_views(t: &super::Tables, graph: Option<isize>) -> Vec<AnimationOutputView> {
+    let mut ids: Vec<isize> = t.outputs.iter().filter(|(_, o)| o.kind == OutputKind::Animation && graph.is_none_or(|g| g == o.graph)).map(|(&h, _)| h).collect();
+    ids.sort_unstable();
+    ids.iter()
+        .filter_map(|h| t.outputs.get(h))
+        .map(|o| AnimationOutputView { source: o.source, port: o.source_port, weight: o.weight, target: o.target.clone() })
+        .collect()
+}
+
 pub(super) fn create(graph: isize, name: String, kind: OutputKind) -> R<Option<isize>> {
     let mut t = tables()?;
     if !t.graphs.contains_key(&graph) {

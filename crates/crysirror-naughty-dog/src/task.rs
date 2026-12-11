@@ -143,7 +143,9 @@ impl Graph {
                 let mut continue_roles = Vec::new();
                 // In tasks.bin the +0x20 slot holds Elena and +0x28 Chloe.
                 // Both also contain generically named "continue-ally" spawners.
-                for (offset, role) in [(0x20, "elena"), (0x28, "chloe"), (0x38, "rescuer")] {
+                // +0x48 supplies Flynn: all 24 museum cast records use continue-flynn-*;
+                // the later gompa-tunnel-with-flynn uses a generic ally spawner.
+                for (offset, role) in [(0x20, "elena"), (0x28, "chloe"), (0x38, "rescuer"), (0x48, "flynn")] {
                     if let Some(spawner) = opt(offset)? { continue_roles.push((sid(role), spawner)); }
                 }
                 subnodes.push(Subnode { name: string(dc, s)?, id: sid_, level: string(dc, s + 0x10)?, continue_player: opt(0)?, continue_allies: (0x08..=0x48).step_by(8).map(opt).collect::<Result<Vec<_>>>()?.into_iter().flatten().collect(), continue_roles, continue_camera: opt(0x50)?, state_script: Some(dc.mem.u32(s + 0x30)?).filter(|v| *v != 0), manager, on_start: callback(0x38)?, on_end: callback(0x3c)?, address: s });
@@ -157,6 +159,20 @@ impl Graph {
 
     pub fn node(&self, id: u32) -> Option<&Node> {
         self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn find_in_node(&self, chapter: u32, subnode: u32) -> Option<(usize, usize)> {
+        let i = self.nodes.iter().position(|n| n.id == chapter)?;
+        Some((i, self.nodes[i].subnodes.iter().position(|s| s.id == subnode)?))
+    }
+
+    /// Notebook/checkpoint order from the authored graph, preserving the chapter
+    /// for repeated subnode names (notably the two visits to the train wreck).
+    pub fn ordered_subnodes(&self) -> Vec<(usize, usize)> {
+        self.order.iter().filter_map(|id| self.nodes.iter().position(|n| n.id == *id))
+            .flat_map(|i| self.nodes[i].order.iter().filter_map(move |id|
+                self.nodes[i].subnodes.iter().position(|s| s.id == *id).map(|j| (i, j))))
+            .collect()
     }
 
     /// `(node, subnode)` of a subnode name.
@@ -201,8 +217,8 @@ impl Graph {
     }
 
     /// Concurrent script-only arms of a fork while this foreground subnode is
-    /// between the fork and its join. Unlike a checkpoint, these have no level
-    /// or presentation manager. The movie leading into the Shambhala courtyard
+    /// between the fork and its join. They have no player continue or presentation
+    /// manager but can name a level already resident in the foreground. The movie leading into the Shambhala courtyard
     /// forks into the pre-combat checkpoint AND a region-addressable AI process.
     /// Reconstructing this scope also works when resuming the checkpoint.
     pub(crate) fn parallel_scripts(&self, (node, sub): (usize, usize)) -> Vec<(usize, usize)> {
@@ -211,7 +227,11 @@ impl Graph {
         let earlier=Self::predecessors(&n.edges,here);
         let mut result = Vec::new();
         for (j, side) in n.subnodes.iter().enumerate() {
-            if j == sub || !side.level.is_empty() || side.manager != Manager::None ||
+            // A parallel process may name a resident level (retail train-wreck
+            // weather and warzone AI do). The absence of a continue spawner,
+            // not an empty level name, distinguishes these from a foreground
+            // checkpoint. The owner checks residency before starting it.
+            if j == sub || side.continue_player.is_some() || side.manager != Manager::None ||
                 side.state_script.is_none() || side.on_start.is_some() || side.on_end.is_some() { continue; }
             let joins: HashSet<_> = n.edges.iter().filter(|(a, _)| *a == side.id).map(|(_, b)| *b).collect();
             if joins.is_empty() || joins.contains(&here) || !joins.is_disjoint(&earlier) { continue; }

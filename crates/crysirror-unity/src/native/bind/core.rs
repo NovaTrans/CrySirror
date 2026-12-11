@@ -480,7 +480,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         w.set_scene_recursive(root, world::PERSISTENT_SCENE)?;
         Ok(None)
     });
-    on(vm, e, O, &["FindObjectsOfType"], 1, true, |e, vm, a| {
+    // `FindSceneObjectsOfType` is the obsolete name of the same query.
+    on(vm, e, O, &["FindObjectsOfType", "FindSceneObjectsOfType"], 1, true, |e, vm, a| {
         let ty = type_arg(vm, &a[0])?;
         let candidates: Vec<(i32, TypeHandle)> = {
             let w = e.world()?;

@@ -212,6 +212,13 @@ impl Ctx<'_> {
                 }
                 ok(1)
             }
+            // PPU 0x13e690 loads the slot and signed delta, not a target
+            // value. Wreckage fire volumes send increments each inside tick.
+            "make-character-more-wet" => {
+                if n<2 { self.inner.error("make-character-more-wet: Expected argument (int32 float)".into()); return ok(0); }
+                if let Some(mask)=self.inner.game.wet_masks.slots.get_mut(a[0] as usize) {mask.add_uniform(f32::from_bits(a[1]));}
+                ok(1)
+            }
             "set-character-wet-mask-value" => {
                 if n == 0 {
                     self.inner.error("set-character-wet-mask-value: Expected two arguments (int32 float)".into());

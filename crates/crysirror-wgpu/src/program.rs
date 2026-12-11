@@ -20,6 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 struct Package {
+    surface_sun:bool,
     vertex: wgpu::ShaderModule,
     fragment: wgpu::ShaderModule,
     layouts: [wgpu::BindGroupLayout; 2],
@@ -159,6 +160,7 @@ struct DepthCopy {
 
 #[derive(Default)]
 pub(crate) struct ProgramRenderer {
+    pub(crate) surface_frame:Option<wgpu::BindGroupLayout>,
     packages: HashMap<String, Arc<Package>>,
     pipelines: HashMap<u64, wgpu::RenderPipeline>,
     instances: HashMap<u64, Instance>,
@@ -318,7 +320,10 @@ impl ProgramRenderer {
             let entries: Vec<_> = pkg.bindings.iter().filter(|b| b.slot().0 == g).map(layout_entry).collect();
             d.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("program group"), entries: &entries })
         });
-        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("program"), bind_group_layouts: &[Some(&layouts[0]), Some(&layouts[1])], immediate_size: 0 });
+        let surface_sun=pkg.fragment.contains(crysirror_shaders::PROGRAM_SURFACE_SUN);
+        let mut groups=vec![Some(&layouts[0]),Some(&layouts[1])];
+        if surface_sun {groups.push(Some(self.surface_frame.as_ref().context("transparent sun requires a scene frame")?));}
+        let pipeline_layout = d.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some("program"), bind_group_layouts: &groups, immediate_size: 0 });
         use wgpu::util::DeviceExt;
         let stream_usage = if pkg.skin.is_some() { wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_SRC } else { wgpu::BufferUsages::VERTEX };
         let streams = pkg
@@ -356,7 +361,7 @@ impl ProgramRenderer {
             }
             PackageSkin { spec: k.clone(), influences: storage("program influences", &influences), deltas: storage("program blend shapes", &deltas), morphs, skinned }
         });
-        let p = Arc::new(Package { vertex, fragment, layouts, pipeline_layout, streams, index, vertex_count: pkg.vertex_count, bindings: pkg.bindings, hash: hash((&pkg.vertex, &pkg.fragment, key.as_str())), skin });
+        let p = Arc::new(Package { surface_sun, vertex, fragment, layouts, pipeline_layout, streams, index, vertex_count: pkg.vertex_count, bindings: pkg.bindings, hash: hash((&pkg.vertex, &pkg.fragment, key.as_str())), skin });
         self.packages.insert(key, p.clone());
         Ok(p)
     }
@@ -517,6 +522,7 @@ impl ProgramRenderer {
             }
         }
         let package = self.package(gpu, assets, client, &spec.package)?;
+        ensure!(!package.surface_sun||spec.queue>2500,"surface-sun shader requires the transparent pass");
         let d = &gpu.device;
         use wgpu::util::DeviceExt;
         let mut buffers = Vec::new();
@@ -847,21 +853,22 @@ impl ProgramRenderer {
 
     /// Record the opaque draws' depth into the prepass depth.
     pub(crate) fn draw_depth<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        self.record(pass, |q, i| (q <= 2500).then_some(i.depth_pipeline).flatten());
+        self.record(pass,None, |q, i| (q <= 2500).then_some(i.depth_pipeline).flatten());
     }
 
     /// Record the opaque (queue ≤ 2500) or transparent draws.
-    pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, transparent: bool) {
-        self.record(pass, |q, i| ((q > 2500) == transparent).then_some(i.pipeline));
+    pub(crate) fn draw<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, transparent: bool, frame:&'a wgpu::BindGroup) {
+        self.record(pass,Some(frame), |q, i| ((q > 2500) == transparent).then_some(i.pipeline));
     }
 
-    fn record<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, pick: impl Fn(u16, &Instance) -> Option<u64>) {
+    fn record<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, frame:Option<&'a wgpu::BindGroup>, pick: impl Fn(u16, &Instance) -> Option<u64>) {
         for &(queue, key) in &self.frame {
             let Some(i) = self.instances.get(&key) else { continue };
             let Some(pipeline) = pick(queue, i).and_then(|p| self.pipelines.get(&p)) else { continue };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &i.groups[0], &[]);
             pass.set_bind_group(1, &i.groups[1], &[]);
+            if i.package.surface_sun {pass.set_bind_group(2,frame.expect("transparent world shadows"),&[]);}
             for (slot, (buffer, _, _)) in i.package.streams.iter().enumerate() {
                 match i.deform.as_ref().and_then(|d| d.outputs.iter().find(|(s, _)| *s == slot).map(|(_, o)| (&d.out, *o))) {
                     Some((out, offset)) => pass.set_vertex_buffer(slot as u32, out.slice(offset..offset + buffer.size())),

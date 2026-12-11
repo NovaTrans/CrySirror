@@ -281,9 +281,16 @@ fn animation(vm: &mut Runtime, e: &Shared) {
     });
 
     for script in ["UnityEngine.Animations.AnimationScriptPlayable", "UnityEngine.Experimental.Animations.AnimationScriptPlayable"] {
-        on(vm, e, script, &["CreateHandleInternal_Injected"], 3, true, move |_, vm, a| {
+        on(vm, e, script, &["CreateHandleInternal_Injected"], 3, true, move |e, vm, a| {
             let job = a[2].as_native_int().unwrap_or(0);
-            create(vm, &a[0], &a[1], script, vec![("processInputs", Prop::Bool(true)), ("job", Prop::Ptr(job))])?;
+            // The playable owns zeroed storage for its job struct.
+            let size = match super::super::jobs::reflection_type(e, job) {
+                Ok(ty) => vm.unmanaged_size(&ty)?.unwrap_or(0),
+                Err(_) => 0,
+            };
+            let data = vm.allocate_domain_storage(size.max(1), 16)?;
+            vm.fill_guest_memory(data, 0, size.max(1))?;
+            create(vm, &a[0], &a[1], script, vec![("processInputs", Prop::Bool(true)), ("job", Prop::Ptr(job)), ("jobData", Prop::Ptr(data as isize))])?;
             Ok(boolean(true))
         });
         flag(vm, e, script, "GetProcessInputsInternal_Injected", "SetProcessInputsInternal_Injected", "processInputs", true);

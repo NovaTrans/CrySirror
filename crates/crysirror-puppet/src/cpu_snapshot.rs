@@ -34,6 +34,7 @@ pub struct MeshSnapshot {
 impl MeshSnapshot {
     pub fn new(frame: PuppetFrame, textures: Vec<SnapshotTexture>) -> Result<Self> {
         frame.validate()?;
+        ensure!(frame.layers.is_empty(), "CPU mesh captures do not support offscreen layers");
         ensure!(
             frame.textures.len() == textures.len(),
             "snapshot texture table mismatch"
@@ -219,12 +220,14 @@ impl MeshSnapshot {
                         });
                         let sample = sample(texture, uv, &table);
                         let alpha = (sample[3] * color[3]).clamp(0., 1.);
-                        let mut src = [
-                            sample[0] * color[0] * alpha,
-                            sample[1] * color[1] * alpha,
-                            sample[2] * color[2] * alpha,
-                            alpha,
-                        ];
+                        let mut rgb: [f32; 3] = std::array::from_fn(|k| sample[k] * color[k]);
+                        if !part.screen.is_empty() {
+                            let screen: [f32; 3] = std::array::from_fn(|k| (0..3).map(|i| part.screen[ids[i]][k] * w[i]).sum());
+                            // The 5.3 blend shader screens premultiplied colour unscaled by alpha.
+                            let unscaled = if matches!(part.blend, PartBlend::Cubism { .. }) { sample[3].max(1e-5).recip() } else { 1. };
+                            rgb = std::array::from_fn(|k| rgb[k] + screen[k] * unscaled - rgb[k] * screen[k]);
+                        }
+                        let mut src = [rgb[0] * alpha, rgb[1] * alpha, rgb[2] * alpha, alpha];
                         if let Some(grid) = &grid {
                             let Some(sampled) = grid.get(x, y) else { continue };
                             for k in 0..3 { src[k] = sampled[k] * alpha; }
@@ -358,6 +361,12 @@ fn sample_xy(t: &SnapshotTexture, x: f32, y: f32, table: &[f32; 256]) -> [f32; 4
 #[inline]
 fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend, stored_rgb: bool) {
     let a = src[3];
+    if let PartBlend::Cubism { color, alpha } = mode {
+        // The shader replaces the destination, also where the source is clear.
+        let straight = if a > 0. { [src[0] / a, src[1] / a, src[2] / a] } else { [0.; 3] };
+        *dst = crate::cubism_blend::composite(color, alpha, straight, a, *dst);
+        return;
+    }
     if a == 0. {
         return;
     }
@@ -396,6 +405,7 @@ fn blend(dst: &mut [f32; 4], src: [f32; 4], mode: PartBlend, stored_rgb: bool) {
                 let dodged = (dest / (1. - source).max(1e-21)).min(1.);
                 dest + a * (dodged - dest)
             }
+            PartBlend::Cubism { .. } => unreachable!(),
         };
     }
     if mode == PartBlend::Normal {
@@ -459,6 +469,7 @@ mod tests {
             colors: vec![color; 4],
             blend: PartBlend::Normal,
             masks: vec![],
+            screen: Vec::new(),
             invert_mask: false,
             visible: true,
         }
@@ -466,6 +477,7 @@ mod tests {
     fn snapshot(parts: Vec<FramePart>) -> MeshSnapshot {
         MeshSnapshot::new(
             PuppetFrame {
+                layers: Vec::new(),
                 stored_rgb: false,
                 coverage_masks: false,
                 size: [4., 4.],
@@ -478,6 +490,15 @@ mod tests {
             }],
         )
         .unwrap()
+    }
+    #[test]
+    fn screen_colours_follow_the_multiply_on_the_triangle_path() {
+        let mut part = quad([0.5, 0., 1., 1.]);
+        part.screen = vec![[0.5, 0.5, 0.]; 4];
+        let result = snapshot(vec![part]).render([4, 4], &|| Ok(())).unwrap();
+        let encode = |v: f32| crysirror_image::color::srgb8_transfer().encode(v);
+        let expected = [encode(0.75), encode(0.5), encode(1.), 255];
+        assert!(result.rgba.chunks_exact(4).all(|p| p == expected), "{:?}", &result.rgba[..4]);
     }
     #[test]
     fn adjacent_triangles_have_no_double_blended_seam_and_inputs_are_immutable() {
@@ -506,6 +527,7 @@ mod tests {
         assert!(
             MeshSnapshot::new(
                 PuppetFrame {
+                    layers: Vec::new(),
                     stored_rgb: false,
                     coverage_masks: false,
                     size: [4., 4.],
@@ -570,6 +592,7 @@ mod tests {
                     q.blend = blend_mode;
                     let s = MeshSnapshot::new(
                         PuppetFrame {
+                            layers: Vec::new(),
                             stored_rgb: false,
                             coverage_masks: false,
                             size: [4., 4.],
@@ -647,6 +670,7 @@ mod tests {
         feedback.colors = vec![[1., 1., 1., 200. / 255.]; 4];
         let snapshot = MeshSnapshot::new(
             PuppetFrame {
+                layers: Vec::new(),
                 stored_rgb: false,
                 coverage_masks: false,
                 size: [1024., 640.],

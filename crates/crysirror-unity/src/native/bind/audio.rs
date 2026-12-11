@@ -238,9 +238,6 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             ("maxDistance", "MaxDistance", P::Float(500.0)),
             ("panStereo", "Pan2D", P::Float(0.0)),
             ("rolloffMode", "rolloffMode", P::Int(0)),
-            ("spatialBlend", "crysirror.spatialBlend", P::Float(0.0)),
-            ("spread", "crysirror.spread", P::Float(0.0)),
-            ("reverbZoneMix", "crysirror.reverbZoneMix", P::Float(1.0)),
             ("bypassEffects", "BypassEffects", P::Bool(false)),
             (
                 "bypassListenerEffects",
@@ -839,4 +836,48 @@ mod spectrum_tests {
         assert_eq!(peak, 16);
         assert!(s[16] > 10.0 * s[40]);
     }
+}
+
+/// A new resident AudioClip decoded from an encoded file (WAV/Ogg/MP3/…
+/// as the shared decoder accepts), as stereo frames at the source rate.
+/// Used by `DownloadHandlerAudioClip` and `WWW`.
+pub(crate) fn clip_from_encoded(e: &Engine, vm: &mut Runtime, bytes: &[u8], name: &str) -> R<Value> {
+    let mut source = match crysirror_audio::decoder::open_memory(std::sync::Arc::from(bytes), None) {
+        Ok(s) => s,
+        Err(err) => {
+            e.warn(format!("AudioClip download: {err:#}"));
+            return Ok(Value::Null);
+        }
+    };
+    let rate = source.sample_rate().max(1);
+    let mut samples = Vec::new();
+    let mut buf = vec![[0f32; 2]; 4096];
+    loop {
+        let n = source.read(&mut buf).map_err(crate::native::anyhow_err)?;
+        if n == 0 {
+            break;
+        }
+        if samples.len() / 2 + n > crysirror_audio::decoder::MAX_CLIP_FRAMES {
+            return Err(host("downloaded AudioClip exceeds the resident clip limit"));
+        }
+        for f in &buf[..n] {
+            samples.extend_from_slice(f);
+        }
+    }
+    let frames = (samples.len() / 2) as i32;
+    let ty = e.managed_type(vm, "UnityEngine.AudioClip")?;
+    let obj = vm.new_object(&ty)?;
+    let id = {
+        let mut w = e.world()?;
+        let id = w.allocate_id(false);
+        w.insert(vm, id, obj, CLASS_AUDIO_CLIP, ty, name.to_owned(), Kind::Asset(world::Asset { source: None, fields: None }))?;
+        id
+    };
+    props::update_fields(e, id, |f| {
+        props::set_field(f, "m_Channels", managed::Value::Int(2));
+        props::set_field(f, "m_Frequency", managed::Value::Int(i64::from(rate)));
+        props::set_field(f, "m_Length", managed::Value::Float(f64::from(frames) / f64::from(rate)));
+    })?;
+    e.audio()?.runtime_clips.insert(id, clip::Resident { frames, channels: 2, rate: rate as i32, samples: std::sync::Arc::new(samples) });
+    Ok(Value::Object(obj))
 }

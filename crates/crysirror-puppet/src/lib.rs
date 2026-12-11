@@ -16,6 +16,7 @@
 #![forbid(unsafe_code)]
 pub mod bake;
 pub mod cpu_snapshot;
+pub mod cubism_blend;
 mod eval;
 mod source;
 
@@ -35,6 +36,8 @@ pub const VERSION: u32 = 1;
 pub const MAX_PARTS: usize = 4096;
 pub const MAX_VERTICES: usize = 1 << 20;
 pub const MAX_PARAMETERS: usize = 1024;
+/// Nesting depth of [`PuppetFrame::layers`].
+pub const MAX_LAYER_DEPTH: usize = 16;
 
 /// A complete puppet: everything the evaluator needs except texture pixels.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -134,12 +137,15 @@ pub enum PartBlend {
     /// Sample the preceding canvas at the center of each square grid cell.
     /// The column count sets the cell size in target pixels. Preserve destination alpha.
     Pixelate { columns: std::num::NonZeroU32 },
+    /// A Cubism 5.3 colour blend combined with an alpha blend, composited
+    /// from the straight source and destination ([`cubism_blend`]).
+    Cubism { color: u8, alpha: u8 },
 }
 
 impl PartBlend {
     /// These equations sample the canvas contents immediately preceding the part.
     pub fn reads_destination(self) -> bool {
-        matches!(self, Self::Darken | Self::ColorDodge | Self::Overlay | Self::HardLight | Self::Pixelate { .. })
+        matches!(self, Self::Darken | Self::ColorDodge | Self::Overlay | Self::HardLight | Self::Pixelate { .. } | Self::Cubism { .. })
     }
 
     /// Width of a pixelation cell in render-target pixels.
@@ -418,6 +424,10 @@ pub struct FramePart {
     pub indices: Vec<u32>,
     /// Per-vertex color including the evaluated opacity.
     pub colors: Vec<[f32; 4]>,
+    /// Per-vertex screen colour applied to the texture colour after the
+    /// multiply (`rgb + s − rgb·s`, as Cubism 4.02+); empty for none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screen: Vec<[f32; 3]>,
     pub blend: PartBlend,
     /// Indices into `PuppetFrame::parts` of the clipping masks.
     pub masks: Vec<usize>,
@@ -440,6 +450,13 @@ pub struct PuppetFrame {
     /// evaluator; hosts may rewrite them to their own asset paths).
     #[serde(default)]
     pub textures: Vec<String>,
+    /// Offscreen layers, each drawn into its own cleared target of this
+    /// frame's canvas (same size and channel profile). Texture index
+    /// `textures.len() + i` addresses layer `i`: a part so textured samples
+    /// the layer at each fragment's own canvas position (its UVs are
+    /// ignored), so its geometry only bounds the composite.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<PuppetFrame>,
 }
 
 impl PuppetFrame {
@@ -458,11 +475,30 @@ impl PuppetFrame {
             }
         }
         self.size = size;
+        self.layers = std::mem::take(&mut self.layers).into_iter().map(|l| l.into_canvas(size, affine)).collect::<Result<_>>()?;
         Ok(self)
+    }
+
+    /// Texture slots: textures, then layers.
+    pub fn texture_slots(&self) -> usize {
+        self.textures.len() + self.layers.len()
     }
 
     /// Validate a worker-produced frame before owner publication or rendering.
     pub fn validate(&self) -> Result<()> {
+        self.validate_nested(0, &mut 0)
+    }
+
+    fn validate_nested(&self, depth: usize, parts: &mut usize) -> Result<()> {
+        ensure!(depth <= MAX_LAYER_DEPTH && self.layers.len() <= MAX_PARTS, "puppet layer nesting limit");
+        *parts = parts.checked_add(self.parts.len()).context("puppet part overflow")?;
+        ensure!(*parts <= MAX_PARTS * 4, "puppet layered part limit");
+        for layer in &self.layers {
+            ensure!(layer.size == self.size && layer.stored_rgb == self.stored_rgb && layer.coverage_masks == self.coverage_masks,
+                "puppet layer canvas or channel profile differs from its frame");
+            ensure!(layer.textures == self.textures, "puppet layer texture table differs from its frame");
+            layer.validate_nested(depth + 1, parts)?;
+        }
         ensure!(self.size.iter().all(|v| v.is_finite() && *v > 0. && *v <= 16384.), "invalid puppet frame size");
         ensure!(self.parts.len() <= MAX_PARTS && self.textures.len() <= MAX_PARTS, "puppet frame part/texture limit");
         ensure!(self.textures.iter().all(|p| !p.is_empty() && p.len() <= 4096), "invalid puppet texture path");
@@ -476,8 +512,13 @@ impl PuppetFrame {
             masks = masks.checked_add(part.masks.len()).context("puppet mask overflow")?;
             ensure!(indices <= MAX_VERTICES * 6 && masks <= MAX_PARTS * 16, "puppet index/mask budget");
             ensure!(vertices <= MAX_VERTICES, "puppet frame vertex limit");
-            ensure!((part.texture as usize) < self.textures.len(), "puppet texture index");
+            ensure!((part.texture as usize) < self.texture_slots(), "puppet texture index");
+            if let PartBlend::Cubism { color, alpha } = part.blend {
+                ensure!(cubism_blend::is_shader_blend(color, alpha), "puppet Cubism blend {color}/{alpha}");
+            }
             ensure!(part.positions.len() == part.uvs.len() && part.positions.len() == part.colors.len(), "puppet attribute lengths");
+            ensure!(part.screen.is_empty() || part.screen.len() == part.positions.len(), "puppet screen colour length");
+            ensure!(part.screen.iter().flatten().all(|v| v.is_finite()), "nonfinite puppet screen colour");
             ensure!(part.indices.len() <= MAX_VERTICES * 6 && part.indices.len() % 3 == 0, "puppet triangle count");
             ensure!(part.indices.iter().all(|i| (*i as usize) < part.positions.len()), "puppet vertex index");
             ensure!(part.positions.iter().flatten().chain(part.uvs.iter().flatten()).chain(part.colors.iter().flatten()).all(|v| v.is_finite()), "nonfinite puppet attribute");

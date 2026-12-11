@@ -212,7 +212,7 @@ fn require_readable(e: &Engine, id: i32) -> R<()> {
     })
 }
 
-fn cpu_pixels(e: &Engine, id: i32) -> R<Pixels> {
+pub(crate) fn cpu_pixels(e: &Engine, id: i32) -> R<Pixels> {
     require_readable(e, id)?;
     if let Some(p) = e.gfx()?.texture_edits.get(&id) {
         return Ok(p.clone());
@@ -229,7 +229,7 @@ fn cpu_pixels(e: &Engine, id: i32) -> R<Pixels> {
 }
 
 /// Write a block in Unity (bottom-up) coordinates.
-fn write_block(
+pub(crate) fn write_block(
     e: &Engine,
     id: i32,
     mip: i32,
@@ -1008,43 +1008,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         on(vm, e, IC, &["LoadImage"], arity, true, |e, vm, a| {
             let id = e.world()?.id(&a[0])?;
             let bytes = vm.byte_array(a[1].as_object()?)?;
-            // All three Windows players request RGB24 for JPEG and ARGB32 for PNG.
-            let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-                5
-            } else if bytes.starts_with(&[0xff, 0xd8]) {
-                3
-            } else {
-                return Ok(boolean(false));
-            };
-            let previous_format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
-            if matches!(previous_format, 10 | 12) {
-                // The host currently has a BC decoder but no runtime DXT compressor.
-                return Ok(boolean(false));
-            }
-            let Ok(img) = crysirror_image::decode_standard(&bytes) else { return Ok(boolean(false)) };
-            let has_mips=mips::count(e,id)?>1;
             let readable = !a.get(2).map(bool_arg).transpose()?.unwrap_or(false);
-            let mut g = e.gfx()?;
-            let revision = g.revision();
-            g.texture_updated(id);
-            g.texture_edits.remove(&id);
-            g.mip_chains.remove(&id);
-            g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: std::sync::Arc::new(img.rgba), revision });
-            drop(g);
-            props::update_fields(e, id, |f| {
-                f.0.retain(|(n,_)|n!="image data" && n!="m_StreamData");
-                props::set_field(f, "m_IsReadable", managed::Value::Bool(readable));
-                props::set_field(f, "m_TextureFormat", managed::Value::Int(format));
-                props::set_field(f, "m_Width", managed::Value::Int(i64::from(img.width)));
-                props::set_field(f, "m_Height", managed::Value::Int(i64::from(img.height)));
-            })?;
-            mips::set_count(e,id,img.width as i32,img.height as i32,-1,has_mips)?;
-            if has_mips {
-                let mut g=e.gfx()?;
-                let base=g.textures.get(&id).cloned();
-                g.mip_chains.entry(id).or_default().base=base;
-            }
-            Ok(boolean(true))
+            Ok(boolean(load_image_into(e, id, &bytes, readable)?))
         });
     }
     on(vm, e, IC, &["EncodeToPNG"], 1, true, |e, vm, a| {
@@ -1121,9 +1086,79 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         crate::native::math::put(vm, &a[1], Value::Struct(Box::new(b)))?;
         Ok(None)
     });
+    // SpriteRenderer bounds in its local space: the sprite's own bounds
+    // (Simple), or the renderer's `size` around the sprite pivot (Sliced 1,
+    // Tiled 2). 2019.4 passes the draw mode; 2017.4 reads the renderer's.
+    fn renderer_sprite_bounds(e: &Engine, vm: &mut Runtime, renderer: &Value, mode: Option<i32>, out: &Value) -> R<Option<Value>> {
+        let rid = e.world()?.id(renderer)?;
+        let mode = match mode { Some(m) => m, None => props::get_num(e, rid, "m_DrawMode", 0.)? as i32 };
+        let (center, extents) = match props::object_id(e, vm, rid, "m_Sprite")? {
+            Some(sid) => {
+                let s = sprite(e, vm, sid)?;
+                let size = if mode == 0 {
+                    glam::Vec2::new(s.rect[2] / s.ppu, s.rect[3] / s.ppu)
+                } else {
+                    let v = props::get_floats(e, rid, "m_Size", &[1., 1.])?;
+                    glam::Vec2::new(v[0], v[1])
+                };
+                (glam::Vec3::new((0.5 - s.pivot.x) * size.x, (0.5 - s.pivot.y) * size.y, 0.), glam::Vec3::new(size.x * 0.5, size.y * 0.5, 0.1))
+            }
+            None => (glam::Vec3::ZERO, glam::Vec3::ZERO),
+        };
+        let b = super::mesh::bounds_value(e, vm, center, extents)?;
+        crate::native::math::put(vm, out, b)?;
+        Ok(None)
+    }
+    on(vm, e, "UnityEngine.SpriteRenderer", &["Internal_GetSpriteBounds_Injected"], 2, false, |e, vm, a| renderer_sprite_bounds(e, vm, &a[0], Some(a[1].as_i32()?), &a[2]));
+    on(vm, e, "UnityEngine.SpriteRenderer", &["INTERNAL_CALL_GetSpriteBounds"], 2, true, |e, vm, a| renderer_sprite_bounds(e, vm, &a[0], None, &a[1]));
+    // OverrideGeometry: vertices in the sprite rect's pixel space (inside
+    // the rect, as the player checks) and triangles replace the quad.
+    on(vm, e, SP, &["OverrideGeometry"], 2, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let s = sprite(e, vm, id)?;
+        let verts = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
+        let tris = if a[2].is_null() { Vec::new() } else { vm.array_values(&a[2])? };
+        let mut flat = Vec::with_capacity(verts.len() * 2);
+        for v in &verts {
+            let p = e.layouts.vec2(vm, v)?;
+            if !(0.0..=s.rect[2]).contains(&p.x) || !(0.0..=s.rect[3]).contains(&p.y) {
+                return Err(host("Sprite.OverrideGeometry: a vertex lies outside the sprite rect"));
+            }
+            flat.extend([p.x, p.y]);
+        }
+        let indices: Vec<i64> = tris.iter().map(|t| t.as_i32().map(|i| i64::from(i as u16))).collect::<R<_>>()?;
+        if indices.len() % 3 != 0 || indices.iter().any(|&i| i as usize >= verts.len()) {
+            return Err(host("Sprite.OverrideGeometry: invalid triangle list"));
+        }
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "crysirror:geometry", managed::Value::Floats(flat));
+            props::set_field(f, "crysirror:triangles", managed::Value::Array(indices.into_iter().map(managed::Value::Int).collect()));
+        })?;
+        Ok(None)
+    });
     let quad = |e: &Engine, vm: &mut Runtime, this: &Value, what: u8| -> R<Option<Value>> {
         let id = e.world()?.id(this)?;
         let s = sprite(e, vm, id)?;
+        let (custom, tris) = props::with_fields(e, id, |f, _| {
+            let v = props::floats(props::field(f, "crysirror:geometry"), 0).map(|v| v.chunks_exact(2).map(|c| Vec2::new(c[0], c[1])).collect::<Vec<_>>());
+            let t = match props::field(f, "crysirror:triangles") { Some(managed::Value::Array(t)) => t.iter().filter_map(|i| props::num(Some(i)).map(|n| n as i32)).collect::<Vec<_>>(), _ => Vec::new() };
+            (v, t)
+        })?;
+        if let Some(custom) = custom {
+            let values = match what {
+                2 => {
+                    let ty = vm.builtin("System.UInt16");
+                    return Ok(Some(Value::Object(vm.new_array(ty, tris.into_iter().map(Value::I32).collect())?)));
+                }
+                0 => custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(p.x - s.pivot.x * s.rect[2], p.y - s.pivot.y * s.rect[3]) / s.ppu)).collect::<R<Vec<_>>>()?,
+                _ => {
+                    let uv = sprite_uv(e, &s, false)?;
+                    custom.iter().map(|p| e.layouts.new_vec2(vm, Vec2::new(uv.x + (uv.z - uv.x) * p.x / s.rect[2].max(1e-6), uv.y + (uv.w - uv.y) * p.y / s.rect[3].max(1e-6)))).collect::<R<Vec<_>>>()?
+                }
+            };
+            let ty = e.layouts.get(vm, "UnityEngine.Vector2")?.ty;
+            return Ok(Some(Value::Object(vm.new_array(ty, values)?)));
+        }
         if what == 2 {
             let ty = vm.builtin("System.UInt16");
             let v = [0, 1, 2, 2, 3, 0].into_iter().map(Value::I32).collect();
@@ -1260,4 +1295,59 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     let _ = (bool_arg, ObjectData::String(Vec::new()));
     // Registered last: refines the fixed pass/tag/global answers above.
     introspection::install(vm, e);
+}
+
+/// Decodes a PNG/JPEG file into texture `id` (`ImageConversion.LoadImage`):
+/// false for other formats or a compressed target.
+pub(crate) fn load_image_into(e: &Engine, id: i32, bytes: &[u8], readable: bool) -> R<bool> {
+    // All three Windows players request RGB24 for JPEG and ARGB32 for PNG.
+    let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        5
+    } else if bytes.starts_with(&[0xff, 0xd8]) {
+        3
+    } else {
+        return Ok(false);
+    };
+    let previous_format = props::get_num(e, id, "m_TextureFormat", 4.)? as i32;
+    if matches!(previous_format, 10 | 12) {
+        // The host currently has a BC decoder but no runtime DXT compressor.
+        return Ok(false);
+    }
+    let Ok(img) = crysirror_image::decode_standard(&bytes) else { return Ok(false) };
+    let has_mips=mips::count(e,id)?>1;
+    let mut g = e.gfx()?;
+    let revision = g.revision();
+    g.texture_updated(id);
+    g.texture_edits.remove(&id);
+    g.mip_chains.remove(&id);
+    g.textures.insert(id, Pixels { width: img.width, height: img.height, rgba: std::sync::Arc::new(img.rgba), revision });
+    drop(g);
+    props::update_fields(e, id, |f| {
+        f.0.retain(|(n,_)|n!="image data" && n!="m_StreamData");
+        props::set_field(f, "m_IsReadable", managed::Value::Bool(readable));
+        props::set_field(f, "m_TextureFormat", managed::Value::Int(format));
+        props::set_field(f, "m_Width", managed::Value::Int(i64::from(img.width)));
+        props::set_field(f, "m_Height", managed::Value::Int(i64::from(img.height)));
+    })?;
+    mips::set_count(e,id,img.width as i32,img.height as i32,-1,has_mips)?;
+    if has_mips {
+        let mut g=e.gfx()?;
+        let base=g.textures.get(&id).cloned();
+        g.mip_chains.entry(id).or_default().base=base;
+    }
+    Ok(true)
+}
+
+/// A new Texture2D holding a decoded PNG/JPEG file, or null.
+pub(crate) fn texture_from_image(e: &Engine, vm: &mut Runtime, bytes: &[u8], readable: bool) -> R<Value> {
+    let ty = e.managed_type(vm, "UnityEngine.Texture2D")?;
+    let obj = vm.new_object(&ty)?;
+    let _root = vm.root(obj)?;
+    let mut f = Fields::default();
+    for (k, v) in [("m_Width", 2), ("m_Height", 2), ("m_TextureFormat", 4), ("m_MipCount", 1)] {
+        props::set_field(&mut f, k, managed::Value::Int(v));
+    }
+    props::set_field(&mut f, "m_IsReadable", managed::Value::Bool(true));
+    let id = new_asset(e, vm, obj, 28, "", f)?;
+    Ok(if load_image_into(e, id, bytes, readable)? { Value::Object(obj) } else { Value::Null })
 }

@@ -369,6 +369,7 @@ impl Puppet {
                 colors,
                 blend: part.blend,
                 masks: Vec::new(),
+                screen: Vec::new(),
                 invert_mask: part.invert_mask,
                 visible: shown,
             }));
@@ -378,7 +379,7 @@ impl Puppet {
         for (_, index, fp) in &mut out {
             fp.masks = self.rig.parts[*index].masks.iter().filter_map(|m| ids.get(m).copied()).collect();
         }
-        PuppetFrame { stored_rgb: self.rig.stored_rgb, coverage_masks: self.rig.coverage_masks, size: self.rig.size, parts: out.into_iter().map(|(_, _, p)| p).collect(), textures: self.rig.textures.clone() }
+        PuppetFrame { layers: Vec::new(), stored_rgb: self.rig.stored_rgb, coverage_masks: self.rig.coverage_masks, size: self.rig.size, parts: out.into_iter().map(|(_, _, p)| p).collect(), textures: self.rig.textures.clone() }
     }
 }
 

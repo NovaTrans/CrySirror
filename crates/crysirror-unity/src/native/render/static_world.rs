@@ -347,6 +347,26 @@ fn particle_candidates(e: &Engine) -> Result<Vec<(i32, i32, i32)>> {
     Ok(out)
 }
 
+/// Legacy particle emitters (EllipsoidParticleEmitter, MeshParticleEmitter)
+/// of active scene objects with their layers.
+fn legacy_candidates(e: &Engine) -> Result<Vec<(i32, i32)>> {
+    use crate::native::bind::particles::legacy;
+    let w = e.world()?;
+    let mut out = Vec::new();
+    for &id in &w.order {
+        let Some(o) = w.objects.get(&id) else { continue };
+        let Kind::Component(c) = &o.kind else { continue };
+        if !legacy::is_emitter(o.class) || !w.active_in_hierarchy(c.go) {
+            continue;
+        }
+        let go = w.go(c.go)?;
+        if go.scene != ASSET_SCENE {
+            out.push((id, go.layer));
+        }
+    }
+    Ok(out)
+}
+
 fn texture_revisions(
     e: &Engine,
     materials: &[Option<UnityMaterial>],
@@ -424,6 +444,52 @@ impl Presentation {
         }
         self.particle_cache.insert(ps, (key, entry.clone()));
         Ok(entry)
+    }
+
+    /// The VFX entity of a legacy emitter: its simulated particles as the
+    /// explicit particles of one CPU emitter, drawn by its ParticleRenderer.
+    fn legacy_entry(&mut self, e: &Engine, vm: &mut Runtime, host: &mut dyn HostServices, client: ClientId, id: i32) -> Result<Option<RetainedParticles>> {
+        use crate::native::bind::particles::legacy;
+        use crate::gltf::{mirror_point, mirror_quat};
+        let Some(frame) = legacy::frame(e, vm, id)? else { return Ok(None) };
+        let name = {
+            let w = e.world()?;
+            super::super::world::entity_label(&w.obj(w.owner(id)?)?.name, id)
+        };
+        let Some(material) = model::materials(e, vm, frame.renderer)?.into_iter().next().flatten() else {
+            self.warn_once(e, format!("ParticleRenderer {} {name}: no material", frame.renderer));
+            return Ok(None);
+        };
+        let Some((blend, tint, soft, _)) = crate::particles::shader_blend(&material) else {
+            self.warn_once(e, format!("ParticleRenderer {} {name}: particle shader {} is not converted", frame.renderer, material.shader));
+            return Ok(None);
+        };
+        let texture = match material.texture("_MainTex") {
+            Some(t) => crate::native::session::texture_path(e, host, client, t.texture.path_id as i32)?,
+            None => None,
+        };
+        let (facing, columns, rows, frames, fps) = legacy::render_mode(&frame.renderer_fields, frame.mean_energy);
+        let mut particles = frame.particles;
+        for p in &mut particles {
+            p.color = [0, 1, 2, 3].map(|i| (p.color[i] * tint[i]).clamp(0., 64.));
+            p.color[3] = p.color[3].min(1.);
+        }
+        let emitter = crysirror_vfx::EmitterSpec {
+            id: "legacy".into(),
+            space: if frame.world_space { crysirror_vfx::SimulationSpace::World } else { crysirror_vfx::SimulationSpace::Local },
+            capacity: (particles.len() as u32).max(1),
+            seed: 1,
+            spawn: crysirror_vfx::SpawnSpec { rate: 0.0.into(), looping: false, burst_looping: false, auto_start: false, ..Default::default() },
+            render: crysirror_vfx::RenderSpec::Sprite { texture, columns, rows, frames, fps, soft_distance: if soft { 0.5 } else { 0. }, triplanar_coverage: None, blend, facing },
+            explicit: Some(particles),
+            ..Default::default()
+        };
+        let system = crysirror_vfx::SystemSpec { emitters: vec![emitter], revision: 0, enabled: true, ..Default::default() };
+        let (_, rot, pos) = if frame.world_space { (Vec3::ONE, glam::Quat::IDENTITY, Vec3::ZERO) } else { frame.world.to_scale_rotation_translation() };
+        let q = glam::Quat::from_array(mirror_quat(rot.to_array())).normalize();
+        let (x, y, z) = q.to_euler(EulerRot::XYZ);
+        let transform = json!({"translation": mirror_point(pos.to_array()), "rotation_degrees": [x.to_degrees(), y.to_degrees(), z.to_degrees()], "scale": [1.0, 1.0, 1.0]});
+        Ok(Some(RetainedParticles { transform, system }))
     }
 
     fn convert_particles(
@@ -558,13 +624,15 @@ impl Presentation {
             children.extend(sub_emitters(e, vm, ps)?.into_iter().map(|(child, _, _)| child));
         }
         systems.retain(|(ps, _, _)| !children.contains(ps));
+        let legacy = legacy_candidates(e)?;
         let mut chosen = None;
-        if !renderers.is_empty() || !systems.is_empty() {
+        if !renderers.is_empty() || !systems.is_empty() || !legacy.is_empty() {
             for (order, cam) in camera::cameras(e)?.into_iter().enumerate().rev() {
                 let (f, _) = props::component_fields(e, cam)?;
                 let mask = mask_value(&f, "m_CullingMask");
                 if !(renderers.iter().any(|&(_, layer)| layer_matches(mask, layer))
-                    || systems.iter().any(|&(_, _, layer)| layer_matches(mask, layer)))
+                    || systems.iter().any(|&(_, _, layer)| layer_matches(mask, layer))
+                    || legacy.iter().any(|&(_, layer)| layer_matches(mask, layer)))
                     || !super::screen_camera(&f)
                 {
                     continue;
@@ -619,6 +687,9 @@ impl Presentation {
                         let n = usize::try_from(s.int("subMeshCount")?).ok()?;
                         (n > 0).then_some((usize::try_from(s.int("firstSubMesh")?).ok()?, n))
                     });
+                    // A simulated Cloth replaces the skinned mesh with its
+                    // renderer-local result.
+                    let cloth = crate::native::bind::cloth::render_mesh(e, id)?;
                     let (mut matrix, name, skinned) = {
                         let w = e.world()?;
                         let go = w.owner(id)?;
@@ -630,10 +701,13 @@ impl Presentation {
                         (
                             m,
                             super::super::world::entity_label(&w.obj(go)?.name, id),
-                            w.obj(id)?.class == renderer::CLASS_SKINNED_MESH_RENDERER,
+                            w.obj(id)?.class == renderer::CLASS_SKINNED_MESH_RENDERER && cloth.is_none(),
                         )
                     };
-                    let revision = e.gfx()?.meshes.get(&mid).map(|m| m.revision);
+                    let revision = match &cloth {
+                        Some(c) => Some(c.revision),
+                        None => e.gfx()?.meshes.get(&mid).map(|m| m.revision),
+                    };
                     let revision = match revision {
                         Some(v) => v,
                         None => {
@@ -680,7 +754,7 @@ impl Presentation {
                     // Original shader programs for static meshes whose every
                     // submesh has a translated pass. A shadow-casting one
                     // keeps its PBR form as a shadow-only caster.
-                    if let Some(frame) = frame.as_ref().filter(|_| casting.visible()) {
+                    if let Some(frame) = frame.as_ref().filter(|_| casting.visible() && cloth.is_none()) {
                         // A skinned renderer deforms into its root bone's space
                         // (the renderer's own without bones).
                         let deformation = match (&rig, &skin_data) {
@@ -779,7 +853,10 @@ impl Presentation {
                     };
                     let changed = prev.is_none_or(|p| p.geometry != geom);
                     let asset = if changed {
-                        let decoded = mesh::mesh(e, mid)?;
+                        let decoded = match &cloth {
+                            Some(c) => c.clone(),
+                            None => mesh::mesh(e, mid)?,
+                        };
                         let mut publish = |png: &[u8]| -> Result<String> {
                             let at = (png.as_ptr() as usize, png.len());
                             if let Some(uri) = image_uris.get(&at) {
@@ -875,6 +952,31 @@ impl Presentation {
                         }
                     }
                     next_particles.insert(ps, entry);
+                }
+                for &(id, layer) in &legacy {
+                    if !layer_matches(*mask, layer) {
+                        continue;
+                    }
+                    let Some(entry) = self.legacy_entry(e, vm, host, client, id)? else { continue };
+                    view.renderers += 1;
+                    match self.particles.get(&id) {
+                        None => {
+                            let name = {
+                                let w = e.world()?;
+                                super::super::world::entity_label(&w.obj(w.owner(id)?)?.name, id)
+                            };
+                            ops.push(json!({"op":"spawn","entity":{"id":id as u32,"name":format!("legacy-particles:{name}"),"transform":entry.transform,"vfx":entry.system}}));
+                        }
+                        Some(prev) => {
+                            if prev.transform != entry.transform {
+                                ops.push(json!({"op":"set_transform","id":id as u32,"transform":entry.transform}));
+                            }
+                            if prev.system != entry.system {
+                                ops.push(json!({"op":"set_vfx","id":id as u32,"vfx":entry.system}));
+                            }
+                        }
+                    }
+                    next_particles.insert(id, entry);
                 }
                 if view.renderers > 0 {
                     if self.camera.as_ref() != Some(camera) {

@@ -198,6 +198,10 @@ pub struct EntitySpec {
     /// Engine-owned modular visual effects system (ADR 0064).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vfx: Option<crysirror_vfx::SystemSpec>,
+    /// World-direction cosine-convolved RGB irradiance polynomial (Y,Z,X order).
+    /// Per entity, not a new copy of the material or of the skinned mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diffuse_probe: Option<Box<[[f32; 3]; 9]>>,
     /// Local light (ADR 0018).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<crate::components::LightSpec>,
@@ -404,6 +408,10 @@ pub enum WorldCommand {
     SetProgram {
         id: u32,
         program: crate::program::ProgramSpec,
+    },
+    SetDiffuseProbe {
+        id: u32,
+        probe: Option<Box<[[f32; 3]; 9]>>,
     },
     SetLight {
         id: u32,
@@ -732,6 +740,7 @@ impl World {
                         | WorldCommand::SetParticles { id, .. }
                         | WorldCommand::SetVfx { id, .. }
                         | WorldCommand::SetProgram { id, .. }
+                        | WorldCommand::SetDiffuseProbe { id, .. }
                         | WorldCommand::SetLight { id, .. }
                         | WorldCommand::SetReflectionProbe { id, .. }
                         | WorldCommand::SetIrradianceVolume { id, .. } => *id,
@@ -781,6 +790,7 @@ impl World {
                             program.validate()?;
                             spec.geometry = Some(crate::model::Geometry::Program(program.clone()))
                         }
+                        WorldCommand::SetDiffuseProbe { probe, .. } => spec.diffuse_probe = probe.clone(),
                         WorldCommand::SetLight { light, .. } => spec.light = light.clone(),
                         WorldCommand::SetReflectionProbe { probe, .. } => {
                             spec.reflection_probe = probe.clone()
@@ -880,6 +890,9 @@ impl World {
                         e.spec.particles.is_none(),
                         "choose either legacy particles or modular vfx on an entity"
                     );
+                }
+                if let Some(sh) = &e.spec.diffuse_probe {
+                    ensure!(sh.iter().flatten().all(|x| x.is_finite()), "non-finite diffuse probe");
                 }
                 if let Some(l) = &e.spec.light {
                     l.validate()?;

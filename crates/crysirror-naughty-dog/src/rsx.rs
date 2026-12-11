@@ -178,6 +178,107 @@ pub(crate) fn window_glass_slots(p:&Loaded,data:usize)->Result<Option<([usize;4]
     }
     Ok(match(slots,ambient){([Some(mask),Some(normal),Some(color),_,Some(cube)],true)=>Some(([mask,normal,color,cube],key)),_=>None})
 }
+/// Opaque placed-light reflection permutation: match the original terminal
+/// combination of diffuse, masked cubemap and two masked Blinn lobes, not a
+/// material name or a shader table index (those vary by package).
+pub(crate) fn baked_cube_blinn_slots(p:&Loaded,data:usize)->Result<Option<[usize;3]>> {
+    let table=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
+    let ix=(p.u32(data)?>>16) as usize;
+    if ix>=p.u32(table+8)? as usize || p.u16(data+32)?!=0x7980 { return Ok(None); }
+    let fp=p.ptr(p.ptr(table+28)?+16*ix+12)?;
+    if p.u32(fp)?!=0x4b0 || p.u32(fp+20)?!=9 { return Ok(None); }
+    let code=fp+p.u32(fp+16)? as usize;
+    for (at,value) in [(0x0c0,0x05400882),(0x0e0,0x04400e84),(0x290,0x17040e84),
+            (0x2e0,0x17068482),(0x320,0x04400e84),(0x410,0x04400e80),(0x420,0x04400e80)] {
+        if p.u32(code+at)?.rotate_left(16)!=value {return Ok(None);}
+    }
+    let tab=p.ptr(data+20)?;let n=usize::from(p.u16(data+10)?);
+    ensure!(n<=256,"cube material bindings");let mut slots=[None;3];let mut found=0;
+    for idx in 0..n { let at=tab+16*idx;let unit=p.u32(at)?>>16;let kind=p.u16(at+6)?;
+        if kind==0x202 && (1..=3).contains(&unit) {
+            let s=p.u32(at+12)? as usize;if s<usize::from(p.u16(data+12)?){slots[unit as usize-1]=Some(s);}
+        } else if kind==0x201 && (unit==0 || unit==13) {
+            let addr=p.ptr(at+8)?;let name=p.data.get(addr..).and_then(|b|b.split(|x|*x==0).next()).unwrap_or_default();
+            found|=match (unit,name){(0,b"AmbientOcclusionSampler")=>1,(13,b"FullScreenDiffuseLightSampler")=>2,_=>0};
+        }
+    }
+    Ok(match (slots,found) {([Some(albedo),Some(cube),Some(mask)],3)=>Some([albedo,cube,mask]),_=>None})
+}
+/// A foreground local-light resolve: diffuse.rgb from the native material's
+/// light prepass is *added to incident light then multiplied by albedo*.
+/// Match the complete producer/consumer binding and the arithmetic links,
+/// not the car art path, pass shader index, or the presence of a light sampler.
+pub(crate) fn screen_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
+    if p.u16(data+32)?!=0x7980{return Ok(false)}
+    let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
+    let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)?as usize{return Ok(false)}
+    let f=p.ptr(p.ptr(t+28)?+16*ix+12)?;
+    if p.u32(f)?!=0x4a0 || p.u32(f+20)?!=8{return Ok(false)}
+    let pc=f+p.u32(f+16)? as usize;
+    for (o,v) in [(0x0150,0x171c0e06),(0x0190,0x171a1e06),
+        (0x0360,0x03400e8a),(0x0364,0x1c9dc80c),(0x0368,0x0001c908),
+        (0x0390,0x17028e84),(0x03a0,0x02400e84),(0x03a4,0x1c9dc908),
+        (0x03a8,0x0001c914),(0x0410,0x04400e80)] {
+        if p.u32(pc+o)?.rotate_left(16)!=v{return Ok(false)}
+    }
+    let count=usize::from(p.u16(data+10)?);ensure!(count<=256,"local screen light bindings");
+    let tb=p.ptr(data+20)?;let mut seen=0;
+    for k in 0..count{let a=tb+16*k;if p.u16(a+6)?!=0x201{continue}
+        let q=p.ptr(a+8)?;let name=p.data.get(q..).and_then(|b|b.split(|c|*c==0).next()).unwrap_or_default();
+        seen|=match(p.u16(a)?,name){(12,b"WorldNormalMapSampler")=>1,(13,b"FullScreenDiffuseLightSampler")=>2,(14,b"FullScreenSpecularLightSampler")=>4,_=>0};
+    }
+    Ok(seen==7)
+}
+/// This particular packed-normal producer outputs a three-column TBN and
+/// gloss exponent 8. Fingerprint *both* programs, not per-package shader
+/// indices or texture names. Other encountered programs take the old path.
+pub(crate) fn local_normal_producer(p:&Loaded,pass:usize)->Result<Option<[u32;2]>>{
+    if p.u32(pass+8)?!=3 {return Ok(None)}
+    let data=p.ptr(pass+16)?;
+    if p.u16(data+32)?!=0xf980 {return Ok(None)}
+    let table=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
+    let idx=(p.u32(data)?>>16) as usize;if idx>=p.u32(table+8)? as usize{return Ok(None)}
+    let d=p.ptr(table+28)?+16*idx;let v=p.ptr(d+8)?;let f=p.ptr(d+12)?;
+    if p.u16(v)?!=31 || p.u32(f)?!=0x1d0{return Ok(None)}
+    // Embedded constants are included: other exponents cannot silently be
+    // treated as 8 (FP41 +0xe0). Both external sampler IDs are resolved below.
+    for (pr,len,h) in [(v,496,0x5cde4ed2eddb72fdu64),(f,464,0x48aa048830bbb711)] {
+        let a=pr+p.u32(pr+16)? as usize;
+        let bytes=p.data.get(a..a+len).context("truncated normal producer")?;
+        if bytes.iter().fold(0xcbf29ce484222325u64,|s,&x|(s^u64::from(x)).wrapping_mul(0x100000001b3))!=h{return Ok(None)}
+    }
+    let n=usize::from(p.u16(data+10)?);ensure!(n<=256,"normal-prepass bindings");
+    let t=p.ptr(data+20)?;let samplers=p.ptr(data+24)?;let mut ids=[None;2];
+    for j in 0..n {let a=t+16*j;let unit=p.u16(a)? as usize;
+        if unit<2 && p.u16(a+6)?==0x202 {let slot=p.u32(a+12)? as usize;
+            ensure!(slot<usize::from(p.u16(data+12)?),"normal-prepass sampler index");
+            ids[unit]=Some(p.u32(p.ptr(samplers+16*slot)?)?);}
+    }
+    Ok(match ids{[Some(coverage),Some(normal)]=>Some([normal,coverage]),_=>None})
+}
+/// Opaque angular cover that resolves screen-space diffuse without a local
+/// specular target. T13 is consumed in a full RGB add to sky + sunlight;
+/// that sum is multiplied by the computed slope/sheen albedo.
+pub(crate) fn angular_local_diffuse(p:&Loaded,data:usize)->Result<bool>{
+    if p.u16(data+32)?!=0x7980{return Ok(false)}
+    let t=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1").context("material table")?.payload_offset as usize;
+    let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)?as usize{return Ok(false)}
+    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;
+    if p.u32(f)?!=0x560||p.u32(f+20)?!=13{return Ok(false)}
+    let pc=f+p.u32(f+16)? as usize;
+    for(o,v)in[(0x0180,0x171a1e00),(0x0430,0x17028e84),(0x04a0,0x03400e84),
+        (0x04b0,0x04400e84),(0x04c0,0x03400e80),(0x04c4,0x1c9dc910),(0x04c8,0x0001c800),
+        (0x04d0,0x02400e80),(0x04d4,0x1c9dc908),(0x04d8,0x0001c900)]{
+        if p.u32(pc+o)?.rotate_left(16)!=v{return Ok(false)}
+    }
+    let n=usize::from(p.u16(data+10)?);ensure!(n<=256,"slope light sampler count");let list=p.ptr(data+20)?;let mut seen=0;
+    for i in 0..n{let a=list+16*i;if p.u16(a+6)?!=0x201{continue}
+        let at=p.ptr(a+8)?;let s=p.data.get(at..).and_then(|b|b.split(|v|*v==0).next()).unwrap_or_default();
+        seen|=match (p.u16(a)?,s){(12,b"WorldNormalMapSampler")=>1,(13,b"FullScreenDiffuseLightSampler")=>2,
+            (0,b"AmbientOcclusionSampler")=>4,(14,_)=>8,_=>0};
+    }
+    Ok(seen==7)
+}
 /// One foreground diffuse-light/normal-driven ambient cube resolve. Recognize
 /// the native operations and symbolic sources, not art or shader indices.
 pub(crate) fn directional_probe_blinn(p:&Loaded,data:usize)->Result<bool>{
@@ -198,6 +299,70 @@ pub(crate) fn directional_probe_blinn(p:&Loaded,data:usize)->Result<bool>{
             (13,b"FullScreenDiffuseLightSampler")=>4,(12,b"WorldNormalMapSampler")=>8,_=>0};
     }Ok(seen==15)
 }
+/// Diffuse-only foreground resolve. Match both the fragment program and the
+/// vertex stream that writes pow(v4.y, 2.2) to TEX5.y. The other foreground
+/// variants can have entirely different vertex occlusion and gloss rules.
+pub(crate) fn foreground_diffuse(p: &Loaded, data: usize) -> Result<Option<usize>> {
+    let Some(t) = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1") else { return Ok(None) };
+    let t = t.payload_offset as usize;
+    let ix = (p.u32(data)? >> 16) as usize;
+    if ix >= p.u32(t+8)? as usize { return Ok(None) }
+    let record = p.ptr(t+28)? + 16*ix;
+    let f = p.ptr(record+12)?;
+    let vp = p.ptr(record+8)?;
+    if p.u32(f)? != 0x2d0 || p.u32(f+20)? != 8 || p.u16(vp)? != 40 { return Ok(None) }
+    let c = f + p.u32(f+16)? as usize;
+    for (offset, word) in [(0x20,0x01412280),(0x30,0x04400e80),(0x160,0x17040e80),
+        (0x170,0x02000e82),(0x190,0x17000280),(0x1a0,0x02400e80),(0x1b0,0x171a1000),
+        (0x1d0,0x02400e80),(0x200,0x17028e82),(0x230,0x04400e80),(0x240,0x02400e80)] {
+        if p.u32(c+offset)?.rotate_left(16) != word { return Ok(None) }
+    }
+    let v = vp + p.u32(vp+16)? as usize;
+    if p.u32(vp+24)? != 466 || p.f32(vp+36)? != 2.2 ||
+        p.u32(v+16*6+4)? != 0x6800040d || p.u32(v+16*15+4)? != 0x009d207f ||
+        p.u32(v+16*20+4)? != 0x7040000d || p.u32(v+16*23+12)? != 0x60409fb0 { return Ok(None) }
+    let n = usize::from(p.u16(data+10)?); ensure!(n <= 256, "foreground bindings");
+    let (mut seen, mut albedo) = (0, None);
+    let bindings = p.ptr(data+20)?;
+    for j in 0..n {
+        let a = bindings + 16*j;
+        let unit = p.u32(a)? >> 16;
+        match (p.u16(a+6)?, unit) {
+            (0x201, 0|2|13) => {
+                let s = p.ptr(a+8)?;
+                let label = p.data.get(s..).and_then(|b|b.split(|c|*c == 0).next()).unwrap_or_default();
+                seen |= match (unit, label) {
+                    (0,b"AmbientOcclusionSampler")=>1, (2,b"AmbientColorSampler")=>2,
+                    (13,b"FullScreenDiffuseLightSampler")=>4, _=>0
+                };
+            }
+            (0x202, 1) => { let slot = p.u32(a+12)? as usize; if slot < usize::from(p.u16(data+12)?) { albedo=Some(slot); } }
+            _ => {}
+        }
+    }
+    Ok(albedo.filter(|_| seen==7))
+}
+/// Two-sided diffuse resolve. Recognize the SHA-independent FP instruction
+/// sequence, author constant patch at 0x1b0 and the actual screen samplers.
+/// Other equally named plant materials use different lighting programs.
+pub(crate) fn baked_transmission_program(p:&Loaded,data:usize)->Result<bool>{
+    let Some(t)=p.directory.items.iter().find(|i|i.kind=="MATERIAL_TABLE_1") else{return Ok(false)};
+    let t=t.payload_offset as usize;
+    let ix=(p.u32(data)?>>16)as usize;if ix>=p.u32(t+8)? as usize{return Ok(false)}
+    let f=p.ptr(p.ptr(t+28)?+ix*16+12)?;if p.u32(f)?!=0x270 || p.u32(f+20)?!=7{return Ok(false)}
+    let c=f+p.u32(f+16)? as usize;
+    for (at,w) in [(0xb0,0x85400484),(0x140,0x17028e86),(0x180,0x8101d000),(0x184,0x1c9e0001),(0x190,0x04400e8a),(0x1a0,0x02000e80),(0x1c0,0x02400e88),(0x1d0,0x04000e80),(0x1e0,0x02400e80)] {
+        if p.u32(c+at)?.rotate_left(16)!=w {return Ok(false)}
+    }
+    let patch=f+p.u32(f+24+24)? as usize;if p.u16(patch)?!=1 || p.u16(patch+2)?!=27{return Ok(false)}
+    let tab=p.ptr(data+20)?;let n=usize::from(p.u16(data+10)?);ensure!(n<=256,"transmission bindings");
+    let mut seen=0;
+    for i in 0..n{let a=tab+i*16;if p.u16(a+6)?!=0x201{continue}
+        let Ok(k)=p.ptr(a+8)else{continue};let name=p.data.get(k..).and_then(|b|b.split(|v|*v==0).next()).unwrap_or_default();
+        seen|=match(p.u32(a)?>>16,name){(13,b"FullScreenDiffuseLightSampler")=>1,(0,b"AmbientOcclusionSampler")=>2,_=>0};
+    } Ok(seen==3)
+}
+
 pub(crate) fn shader_program(p: &Loaded, shader: usize) -> Result<Vec<Instruction>> {
     let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1").context("ND material table")?.payload_offset as usize;
     ensure!(shader < p.u32(table + 8)? as usize, "ND shader index");
@@ -310,18 +475,28 @@ pub struct LayerBlend {
     pub weight: Weight,
 }
 
-/// Original actor-cloth frost color program: TEX0.zw is the body-atlas UV, not
-/// the diffuse UV. Authenticate the paired VP/FP and resolve color-pass texture
-/// registers through the binding records; local shader/texture ordinals vary.
-pub(crate) fn actor_frost_slots(p: &Loaded, data: usize) -> Result<Option<[usize; 3]>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FrostUv { Diffuse, Secondary }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActorFrost { pub slots:[usize;3], pub uv:FrostUv }
+
+/// Both costume-cloth FPs use the same snow equations and bindings. Their
+/// one different instruction (+0xAF0, TEX global T0) reads TEX0.zw on the
+/// winter coat and TEX0.xy on the injured train outfit. Match the actual
+/// vertex program as well: the latter writes o7=v1.xyxy, not the extra atlas.
+pub(crate) fn actor_frost_slots(p: &Loaded, data: usize) -> Result<Option<ActorFrost>> {
     let table = p.directory.items.iter().find(|i| i.kind == "MATERIAL_TABLE_1").context("ND material table")?.payload_offset as usize;
     let index = usize::from(p.u16(data)?);
     ensure!(index < p.u32(table + 8)? as usize, "ND frost shader outside table");
     let entry = p.ptr(table + 28)? + 16 * index;
     let (vp, fp) = (p.ptr(entry + 8)?, p.ptr(entry + 12)?);
     let lens = [usize::from(p.u16(vp)?) * 16, p.u32(fp)? as usize];
-    if lens != [912, 3600] {return Ok(None);}
-    for ((prog, len), expected) in [vp, fp].into_iter().zip(lens).zip([0x1161_587c_99e6_3876u64, 0x81f5_8758_7f34_48c5]) {
+    let (uv,signatures)=match lens {
+        [912,3600]=>(FrostUv::Secondary,[0x1161_587c_99e6_3876u64,0x81f5_8758_7f34_48c5]),
+        [880,3600]=>(FrostUv::Diffuse,[0xf945_1c08_f973_bd9eu64,0x78fb_e978_662a_3d41]),
+        _=>return Ok(None),
+    };
+    for ((prog, len), expected) in [vp, fp].into_iter().zip(lens).zip(signatures) {
         let start = prog + p.u32(prog + 16)? as usize;
         let code = p.data.get(start..start + len).context("ND frost program outside package")?;
         if code.iter().fold(0xcbf2_9ce4_8422_2325u64, |h,b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)) != expected {return Ok(None);}
@@ -344,7 +519,7 @@ pub(crate) fn actor_frost_slots(p: &Loaded, data: usize) -> Result<Option<[usize
             _ => {}
         }
     }
-    Ok(match (mask,slots) {(true,[Some(s),Some(n),Some(c)]) => Some([s,n,c]), _ => None})
+    Ok(match (mask,slots) {(true,[Some(s),Some(n),Some(c)]) => Some(ActorFrost{slots:[s,n,c],uv}), _ => None})
 }
 
 /// Texture units 12 and up hold the light pre-pass buffers.

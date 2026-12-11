@@ -256,9 +256,20 @@ impl Controls {
             rate >= 0.,
             "reverse AudioSource playback requires reverse sample transport"
         );
+        drop(a);
+        let mut gain = gain;
+        let mut pan = (0.5 + 0.5 * n("Pan2D", 0.)).clamp(0., 1.);
+        let blend = spatial_blend(&f);
+        if blend > 0.
+            && let Some((attenuation, pan3)) = spatial(e, id, &f)?
+        {
+            gain *= 1. + (attenuation - 1.) * blend;
+            pan += ((0.5 + 0.5 * pan3) - pan) * blend;
+        }
+        let a = e.audio()?;
         Ok(Self {
             gain: gain.clamp(0., 16.),
-            pan: (0.5 + 0.5 * n("Pan2D", 0.)).clamp(0., 1.),
+            pan: pan.clamp(0., 1.),
             rate: if rate == 0. { 1. } else { rate },
             paused: rate == 0.
                 || v.paused_at.is_some()
@@ -267,6 +278,46 @@ impl Controls {
         })
     }
 }
+/// The 2D/3D blend: an explicit `spatialBlend`, else the spatial-blend
+/// curve's value at distance 0.
+fn spatial_blend(f: &crate::managed::Fields) -> f32 {
+    if let Some(v) = f.float("crysirror.spatialBlend") {
+        return (v as f32).clamp(0., 1.);
+    }
+    f.fields("panLevelCustomCurve").and_then(|c| crate::particles::curve(c, 0.)).unwrap_or(0.).clamp(0., 1.)
+}
+
+/// Distance attenuation and listener-relative pan (-1 left .. 1 right) of
+/// source `id` for the enabled AudioListener: logarithmic (min/d),
+/// linear or custom rolloff (curve over distance / max distance) between
+/// min and max distance; spread narrows the pan. Doppler is not applied.
+fn spatial(e: &Engine, id: i32, f: &crate::managed::Fields) -> Result<Option<(f32, f32)>> {
+    use crate::native::world::Kind;
+    let w = e.world()?;
+    let listener = w.order.iter().copied().find(|&c| {
+        w.objects.get(&c).is_some_and(|o| o.class == 81 && matches!(&o.kind, Kind::Component(rc) if rc.fields.bool("m_Enabled").unwrap_or(rc.enabled) && w.active_in_hierarchy(rc.go)))
+    });
+    let Some(listener) = listener else { return Ok(None) };
+    let lm = w.world_matrix(w.transform_of(w.owner(listener)?)?)?;
+    let sm = w.world_matrix(w.transform_of(w.owner(id)?)?)?;
+    drop(w);
+    let delta = sm.w_axis.truncate() - lm.w_axis.truncate();
+    let d = delta.length();
+    let n = |key: &str, def: f32| f.float(key).map_or(def, |v| v as f32);
+    let (min, max) = (n("MinDistance", 1.).max(1e-4), n("MaxDistance", 500.).max(1e-4));
+    let attenuation = match f.int("rolloffMode").unwrap_or(0) {
+        1 => 1. - ((d - min) / (max - min).max(1e-4)).clamp(0., 1.),
+        2 => f.fields("rolloffCustomCurve").and_then(|c| crate::particles::curve(c, (d / max).clamp(0., 1.))).unwrap_or(1.),
+        _ => min / d.clamp(min, max),
+    };
+    let (_, rot, _) = lm.to_scale_rotation_translation();
+    let local = rot.inverse() * delta;
+    // Spread in degrees: a script override, else the curve (fraction of 360).
+    let spread = f.float("crysirror.spread").map(|v| v as f32).unwrap_or_else(|| f.fields("spreadCustomCurve").and_then(|c| crate::particles::curve(c, (d / max).clamp(0., 1.))).unwrap_or(0.) * 360.);
+    let pan = if d > 1e-5 { (local.x / d) * (1. - spread.clamp(0., 360.).min(180.) / 180.) } else { 0. };
+    Ok(Some((attenuation.clamp(0., 1.), pan.clamp(-1., 1.))))
+}
+
 impl Output {
     fn start(
         &mut self,

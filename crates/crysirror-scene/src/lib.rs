@@ -116,7 +116,7 @@ impl EngineSystems {
                 if let Some(system) = &entity.vfx {
                     for emitter in &system.emitters {
                         if let crysirror_vfx::RenderSpec::Sprite { triplanar_coverage: Some(coverage), .. } = &emitter.render {
-                            visitor(client, &coverage.texture);
+                            for asset in coverage.resources() { visitor(client,asset); }
                         }
                         match &emitter.render {
                             crysirror_vfx::RenderSpec::Sprite { texture, .. }

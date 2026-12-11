@@ -14,13 +14,19 @@ fn main() -> Result<()> {
     let mut graph = anim_tree::Graph::load(&module, &bytes)?;
     let table = anim_state::parse_module(&graph.dc, graph.module)?;
     let mut names = sid_names(&bytes);
+    let mut deltas = std::collections::HashSet::new();
     for p in std::env::var("NAMES").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
-        names.extend(sid_names(&std::fs::read(p)?));
+        let bytes = std::fs::read(p)?;
+        names.extend(sid_names(&bytes));
+        let loaded = crysirror_naughty_dog::mesh::Loaded::read(&crysirror_core::service::MemoryAssetReader(bytes.into()), 1 << 30)?;
+        for (n, at) in crysirror_naughty_dog::anim::items(&loaded) {
+            if loaded.u32(at + 4)? & 2 != 0 { deltas.insert(sid(n)); }
+        }
     }
     let name = |s: u32| names.get(&s).cloned().unwrap_or_else(|| format!("{s:08x}"));
     println!("movement types {}: {}", graph.movement_types.len(), graph.movement_types.iter().map(|s| name(*s)).collect::<Vec<_>>().join(" "));
     println!("weapons {}: {}", graph.weapons.len(), graph.weapons.iter().map(|s| name(*s)).collect::<Vec<_>>().join(" "));
-    let additive = |s: u32| names.get(&s).is_some_and(|n| n.ends_with("-add"));
+    let additive = |s: u32| deltas.contains(&s);
     if args.len() < 4 {
         let (mut ok, mut failed) = (0, 0);
         for s in &table.states {

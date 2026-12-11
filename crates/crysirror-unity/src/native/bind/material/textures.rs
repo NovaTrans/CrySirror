@@ -384,6 +384,40 @@ pub(super) fn install(vm: &mut Runtime, e: &Shared) {
     });
     // EncodeArrayTo*(data, GraphicsFormat, width, height, rowBytes, …):
     // uncompressed 8-bit texel rows, bottom row first.
+    // UnsafeEncodeNativeArrayTo*(void* data, ref int size, GraphicsFormat,
+    // width, height, rowBytes, …): the encoded file in a Persistent
+    // allocation the NativeArray result owns.
+    fn native_surface(vm: &mut Runtime, a: &[Value]) -> R<(crysirror_image::ImageSurface, i32)> {
+        let format = super::super::graphics_format::texture_id(a[2].as_i32()?)?;
+        let (width, height) = (a[3].as_i32()? as u32, a[4].as_i32()? as u32);
+        let row_len = crate::unity6::encoded_size(format, width, 1).map_err(anyhow_err)?;
+        let stride = match a[5].as_i32()? as u32 as usize { 0 => row_len, s => s };
+        let len = (height as usize).saturating_sub(1).checked_mul(stride).and_then(|n| n.checked_add(row_len)).ok_or_else(|| host("image size overflow"))?;
+        let bytes = vm.read_native(a[0].as_native_int()? as usize, len)?;
+        let rgba = unpack_rows(&bytes, format, width, height, stride)?;
+        Ok((crysirror_image::ImageSurface { width, height, rgba }, format))
+    }
+    fn native_out(e: &Engine, vm: &mut Runtime, size: &Value, file: Vec<u8>) -> R<Option<Value>> {
+        let address = crate::native::bind::collections::persistent_bytes(e, vm, &file)?;
+        crate::native::math::put(vm, size, Value::I32(i32::try_from(file.len()).map_err(|_| host("encoded image too large"))?))?;
+        Ok(Some(Value::NativeInt(address as isize)))
+    }
+    on(vm, e, IC, &["UnsafeEncodeNativeArrayToPNG"], 6, true, |e, vm, a| {
+        let (s, format) = native_surface(vm, a)?;
+        native_out(e, vm, &a[1], encode_png_surface(&s, format)?)
+    });
+    on(vm, e, IC, &["UnsafeEncodeNativeArrayToTGA"], 6, true, |e, vm, a| {
+        let (s, _) = native_surface(vm, a)?;
+        native_out(e, vm, &a[1], crysirror_image::encode_tga(&s).map_err(anyhow_err)?)
+    });
+    on(vm, e, IC, &["UnsafeEncodeNativeArrayToJPG"], 7, true, |e, vm, a| {
+        let (s, _) = native_surface(vm, a)?;
+        native_out(e, vm, &a[1], crysirror_image::encode_jpeg(&s, a[6].as_i32()?.clamp(1, 100) as u8).map_err(anyhow_err)?)
+    });
+    on(vm, e, IC, &["UnsafeEncodeNativeArrayToEXR"], 7, true, |e, vm, a| {
+        let (s, _) = native_surface(vm, a)?;
+        native_out(e, vm, &a[1], exr(&s, a[6].as_i32()?)?)
+    });
     on(vm, e, IC, &["EncodeArrayToPNG"], 5, true, |_, vm, a| {
         let (s, format) = array_surface(vm, a)?;
         bytes_out(vm, encode_png_surface(&s, format)?)

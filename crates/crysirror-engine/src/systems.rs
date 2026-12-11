@@ -155,6 +155,7 @@ fn streaming_at(cx: &mut EngineContext, frame: u64) -> Result<()> {
                     particles: None,
                     vfx: None,
                     light: None,
+                    diffuse_probe: None,
                     reflection_probe: None,
                     irradiance_volume: None,
                     shadow_casting: Default::default(),

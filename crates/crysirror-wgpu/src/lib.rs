@@ -35,6 +35,8 @@ mod layer_program;
 mod rgba_stencil;
 pub mod vfx_gpu;
 pub mod vfx_render;
+pub mod vfx_reduced;
+pub mod heat_displacement;
 pub mod vsm;
 use anyhow::{ensure, Context, Result};
 pub use crysirror_core::graphics::{GraphicsCapabilities, RenderingPath};

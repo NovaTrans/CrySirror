@@ -515,7 +515,40 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     install_arrays(vm, e, "UnityEngine.Material", ArrayOwner::Material);
     on(vm, e, PB, &["SetBufferImpl"], 2, false, |_, _, _| Ok(None));
     on(vm, e, PB, &["SetConstantBufferImpl"], 4, false, |_, _, _| Ok(None));
-    on(vm, e, PB, &["Internal_CopyProbeOcclusionArrayFrom", "Internal_CopySHCoefficientArraysFrom"], 5, false, |_, _, _| Ok(None));
+    // (block, source array, source start, destination start, count): the
+    // per-instance probe arrays instanced shaders read.
+    fn copy_rows(e: &Engine, vm: &mut Runtime, block_v: &Value, name: &str, dest: usize, rows: &[[f32; 4]]) -> R<()> {
+        let mut flat = array_get(e, vm, ArrayOwner::Block, block_v, name)?;
+        let need = (dest + rows.len()) * 4;
+        if flat.len() < need {
+            flat.resize(need, 0.0);
+        }
+        for (k, r) in rows.iter().enumerate() {
+            flat[(dest + k) * 4..(dest + k) * 4 + 4].copy_from_slice(r);
+        }
+        array_set(e, vm, ArrayOwner::Block, block_v, name.to_owned(), flat)
+    }
+    fn range(vm: &Runtime, a: &[Value]) -> R<(Vec<Value>, usize)> {
+        let items = if a[1].is_null() { Vec::new() } else { vm.array_values(&a[1])? };
+        let (from, dest, count) = (a[2].as_i32()?.max(0) as usize, a[3].as_i32()?.max(0) as usize, a[4].as_i32()?.max(0) as usize);
+        let picked = items.get(from..from.saturating_add(count)).ok_or_else(|| host("probe array range out of bounds"))?.to_vec();
+        Ok((picked, dest))
+    }
+    on(vm, e, PB, &["Internal_CopySHCoefficientArraysFrom"], 5, true, |e, vm, a| {
+        let (items, dest) = range(vm, a)?;
+        let consts: Vec<[[f32; 4]; 7]> = items.iter().map(|v| super::sh::read(vm, v).map(|s| super::sh::shader_constants(&s))).collect::<R<_>>()?;
+        for (k, name) in ["unity_SHArArray", "unity_SHAgArray", "unity_SHAbArray", "unity_SHBrArray", "unity_SHBgArray", "unity_SHBbArray", "unity_SHCArray"].iter().enumerate() {
+            let rows: Vec<[f32; 4]> = consts.iter().map(|c| c[k]).collect();
+            copy_rows(e, vm, &a[0], name, dest, &rows)?;
+        }
+        Ok(None)
+    });
+    on(vm, e, PB, &["Internal_CopyProbeOcclusionArrayFrom"], 5, true, |e, vm, a| {
+        let (items, dest) = range(vm, a)?;
+        let rows: Vec<[f32; 4]> = items.iter().map(|v| e.layouts.read(vm, "UnityEngine.Vector4", v).map(|f| [f[0], f[1], f[2], f[3]])).collect::<R<_>>()?;
+        copy_rows(e, vm, &a[0], "unity_ProbesOcclusionArray", dest, &rows)
+            .map(|_| None)
+    });
 }
 
 /// World-space bounds (center, extents) of a renderer's mesh.

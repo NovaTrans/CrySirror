@@ -6,7 +6,7 @@ Generated from the class registry, the command table, serde defaults and Rust do
 `CRYSIRROR_BLESS=1 cargo test --release -p crysirror-engine --test api_docs`.
 Policy and change log: [README](README.md), [CHANGES](CHANGES.md).
 
-API fingerprint: `1616078e5038292c`
+API fingerprint: `81d6303f60b434a7`
 
 The same classes are exposed to Rust (`EngineContext` calls), to JavaScript/TypeScript (bindings generated from the registry, [crysirror.d.ts](crysirror.d.ts)) and to inspection tools.
 
@@ -963,7 +963,7 @@ Every typed engine command and the API member that issues it. `tests/api_coverag
 | runtime | `snapshot` | `Save.save` |
 | runtime | `restore` | `Save.load` |
 
-Unmapped `world` commands: ["set_node_pose", "set_program", "set_planar_reflection", "set_drawable_uv_mask", "set_projected_normals"]
+Unmapped `world` commands: ["set_node_pose", "set_program", "set_diffuse_probe", "set_planar_reflection", "set_drawable_uv_mask", "set_projected_normals"]
 
 Unmapped `layer` commands: ["set_pose_copies", "set_blend"]
 
@@ -6182,6 +6182,7 @@ Used by: `World.spawn`, `ClientSpec.systems.entities`.
 | `ai` | `Option<crate::ai::AiState>` | — | Behaviour tree instance and blackboard (ADR 0014). |
 | `particles` | `Option<crate::components::EmitterSpec>` | — | Particle emitter (visual; ADR 0014). |
 | `vfx` | `Option<VfxSystemSpec>` | — | Engine-owned modular visual effects system (ADR 0064). |
+| `diffuse_probe` | `Option<Box<[[f32; 3]; 9]>>` | — | World-direction cosine-convolved RGB irradiance polynomial (Y,Z,X order). Per entity, not a new copy of the material or of the skinned mesh. |
 | `light` | `Option<crate::components::LightSpec>` | — | Local light (ADR 0018). |
 | `reflection_probe` | `Option<crate::components::ReflectionProbeSpec>` | — | Box reflection capture (ADR 0024). |
 | `irradiance_volume` | `Option<crate::components::IrradianceVolumeSpec>` | — | Dynamic diffuse GI volume (ADR 0028). |
@@ -6317,8 +6318,10 @@ Variants are tagged by `"kind"`.
 | `vertex_color` | — | Base colour and alpha multiplied by the `_AUX` stream as linear RGBA (per-vertex colours, `vertexColors` of WebGL materials). Primitives without `_AUX` are unchanged. |
 | `view_normal` | `display_referred: bool` | Unlit materials: the view-space normal packed to RGB (`n·0.5 + 0.5`, WebGL `MeshNormalMaterial`), never tone mapped. `display_referred` writes the packed values to the display as they are under sRGB output. |
 | `toon_step` | — | Lit materials: two-tone direct diffuse (0.7 where `n·l·0.5 + 0.5 < 0.7`, else 1; no specular), WebGL `MeshToonMaterial` without a gradient map. |
-| `baked_vertex_irradiance` | `intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
+| `baked_vertex_irradiance` | `resolved_diffuse: bool, back_transmission: Option<[f32;4]>, intensity: f32, slope_layer: Option<[f32; 3]>, mask_layer: Option<MaskLayer>` | Baked diffuse irradiance from the primitive's `_AUX` vertex stream (linear RGB, scaled by `intensity`) replaces the environment and GI-volume irradiance; direct lights still apply. Primitives without `_AUX` receive white irradiance × `intensity`. |
 | `layered_blinn` | `intensity: f32, softness: f32, mask_power: f32, specular_scale: f32, specular_exponent: f32` | Two opaque albedo layers lit by a directional Blinn lobe and a second Blinn lobe from per-vertex irradiance (`_AUX.rgb`). The occlusion texture's green channel and vertex mask (`_AUX.w`) mix the base and emissive-slot albedos, and the green specular masks in the metallic-roughness (base) and opacity (upper layer) slots. |
+| `directional_probe_blinn` | `strength: f32, exponent: f32` | Foreground albedo multiplied by direct + ambient light buffers; the two authored Blinn lobes are masked by the *red albedo* channel. |
+| `window_glass` | `env: f32, gloss: [f32;2], exponent: f32, clamp: [f32;2], incidence: [f32;2], sun: bool` | Translucent late-pass glass with authored local cubemap and opacity mask. |
 | `leaf_blinn` | `specular_color: [f32; 3], strength: f32, exponent: f32, translucency: [f32; 4], vertex_light: bool` | Two-sided foliage with a masked, tinted Blinn highlight, not a reflection from the global scene environment. |
 | `hair_strands` | `lobe1: [f32;4], lobe2: [f32;4], shift: [f32;2], exponent: [f32;2], noise_repeat: f32, noise_scale: f32, env_scale: f32, spec_saturation: f32` | Shifted strand lobes; optional material-local reflection cube (packed in the emissive atlas) is lit and tinted by the hair albedo, not emissive. |
 | `masked_local_gloss` | `tint: [f32; 3], strength: f32, exponent: f32, second_strength: f32, second_exponent: f32` | Up to two direct-light Blinn lobes masked by the green channel of the specular map. Neither Fresnel nor a scene reflection is added. |
@@ -8095,6 +8098,7 @@ Used by: `Part.blend`.
 | `overlay` | — | Multiply or screen depending on the current canvas RGB channel. |
 | `hard_light` | — | Multiply or screen depending on the modulated source RGB channel. |
 | `pixelate` | `columns: std::num::NonZeroU32` | Sample the preceding canvas at the center of each square grid cell. The column count sets the cell size in target pixels. Preserve destination alpha. |
+| `cubism` | `color: u8, alpha: u8` | A Cubism 5.3 colour blend combined with an alpha blend, composited from the straight source and destination ([`cubism_blend`]). |
 
 ### Motion
 
@@ -8260,6 +8264,7 @@ Variants are tagged by `"op"`.
 | `set_particles` | `id: u32, particles: Option<crate::components::EmitterSpec>` | Issued by `Entity.setParticles`. |
 | `set_vfx` | `id: u32, vfx: Option<VfxSystemSpec>` | Issued by `Entity.setVfx`. |
 | `set_program` | `id: u32, program: crate::program::ProgramSpec` | Replace the per-entity part of a program draw (constant data, textures, samplers, state); the entity's geometry becomes it. |
+| `set_diffuse_probe` | `id: u32, probe: Option<Box<[[f32; 3]; 9]>>` | — |
 | `set_light` | `id: u32, light: Option<crate::components::LightSpec>` | Issued by `Entity.setLight`. |
 | `set_reflection_probe` | `id: u32, probe: Option<crate::components::ReflectionProbeSpec>` | Issued by `Entity.setReflectionProbe`. |
 | `set_irradiance_volume` | `id: u32, volume: Option<crate::components::IrradianceVolumeSpec>` | Issued by `Entity.setIrradianceVolume`. |

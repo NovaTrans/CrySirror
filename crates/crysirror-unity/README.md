@@ -60,9 +60,64 @@ implementations over CrySirror capabilities (`src/native/bind`):
   messages are not dispatched, the same as 3D physics.
 - `culling.rs`: CullingGroup frustum and distance-band states. Each frame
   reads the managed BoundingSphere array, and changes raise `onStateChanged`.
-- `compute.rs`: ComputeBuffer data round-trips on the CPU. Compute kernels
-  are not executed: `supportsComputeShaders` is false and Dispatch warns
-  once per shader.
+- `compute.rs`: ComputeBuffer and (2019.4) GraphicsBuffer data round-trips
+  on the CPU; `SetData(NativeArray)` keeps raw element bytes until GetData
+  reads them as the destination element type. Compute kernels are not
+  executed: `supportsComputeShaders` is false and Dispatch warns once per
+  shader. Native buffer pointers are 0.
+- `animation/stream.rs`: animation C# jobs and script-built animation
+  graphs (2018.2 Experimental and 2019 namespaces). Animators keep
+  stream/scene transform and property bindings under a version that
+  unbinding bumps; `AnimationStream` values name native streams of
+  animated local TRS and float properties with read masks (absent entries
+  read the scene). Playing graphs (and `PlayableGraph.Evaluate`) evaluate
+  each AnimationPlayableOutput: clip playables sample generic curves,
+  mixers blend with the remainder on the default pose, layer mixers
+  override/add, script playables mix inputs when processing them and run
+  the job's `ProcessAnimation` through its reflection producer on a copy
+  of the playable's job storage; the result is written to the Animator at
+  the output weight. Not modelled: humanoid muscle curves/retargeting (the
+  human stream keeps values; `SolveIK` reported), avatar masks, root
+  motion, AnimatorControllerPlayable inputs (default pose, reported).
+- `nav_settings/query.rs`: Experimental NavMeshWorld/NavMeshQuery over the
+  baked surfaces. PolygonIds pack the surface instance key and polygon
+  index; path searches finish in `BeginFindPath` (A* over polygons with
+  area costs) and return the polygon corridor; locations map by extents
+  box and move by an XZ walk through shared edges (Detour-style raycast);
+  portals, edges/neighbours and polygon matrices come from the surface.
+  Off-mesh links are not polygons (every polygon reports Ground).
+- `cloth.rs`: Cloth over the shared `crysirror_physics::cloth` solver
+  (position-based; NvCloth-style stiffness/damping rates). Particles are
+  the SkinnedMeshRenderer mesh welded by position, simulated in renderer
+  space towards the skinned pose under the serialized coefficients,
+  sphere/capsule colliders, tethers, virtual particles and
+  self-collision; the world velocity scale keeps that share of the motion
+  in world space. After LateUpdate the simulated mesh replaces the skinned
+  draw (re-uploaded each frame). Approximations: a finite
+  collision-sphere distance is a backstop plane; acceleration scale,
+  continuous collision and collision mass scale are not modelled; virtual
+  particles come only from scripts or serialized data.
+- `custom_render_texture.rs`: CustomRenderTexture (class 86, a
+  RenderTexture) with serialized-style update/initialization state.
+  Texture-and-colour `Initialize` fills the pixels; material
+  initialization and `Update` passes are shader programs that are not
+  executed (contents kept, shader reported once, as for `Graphics.Blit`).
+- `particles/legacy.rs`: legacy particles (≤ 2017.4 Ellipsoid/Mesh
+  emitters, ParticleAnimator, ParticleRenderer; class ids 12/15/26/76/87/88
+  are components). Emitters keep Unity `Particle`s on the CPU, advanced to
+  the clock when presented or read (rate or one-shot emission, animator
+  force/random force/damping/rotation axes/size growth/colour keys,
+  autodestruct) and are drawn as explicit particles of a VFX CPU emitter
+  with the renderer's sheet animation and billboard mode. Ellipsoid radii,
+  random ranges, damping/growth rates and rotation-axis units are
+  documented approximations; custom `uvTiles` and `maxParticleSize` do not
+  affect drawing.
+- `yoga.rs`: `UnityEngine.Yoga.Native` (UIElements layout) over the shared
+  `crysirror_flex` Yoga 1.x layout. Node/config pointers are opaque
+  handles; a node refers weakly to its managed `YogaNode`, and measure and
+  baseline run the managed `YGNodeMeasureInvoke`/`YGNodeBaselineInvoke`
+  trampolines with a scratch return address. Native calls made from inside
+  a measure callback during layout fail visibly. `YGNodePrint` logs.
 - `lines.rs`: Line/TrailRenderer positions and colour gradients,
   SpriteRenderer sprite. Renderer arrays (`Set*ArrayImpl`) keep their
   values for materials and property blocks.
@@ -103,6 +158,59 @@ implementations over CrySirror capabilities (`src/native/bind`):
   (`crysirror-launch` renders the presenter's full snapshot for them).
 - `auto.rs` maps unbound accessors of composite Unity value types (joint
   limits and similar) field by field to their serialized structs.
+- `font_engine.rs`: TextCore `FontEngine` over the shared
+  `crysirror_text::font_face` (one face at a point size; FreeType-style
+  pixel metrics at 72 dpi; GPOS/`kern` pairs; MaxRects packing with the
+  five Unity heuristics over the caller's free/used rectangles; smooth,
+  monochrome and distance-field glyph rendering into Texture2D atlases or
+  byte buffers). Fonts come from Font assets with embedded data, byte
+  arrays or game files; OS fonts without data report `Invalid_File`.
+  Generation is synchronous. Installed test: `installed_kks_font_engine_*`
+  (UNITY_KKS_DATA, UNITY_QA_STATE, CRYSIRROR_TEST_FONT).
+- `web.rs`: UnityWebRequest over guest `file:` URLs and the host HTTP
+  service. Download handlers: buffer, AssetBundle (CRC checked; cached
+  requests behave as uncached), Texture (PNG/JPEG decoded on request into a
+  new Texture2D), AudioClip/`WWW` audio (decoded whole into a resident
+  stereo clip), File (written to the guest save/cache mount on completion,
+  optionally appended, removed on abort when asked) and Script (the
+  handler's `ReceiveContentLength(Header)`/`ReceiveData`/`CompleteContent`
+  run once with the whole body). Upload handlers: raw and file. Certificate
+  handlers are stored, but TLS is validated by the host's HTTP service;
+  redirects follow its policy; there is no shared cookie store; MovieTexture
+  fails visibly. Installed test: `installed_texture_and_file_download_handlers`.
+- `runtime_services.rs` and `jobs/schedule.rs`: profiler samplers are
+  named handles over the marker registry (the profiler is not enabled, so
+  nothing is recorded); the GC mode/slice are kept while the collector
+  keeps running (an incremental collection is a full one); frame timing
+  statistics are not captured; the Burst service is uninitialized so
+  compiled delegates fall back to managed code; `AsyncReadManager` reads
+  complete when issued. Jobs run synchronously on the main thread (one
+  logical worker): combining or batch-completing handles completes the
+  inputs; deferred parallel-for takes the list length at scheduling.
+  Installed test: `installed_kks_samplers_and_gc_mode`.
+- `devices.rs`: absent devices behave as absent — gyroscope/compass
+  disabled with identity/zero readings, location never enabled, no webcam
+  devices (a WebCamTexture stays 16×16, `Play` fails visibly), `Ping`
+  never completes (no ICMP capability; time −1), no cluster (local cluster
+  input values read back), Android permissions granted, no on-screen
+  keyboard area. Installed test: `installed_kks_absent_devices`.
+- Rigidbody mass distribution: script-set `centerOfMass`/`inertiaTensor`
+  (and rotation) become a `crysirror_physics::MassOverride` (colliders keep
+  their shapes, the mass sits in the given frame) until `ResetCenterOfMass`
+  / `ResetInertiaTensor`; `SetDensity` sets mass = density × collider
+  volume. Joints are serialized state only, so `Joint.GetCurrentForces` is
+  zero.
+- `core_rest.rs` and the smaller bindings beside each subsystem: contact
+  collider lookup, static-batching/culling-mask constants, Application
+  unload/authorization/licence (`m_HasPROVersion` of BuildSettings),
+  diagnostic switches (none registered), RenderSettings object lookup,
+  Flare/2017 TextAsset construction, RectTransform drivers, NativeArray
+  image encoders (results in Persistent allocations), mesh bone-weight
+  native views (kept per skin revision), UV distribution metric, LODGroup
+  bounds recalculation, reflection-probe bounds and render completion,
+  sprite renderer bounds, `Sprite.OverrideGeometry` (queries only; the
+  renderer still draws the quad) and per-instance probe SH/occlusion
+  arrays on property blocks (`unity_SH*Array`, `unity_ProbesOcclusionArray`).
 
 - Particles: each active ParticleSystem with an enabled renderer becomes
   an engine VFX entity (`crysirror_vfx`), converted by

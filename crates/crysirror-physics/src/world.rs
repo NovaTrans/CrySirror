@@ -177,6 +177,14 @@ fn validate_body(desc: &BodyDesc, colliders: &[ColliderDesc]) -> Result<()> {
     if let Some(m) = desc.mass {
         ensure!(m.is_finite() && m > 0., "mass must be positive");
     }
+    if let Some(o) = &desc.mass_override {
+        ensure!(desc.mass.is_some(), "a mass override needs an explicit mass");
+        ensure!(
+            o.center.is_none_or(|c| c.is_finite())
+                && o.inertia.is_none_or(|(i, r)| i.is_finite() && i.min_element() >= 0. && r.is_finite() && r.length() > 0.),
+            "invalid mass override"
+        );
+    }
     ensure!(
         (desc.mass.is_some() || !colliders.is_empty()) && colliders.len() <= 256,
         "body needs an explicit mass or a collider and supports at most 256 colliders"
@@ -580,7 +588,8 @@ impl PhysicsWorld {
                 self.stats.collider_updates += 1;
             }
         }
-        if colliders.is_empty() || existing.is_some() && old_colliders_were_empty {
+        let overridden = desc.mass_override.is_some() || existing.is_some_and(|h| self.entries.get(&h).is_some_and(|e| e.desc.mass_override.is_some()));
+        if colliders.is_empty() || existing.is_some() && old_colliders_were_empty || overridden {
             let mass = if colliders.is_empty() { desc.mass.unwrap() } else { 0. };
             // A freely moving, explicitly massed body has a unit local inertia
             // tensor before any collider supplies mass properties.
@@ -594,6 +603,25 @@ impl PhysicsWorld {
             .get_mut(handle)
             .unwrap()
             .recompute_mass_properties_from_colliders(&self.colliders);
+        if let Some(o) = desc.mass_override {
+            // The colliders keep their shapes but carry no mass; the whole
+            // mass sits in the override's frame.
+            let implied = self.bodies[handle].mass_properties().local_mprops;
+            let center = o.center.map_or(implied.local_com, |c| point(c));
+            let (inertia, rotation) = match o.inertia {
+                Some((i, r)) => (Vector::new(i.x, i.y, i.z), rapier3d::na::UnitQuaternion::from_quaternion(rapier3d::na::Quaternion::new(r.w, r.x, r.y, r.z))),
+                None => (implied.principal_inertia(), implied.principal_inertia_local_frame),
+            };
+            let entry_colliders = self.entries.get(&handle).map(|e| e.colliders.clone()).unwrap_or_default();
+            for c in entry_colliders {
+                if let Some(col) = self.colliders.get_mut(c) {
+                    col.set_mass(0.);
+                }
+            }
+            let body = self.bodies.get_mut(handle).unwrap();
+            body.set_additional_mass_properties(MassProperties::with_principal_inertia_frame(center, desc.mass.unwrap(), inertia, rotation), true);
+            body.recompute_mass_properties_from_colliders(&self.colliders);
+        }
         if desc.kind == BodyKind::Dynamic {
             self.dynamic.insert(handle);
         } else {
@@ -725,6 +753,26 @@ impl PhysicsWorld {
 
     pub fn center_of_mass(&self, h: BodyHandle) -> Result<Vec3> {
         Ok(vec3(self.bodies[self.native_handle(h)?].center_of_mass().coords))
+    }
+
+    /// Total volume of the body's colliders (their mass at density 1).
+    pub fn collider_volume(&self, h: BodyHandle) -> Result<f32> {
+        let handle = self.native_handle(h)?;
+        Ok(self.entries.get(&handle).map_or(0., |e| e.colliders.iter().filter_map(|c| self.colliders.get(*c)).map(|c| c.shape().mass_properties(1.).mass()).sum()))
+    }
+
+    /// The body's effective local mass properties (overridden or implied
+    /// by its colliders).
+    pub fn local_mass(&self, h: BodyHandle) -> Result<LocalMass> {
+        let m = self.bodies[self.native_handle(h)?].mass_properties().local_mprops;
+        let r = m.principal_inertia_local_frame;
+        let i = m.principal_inertia();
+        Ok(LocalMass {
+            mass: m.mass(),
+            center: vec3(m.local_com.coords),
+            inertia: Vec3::new(i.x, i.y, i.z),
+            inertia_rotation: glam::Quat::from_xyzw(r.i, r.j, r.k, r.w),
+        })
     }
 
     /// Projects to the closest individual collider AABB. A body without

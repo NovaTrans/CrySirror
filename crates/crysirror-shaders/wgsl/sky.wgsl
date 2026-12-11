@@ -19,7 +19,12 @@ fn fs_main(i: SkyOut) -> @location(0) vec4<f32> {
     let dir = far.xyz / far.w - frame.camera_pos.xyz;
     let c = textureSampleLevel(env_source, env_sampler, equirect_uv(dir), 0.0).rgb;
     // Fog toward the far plane (capped by max opacity, like UE's sky fog).
-    let fog = height_fog(frame.camera_pos.xyz + normalize(dir) * frame.clusters.y);
+    if frame.reduced_fog.y>0.5 && frame.misc.w==0. && frame.planar_mode.y<0.5 {
+        // The screen resolve already owns the far depth branch. Do not first
+        // paint the background with a second generic Gaussian atmosphere.
+        return vec4<f32>(c*frame.env.x,1.);
+    }
+    let fog = evaluated_height_fog(frame.camera_pos.xyz + normalize(dir) * frame.clusters.y);
     // Irradiance captures read alpha as hit distance; 0 marks a miss.
     return vec4<f32>(mix(c * frame.env.x, fog.rgb, fog.a), select(1.0, 0.0, frame.misc.w > 0.5));
 }

@@ -14,14 +14,16 @@ engines keep only their own glue (Visual Novel Maker: `crysirror-vnm`'s
 ## Sources
 
 Reverse-implemented from the runtimes Visual Novel Maker ships and, for
-moc3 4.02/5.00, from the Cubism SDK for Web's core (the original programs'
-behaviour; no official specification exists):
+moc3 4.02/5.00/5.3, from the Cubism SDK for Web's cores (the original
+programs' behaviour; no official specification exists):
 
 | Part | Original | Module |
 | --- | --- | --- |
 | moc3 reading | Cubism Core 4.0.0 (`live2dcubismcore.min.js`, wasm2js), `csmReviveMocInPlace`; cross-checked with the OpenL2D MOC3 description 2.1b | `moc3.rs` |
 | moc3 evaluation | Cubism Core 4.0.0 `csmUpdateModel` and its table functions (keyform blends, warp/rotation transforms and hierarchy, glue, render orders) | `cubism4.rs` |
 | moc3 4.02/5.00 additions | Cubism Core 5.1.0 (`live2dcubismcore.min.js` served with the Cubism SDK for Web, wasm2js): keyform colours and their hierarchy, blend shape bindings, constraints and their keyforms on parts, warps, rotations, art meshes and glue | `moc3.rs`, `cubism4.rs` |
+| moc3 5.3 (version 6) additions | Cubism Core 6.0.1 (SDK for Web 5-r.5, wasm2js): the 0x7c0 header and its 15 new table entries, part offscreens (owner, flags, packed blend mode, masks; opacity and colours per owner keyform, blend shapes), packed drawable blend modes, render orders over drawables and offscreens, part opacity stopping at offscreen owners | `moc3.rs`, `cubism4.rs` |
+| Cubism 5.3 drawing | SDK for Web 5-r.5 framework renderer (Live2D Open Software License): `drawObjectLoop`, `addOffscreen`, `submitDrawToParentOffscreen`, the blend shader sets and `fragshadersrc{color,alpha}blend.frag` | `frame.rs`; `crysirror-puppet`'s `cubism_blend.rs` |
 | Cubism 4 framework | Cubism Web Framework build in `live2dframework.js` (2019, Live2D Open Software License): `CubismModel`, motions/expressions/queue, physics, pose, eye blink, breath, target point, `model3.json` | `framework.rs`, `motion.rs`, `physics.rs`, `effects.rs`, `user_model.rs` |
 | `.moc` reading and evaluation | Cubism 2.1 core `live2d.min.js` 2.1.00_1 (object reader, pivots, `aG` blends, `transformPoints_sdk2`, rotation probing, mesh update/draw) | `moc2.rs`, `cubism2.rs` |
 | Cubism 2 runtime | the 2.1 core's `AMotion`, `MotionQueueManager`, `Live2DMotion` (`.mtn`), `PhysicsHair` and `Live2DFramework_21.js` (`L2DExpressionMotion`, `L2DEyeBlink`, `L2DPose`, `L2DPhysics`) | `framework2.rs`, `user_model2.rs` |
@@ -32,10 +34,11 @@ quirks (listed in [SATD](SATD.md)).
 
 ## Contracts
 
-- `moc3::Moc3::parse` reads versions 1–5 (3.00–5.00, Core 5.1.0's latest)
+- `moc3::Moc3::parse` reads versions 1–6 (3.00–5.3, Core 6.0.1's latest)
   with every section bounds- and cross-reference-checked, and
-  `cubism4::Model` evaluates all of them, blend shapes and keyform colours
-  included; version 6 (Cubism 5.3) fails by version. `moc2::Moc2::parse`
+  `cubism4::Model` evaluates all of them, blend shapes, keyform colours and
+  5.3 offscreens included (`Model::offscreens`, `Drawable::blend`, packed
+  as the core reports them; before 5.3 the blend comes from the flags). `moc2::Moc2::parse`
   reads formats up to 11 (2.1) with its 0x8888 trailer.
 - Evaluation follows the cores' arithmetic: Cubism 4 in f32 in the core's
   operation order, Cubism 2 in doubles with f32/i16 stores where the core
@@ -51,8 +54,12 @@ quirks (listed in [SATD](SATD.md)).
   of a host's transform (GL culling in window space; masks through their
   own matrix).
 - Frames are premultiplied in stored channels (`stored_rgb`) with
-  continuous mask coverage; 4.02+ multiply colours are vertex colours
-  (`Drawable::screen_color` is evaluated but not drawn).
+  continuous mask coverage; 4.02+ multiply and screen colours are vertex
+  colours (`FramePart::colors`, `FramePart::screen`).
+- 5.3 offscreens are `PuppetFrame::layers`, each composited by a part over
+  the whole target at the offscreen's opacity, multiply colour, blend and
+  masks; the 5.3 colour/alpha blends other than normal/over and the two
+  compatible modes are `PartBlend::Cubism`.
 
 ## Validation tools
 
@@ -60,7 +67,7 @@ quirks (listed in [SATD](SATD.md)).
   JSON, for comparison with the original runtimes run locally (not part of
   the repository).
 - `crysirror-wgpu/examples/live2d_trace.rs`: a model through the desktop
-  renderer to PNG.
+  renderer to PNG (optionally with held parameter values).
 - `docs/validation/fixtures/vnm_live2d.py`: a Visual Novel Maker page
   driving a model through ENGINE.js.
 - Sample models (Live2D Free Material License) stay in

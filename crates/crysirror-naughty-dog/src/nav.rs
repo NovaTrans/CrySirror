@@ -396,7 +396,7 @@ impl Spline {
 
     /// Segment and parameter at arc distance `s` (`sub_35768`, `sub_33268`):
     /// closed splines wrap, open ones clamp.
-    fn locate(&self, s: f32) -> (usize, f32) {
+    pub(crate) fn locate(&self, s: f32) -> (usize, f32) {
         let length = self.length();
         let n = self.segments();
         if n == 0 || length <= 0. {

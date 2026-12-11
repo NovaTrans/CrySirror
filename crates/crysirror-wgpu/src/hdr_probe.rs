@@ -15,6 +15,29 @@ fn config() -> Option<&'static (PathBuf, f32)> {
         })
         .as_ref()
 }
+/// Raw lighting lane for a single capture frame, not a postprocess grade.
+pub(super) fn surface_channel(time: f32) -> f32 {
+    let Some((_,after)) = config() else { return 0. };
+    if time < *after { return 0. }
+    static CHANNEL: OnceLock<f32> = OnceLock::new();
+    *CHANNEL.get_or_init(|| match std::env::var("CRYSIRROR_HDR_PROBE_CHANNEL").as_deref() {
+        Ok("albedo")=>1., Ok("sun-factors")=>2., Ok("incoming-key")=>3.,
+        Ok("indirect")=>4., Ok("key-result")=>5., Ok("pre-fog")=>6.,
+        Ok("owner-fog")=>7., Ok("normal")=>8., Ok("zero")=>9., Ok("world")=>10., Ok("surface-family")=>11., Ok("draw-id")=>12., _=>0.,
+    })
+}
+pub(super) fn draw_table_dir(time:f32)->Option<&'static std::path::Path>{
+    (surface_channel(time)==12.).then(||config().unwrap().0.as_path())
+}
+/// Capture originals with the regular materials, fog and post intact, but
+/// split transparent particle radiance from the geometry it overlays.
+pub(super) fn geometry_only(time: f32) -> bool {
+    let Some((_,after))=config() else {return false;};
+    if time < *after {return false;}
+    static OMIT:OnceLock<bool>=OnceLock::new();
+    *OMIT.get_or_init(||std::env::var("CRYSIRROR_HDR_PROBE_CHANNEL").as_deref()==Ok("geometry-only"))
+}
+pub(super) fn enabled()->bool{config().is_some()}
 pub(super) fn copy_usage() -> wgpu::TextureUsages {
     if config().is_some() {
         wgpu::TextureUsages::COPY_SRC
@@ -26,7 +49,7 @@ pub(super) fn record(
     d: &wgpu::Device,
     e: &mut wgpu::CommandEncoder,
     time: f32,
-    views: &[(&str, &wgpu::TextureView)],
+    views: &[(&str, &wgpu::TextureView, u32)],
 ) {
     let Some((dir, after)) = config() else { return };
     if time < *after {
@@ -34,7 +57,7 @@ pub(super) fn record(
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        for &(name, v) in views {
+        for &(name, v, layer) in views {
             let t = v.texture();
             let fmt = t.format();
             let bytes = match fmt {
@@ -66,8 +89,10 @@ pub(super) fn record(
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
+            let mut source=t.as_image_copy();
+            source.origin.z=layer;
             e.copy_texture_to_buffer(
-                t.as_image_copy(),
+                source,
                 wgpu::TexelCopyBufferInfo {
                     buffer: &out,
                     layout: wgpu::TexelCopyBufferLayout {
@@ -76,7 +101,7 @@ pub(super) fn record(
                         rows_per_image: Some(h),
                     },
                 },
-                t.size(),
+                wgpu::Extent3d {width:w,height:h,depth_or_array_layers:1},
             );
             let f = dir.join(format!("{name}-{w}x{h}-{fmt:?}.raw"));
             let keep = out.clone();

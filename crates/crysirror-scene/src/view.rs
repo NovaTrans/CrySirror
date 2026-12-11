@@ -106,6 +106,33 @@ pub struct Fog {
     /// `smoothstep`: view depth where the fog reaches `max_opacity`.
     #[serde(default)]
     pub end_distance: f32,
+    /// Optional authored, world-anchored modulation of the inscattered light.
+    /// It never changes fog opacity or the underlying surface albedo.
+    #[serde(default)]
+    pub texture_modulation: Option<FogTextureModulation>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FogTextureModulation {
+    pub texture: String,
+    pub strength: f32,
+    pub near_range: [f32; 3],
+    pub far_range: [f32; 3],
+    /// World units per second, applied before the reciprocal spatial range.
+    pub near_velocity: [f32; 3],
+    pub far_velocity: [f32; 3],
+    pub near_fade: f32,
+}
+impl FogTextureModulation {
+    fn valid(&self) -> bool {
+        !self.texture.is_empty() && self.texture.len() <= 4096
+            && self.texture.split('/').all(|p| !p.is_empty() && p != ".." && p != ".")
+            && (0.0..=1000.).contains(&self.strength)
+            && self.near_range.iter().chain(&self.far_range).all(|v| (1e-5..=1e6).contains(v))
+            && finite(&self.near_velocity) && finite(&self.far_velocity)
+            && (1e-5..=1e6).contains(&self.near_fade)
+    }
 }
 
 /// The fog's opacity model.
@@ -121,6 +148,9 @@ pub enum FogModel {
     /// distance over a linear height ramp. A negative `height_falloff`
     /// thickens the fog with height.
     Gaussian,
+    /// The Gaussian distance/height ramp, using linear camera-forward
+    /// depth instead of radial distance (e.g. a console depth-buffer resolve).
+    GaussianViewDepth,
     /// `max_opacity·smoothstep(start_distance, end_distance, depth)` with
     /// `depth` the fragment's view-space depth, ignoring `density` and
     /// height (linear fog of WebGL engines). Particles measure distance.
@@ -144,7 +174,7 @@ impl Fog {
             finite(&self.color)
                 && self.color.iter().all(|c| (0.0..=1000.).contains(c))
                 && (0.0..=100.).contains(&self.density)
-                && (if self.model == FogModel::Gaussian { -100.0..=100. } else { 0.0..=100. }).contains(&self.height_falloff)
+                && (if matches!(self.model, FogModel::Gaussian | FogModel::GaussianViewDepth) { -100.0..=100. } else { 0.0..=100. }).contains(&self.height_falloff)
                 && self.base_height.is_finite()
                 && self.base_height.abs() <= 1e6
                 && (0.0..=1e6).contains(&self.start_distance)
@@ -152,7 +182,8 @@ impl Fog {
                 && self.end_distance.abs() <= 1e6
                 && (0.0..=1.).contains(&self.max_opacity)
                 && (0.0..=1000.).contains(&self.sun_scattering)
-                && (1.0..=256.).contains(&self.sun_exponent),
+                && (1.0..=256.).contains(&self.sun_exponent)
+                && self.texture_modulation.as_ref().is_none_or(FogTextureModulation::valid),
             "invalid fog"
         );
         Ok(())
@@ -482,6 +513,13 @@ fn filmic_white() -> f32 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ColorGrading {
+    /// Fraction of exposed scene luminance to mix in *before* RGB gain/lift.
+    /// Independent from the post-filter saturation; zero is neutral.
+    #[serde(default)]
+    pub pre_filter_desaturation: f32,
+    /// Linear-HDR lift after the colour filter and before contrast/tonemapping.
+    #[serde(default)]
+    pub color_offset: [f32; 3],
     #[serde(default = "white3")]
     pub color_filter: [f32; 3],
     #[serde(default = "one")]
@@ -492,7 +530,7 @@ pub struct ColorGrading {
 
 impl Default for ColorGrading {
     fn default() -> Self {
-        Self { color_filter: [1.; 3], contrast: 1., saturation: 1. }
+        Self { pre_filter_desaturation:0., color_filter: [1.; 3], color_offset: [0.;3], contrast: 1., saturation: 1. }
     }
 }
 
@@ -514,9 +552,65 @@ impl Default for RasterQuality {
     }
 }
 
+/// Depth-controlled spatial HDR reconstruction, applied before display/UI.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DepthOfField {
+    /// View-space distances: near maximum, near focus edge, far focus edge, far maximum.
+    pub distances: [f32; 4],
+    pub strengths: [f32; 2],
+    /// Native-resolution sample weights at distances zero through eight pixels.
+    pub kernel: [f32; 9],
+}
+impl DepthOfField {
+    pub fn active(&self) -> bool { self.strengths.iter().any(|s| *s > 0.) && self.kernel[0] > 0. }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SnowSheen {
+    pub rim: [f32;3],
+    pub scatter: [f32;3],
+    pub cosines: [f32;4],
+}
+
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ParticleFieldLighting {
+    pub tint:[f32;3],pub ambient:[f32;3],
+    /// Forward fog colour W: half the current authored fog noise gain.
+    #[serde(default)] pub fog_scatter_add:f32,
+    pub range:[f32;4],pub floor_height:[f32;2],pub density:[f32;2],pub fog_color:[f32;3],
+}
+impl ParticleFieldLighting {
+    pub fn finite(&self)->bool{
+        self.fog_scatter_add.is_finite() && self.tint.iter().chain(&self.ambient).chain(&self.range).chain(&self.floor_height).chain(&self.density).chain(&self.fog_color).all(|x|x.is_finite())
+    }
+}
+/// Separate screen-space regular, floor and remote-atmosphere parameters.
+#[derive(Clone,Copy,Debug,PartialEq,Serialize,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PostFogLayers {
+    pub range:[f32;4], pub floor_height:[f32;2], pub density:[f32;4],
+    pub color:[f32;3], pub remote_range:[f32;4], pub remote_density:f32,
+    pub remote_color:[f32;3],
+}
+impl PostFogLayers {
+    pub fn finite(&self)->bool {
+        self.range.iter().chain(&self.floor_height).chain(&self.density).chain(&self.color)
+            .chain(&self.remote_range).chain(&self.remote_color).all(|v|v.is_finite()) && self.remote_density.is_finite()
+    }
+}
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Environment {
+    /// Resolve unshadowed spherical irradiance and sun visibility into a
+    /// screen attachment before opaque materials sample it. Opt in only
+    /// when the client has authored screen-light receivers.
+    #[serde(default)]
+    pub screen_surface_lighting: bool,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub depth_of_field: Option<DepthOfField>,
     /// Sparse projection of authored detail normals onto visible receiver positions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub projected_normals: Option<std::sync::Arc<crate::surface_print::ProjectedNormals>>,
@@ -571,6 +665,34 @@ pub struct Environment {
     /// Scene multiplier for diffuse irradiance carried by baked vertex colours.
     #[serde(default = "one")]
     pub baked_vertex_scale: f32,
+    /// Optional host directional radiance for materials that explicitly read a
+    /// separate light database. It is not another lamp and does not affect
+    /// ambient, fog, shadows, particles or ordinary PBR sunlight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_directional_radiance: Option<[f32;3]>,
+    /// Linear rim and scatter tints (RGB) plus signed in/out cosines for authored
+    /// snow materials. Not irradiance or an adjustment to the whole scene.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub snow_sheen: Option<SnowSheen>,
+    /// Linear multiplier for authored vertex colours, independent from irradiance.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub particle_tint: Option<[f32;3]>,
+    /// Scene ambient RGB times the particle vertex tint for explicitly ambient-lit effects only.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub particle_ambient_tint: Option<[f32;3]>,
+    /// Forward-lit particle inputs, independent of sky/post fog and of a
+    /// visibility term already multiplied into the generic particle tint.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub particle_field_lighting: Option<ParticleFieldLighting>,
+    /// Radial distances separating authored world particle layers, never guessed on missing data.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub particle_layer_distances:Option<[f32;2]>,
+    /// Opt-in fog + reduced world particle layer. None keeps the forward route.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub reduced_particle_edge:Option<f32>,
+    /// Authored screen resolve bank. Never apply together with per-surface fog.
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub post_fog_layers:Option<PostFogLayers>,
     /// Bloom mix strength (0 disables).
     #[serde(default = "bloom")]
     pub bloom: f32,
@@ -623,6 +745,8 @@ impl Default for Environment {
     fn default() -> Self {
         Self {
             projected_normals: None,
+            screen_surface_lighting:false,
+            depth_of_field: None,
             drawable_uv_mask: None,
             planar_reflection: None,
             hdr: None,
@@ -637,6 +761,9 @@ impl Default for Environment {
             toon_light_camera: false,
             ambient: None,
             baked_vertex_scale: 1.,
+            material_directional_radiance: None,
+            snow_sheen: None,
+            particle_ambient_tint: None, particle_field_lighting:None, particle_tint:None, particle_layer_distances:None, reduced_particle_edge:None, post_fog_layers:None,
             bloom: bloom(),
             ambient_occlusion: ao(),
             temporal_aa: true,
@@ -657,6 +784,9 @@ impl Environment {
     pub fn validate(&self) -> Result<()> {
         ensure!(self.drawable_uv_mask.as_ref().is_none_or(|p|p.len()==1024),"invalid drawable UV mask");
         if let Some(p) = &self.projected_normals { p.validate()?; }
+        if let Some(d) = &self.depth_of_field {
+            ensure!(d.distances.iter().all(|v|v.is_finite()) && d.strengths.iter().chain(&d.kernel).all(|v|v.is_finite() && *v>=0.), "invalid depth-of-field curve");
+        }
         if let Some(quality) = self.raster_quality {
             ensure!(
                 matches!(quality.samples, 1 | 2 | 4 | 8)
@@ -667,7 +797,7 @@ impl Environment {
         }
         if let Some(g) = &self.grading {
             let r = |x: f32, a: f32, b: f32| x.is_finite() && (a..=b).contains(&x);
-            ensure!(g.color_filter.iter().all(|c| r(*c, 0., 16.)) && r(g.contrast, 0., 4.) && r(g.saturation, 0., 4.), "colour grading range");
+            ensure!(g.color_filter.iter().all(|c| r(*c, 0., 16.)) && g.color_offset.iter().all(|c| c.is_finite()) && r(g.pre_filter_desaturation,0.,1.) && r(g.contrast, 0., 4.) && r(g.saturation, 0., 4.), "colour grading range");
         }
         ensure!(
             self.toon_light.as_ref().is_none_or(|l| l.direction.iter().chain(&l.color).all(|x| x.is_finite())
@@ -690,6 +820,12 @@ impl Environment {
             self.intensity.is_finite()
                 && (0.0..=1000.).contains(&self.intensity)
                 && (0.0..=1000.).contains(&self.baked_vertex_scale)
+                && self.particle_tint.is_none_or(|v|v.iter().all(|x|x.is_finite() && *x>=0.))
+                && self.particle_field_lighting.is_none_or(|v|v.finite())
+                && self.post_fog_layers.is_none_or(|v|v.finite())
+                && self.particle_ambient_tint.is_none_or(|v|v.iter().all(|x|x.is_finite() && *x>=0.))
+                && self.snow_sheen.is_none_or(|s|s.rim.iter().chain(&s.scatter).all(|v|v.is_finite() && *v>=0.) && s.cosines.iter().all(|v|v.is_finite()))
+                && self.material_directional_radiance.is_none_or(|v|v.iter().all(|c| c.is_finite() && *c>=0.))
                 && self.exposure.is_finite()
                 && (-20.0..=20.).contains(&self.exposure)
                 && self.rotation_degrees.is_finite()
@@ -822,6 +958,7 @@ pub enum PbrDrawable {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct PbrInstance {
+    pub diffuse_probe: Option<Box<[[f32; 3]; 9]>>,
     pub material: Option<(u32, crate::material::MaterialSpec)>,
     /// Stable identity across frames (client << 32 | entity id; static
     /// project meshes use the high bit), used for motion vectors.
@@ -937,6 +1074,7 @@ impl World {
                     scale: m.scale,
                 };
                 instances.push(PbrInstance {
+                    diffuse_probe: None,
                     material: None,
                     key: (1u64 << 63) | mi as u64,
                     drawable: PbrDrawable::Triangles {
@@ -1114,6 +1252,7 @@ impl World {
                     }
                 }
                 instances.push(PbrInstance {
+                    diffuse_probe: spec.diffuse_probe.clone(),
                     material: material.map(|m| (client, m)),
                     key: (u64::from(client) << 32) | u64::from(id),
                     drawable,

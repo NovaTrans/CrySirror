@@ -66,8 +66,29 @@ fn ptr(vm: &mut Runtime, v: &Value) -> R<isize> {
     }
 }
 
+/// What a download handler does with the body.
+#[derive(Default)]
+enum Sink {
+    #[default]
+    Buffer,
+    /// DownloadHandlerTexture: decoded on request.
+    Texture { readable: bool },
+    /// DownloadHandlerAudioClip: decoded on request.
+    Audio { stream: bool, compressed: bool },
+    /// DownloadHandlerFile: written to the guest file when complete
+    /// (removed again on an aborted request when asked).
+    File { path: String, append: bool, remove_on_abort: bool },
+    /// DownloadHandlerScript: the handler object's callbacks receive the
+    /// body when complete.
+    Script { object: crysirror_dotnet::clr::heap::RootedObject, buffer: Option<crysirror_dotnet::clr::heap::RootedObject> },
+    /// CertificateHandler: TLS is validated by the host's HTTP service, so
+    /// the managed validator is not consulted.
+    Certificate,
+}
+
 #[derive(Default)]
 struct Handler {
+    sink: Sink,
     bytes: Arc<[u8]>,
     content_type: Option<String>,
     done: bool,
@@ -89,6 +110,13 @@ struct Request {
     chunked: bool,
     download: Option<isize>,
     upload: Option<isize>,
+    /// Redirect limit, error suppression, `Expect: 100-continue` and the
+    /// certificate handler as configured (redirects follow the host's
+    /// HTTP policy).
+    redirect_limit: i32,
+    suppress_errors: bool,
+    use_100_continue: bool,
+    certificate: Option<isize>,
     uploaded: u64,
     downloaded: u64,
     phase: Phase,
@@ -117,6 +145,10 @@ impl Default for Request {
             chunked: false,
             download: None,
             upload: None,
+            redirect_limit: 32,
+            suppress_errors: false,
+            use_100_continue: true,
+            certificate: None,
             uploaded: 0,
             downloaded: 0,
             phase: Phase::Configuring,
@@ -272,6 +304,7 @@ pub(crate) fn poll(
     pool: &TaskPool,
 ) -> R<()> {
     let mut ready_bundles = Vec::new();
+    let mut finished: Vec<(isize, bool)> = Vec::new();
     let mut store = state(e)?;
     let Requests {
         requests,
@@ -365,12 +398,18 @@ pub(crate) fn poll(
                     h.bytes = response.body.into();
                     h.content_type = header(&r.response_headers, "content-type").map(str::to_owned);
                     h.done = true;
+                    if let Some(id) = r.download {
+                        finished.push((id, r.error == OK));
+                    }
                 }
             }
             Err(code) => {
                 r.error = code;
                 if let Some(h) = handler {
                     h.done = true;
+                    if let Some(id) = r.download {
+                        finished.push((id, false));
+                    }
                 }
             }
         }
@@ -381,6 +420,9 @@ pub(crate) fn poll(
     }
     let completed = std::mem::take(callbacks);
     drop(store);
+    for (id, ok) in finished {
+        handlers::finish(e, vm, id, ok)?;
+    }
     let mut completed = completed;
     for (key, prepared) in ready_bundles {
         // Wrapper construction can resolve types and allocate managed objects.
@@ -422,4 +464,6 @@ pub(crate) fn poll(
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     bindings::install(vm, e);
     handlers::install(vm, e);
+    handlers::install_kinds(vm, e);
+    handlers::install_request_settings(vm, e);
 }

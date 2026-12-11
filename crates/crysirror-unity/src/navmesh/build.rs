@@ -474,6 +474,38 @@ mod tests {
         assert!(surface.sample(Vec3::new(0.1, 0., 5.), 0.05, u32::MAX).is_none());
     }
 
+    /// NavMeshQuery primitives on the walled floor: locating, polygon
+    /// corridors, walking into the wall and across open floor.
+    #[test]
+    fn polygon_queries_find_corridors_and_walls() {
+        let settings = Settings { radius: 0.5, height: 2.0, slope_degrees: 45.0, climb: 0.4, cell: 0.25, min_region_area: 2.0 };
+        let mut tris: Vec<([Vec3; 3], u8)> = quad(Vec3::new(0., 0., 0.), Vec3::new(10., 0., 10.), 0.).to_vec();
+        let (w0, w1) = (Vec3::new(4.9, 0., 0.), Vec3::new(5.1, 4., 7.));
+        for x in [w0.x, w1.x] {
+            tris.push(([Vec3::new(x, 0., 0.), Vec3::new(x, 4., 0.), Vec3::new(x, 4., 7.)], 0));
+            tris.push(([Vec3::new(x, 0., 0.), Vec3::new(x, 4., 7.), Vec3::new(x, 0., 7.)], 0));
+        }
+        tris.extend(quad(Vec3::new(w0.x, 0., w0.z), Vec3::new(w1.x, 0., w1.z), 4.));
+        let surface = build(&tris, &[], (Vec3::new(0., -1., 0.), Vec3::new(10., 5., 10.)), &settings);
+        let (a, pa) = surface.locate(Vec3::new(2., 0.5, 2.), Vec3::splat(1.0), u32::MAX).expect("start polygon");
+        let (b, _) = surface.locate(Vec3::new(8., 0.5, 2.), Vec3::splat(1.0), u32::MAX).expect("goal polygon");
+        assert!(surface.inside_poly(a, pa));
+        assert!(surface.locate(Vec3::new(5., 0.5, 2.), Vec3::splat(0.2), u32::MAX).is_none(), "inside the wall");
+        let (corridor, complete) = surface.corridor(a, pa, b, Vec3::new(8., 0., 2.), u32::MAX, &[1.; 32]);
+        assert!(complete && corridor.first() == Some(&a) && corridor.last() == Some(&b));
+        // Consecutive corridor polygons share a portal.
+        for w in corridor.windows(2) {
+            assert!(surface.poly_exits(w[0]).unwrap().iter().any(|(n, _, _)| *n == w[1]));
+        }
+        // Straight into the wall stops at it with a wall normal facing back.
+        let (_, end, wall) = surface.walk(a, pa, Vec3::new(8., 0., 2.), u32::MAX, 256);
+        let normal = wall.expect("wall hit");
+        assert!(end.x < 4.9 && normal.x < -0.9, "{end} {normal}");
+        // Across the open part of the floor reaches the target.
+        let (_, end, wall) = surface.walk(a, pa, Vec3::new(2., 0., 8.5), u32::MAX, 256);
+        assert!(wall.is_none() && end.with_y(0.).distance(Vec3::new(2., 0., 8.5)) < 0.05, "{end}");
+    }
+
     #[test]
     fn steep_slopes_and_low_ceilings_are_not_walkable() {
         let settings = Settings { radius: 0.0, height: 2.0, slope_degrees: 30.0, climb: 0.2, cell: 0.25, min_region_area: 0.0 };

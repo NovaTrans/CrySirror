@@ -62,7 +62,7 @@ fn visible(origin:vec3<f32>,direction:vec3<f32>,t_max:f32)->f32 {
     for (var layer=0u; layer<MAX_LAYERS; layer++) {
         if t_min>=t_max {return 1.0;}
         var query:ray_query;
-        rayQueryInitialize(&query,scene,RayDesc(1u,255u,t_min,t_max,origin,direction));
+        rayQueryInitialize(&query,scene,RayDesc(1u,1u,t_min,t_max,origin,direction));
         let done=rayQueryProceed(&query);
         let hit=rayQueryGetCommittedIntersection(&query);
         if hit.kind!=1u {return 1.0;}
@@ -104,7 +104,7 @@ fn closest(origin:vec3<f32>,direction:vec3<f32>,t_max:f32)->RayIntersection {
     for (var layer=0u; layer<MAX_LAYERS; layer++) {
         if t_min>=t_max {return none;}
         var query:ray_query;
-        rayQueryInitialize(&query,scene,RayDesc(1u,255u,t_min,t_max,origin,direction));
+        rayQueryInitialize(&query,scene,RayDesc(1u,2u,t_min,t_max,origin,direction));
         let done=rayQueryProceed(&query);
         let hit=rayQueryGetCommittedIntersection(&query);
         if hit.kind!=1u || coverage(hit)>0.5 {return hit;}

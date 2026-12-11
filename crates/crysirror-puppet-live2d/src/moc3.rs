@@ -11,6 +11,9 @@
 //! 4.02 and 5.00 add keyform colours and blend shapes; their sections follow
 //! the table order of Cubism Core 5.1.0 (`live2dcubismcore.min.js` of the
 //! Cubism SDK for Web), also as the OpenL2D description lists them.
+//! Version 6 (Cubism 5.3) adds offscreen parts and packed blend modes; its
+//! 15 table entries follow Cubism Core 6.0.1 (SDK for Web 5-r.5), whose
+//! header grows to 0x7c0 bytes (the section table to 480 entries).
 use anyhow::{Context, Result, bail, ensure};
 
 /// moc3 format versions (header byte 4).
@@ -19,6 +22,7 @@ pub const V3_03: u8 = 2;
 pub const V4_00: u8 = 3;
 pub const V4_02: u8 = 4;
 pub const V5_00: u8 = 5;
+pub const V5_03: u8 = 6;
 
 const MAX_COUNT: u32 = 1 << 24;
 
@@ -218,6 +222,35 @@ pub struct Extensions {
     pub part_blend_shapes: BlendShapes,
     pub rotation_blend_shapes: BlendShapes,
     pub glue_blend_shapes: BlendShapes,
+    /// 5.3 (v6): see [`Offscreens`].
+    pub offscreens: Offscreens,
+}
+
+/// 5.3 (v6) offscreen parts: a part with an offscreen draws its subtree
+/// into a separate target and composites it with its own opacity, colours,
+/// blend mode and masks.
+#[derive(Clone, Debug, Default)]
+pub struct Offscreens {
+    /// Per part: its offscreen, or −1.
+    pub part_offscreen: Vec<i32>,
+    /// Per art mesh: packed blend mode (colour blend in bits 0..8, alpha
+    /// blend in bits 8..16).
+    pub mesh_blend: Vec<u32>,
+    /// Per offscreen: owner part, constant flags (as drawables' flags),
+    /// packed blend mode and its range of `drawable_masks`.
+    pub owner: Vec<i32>,
+    pub flags: Vec<u8>,
+    pub blend: Vec<u32>,
+    pub mask_begin: Vec<i32>,
+    pub mask_count: Vec<i32>,
+    /// Per part keyform: its offscreen keyform, or −1.
+    pub part_keyform: Vec<i32>,
+    /// Per offscreen keyform: opacity and multiply/screen colour indices.
+    pub keyform_opacity: Vec<f32>,
+    pub keyform_multiply: Vec<i32>,
+    pub keyform_screen: Vec<i32>,
+    /// Blend shapes on offscreens (target: offscreen index).
+    pub blend_shapes: BlendShapes,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -333,11 +366,12 @@ impl Moc3 {
     pub fn parse(b: &[u8]) -> Result<Self> {
         ensure!(b.len() >= 0x2c0 && &b[..4] == b"MOC3", "not a moc3 file");
         let version = b[4];
-        ensure!((V3_00..=V5_00).contains(&version), "moc3 version {version} is not supported (1..=5: 3.00 to 5.00)");
+        ensure!((V3_00..=V5_03).contains(&version), "moc3 version {version} is not supported (1..=6: 3.00 to 5.3)");
+        ensure!(version < V5_03 || b.len() >= 0x7c0, "not a moc3 file");
         let mut r = Reader { b, big: b[5] != 0, table: 0x48 };
         let count_at = r.u32_at(0x40)? as usize;
         let canvas_at = r.u32_at(0x44)? as usize;
-        let counts: Vec<u32> = (0..if version >= V5_00 { 35 } else if version >= V4_02 { 32 } else { 23 })
+        let counts: Vec<u32> = (0..if version >= V5_03 { 38 } else if version >= V5_00 { 35 } else if version >= V4_02 { 32 } else { 23 })
             .map(|i| r.u32_at(count_at + i * 4))
             .collect::<Result<_>>()?;
         ensure!(counts.iter().all(|&c| c <= MAX_COUNT), "moc3 object count over the limit");
@@ -492,6 +526,23 @@ impl Moc3 {
                 e.part_blend_shapes = r.blend_shapes(c(32))?;
                 e.rotation_blend_shapes = r.blend_shapes(c(33))?;
                 e.glue_blend_shapes = r.blend_shapes(c(34))?;
+            }
+            if version >= V5_03 {
+                let o = &mut e.offscreens;
+                o.part_offscreen = r.i32s(parts)?;
+                o.mesh_blend = r.u32s(meshes)?;
+                // Runtime mask pointers of each offscreen.
+                r.skip();
+                o.owner = r.i32s(c(35))?;
+                o.flags = r.bytes(c(35))?;
+                o.blend = r.u32s(c(35))?;
+                o.mask_begin = r.i32s(c(35))?;
+                o.mask_count = r.i32s(c(35))?;
+                o.part_keyform = r.i32s(part_kf)?;
+                o.keyform_opacity = r.f32s(c(36))?;
+                o.keyform_multiply = r.i32s(c(36))?;
+                o.keyform_screen = r.i32s(c(36))?;
+                o.blend_shapes = r.blend_shapes(c(37))?;
             }
         }
         m.validate()?;
@@ -658,6 +709,41 @@ impl Moc3 {
             ensure!(e.blend_keyform_count[k] >= e.blend_keys_count[pb as usize], "moc3 blend shape keyform binding {k} has fewer keyforms than keys");
             range(e.blend_constraint_begin[k], e.blend_constraint_count[k], e.constraint_indices.len(), "blend shape constraints")?;
         }
+        if self.version >= V5_03 {
+            let o = &e.offscreens;
+            let offscreens = o.owner.len();
+            for &i in &o.part_offscreen {
+                ensure!(i == -1 || (i >= 0 && (i as usize) < offscreens), "moc3 part offscreen index {i} outside {offscreens}");
+            }
+            for i in 0..offscreens {
+                index(o.owner[i], self.parts.ids.len(), "offscreen owner")?;
+                ensure!(o.part_offscreen[o.owner[i] as usize] == i as i32, "moc3 offscreen {i} is not its owner's offscreen");
+                range(o.mask_begin[i], o.mask_count[i], self.drawable_masks.len(), "offscreen masks")?;
+            }
+            let keyforms = o.keyform_opacity.len();
+            for &k in &o.part_keyform {
+                ensure!(k == -1 || (k >= 0 && (k as usize) < keyforms), "moc3 part keyform offscreen index {k} outside {keyforms}");
+            }
+            for k in 0..keyforms {
+                index(o.keyform_multiply[k], colors, "offscreen multiply colour")?;
+                index(o.keyform_screen[k], colors, "offscreen screen colour")?;
+            }
+            // An offscreen owner's keyforms all carry offscreen keyforms.
+            for &p in &o.owner {
+                let p = p as usize;
+                let k = &self.parts.keyed;
+                for f in k.keyform_begin[p]..k.keyform_begin[p] + k.keyform_count[p] {
+                    ensure!(o.part_keyform[f as usize] >= 0, "moc3 offscreen owner {} keyform {f} has no offscreen keyform", self.parts.ids[p]);
+                }
+            }
+            for i in 0..o.blend_shapes.target.len() {
+                index(o.blend_shapes.target[i], offscreens, "offscreen blend shape")?;
+                range(o.blend_shapes.binding_begin[i], o.blend_shapes.binding_count[i], e.blend_parameter_binding.len(), "blend shape bindings")?;
+                for k in o.blend_shapes.binding_begin[i].max(0)..o.blend_shapes.binding_begin[i].max(0) + o.blend_shapes.binding_count[i] {
+                    range(e.blend_keyform_begin[k as usize], e.blend_keyform_count[k as usize], keyforms, "offscreen blend shape keyforms")?;
+                }
+            }
+        }
         let v5 = self.version >= V5_00;
         let warp_points = |f: usize, n: i32| range(self.warp_position_begin[f] / 2, n, self.positions.len() / 2, "warp blend shape positions");
         let mesh_points = |f: usize, n: i32| range(self.mesh_position_begin[f] / 2, n, self.positions.len() / 2, "art mesh blend shape positions");
@@ -713,7 +799,7 @@ mod tests {
     #[ignore = "requires local/reference/CubismWebSamples (sample models are not distributed)"]
     fn sample_models_parse() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../local/reference/CubismWebSamples/Samples/Resources");
-        for name in ["Haru", "Hiyori", "Mark", "Natori", "Rice", "Wanko", "Mao"] {
+        for name in ["Haru", "Hiyori", "Mark", "Natori", "Rice", "Wanko", "Mao", "Ren"] {
             let b = std::fs::read(format!("{root}/{name}/{name}.moc3")).unwrap();
             let m = Moc3::parse(&b).unwrap_or_else(|e| panic!("{name}: {e:#}"));
             eprintln!("{name}: v{} {} parameters, {} parts, {} meshes, {} deformers", m.version, m.parameters.ids.len(), m.parts.ids.len(), m.meshes.ids.len(), m.deformers.ids.len());

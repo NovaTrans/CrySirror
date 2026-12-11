@@ -2,6 +2,12 @@
 //! Puppet layers (ADR 0029): a [`PuppetFrame`] is drawn into a premultiplied
 //! HDR target with stencil masks, then resolved to straight alpha into the
 //! layer's texture, which the 2D compositor treats like an image.
+//!
+//! A frame's offscreen layers ([`PuppetFrame::layers`]) render just in time:
+//! the pass ends at the part that composites a layer, the layer renders into
+//! the target of its nesting depth (siblings reuse it) and resolves into that
+//! depth's output, and the frame resumes with the output as the part's
+//! texture, sampled at each fragment's own position.
 use crate::puppet_backdrop::{Backdrop, Region};
 use bytemuck::{Pod, Zeroable};
 use crysirror_puppet::{PartBlend, PuppetFrame};
@@ -30,6 +36,7 @@ struct Vertex {
     position: [f32; 2],
     uv: [f32; 2],
     color: [f32; 4],
+    screen: [f32; 3],
 }
 
 #[repr(C)]
@@ -39,6 +46,8 @@ struct BackdropInstance {
     extent: [u32; 2],
     cell: u32,
     grid: [f32; 4],
+    /// Cubism blend: colour mode | alpha mode << 8.
+    mode: u32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -57,22 +66,36 @@ struct Target {
     stencil: wgpu::TextureView,
 }
 
+/// The resolved output of one layer nesting depth.
+struct LayerOutput {
+    size: [u32; 2],
+    view: wgpu::TextureView,
+    bind: wgpu::BindGroup,
+}
+
 pub struct PuppetRenderer {
     parts: HashMap<(PartBlend, ClipMode, bool), wgpu::RenderPipeline>,
     mask: wgpu::RenderPipeline,
     coverage_writer: wgpu::RenderPipeline,
     resolve: [wgpu::RenderPipeline; 2],
+    /// Resolves layers into `premul`-format outputs.
+    resolve_layer: [wgpu::RenderPipeline; 2],
     premul: wgpu::TextureFormat,
     targets: HashMap<String, Target>,
+    /// Per layer depth (1-based, index `depth − 1`).
+    layer_outputs: Vec<LayerOutput>,
     backdrop: Option<Backdrop>,
     coverage: Option<(wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 const PIXELATE_PIPELINE: PartBlend = PartBlend::Pixelate { columns: std::num::NonZeroU32::MIN };
+/// Every Cubism blend shares a pipeline; the instance carries its modes.
+const CUBISM_PIPELINE: PartBlend = PartBlend::Cubism { color: 0, alpha: 0 };
 
 fn pipeline_blend(mode: PartBlend) -> PartBlend {
     match mode {
         PartBlend::Pixelate { .. } => PIXELATE_PIPELINE,
+        PartBlend::Cubism { .. } => CUBISM_PIPELINE,
         _ => mode,
     }
 }
@@ -82,7 +105,7 @@ fn blend_state(b: PartBlend) -> Option<wgpu::BlendState> {
     let keep_alpha = C { src_factor: F::Zero, dst_factor: F::One, operation: O::Add };
     let over = C { src_factor: F::One, dst_factor: F::OneMinusSrcAlpha, operation: O::Add };
     Some(match b {
-        PartBlend::Darken | PartBlend::ColorDodge | PartBlend::Overlay | PartBlend::HardLight | PartBlend::Pixelate { .. } => return None, // Shader writes the final premultiplied colour.
+        PartBlend::Darken | PartBlend::ColorDodge | PartBlend::Overlay | PartBlend::HardLight | PartBlend::Pixelate { .. } | PartBlend::Cubism { .. } => return None, // Shader writes the final premultiplied colour.
         PartBlend::Normal => wgpu::BlendState { color: over, alpha: over },
         PartBlend::Add => wgpu::BlendState { color: C { src_factor: F::One, dst_factor: F::One, operation: O::Add }, alpha: keep_alpha },
         PartBlend::Subtract => wgpu::BlendState {
@@ -119,12 +142,12 @@ impl PuppetRenderer {
         let region_origin = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<BackdropInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
-            attributes: &wgpu::vertex_attr_array![3 => Uint32x4, 4 => Uint32, 5 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![3 => Uint32x4, 4 => Uint32, 5 => Float32x4, 6 => Uint32],
         };
         let vertex = wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4],
+            attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Float32x4, 7 => Float32x3],
         };
         let face = |compare, pass_op| wgpu::StencilFaceState { compare, fail_op: wgpu::StencilOperation::Keep, depth_fail_op: wgpu::StencilOperation::Keep, pass_op };
         let depth = |compare, pass_op| wgpu::DepthStencilState {
@@ -151,6 +174,7 @@ impl PuppetRenderer {
                 Some(PartBlend::Overlay) => 2.,
                 Some(PartBlend::HardLight) => 3.,
                 Some(PartBlend::Pixelate { .. }) => 4.,
+                Some(PartBlend::Cubism { .. }) => 5.,
                 _ => 0.,
             };
             d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
@@ -170,7 +194,7 @@ impl PuppetRenderer {
             })
         };
         let mut parts = HashMap::new();
-        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken, PartBlend::ColorDodge, PartBlend::Overlay, PartBlend::HardLight, PIXELATE_PIPELINE] {
+        for b in [PartBlend::Normal, PartBlend::Add, PartBlend::Subtract, PartBlend::Multiply, PartBlend::Screen, PartBlend::Darken, PartBlend::ColorDodge, PartBlend::Overlay, PartBlend::HardLight, PIXELATE_PIPELINE, CUBISM_PIPELINE] {
             for (s, compare) in [
                 (ClipMode::None, wgpu::CompareFunction::Always),
                 (ClipMode::Inside, wgpu::CompareFunction::Equal),
@@ -198,31 +222,35 @@ impl PuppetRenderer {
                 blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::RED,
             }, None);
-        let resolve = [false, true].map(|stored| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
+        let resolve_to = |format: wgpu::TextureFormat| [false, true].map(|stored| d.create_render_pipeline(&wgpu::RenderPipelineDescriptor { cache: None,
             label: Some("puppet resolve"),
             layout: Some(&layout),
             vertex: wgpu::VertexState { module: &shader, entry_point: Some("vs_full"), buffers: &[], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_unpremultiply"), targets: &[Some(output.into())], compilation_options: wgpu::PipelineCompilationOptions { constants: &[("stored_channels", f64::from(stored))], ..Default::default() } }),
+            fragment: Some(wgpu::FragmentState { module: &shader, entry_point: Some("fs_unpremultiply"), targets: &[Some(format.into())], compilation_options: wgpu::PipelineCompilationOptions { constants: &[("stored_channels", f64::from(stored))], ..Default::default() } }),
             primitive: Default::default(),
             depth_stencil: None,
             multisample: Default::default(),
             multiview_mask: None,
         }));
+        let resolve = resolve_to(output);
+        let resolve_layer = resolve_to(premul);
         Self {
-            parts, mask, coverage_writer, resolve, premul,
-            targets: HashMap::new(), backdrop: None, coverage: None,
+            parts, mask, coverage_writer, resolve, resolve_layer, premul,
+            targets: HashMap::new(), layer_outputs: Vec::new(), backdrop: None, coverage: None,
         }
     }
 
     /// Drops targets of puppet layers that no longer exist.
     pub fn retain(&mut self, keys: &std::collections::BTreeSet<String>) {
-        self.targets.retain(|k, _| keys.contains(k));
-        if self.targets.is_empty() { self.backdrop = None; self.coverage = None; }
+        // Offscreen layer targets ("key#depth") follow their puppet layer.
+        self.targets.retain(|k, _| keys.contains(k.split_once('#').map_or(k.as_str(), |(base, _)| base)));
+        if self.targets.is_empty() { self.backdrop = None; self.coverage = None; self.layer_outputs.clear(); }
     }
 
     pub(super) fn resource_counts(&self) -> serde_json::Value {
         serde_json::json!({
             "layer_color_targets": self.targets.len(),
+            "offscreen_layer_outputs": self.layer_outputs.len(),
             "layer_stencil_targets": self.targets.len(),
             "coverage_targets": usize::from(self.coverage.is_some()),
             "destination_copies": usize::from(self.backdrop.is_some()),
@@ -244,9 +272,81 @@ impl PuppetRenderer {
         bind: &dyn Fn(u32) -> Option<&'a wgpu::BindGroup>,
         output: &wgpu::TextureView,
     ) -> anyhow::Result<()> {
-        let stored_channels = frame.is_some_and(|frame| frame.stored_rgb);
+        self.encode_at(d, enc, texture_layout, sampler, key, 0, size, frame, bind, output)
+    }
+
+    /// Renders an offscreen layer at `depth` (≥ 1) into that depth's output.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_layer<'a>(
+        &mut self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        texture_layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        key: &str,
+        depth: usize,
+        size: [u32; 2],
+        layer: &PuppetFrame,
+        bind: &dyn Fn(u32) -> Option<&'a wgpu::BindGroup>,
+    ) -> anyhow::Result<()> {
+        anyhow::ensure!(depth <= crysirror_puppet::MAX_LAYER_DEPTH, "puppet layer nesting limit");
+        // Depths grow one at a time from the frame's own (0).
+        if self.layer_outputs.get(depth - 1).is_none_or(|o| o.size != size) {
+            let view = Self::layer_view(d, self.premul, size);
+            let bind = Self::bind_view(d, texture_layout, sampler, &view);
+            let output = LayerOutput { size, view, bind };
+            if depth > self.layer_outputs.len() {
+                self.layer_outputs.push(output);
+            } else {
+                self.layer_outputs[depth - 1] = output;
+            }
+        }
+        let output = self.layer_outputs[depth - 1].view.clone();
+        self.encode_at(d, enc, texture_layout, sampler, key, depth, size, Some(layer), bind, &output)
+    }
+
+    fn layer_view(d: &wgpu::Device, format: wgpu::TextureFormat, size: [u32; 2]) -> wgpu::TextureView {
+        d.create_texture(&wgpu::TextureDescriptor {
+            label: Some("puppet offscreen layer"),
+            size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        }).create_view(&Default::default())
+    }
+
+    fn bind_view(d: &wgpu::Device, layout: &wgpu::BindGroupLayout, sampler: &wgpu::Sampler, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        d.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("puppet offscreen layer"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            ],
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn encode_at<'a>(
+        &mut self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        texture_layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        key: &str,
+        depth: usize,
+        size: [u32; 2],
+        frame: Option<&PuppetFrame>,
+        bind: &dyn Fn(u32) -> Option<&'a wgpu::BindGroup>,
+        output: &wgpu::TextureView,
+    ) -> anyhow::Result<()> {
         let premul_format = self.premul;
-        let target = match self.targets.get(key) {
+        let target_key = if depth == 0 { key.to_owned() } else { format!("{key}#{depth}") };
+        // Owned while drawing: nested layers borrow the renderer mutably.
+        let target = match self.targets.remove(&target_key) {
             Some(t) if t.size == size => t,
             _ => {
                 let tex = |label, format, usage| {
@@ -272,10 +372,33 @@ impl PuppetRenderer {
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
                     ],
                 });
-                self.targets.insert(key.to_owned(), Target { size, premul, premul_bind, stencil });
-                &self.targets[key]
+                Target { size, premul, premul_bind, stencil }
             }
         };
+        let result = self.draw_target(d, enc, texture_layout, sampler, key, depth, size, frame, bind, output, &target);
+        self.targets.insert(target_key, target);
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_target<'a>(
+        &mut self,
+        d: &wgpu::Device,
+        enc: &mut wgpu::CommandEncoder,
+        texture_layout: &wgpu::BindGroupLayout,
+        sampler: &wgpu::Sampler,
+        key: &str,
+        depth: usize,
+        size: [u32; 2],
+        frame: Option<&PuppetFrame>,
+        bind: &dyn Fn(u32) -> Option<&'a wgpu::BindGroup>,
+        output: &wgpu::TextureView,
+        target: &Target,
+    ) -> anyhow::Result<()> {
+        let stored_channels = frame.is_some_and(|frame| frame.stored_rgb);
+        let premul_format = self.premul;
+        let textures = frame.map_or(0, |f| f.textures.len());
+        let layer_of = |texture: u32| (texture as usize).checked_sub(textures);
         // Fit the puppet canvas into the target.
         let mut vertices: Vec<Vertex> = Vec::new();
         let mut indices: Vec<u32> = Vec::new();
@@ -293,20 +416,28 @@ impl PuppetRenderer {
                     && let Some(region) = Region::clipped(&p.positions, [s; 2], [ox, oy], size, cell, stored_channels)
                 {
                     backdrop_extent = [0, 1].map(|axis| backdrop_extent[axis].max(region.extent[axis]));
+                    let mode = match p.blend {
+                        PartBlend::Cubism { color, alpha } => u32::from(color) | u32::from(alpha) << 8,
+                        _ => 0,
+                    };
                     origins.push(BackdropInstance {
                         origin: region.origin, extent: region.extent, cell,
-                        grid: region.grid_coefficients(cell),
+                        grid: region.grid_coefficients(cell), mode,
                     });
                     regions.push((ranges.len(), region));
                 }
                 let base = vertices.len() as u32;
                 let start = indices.len() as u32;
+                let layer = layer_of(p.texture).is_some();
                 for i in 0..p.positions.len() {
                     let [x, y] = p.positions[i];
+                    let (tx, ty) = ((x * s + ox) / size[0] as f32, (y * s + oy) / size[1] as f32);
                     vertices.push(Vertex {
-                        position: [(x * s + ox) / size[0] as f32 * 2. - 1., 1. - (y * s + oy) / size[1] as f32 * 2.],
-                        uv: p.uvs[i],
+                        position: [tx * 2. - 1., 1. - ty * 2.],
+                        // A layer is sampled where the fragment lies.
+                        uv: if layer { [tx, ty] } else { p.uvs[i] },
                         color: p.colors[i],
+                        screen: p.screen.get(i).copied().unwrap_or_default(),
                     });
                 }
                 indices.extend(p.indices.iter().map(|i| base + i));
@@ -355,7 +486,19 @@ impl PuppetRenderer {
         }
         let mut resident_masks: Option<&[usize]> = None;
         let mut first = true;
+        // The part whose layer must render before the next pass, and the
+        // part whose layer the current depth output holds.
+        let mut pending_layer: Option<usize> = None;
+        let mut layer_ready: Option<usize> = None;
         loop {
+            if let Some(i) = pending_layer.take() {
+                let f = frame.expect("layer parts come from a frame");
+                let layer = &f.layers[layer_of(parts[i].texture).expect("a layer part")];
+                self.encode_layer(d, enc, texture_layout, sampler, key, depth + 1, size, layer, bind)?;
+                // The layer reused the shared coverage texture.
+                resident_masks = None;
+                layer_ready = Some(i);
+            }
             if use_coverage && let Some(p) = parts.get(next_part)
                 && p.visible && !p.masks.is_empty() && resident_masks != Some(&p.masks)
             {
@@ -419,6 +562,12 @@ impl PuppetRenderer {
                     next_part += 1;
                     continue;
                 }
+                let layer = layer_of(p.texture);
+                if layer.is_some() && layer_ready != Some(next_part) {
+                    pending_layer = Some(next_part);
+                    restart = true;
+                    break;
+                }
                 let mut instance = 0;
                 if p.blend.reads_destination() {
                     let Some(&(slot, (part, _))) = regions.peek() else {
@@ -435,8 +584,9 @@ impl PuppetRenderer {
                     }
                     instance = slot as u32;
                 }
-                let Some(tex) = bind(p.texture) else {
-                    anyhow::bail!("puppet texture {} not loaded", p.texture);
+                let tex = match layer {
+                    Some(_) => &self.layer_outputs[depth].bind,
+                    None => bind(p.texture).ok_or_else(|| anyhow::anyhow!("puppet texture {} not loaded", p.texture))?,
                 };
                 let mode = if p.masks.is_empty() {
                     ClipMode::None
@@ -492,7 +642,8 @@ impl PuppetRenderer {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            pass.set_pipeline(&self.resolve[usize::from(stored_channels)]);
+            let resolve = if depth == 0 { &self.resolve } else { &self.resolve_layer };
+            pass.set_pipeline(&resolve[usize::from(stored_channels)]);
             pass.set_bind_group(0, &target.premul_bind, &[]);
             pass.draw(0..3, 0..1);
         }

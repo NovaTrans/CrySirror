@@ -8,6 +8,8 @@ struct PreOut {
     @location(3) prev: vec4<f32>,
     @location(4) world:vec3<f32>,
     @location(5) world_normal:vec3<f32>,
+    @location(6) tangent:vec4<f32>,
+    @location(7) bitangent:vec3<f32>,
 };
 @vertex
 fn vs_main(v: VertexIn) -> PreOut {
@@ -23,6 +25,17 @@ fn transform_vertex(v: VertexIn) -> PreOut {
     o.uv = v.uv + object.uv.xy;
     o.world=world.xyz;
     o.world_normal=(object.normal*vec4<f32>(v.normal,0.0)).xyz;
+    o.tangent=vec4<f32>(0.);
+    o.bitangent=vec3<f32>(0.);
+    if material.surface.y==11.0 || (material.surface.y==25. && material.effect_params[0].x>0.) {
+        o.world_normal=normalize(o.world_normal);
+        let t=(object.normal*vec4<f32>(v.tangent.xyz,0.)).xyz;
+        o.tangent=vec4<f32>(t/max(length(t),1e-8),v.tangent.w);
+        // Native VP31 outputs this column independently. Host tangent's sign
+        // was flipped on import, hence cross(N,T) vs source cross(T,N).
+        let b=cross(o.world_normal,o.tangent.xyz);
+        o.bitangent=b/max(length(b),1e-8)*v.tangent.w;
+    }
     o.cur = frame.view_proj_nojitter * world;
     o.prev = frame.prev_view_proj * prev_world;
     return o;
@@ -46,6 +59,19 @@ fn fs_main(i: PreOut, @builtin(front_facing) front: bool) -> PreTargets {
     if !front {
         n = -n;
     }
+    if material.surface.y==11.0 {
+        let tn=decode_normal(textureSample(t_normal,s_material,uv));
+        let mapped=layered_prepass_normal(i.world_normal,i.tangent,tn);
+        n=(frame.view*vec4<f32>(mapped,0.)).xyz;
+    }
+    if material.surface.y==25. && material.effect_params[0].x>0. {
+        if textureSample(t_opacity,s_material,uv).g<0.5 {discard;}
+        let tn=normalize(decode_normal(textureSample(t_normal,s_material,uv)));
+        let t=i.tangent.xyz/max(length(i.tangent.xyz),1e-8);
+        let b=i.bitangent/max(length(i.bitangent),1e-8);
+        let mapped=t*tn.x+b*tn.y+i.world_normal/max(length(i.world_normal),1e-8)*tn.z;
+        n=(frame.view*vec4<f32>(mapped,0.)).xyz;
+    }
     let cur = i.cur.xy / i.cur.w;
     let prev = i.prev.xy / i.prev.w;
     var o: PreTargets;
@@ -63,6 +89,7 @@ fn vs_skinned(v: VertexIn, s: SkinIn) -> PreOut {
     var w = v;
     w.position = (k * vec4<f32>(v.position, 1.0)).xyz;
     w.normal = (k * vec4<f32>(v.normal, 0.0)).xyz;
+    w.tangent=vec4<f32>((k*vec4<f32>(v.tangent.xyz,0.)).xyz,v.tangent.w);
     var o = transform_vertex(w);
     let pos = (kp * vec4<f32>(v.position, 1.0)).xyz;
     let normal = (kp * vec4<f32>(v.normal, 0.0)).xyz;

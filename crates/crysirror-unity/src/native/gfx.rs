@@ -122,6 +122,10 @@ impl Default for CanvasRendererState {
 
 #[derive(Default)]
 pub(crate) struct Gfx {
+    /// Native copies behind `Mesh.GetAllBoneWeights`/`GetBonesPerVertex`
+    /// (Allocator.None arrays the mesh owns): skin identity, weights and
+    /// per-vertex count addresses.
+    pub skin_views: HashMap<i32, (usize, usize, usize)>,
     pub mesh_buffers: HashMap<i32, super::bind::mesh::Buffers>,
     pub meshes: HashMap<i32, std::sync::Arc<MeshData>>,
     pub materials: HashMap<i32, std::sync::Arc<MaterialData>>,

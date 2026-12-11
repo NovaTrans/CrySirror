@@ -139,6 +139,22 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         groups()?.insert(p, Group { managed, enabled: true, ..Default::default() });
         Ok(Some(Value::NativeInt(p)))
     });
+    // 2017.4: `Init()` sets `m_Ptr` on the group itself; `Dispose` frees it.
+    on(vm, e, CG, &["Init"], 0, false, |_, vm, a| {
+        static NEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0x4347_8000);
+        let p = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+        let this = a[0].as_object()?;
+        groups()?.insert(p, Group { managed: Some(vm.root(this)?), enabled: true, ..Default::default() });
+        vm.set_field(this, "m_Ptr", Value::NativeInt(p))?;
+        Ok(None)
+    });
+    on(vm, e, CG, &["Dispose"], 0, false, |_, vm, a| {
+        if let Ok(p) = ptr(vm, &a[0]) {
+            groups()?.remove(&p);
+        }
+        vm.set_field(a[0].as_object()?, "m_Ptr", Value::NativeInt(0))?;
+        Ok(None)
+    });
     on(vm, e, CG, &["DisposeInternal"], 0, false, |_, vm, a| {
         if let Ok(p) = ptr(vm, &a[0]) {
             groups()?.remove(&p);
@@ -183,6 +199,16 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, CG, &["SetDistanceReferencePoint_InternalTransform"], 1, false, |e, vm, a| {
         let t = e.world()?.try_id(&a[1]);
         with(vm, &a[0], |g| g.reference = t.map_or(Reference::Origin, Reference::Transform))?;
+        Ok(None)
+    });
+    on(vm, e, CG, &["SetDistanceReferencePoint"], 1, false, |e, vm, a| {
+        let t = e.world()?.try_id(&a[1]);
+        with(vm, &a[0], |g| g.reference = t.map_or(Reference::Origin, Reference::Transform))?;
+        Ok(None)
+    });
+    on(vm, e, CG, &["INTERNAL_CALL_SetDistanceReferencePoint"], 2, true, |e, vm, a| {
+        let p = e.layouts.vec3(vm, &a[1])?;
+        with(vm, &a[0], |g| g.reference = Reference::Point(p))?;
         Ok(None)
     });
     on(vm, e, CG, &["SetDistanceReferencePoint_InternalVector3_Injected"], 1, false, |e, vm, a| {

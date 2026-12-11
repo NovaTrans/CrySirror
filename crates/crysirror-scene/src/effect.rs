@@ -111,11 +111,23 @@ pub enum ShaderEffect {
     /// GI-volume irradiance; direct lights still apply. Primitives without
     /// `_AUX` receive white irradiance × `intensity`.
     BakedVertexIrradiance {
+        /// Vertex RGB is already resolved diffuse light, not irradiance to
+        /// be divided by π again. Opt in only for matching authored shaders.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        resolved_diffuse: bool,
+        /// Front and back use the same authored normal; a back face adds
+        /// the RGB-times-scale transmitted fraction of direct diffuse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        back_transmission: Option<[f32;4]>,
         #[serde(default = "one")]
         intensity: f32,
         /// With a tint, also the [`ShaderEffect::SlopeLayerBlend`] layering.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         slope_layer: Option<[f32; 3]>,
+        /// Computed upper material: vertical surface-normal and directional-light
+        /// remapping. Its two pairs are independent and use the source pass's units.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        slope_response: Option<SlopeResponse>,
         /// A height-mask layering instead: the emissive-slot texture ×
         /// `tint` over the base where the vertex mask (`_AUX` w) rises
         /// above the occlusion-slot texture's green channel, weight
@@ -139,6 +151,16 @@ pub enum ShaderEffect {
     /// Foreground albedo multiplied by direct + ambient light buffers; the
     /// two authored Blinn lobes are masked by the *red albedo* channel.
     DirectionalProbeBlinn { strength:f32, exponent:f32 },
+    /// Legacy foreground pass multiplies accumulated local diffuse by the
+    /// base colour. This changes only the local diffuse response; the imported
+    /// sky, sunlight and the independent specular lobe stay on their paths.
+    ScreenLocalDiffuse { #[serde(default)] normal_exponent:f32 },
+    /// Foreground diffuse texture, local directional ambience and a vertex
+    /// ambient accessibility value with its authored occluded color.
+    ForegroundDiffuse { occluded: [f32;3] },
+    /// Static colored, masked material reflection and paired direct/ambient
+    /// Blinn highlights (legacy metalness tints specular, not diffuse).
+    PlacedCubeBlinn { tint:[f32;3], scale:f32, exponent:f32, metalness:f32, cube_scale:f32 },
     /// Translucent late-pass glass with authored local cubemap and opacity mask.
     WindowGlass{env:f32,gloss:[f32;2],exponent:f32,clamp:[f32;2],incidence:[f32;2],sun:bool},
     /// Two-sided foliage with a masked, tinted Blinn highlight, not a
@@ -171,6 +193,7 @@ pub enum ShaderEffect {
     /// remains in the host forward pass (not a full RSX shader emulation).
     ActorContactFrost {
         slope: [f32;4], snow_in: [f32;3], snow_out: [f32;3], diffuse: [f32;3],
+        #[serde(default)] per_model_ambient:bool,
     },
     /// Original projective water reflection lobe. The primary scene
     /// behind the transparent receiver remains available as transmitted light.
@@ -194,6 +217,10 @@ pub enum ShaderEffect {
     SlopeLayerBlend {
         #[serde(default = "white")]
         tint: [f32; 3],
+        /// The original slope and shading thresholds are surface data,
+        /// independent of how illumination reaches each placed instance.
+        #[serde(default,skip_serializing_if="Option::is_none")]
+        slope_response: Option<SlopeResponse>,
     },
     Custom {
         asset: String,
@@ -252,11 +279,12 @@ impl ShaderEffect {
                 "RGB lightmap parameter range"
             ),
             Self::VertexLayerBlend | Self::VertexColor | Self::ViewNormal { .. } | Self::ToonStep => {}
-            Self::BakedVertexIrradiance { intensity, slope_layer, mask_layer } => ensure!(
-                intensity.is_finite()
+            Self::BakedVertexIrradiance { intensity, slope_layer, slope_response, mask_layer, back_transmission, resolved_diffuse } => ensure!(
+                (back_transmission.is_none() || (*resolved_diffuse && mask_layer.is_none() && slope_layer.is_none() && back_transmission.iter().flatten().all(|v|range(*v,0.,16.)))) && intensity.is_finite()
                     && (0. ..=64.).contains(intensity)
                     && slope_layer.iter().flatten().all(|x| range(*x, 0., 16.))
                     && mask_layer.iter().all(|m| m.tint.iter().chain(m.mix_tint.iter()).all(|x| range(*x, 0., 16.)) && range(m.mask_uv_scale,1e-4,256.) && range(m.softness, 1e-4, 16.))
+                    && slope_response.as_ref().is_none_or(|s| slope_layer.is_some() && back_transmission.is_none() && s.valid())
                     && !(slope_layer.is_some() && mask_layer.is_some()),
                 "baked irradiance parameter range"
             ),
@@ -270,20 +298,25 @@ impl ShaderEffect {
                 && exponent.iter().all(|v|range(*v,1.,4096.)) && range(*noise_scale,-64.,64.) && range(*noise_repeat,0.,128.)
                 && range(*env_scale,0.,128.) && range(*spec_saturation,0.,1.), "strand shader range"),
             Self::PlanarWater{brightness,exponent,clamp,incidence}=>ensure!(range(*brightness,0.,64.) && range(*exponent,0.,128.) && clamp.iter().chain(incidence).all(|x|x.is_finite()) && (clamp[1]-clamp[0]).abs()>1e-7,"invalid water Fresnel"),
-            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse } => ensure!(
+            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse,.. } => ensure!(
                 slope.iter().chain(snow_in).chain(snow_out).chain(diffuse).all(|x| x.is_finite())
                 && slope[0] != slope[1] && diffuse[1] != diffuse[2], "invalid contact frost gradient"),
             Self::MaskedLocalGloss { tint, strength, exponent, second_strength, second_exponent } => ensure!(
                 tint.iter().all(|v| range(*v, 0., 16.)) && range(*strength, 0., 64.) && range(*second_strength, 0., 64.)
                     && range(*exponent, 1., 4096.) && range(*second_exponent, 1., 4096.), "masked local gloss range"),
             Self::WindowGlass{env,gloss,exponent,clamp,incidence,..}=>ensure!(range(*env,0.,64.) && range(gloss[0],0.,64.) && range(gloss[1],1.,4096.) && range(*exponent,0.,128.) && clamp.iter().chain(incidence).all(|x|x.is_finite()) && clamp[1]>clamp[0],"invalid window glass"),
+            Self::PlacedCubeBlinn{tint,scale,exponent,metalness,cube_scale}=>ensure!(
+                tint.iter().all(|x|range(*x,0.,16.)) && range(*scale,0.,128.) && range(*exponent,1.,4096.)
+                    && range(*metalness,0.,1.) && range(*cube_scale,0.,128.),"placed cube Blinn range"),
+            Self::ScreenLocalDiffuse{normal_exponent}=>ensure!(range(*normal_exponent,0.,4096.),"screen normal exponent"),
+            Self::ForegroundDiffuse{occluded} => ensure!(occluded.iter().all(|c|range(*c,0.,1.)), "occluded light tint range"),
             Self::DirectionalProbeBlinn{strength,exponent}=>ensure!(range(*strength,0.,64.)&&range(*exponent,1.,4096.),"directional probe Blinn range"),
             Self::LeafBlinn { specular_color, strength, exponent, translucency, .. } => ensure!(
                 specular_color.iter().chain(translucency).all(|x| range(*x, 0., 16.))
                     && range(*strength, 0., 64.) && range(*exponent, 1., 4096.), "leaf Blinn parameter range"),
             Self::AuthoredEyeReflection { env_scale, pupil_size, diffuse_scale, highlight_scale, highlight_exponent } => ensure!(
                 range(*pupil_size, 0., 4.) && range(*diffuse_scale, 0., 64.) && range(*env_scale, 0., 64.) && range(*highlight_scale, 0., 64.) && range(*highlight_exponent, 1., 4096.), "eye reflection parameter range"),
-            Self::SlopeLayerBlend { tint } => ensure!(tint.iter().all(|x| range(*x, 0., 16.)), "slope layer tint range"),
+            Self::SlopeLayerBlend { tint,slope_response } => ensure!(tint.iter().all(|x| range(*x, 0., 16.)) && slope_response.as_ref().is_none_or(SlopeResponse::valid), "slope layer tint range"),
             Self::Custom { asset, parameters } => {
                 let p =
                     crysirror_core::path::VfsPath::new(crysirror_core::path::Mount::Asset, asset)
@@ -357,6 +390,11 @@ impl ShaderEffect {
                 10.
             }
             Self::WindowGlass{env,gloss,exponent,clamp,incidence,sun}=>{p[0]=[*env,gloss[0],gloss[1],*exponent];p[1]=[clamp[0],clamp[1],incidence[0],incidence[1]];p[2][0]=if *sun{1.}else{0.};22.}
+            Self::PlacedCubeBlinn{tint,scale,exponent,metalness,cube_scale}=>{
+                p[0]=[tint[0],tint[1],tint[2],*scale];p[1]=[*exponent,*metalness,*cube_scale,0.];24.
+            }
+            Self::ScreenLocalDiffuse{normal_exponent}=>{ p[0][0]=*normal_exponent;25. },
+            Self::ForegroundDiffuse{occluded} => { p[0]=[occluded[0],occluded[1],occluded[2],0.]; 23. }
             Self::DirectionalProbeBlinn{strength,exponent}=>{p[0]=[*strength,*exponent,0.,0.];21.}
             Self::LeafBlinn { specular_color, strength, exponent, translucency, vertex_light } => {
                 p[0] = [specular_color[0], specular_color[1], specular_color[2], *strength];
@@ -372,10 +410,10 @@ impl ShaderEffect {
             Self::PlanarWater{brightness,exponent,clamp,incidence}=>{
                 p[0]=[*brightness,*exponent,clamp[0],clamp[1]];p[1]=[incidence[0],incidence[1],0.,0.];20.
             }
-            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse } => {
+            Self::ActorContactFrost { slope,snow_in,snow_out,diffuse,per_model_ambient } => {
                 p[0]=*slope; p[1]=[snow_in[0],snow_in[1],snow_in[2],diffuse[0]];
                 p[2]=[snow_out[0],snow_out[1],snow_out[2],diffuse[1]];
-                p[3][0]=diffuse[2];
+                p[3][0]=diffuse[2];p[3][1]=if *per_model_ambient{1.}else{0.};
                 19.
             }
             Self::HairStrands { lobe1, lobe2, shift, exponent, noise_repeat, noise_scale, env_scale, spec_saturation } => {
@@ -395,11 +433,14 @@ impl ShaderEffect {
                 13.
             }
             Self::ToonStep => 14.,
-            Self::BakedVertexIrradiance { intensity, slope_layer, mask_layer } => {
+            Self::BakedVertexIrradiance { intensity, slope_layer, slope_response, mask_layer, resolved_diffuse, back_transmission } => {
                 p[0][0] = *intensity;
+                p[0][1] = u8::from(*resolved_diffuse) as f32;
+                if let Some(t)=back_transmission {p[0][2]=1.;p[3]=*t;}
                 if let Some(t) = slope_layer {
                     p[1] = [t[0], t[1], t[2], 1.];
                 }
+                if let Some(s)=slope_response {p[0][3]=u8::from(s.local_diffuse_only) as f32;p[2]=[s.tint_out[0],s.tint_out[1],s.tint_out[2],if s.angular_sheen{2.}else{1.}];p[3]=s.limits;}
                 if let Some(m) = mask_layer {
                     p[1] = [m.tint[0], m.tint[1], m.tint[2], 2.];
                     p[2][0] = m.softness;
@@ -412,8 +453,9 @@ impl ShaderEffect {
                 p[1][0] = *mask_power;
                 11.
             }
-            Self::SlopeLayerBlend { tint } => {
+            Self::SlopeLayerBlend { tint,slope_response } => {
                 p[1] = [tint[0], tint[1], tint[2], 1.];
+                if let Some(s)=slope_response {p[0][3]=u8::from(s.local_diffuse_only) as f32;p[2]=[s.tint_out[0],s.tint_out[1],s.tint_out[2],if s.angular_sheen{2.}else{1.}];p[3]=s.limits;}
                 9.
             }
             Self::Custom { parameters, .. } => {
@@ -456,7 +498,25 @@ mod tests {
     }
 }
 
-/// The height-mask layer of [`ShaderEffect::BakedVertexIrradiance`].
+/// Directed slope coverage and two lighting-dependent upper colours.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SlopeResponse {
+    /// Only opt in when the source program explicitly reads the scene's angular snow terms.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub angular_sheen:bool,
+    /// The local light pass already resolved the cosine-weighted diffuse,
+    /// and the material does not bind the separate specular accumulator.
+    #[serde(default,skip_serializing_if="std::ops::Not::not")]
+    pub local_diffuse_only:bool,
+    pub tint_out:[f32;3],
+    /// Rock-to-cover N.y endpoints, then shade-to-lit N.L endpoints.
+    pub limits:[f32;4],
+}
+impl SlopeResponse {
+    fn valid(&self)->bool {self.tint_out.iter().all(|v|(0.0..=16.0).contains(v)) && self.limits.iter().all(|v|(-1.0..=1.0).contains(v)) && (self.limits[0]-self.limits[1]).abs()>1e-5 && (self.limits[2]-self.limits[3]).abs()>1e-5}
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaskLayer {

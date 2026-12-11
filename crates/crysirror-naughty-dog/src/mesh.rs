@@ -55,6 +55,8 @@ pub const ATTR_UV: u8 = 0x11;
 /// The second texture-coordinate attribute; not interchangeable with the diffuse UV.
 pub const ATTR_UV2: u8 = 0x12;
 pub const ATTR_NORMAL: u8 = 0x02;
+/// Native tangent XYZ and sign consumed by the world-normal prepass.
+pub const ATTR_TANGENT: u8 = 0x03;
 /// Three unsigned bytes per vertex with 7–24 distinct values per fragment on
 /// `menu-temple`: layer blend masks of two-layer materials.
 pub const ATTR_LAYER_MASK: u8 = 0x15;
@@ -130,6 +132,8 @@ pub struct Fragment {
     pub positions: Vec<[f32; 3]>,
     /// Unit normals, or empty when the fragment's normal kind is unknown.
     pub normals: Vec<[f32; 3]>,
+    /// Authored tangent frame in native convention, before the host sign conversion.
+    pub tangents: Vec<[f32; 4]>,
     /// Layer masks (attribute 0x15) in 0..1, or empty when not stored per
     /// vertex.
     pub masks: Vec<[f32; 3]>,
@@ -162,6 +166,13 @@ pub struct Material {
     /// Native cheaper two-colour wall variant; see rsx::paint_mix_program.
     pub paint_mix: bool,
     pub directional_probe_blinn:bool,
+    pub screen_local_diffuse:bool,
+    pub local_normal:Option<[u32;2]>,
+    pub foreground_diffuse: Option<usize>,
+    pub baked_transmission:bool,
+    pub angular_snow:bool,
+    /// Original opaque cube, albedo, green specular mask static program.
+    pub baked_cube_blinn:Option<[usize;3]>,
     pub window_glass:Option<([usize;4],bool)>,
     /// Pass 0's named fragment-program constants.
     pub parameters: Vec<(String, [f32; 4])>,
@@ -178,8 +189,8 @@ pub struct Material {
     /// Separate GREATER alpha prepass: green mask texture and byte threshold.
     pub depth_cutout: Option<(u32, u8)>,
     pub player_wet_diffuse: Option<f32>,
-    /// Original material sampler indices (slope, normal and color).
-    pub actor_frost_slots: Option<[usize;3]>,
+    /// Authenticated costume frost pass, including its original mutable-map UV set.
+    pub actor_frost_slots: Option<crate::rsx::ActorFrost>,
     pub planar_water: bool,
 }
 
@@ -209,6 +220,8 @@ impl Material {
 
 #[derive(Debug)]
 pub struct Group {
+    /// Native PM draw-subset flags at group record +0x0c, not material pass state.
+    pub draw_flags: u32,
     pub material: Material,
     pub fragments: std::ops::Range<usize>,
 }
@@ -224,8 +237,78 @@ pub struct Mesh {
     pub spheres: Vec<[f32; 4]>,
     /// Some fragment carries joint streams beyond its described attributes.
     pub skinned: bool,
+    /// Static skin palettes of placed scenery (absent for a rigid prototype or an actor).
+    /// ID zero preserves the unposed prototype. Identical palettes share geometry.
+    pub(crate) placed_poses: PlacedPoses,
+    /// Per-placement 0x4c streams, keyed by original stream and quantization table.
+    /// Stored once per distinct palette; no position, normal, or index duplication here.
+    pub(crate) light_ids:Vec<usize>,
+    pub(crate) light_palettes:Vec<Vec<Vec<[f32;4]>>>,
     /// Original mutually exclusive foreground distance tier, in scene metres.
     pub distance_lod:Option<[f32;2]>,
+}
+
+#[derive(Default, Debug)]
+pub(crate) struct PlacedPoses {
+    pub ids: Vec<usize>,
+    pub palettes: Vec<Vec<[[f32; 4]; 3]>>,
+}
+
+impl PlacedPoses {
+    fn read(p: &Loaded, record: usize, joints: usize, placed: usize, fragments: &[Fragment]) -> Result<Self> {
+        if placed == 0 || !fragments.iter().any(|f| !f.skin.is_empty()) {
+            return Ok(Self::default());
+        }
+        let list = p.ptr(record + 4)?;
+        let mut out = Self::default();
+        let mut seen = std::collections::HashMap::new();
+        let mut words = 0usize;
+        for i in 0..placed {
+            let inst = p.ptr(list + i * 4)?;
+            let Some(start) = p.ptr(inst + 0x10).ok() else { out.ids.push(0); continue };
+            ensure!(joints > 0 && joints <= 4096, "ND placed joint count");
+            let end = start.checked_add(joints * 48).context("ND instance palette overflow")?;
+            ensure!(end <= p.data.len(), "ND instance palette outside package");
+            let bytes = &p.data[start..end];
+            if let Some(&id) = seen.get(bytes) { out.ids.push(id); continue; }
+            let mut palette = Vec::with_capacity(joints);
+            let mut identity = true;
+            for j in 0..joints {
+                let mut m = [[0.;4];3];
+                for (r,row) in m.iter_mut().enumerate() { for (c, value) in row.iter_mut().enumerate() {
+                    *value = p.f32(start + j*48 + r*16 + c*4)?;
+                    ensure!(value.is_finite(), "nonfinite ND placed joint");
+                    identity &= *value == if r == c {1.} else {0.};
+                }}
+                palette.push(m);
+            }
+            let id = if identity {0} else {
+                words = words.checked_add(joints * 12).context("ND instance palette budget overflow")?;
+                ensure!(words <= 16*1024*1024,"ND instance palette budget");
+                out.palettes.push(palette); out.palettes.len()
+            };
+            seen.insert(bytes,id); out.ids.push(id);
+        }
+        if out.palettes.is_empty(){return Ok(Self::default())}
+        ensure!(fragments.iter().flat_map(|f|f.skin.iter().flatten()).all(|(j,_)|usize::from(*j)<joints),"ND placed joint out of range");
+        Ok(out)
+    }
+
+    pub fn id(&self, instance: usize) -> usize { self.ids.get(instance).copied().unwrap_or(0) }
+
+    pub fn vector(&self, id: usize, f: &Fragment, v: usize, xyz: [f32;3], normal: bool) -> [f32;3] {
+        let Some(mats) = id.checked_sub(1).and_then(|i|self.palettes.get(i)) else {return xyz};
+        let Some(influences) = f.skin.get(v) else {return xyz};
+        let mut result = glam::Vec3::ZERO;
+        let mut weight=0.;
+        for &(joint,w) in influences {
+            let m=&mats[usize::from(joint)];
+            let p=glam::Vec3::from_array(m.map(|r|r[0]*xyz[0]+r[1]*xyz[1]+r[2]*xyz[2]+if normal {0.} else {r[3]}));
+            result+=p*w; weight+=w;
+        }
+        if weight<=0. {return xyz}
+        if normal { result.normalize_or_zero().to_array() } else { (result/weight).to_array() }
+    }
 }
 
 /// One quantized attribute before its mesh grid is known.
@@ -454,6 +537,14 @@ fn attribute<const N: usize>(p: &Loaded, f: usize, id: u8, vertices: usize) -> R
     Ok(raw_attribute::<N>(p, f, id, vertices)?.map(|r| dequantize(&r)))
 }
 
+/// Raw decoded 0x15 values before generic material layer-mask mapping. A
+/// custom program must apply the conversions in its own output vertex format.
+pub(crate) fn source_colour(p: &Loaded, fragment: usize, vertices: usize) -> Result<Vec<[f32; 3]>> {
+    let raw=raw_attribute::<3>(p,fragment,ATTR_LAYER_MASK,vertices)?.context("missing primary vertex color")?;
+    ensure!(matches!(raw.kind,4|6),"unsupported waterfall source color encoding");
+    Ok(dequantize(&raw))
+}
+
 fn cstring(p: &Loaded, at: usize) -> Result<String> {
     let bytes = p.data.get(at..).context("ND string outside package")?;
     let end = bytes.iter().take(1024).position(|b| *b == 0).context("unterminated ND string")?;
@@ -582,9 +673,31 @@ pub fn material(p: &Loaded, m: usize) -> Result<Material> {
     let player_wet_diffuse=p.ptr(p.ptr(list)?+0x10).ok().and_then(|data|crate::rsx::player_wet_diffuse(p,data).ok().flatten());
     let actor_frost_slots = p.ptr(p.ptr(list)?+0x10).ok().and_then(|data| crate::rsx::actor_frost_slots(p,data).ok().flatten());
     let paint_mix=paint_column.is_some() || layers.is_some() && crate::rsx::paint_mix_program(p,p.ptr(p.ptr(list)?+16)?)?;
+    let baked_transmission=crate::rsx::baked_transmission_program(p,p.ptr(first+16)?)?;
+    let angular_snow=if matches!(layers,Some(crate::rsx::LayerBlend{top:crate::rsx::Top::Computed,weight:crate::rsx::Weight::Slope,..})){
+        let names=crate::rsx::binding_names(p,p.ptr(first+16)?)?;
+        ["g_cRim","g_cSubSurf","g_fRimSubSurfaceInOut"].into_iter().all(|n|names.iter().any(|v|v==n))
+    }else{false};
     let directional_probe_blinn=crate::rsx::directional_probe_blinn(p,p.ptr(first+16)?)?;
     let window_glass=crate::rsx::window_glass_slots(p,p.ptr(first+16)?)?;
-    Ok(Material { name, samplers, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
+    let foreground_diffuse=crate::rsx::foreground_diffuse(p,p.ptr(first+16)?)?;
+    let mut screen_local_diffuse=false;
+    if uses_actor_light_buffers || angular_snow {
+        for j in 0..passes.len(){
+            let pass=p.ptr(list+4*j)?;
+            let data=p.ptr(pass+16)?;
+            if (uses_actor_light_buffers && crate::rsx::screen_local_diffuse(p,data)?) ||
+                (angular_snow && crate::rsx::angular_local_diffuse(p,data)?) {
+                screen_local_diffuse=true;break;
+            }
+        }
+    }
+    let mut local_normal=None;
+    if screen_local_diffuse && !angular_snow {
+        for j in 0..passes.len() {if let Some(bindings)=crate::rsx::local_normal_producer(p,p.ptr(list+4*j)?)? {local_normal=Some(bindings);break}}
+    }
+    let baked_cube_blinn=crate::rsx::baked_cube_blinn_slots(p,p.ptr(first+16)?)?;
+    Ok(Material { name, samplers, screen_local_diffuse, local_normal, angular_snow, baked_cube_blinn, foreground_diffuse, baked_transmission, directional_probe_blinn, window_glass, paint_mix, planar_water:false, actor_frost_slots, player_wet_diffuse,uses_actor_light_buffers, solid_actor_depth, passes, layers, blinn_masks, parameters, state, hair_coverage, depth_cutout })
 }
 
 /// First word of the collision-mesh collections in actor packages (the
@@ -640,6 +753,7 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             let uvs = attribute::<2>(p, f, ATTR_UV, vertices).ok().flatten().unwrap_or_default();
             let secondary_uvs = attribute::<2>(p, f, ATTR_UV2, vertices).ok().flatten().unwrap_or_default();
             let normals = attribute::<3>(p, f, ATTR_NORMAL, vertices).ok().flatten().unwrap_or_default();
+            let tangents = attribute::<4>(p, f, ATTR_TANGENT, vertices).ok().flatten().unwrap_or_default();
             let masks = attribute::<3>(p, f, ATTR_LAYER_MASK, vertices).ok().flatten().map(|m| m.into_iter().map(|v| v.map(|x| (x + 1.) * 0.5)).collect()).unwrap_or_default();
             let skin = match p.ptr(f + 0x0c) {
                 Ok(info) => skin(p, info, vertices)?,
@@ -647,9 +761,9 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             };
             let triangles = decode_indices(&p.data[p.ptr(f + 0x48)?..], usize::from(p.u16(f + 0x40)?), vertices)?;
             let placed_light = placed_light(p, lighting_table, i, f, vertices)?;
-            decoded.push(Fragment { positions, normals, masks, placed_light, uvs, secondary_uvs, triangles, skin });
+            decoded.push(Fragment { positions, normals, tangents, masks, placed_light, uvs, secondary_uvs, triangles, skin });
         }
-        let fragments = decoded;
+        let mut fragments = decoded;
         let skinned = (0..usize::from(p.u16(header + 6)?)).any(|i| p.ptr(array + 4 * i).is_ok_and(|f| p.data[f + 0x2f] > p.data[f + 0x20]));
         let groups_at = p.ptr(header + 0x10)?;
         let mut groups = Vec::with_capacity(group_count);
@@ -657,9 +771,45 @@ pub fn prototype_meshes(p: &Loaded, payload: usize) -> Result<Vec<Mesh>> {
             let row = groups_at + 16 * g;
             let (first, n) = (usize::from(p.u16(row + 4)?), usize::from(p.u16(row + 6)?));
             ensure!(first + n <= fragments.len(), "ND mesh group range");
-            groups.push(Group { material: material(p, p.ptr(p.ptr(row)?)?)?, fragments: first..first + n });
+            groups.push(Group { draw_flags: p.u32(row + 12)?, material: material(p, p.ptr(p.ptr(row)?)?)?, fragments: first..first + n });
         }
-        meshes.push(Mesh { fragments, groups, instances, spheres, skinned, distance_lod:None });
+        // The VP for authored snow slopes reads all of V8 from the placed
+        // stream, even on a prototype placed multiple times. The streams and
+        // their quantizers are owned by each instance, not the shared mesh.
+        // Only replace the generic probe approximation on validated passes.
+        let mut light_ids=Vec::new();
+        let mut light_palettes:Vec<Vec<Vec<[f32;4]>>> = Vec::new();
+        let wanted:std::collections::BTreeSet<_>=groups.iter().filter(|g|g.material.angular_snow).flat_map(|g|g.fragments.clone()).collect();
+        if placed>1 && !wanted.is_empty() && std::env::var_os("ND_DIAG_SKIP_PLACED_SLOPE_BAKE").is_none(){
+            let list=p.ptr(record+4)?;let tables:Vec<_>=(0..placed).map(|i|p.ptr(list+4*i).ok().and_then(|a|p.ptr(a+0x18).ok())).collect();
+            let mut seen=std::collections::HashMap::new();
+            let mut total=0usize;
+            for tb in &tables {
+                let key:Vec<_>=wanted.iter().map(|&f|tb.and_then(|t|Some((p.ptr(t+f*8).ok()?,p.ptr(t+f*8+4).ok()?)))).collect();
+                if let Some(&id)=seen.get(&key){light_ids.push(id);continue;}
+                let mut palette=vec![Vec::new();fragments.len()];
+                for &f in &wanted {
+                    if fragments[f].positions.is_empty(){continue;}
+                    let n=fragments[f].positions.len();
+                    anyhow::ensure!(total.saturating_add(n)<=8*1024*1024,"ND placed light budget exceeded");
+                    palette[f]=placed_light(p,*tb,f,p.ptr(array+4*f)?,n)?;
+                    total+=palette[f].len();
+                }
+                let id=light_palettes.len();seen.insert(key,id);light_ids.push(id);light_palettes.push(palette);
+            }
+            // Keep a fragment on its earlier fallback unless each placement has
+            // a complete authored stream. Never copy one instance's bake to another.
+            for &f in &wanted {
+                if light_palettes.iter().all(|light|!light[f].is_empty()){
+                    fragments[f].placed_light=light_palettes[light_ids[0]][f].clone();
+                }else{for l in &mut light_palettes{l[f].clear();}}
+            }
+            if !light_palettes.iter().any(|l|l.iter().any(|f|!f.is_empty())){
+                light_palettes.clear();light_ids.clear();
+            }
+        }
+        let placed_poses = PlacedPoses::read(p, record, usize::from(p.u16(header+2)?), placed, &fragments)?;
+        meshes.push(Mesh { fragments, groups, instances, spheres, skinned, placed_poses,light_ids,light_palettes, distance_lod:None });
     }
     Ok(meshes)
 }

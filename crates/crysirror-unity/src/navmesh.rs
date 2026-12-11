@@ -499,6 +499,168 @@ impl Surface {
         out.reverse();
         Some(out)
     }
+
+    // ---------------------------------------------- polygon-level queries
+
+    pub(crate) fn poly_outline(&self, i: usize) -> Option<&[Vec3]> {
+        self.polygons.get(i).map(|p| p.outline.as_slice())
+    }
+
+    pub(crate) fn poly_area(&self, i: usize) -> Option<u32> {
+        self.polygons.get(i).map(|p| p.area_mask)
+    }
+
+    /// Neighbor polygons with their shared portal segments.
+    pub(crate) fn poly_exits(&self, i: usize) -> Option<&[(usize, Vec3, Vec3)]> {
+        self.polygons.get(i).map(|p| p.exits.as_slice())
+    }
+
+    /// Whether `at` lies inside polygon `i` in XZ.
+    pub(crate) fn inside_poly(&self, i: usize, at: Vec3) -> bool {
+        let Some(p) = self.polygons.get(i) else { return false };
+        let mut inside = false;
+        let Some(mut a) = p.outline.last().copied() else { return false };
+        for &b in &p.outline {
+            if (b.z > at.z) != (a.z > at.z) && at.x < (a.x - b.x) * (at.z - b.z) / (a.z - b.z) + b.x {
+                inside = !inside;
+            }
+            a = b;
+        }
+        inside
+    }
+
+    /// The closest point of polygon `i` to `at` (on its detail surface).
+    pub(crate) fn closest_on_poly(&self, i: usize, at: Vec3) -> Option<Vec3> {
+        self.polygons.get(i)?.project(at).map(|h| h.point)
+    }
+
+    /// The polygon closest to `at` among those whose bounds meet the box
+    /// `at ± extents`, with the closest point on it.
+    pub(crate) fn locate(&self, at: Vec3, extents: Vec3, areas: u32) -> Option<(usize, Vec3)> {
+        let (lo, hi) = (at - extents, at + extents);
+        self.polygons
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.area_mask & areas != 0 && p.bounds.0.cmple(hi).all() && p.bounds.1.cmpge(lo).all())
+            .filter_map(|(i, p)| {
+                let h = p.project(at)?;
+                let d = h.point - at;
+                (d.x.abs() <= extents.x && d.y.abs() <= extents.y && d.z.abs() <= extents.z).then_some((i, h))
+            })
+            .min_by(|(_, a), (_, b)| a.priority(b, at))
+            .map(|(i, h)| (i, h.point))
+    }
+
+    /// A* over the polygon graph from `start` (at `from`) towards `goal`
+    /// (at `to`) with per-area costs: the polygon corridor and whether it
+    /// reaches the goal (else it ends at the polygon closest to `to`).
+    pub(crate) fn corridor(&self, start: usize, from: Vec3, goal: usize, to: Vec3, areas: u32, costs: &[f32; 32]) -> (Vec<usize>, bool) {
+        let n = self.polygons.len();
+        if start >= n {
+            return (Vec::new(), false);
+        }
+        let weight = |i: usize| costs[self.polygons[i].area_mask.trailing_zeros().min(31) as usize];
+        let mut cost = vec![f32::INFINITY; n];
+        let mut via = vec![usize::MAX; n];
+        let mut point = vec![from; n];
+        let mut open = std::collections::BinaryHeap::new();
+        cost[start] = 0.0;
+        open.push((std::cmp::Reverse(ordered(from.distance(to))), start));
+        let mut best = (from.distance(to), start);
+        while let Some((_, i)) = open.pop() {
+            if i == goal {
+                best = (0.0, i);
+                break;
+            }
+            let h = point[i].distance(to);
+            if h < best.0 {
+                best = (h, i);
+            }
+            for &(next, l, r) in &self.polygons[i].exits {
+                if self.polygons[next].area_mask & areas == 0 {
+                    continue;
+                }
+                let mid = (l + r) * 0.5;
+                let c = cost[i] + point[i].distance(mid) * weight(i);
+                if c < cost[next] {
+                    cost[next] = c;
+                    via[next] = i;
+                    point[next] = mid;
+                    open.push((std::cmp::Reverse(ordered(c + mid.distance(to))), next));
+                }
+            }
+        }
+        let end = best.1;
+        let mut path = vec![end];
+        let mut i = end;
+        while i != start && via[i] != usize::MAX {
+            i = via[i];
+            path.push(i);
+        }
+        path.reverse();
+        (path, end == goal)
+    }
+
+    /// Walk the straight segment `from` → `to` across polygons from
+    /// `start` in XZ (Detour raycast): the polygons visited, the end point
+    /// and, when a wall stops the walk, the wall's outward XZ normal.
+    pub(crate) fn walk(&self, start: usize, from: Vec3, to: Vec3, areas: u32, max_polys: usize) -> (Vec<usize>, Vec3, Option<Vec3>) {
+        let mut visited = vec![start];
+        let mut cur = start;
+        let mut entry = 0.0f32;
+        let d = to - from;
+        loop {
+            if self.inside_poly(cur, to) || visited.len() >= max_polys.max(1) {
+                let end = self.closest_on_poly(cur, to).unwrap_or(to);
+                return (visited, end, None);
+            }
+            let Some(p) = self.polygons.get(cur) else { return (visited, from, None) };
+            // The edge the segment leaves through: the largest exit parameter.
+            let mut exit: Option<(f32, Vec3, Vec3)> = None;
+            let n = p.outline.len();
+            for k in 0..n {
+                let (a, b) = (p.outline[k], p.outline[(k + 1) % n]);
+                let e = b - a;
+                let denom = d.x * e.z - d.z * e.x;
+                if denom.abs() < 1e-12 {
+                    continue;
+                }
+                let t = ((a.x - from.x) * e.z - (a.z - from.z) * e.x) / denom;
+                let u = ((a.x - from.x) * d.z - (a.z - from.z) * d.x) / denom;
+                if (-1e-4..=1.0 + 1e-4).contains(&u) && t >= entry - 1e-4 && exit.is_none_or(|(bt, _, _)| t > bt) {
+                    exit = Some((t, a, b));
+                }
+            }
+            let Some((t, a, b)) = exit else {
+                let end = self.closest_on_poly(cur, to).unwrap_or(to);
+                return (visited, end, None);
+            };
+            let t = t.clamp(0.0, 1.0);
+            let crossing = from + d * t;
+            // A neighbor sharing the crossed edge at the crossing point.
+            let next = p.exits.iter().find(|&&(next, l, r)| {
+                let seg = r - l;
+                let len2 = seg.x * seg.x + seg.z * seg.z;
+                let s = if len2 > 0.0 { ((crossing.x - l.x) * seg.x + (crossing.z - l.z) * seg.z) / len2 } else { 0.0 };
+                let q = l + seg * s.clamp(0.0, 1.0);
+                (-1e-3..=1.0 + 1e-3).contains(&s) && (q.x - crossing.x).powi(2) + (q.z - crossing.z).powi(2) < 1e-4 && self.polygons[next].area_mask & areas != 0 && !visited.contains(&next)
+            });
+            match next {
+                Some(&(next, _, _)) => {
+                    visited.push(next);
+                    cur = next;
+                    entry = t;
+                }
+                None => {
+                    let e = b - a;
+                    let normal = Vec3::new(e.z, 0.0, -e.x).normalize_or_zero();
+                    let normal = if normal.dot(d) > 0.0 { -normal } else { normal };
+                    let end = self.closest_on_poly(cur, crossing).unwrap_or(crossing);
+                    return (visited, end, Some(normal));
+                }
+            }
+        }
+    }
 }
 
 fn ordered(v: f32) -> u32 {

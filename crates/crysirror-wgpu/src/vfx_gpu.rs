@@ -157,6 +157,7 @@ impl PackedProgram {
         words[3] = bits([size[0], size[1], init.rotation[0], init.rotation[1]]);
         let (shape, a, b, c, extent): (u32, f32, f32, f32, [f32; 3]) = match &init.shape {
             SpawnShape::Point => (0, 0., 0., 0., [0.; 3]),
+            SpawnShape::ScheduledBoxes { .. } => anyhow::bail!("per-birth bounds require CPU simulation"),
             SpawnShape::Sphere { radius, surface } => {
                 (1, *radius, 0., if *surface { 1. } else { 0. }, [0.; 3])
             }

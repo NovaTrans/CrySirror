@@ -21,7 +21,7 @@
 //! `instance` holds enums at +36: +48 the movement type (the index of the
 //! `#b35a5e92` table, `walk-hurt` 14), +52 the weapon (the `weapon-base`
 //! overlay list, `no-weapon` 1, `long-gun` 3). A blend whose right side is
-//! an additive clip (`…-add`, local deltas) adds it on top of the left
+//! an additive clip (ANIM resource flag bit 1, local deltas) adds it on top of the left
 //! side. The flags words are not interpreted. Inputs the adapter does not
 //! produce stay zero, which selects the default branches
 //! (SATD-nd-retail-runtime).
@@ -44,6 +44,8 @@ pub struct Leaf {
     pub clip: u32,
     pub weight: f32,
     pub additive: bool,
+    /// Sparse absolute pose overriding its authored joints, never the base clock.
+    pub partial: bool,
     /// Sample phase (0–1) from the leaf's phase lambda; `None` follows the
     /// state's phase.
     pub phase: Option<f32>,
@@ -271,8 +273,12 @@ impl Graph {
     /// Evaluate a state's tree into weighted clips (`additive` tells which
     /// clips hold deltas). Leaves of the same clip are merged.
     pub fn evaluate(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
+        self.evaluate_layered(node,inputs,additive,&|_| false)
+    }
+
+    pub(crate) fn evaluate_layered(&mut self, node:u32, inputs:&Inputs, additive:&dyn Fn(u32)->bool, partial:&dyn Fn(u32)->bool)->Result<Vec<Leaf>> {
         self.set_inputs(inputs)?;
-        self.evaluate_loaded(node, inputs, additive)
+        self.evaluate_loaded(node, inputs, additive, partial)
     }
 
     pub(crate) fn set_inputs(&mut self, inputs: &Inputs) -> Result<()> {
@@ -292,12 +298,12 @@ impl Graph {
         Ok(())
     }
 
-    fn evaluate_loaded(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
+    fn evaluate_loaded(&mut self, node: u32, inputs: &Inputs, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool) -> Result<Vec<Leaf>> {
         let mut out = Vec::new();
-        self.node(node, 1., inputs.phase, additive, 0, &mut out)?;
+        self.node(node, 1., inputs.phase, additive, partial, 0, &mut out)?;
         let mut merged: Vec<Leaf> = Vec::with_capacity(out.len());
         for l in out {
-            match merged.iter_mut().find(|m| m.clip == l.clip && m.additive == l.additive && m.phase == l.phase) {
+            match merged.iter_mut().find(|m| m.clip == l.clip && m.additive == l.additive && m.partial == l.partial && m.phase == l.phase) {
                 Some(m) => m.weight += l.weight,
                 None => merged.push(l),
             }
@@ -306,7 +312,7 @@ impl Graph {
         Ok(merged)
     }
 
-    fn node(&mut self, node: u32, weight: f32, phase: f32, additive: &dyn Fn(u32) -> bool, depth: usize, out: &mut Vec<Leaf>) -> Result<()> {
+    fn node(&mut self, node: u32, weight: f32, phase: f32, additive: &dyn Fn(u32) -> bool, partial: &dyn Fn(u32) -> bool, depth: usize, out: &mut Vec<Leaf>) -> Result<()> {
         ensure!(depth <= MAX_DEPTH, "ND anim tree depth");
         if node == 0 || weight <= 1e-4 {
             return Ok(());
@@ -318,25 +324,46 @@ impl Graph {
                 let w = if lambda == 0 { m.f32(node + 0x10)? } else { f32::from_bits(self.call(lambda, &[node, self.info, phase.to_bits(), self.instance])?) };
                 let w = if w.is_finite() { w.clamp(0., 1.) } else { 0. };
                 let mut right_leaves = Vec::new();
-                self.node(right, 1., phase, additive, depth + 1, &mut right_leaves)?;
+                self.node(right, 1., phase, additive, partial, depth + 1, &mut right_leaves)?;
                 let delta = !right_leaves.is_empty() && right_leaves.iter().all(|l| additive(l.clip));
-                self.node(left, if delta { weight } else { weight * (1. - w) }, phase, additive, depth + 1, out)?;
+                // A sparse absolute pose applies only to named joint tracks.
+                // At weight one, the rest of the rig still uses the base tree.
+                let sparse = right_leaves.iter().any(|l|l.weight>1e-4) && right_leaves.iter().filter(|l|l.weight>1e-4).all(|l|partial(l.clip) || additive(l.clip));
+                let start = out.len();
+                self.node(left, if delta || sparse { weight } else { weight * (1. - w) }, phase, additive, partial, depth + 1, out)?;
+                if sparse && !delta {
+                    attenuate_overlapping_sparse(&mut out[start..], &right_leaves, w);
+                }
                 out.extend(right_leaves.into_iter().map(|l| Leaf { weight: l.weight * weight * w, additive: delta || l.additive, ..l }));
             }
             TYPE_SELECT => {
                 let (default, lambda) = (m.u32(node)?, m.u32(node + 0xc)?);
                 let target = if lambda == 0 { default } else { self.call(lambda, &[node, self.info, self.instance])? };
-                self.node(if target == 0 { default } else { target }, weight, phase, additive, depth + 1, out)?;
+                self.node(if target == 0 { default } else { target }, weight, phase, additive, partial, depth + 1, out)?;
             }
             TYPE_ANIMATION => {
                 let (stored, phase_lambda, clip_lambda) = (m.u32(node)?, m.u32(node + 0xc)?, m.u32(node + 0x14)?);
                 let clip = if clip_lambda == 0 { stored } else { Some(self.call(clip_lambda, &[node, self.info, self.instance])?).filter(|c| *c != 0).unwrap_or(stored) };
                 let phase = if phase_lambda == 0 { None } else { Some(f32::from_bits(self.call(phase_lambda, &[node, self.info, self.instance, phase.to_bits(), 0])?)).filter(|p| p.is_finite()).map(|p| p.clamp(0., 1.)) };
-                out.push(Leaf { clip, weight, additive: false, phase });
+                out.push(Leaf { clip, weight, additive: false, partial: partial(clip), phase });
             }
             other => bail!("ND anim node type {other:08x}"),
         }
         Ok(())
+    }
+}
+
+/// A right-hand sparse absolute pose leaves the body's other channels alone.
+/// If the left subtree *already supplies that same clip*, the two samples
+/// cover the same authored joints. The right branch takes its weighted share
+/// of those joints from the left, not a second full share. This matters even
+/// when the two samples have different phases. Do not cap the final scene
+/// weights: that would still misweight the ordinary crossfade.
+fn attenuate_overlapping_sparse(left: &mut [Leaf], right: &[Leaf], mix: f32) {
+    for l in left.iter_mut().filter(|l| l.partial && !l.additive) {
+        let covered: f32 = right.iter().filter(|r| r.partial && !r.additive && r.clip == l.clip)
+            .map(|r| r.weight).sum();
+        l.weight *= 1. - mix * covered.min(1.);
     }
 }
 
@@ -351,6 +378,19 @@ mod tests {
         }
         let mut n = TreeNatives::default();
         f32::from_bits(n.call(&mut Dc::default(), id, &a, args.len() as u32).unwrap().0)
+    }
+
+    #[test]
+    fn nested_injured_arm_overlays_replace_only_their_covered_joints() {
+        let leaf = |clip, weight, partial, additive, phase| Leaf { clip, weight, partial, additive, phase };
+        let arm = sid("idle-hurt-arm-l-part");
+        let arm2 = leaf(arm, 1., true, false, Some(0.5));
+        let mut left = [leaf(1, 1., false, false, None), leaf(arm, 1., true, false, Some(0.1)),
+                        leaf(2, 0.4, true, false, None), leaf(arm, 0.3, false, true, None)];
+        attenuate_overlapping_sparse(&mut left, &[arm2], 0.64);
+        assert!((left[1].weight - 0.36).abs() < 1e-6);
+        assert!((left[1].weight + 0.64 - 1.).abs() < 1e-6);
+        assert_eq!((left[0].weight, left[2].weight, left[3].weight), (1., 0.4, 0.3));
     }
 
     #[test]

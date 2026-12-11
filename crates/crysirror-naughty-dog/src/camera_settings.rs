@@ -25,6 +25,13 @@ pub struct AimOffsets {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CameraSettings {
+    /// camera.bin global 0xf0b7f216 +0xd4. PPU 0x3691bc copies this
+    /// parameter into +308 (skip player framing); timed mode forces true.
+    pub lock_rail_rotation: bool,
+    /// Default spawner property block at global 0xf0b7f216, before instance overrides.
+    pub semi_eye_offset: Vec3,
+    pub semi_target_offset: Vec3,
+    pub semi_fov: f32,
     pub distance: f32,
     pub fov_h: f32,
     pub pistol: AimOffsets,
@@ -36,7 +43,7 @@ pub struct CameraSettings {
 impl Default for CameraSettings {
     /// The retail values, for a missing module.
     fn default() -> Self {
-        Self { cover_side: [0.6, 0.8], distance: 4., fov_h: 90., pistol: AimOffsets { offset: Vec3::new(-0.6, -1.2, 0.3), fov_h: 85. }, long_gun: AimOffsets { offset: Vec3::new(-0.8, -0.6, 0.25), fov_h: 85. } }
+        Self { semi_eye_offset:Vec3::new(0.,1.,2.),semi_target_offset:Vec3::ZERO,semi_fov:75.,lock_rail_rotation:false,cover_side: [0.6, 0.8], distance: 4., fov_h: 90., pistol: AimOffsets { offset: Vec3::new(-0.6, -1.2, 0.3), fov_h: 85. }, long_gun: AimOffsets { offset: Vec3::new(-0.8, -0.6, 0.25), fov_h: 85. } }
     }
 }
 
@@ -57,7 +64,9 @@ impl CameraSettings {
             ensure!(dc.mem.u32(entry-4)?==sid("camera-cover-settings"),"cover profile type");
             f(entry+4)
         };
-        let s = Self { cover_side:[cover_side(0x7a4d_2002)?,cover_side(sid("*camera-low-cover-settings*"))?], distance: f(follow + 0x18)?, fov_h: f(follow + 0x20)?, pistol: aim("*camera-zoom-right-pistol-offsets*")?, long_gun: aim("*camera-zoom-right-longgun-offsets*")? };
+        let rail_defaults=m.entries.iter().find(|(n,_)|*n==0xf0b7_f216).context("camera default settings")?.1;
+        let xyz=|at| -> Result<Vec3> { Ok(Vec3::new(f(at)?,f(at+4)?,f(at+8)?)) };
+        let s = Self { semi_eye_offset:xyz(rail_defaults)?,semi_target_offset:xyz(rail_defaults+16)?,semi_fov:f(rail_defaults+32)?,lock_rail_rotation:dc.mem.u32(rail_defaults+0xd4)?!=0,cover_side:[cover_side(0x7a4d_2002)?,cover_side(sid("*camera-low-cover-settings*"))?], distance: f(follow + 0x18)?, fov_h: f(follow + 0x20)?, pistol: aim("*camera-zoom-right-pistol-offsets*")?, long_gun: aim("*camera-zoom-right-longgun-offsets*")? };
         let fov_ok = |h: f32| (20. ..=150.).contains(&h);
         ensure!(s.distance > 0.5 && s.distance < 20. && fov_ok(s.fov_h) && fov_ok(s.pistol.fov_h) && fov_ok(s.long_gun.fov_h), "camera settings out of range: {s:?}");
         Ok(s)

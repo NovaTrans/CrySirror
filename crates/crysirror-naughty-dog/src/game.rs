@@ -94,12 +94,18 @@ impl Game {
 
     /// The first subnode of the story: the node that follows the menu
     /// nodes (`pre-game`, `main-menu`, `online`) in task order.
-    pub fn story_task(&self) -> Option<String> {
+    pub fn story_task_address(&self) -> Option<(usize, usize)> {
         let g = &self.rt.inner.tasks;
         let online = g.order.iter().position(|id| *id == sid("online"))?;
         let next = *g.order.get(online + 1)?;
         let node = g.nodes.iter().position(|n| n.id == next)?;
-        Some(g.nodes[node].subnodes[g.first(node)?].name.clone())
+        Some((node, g.first(node)?))
+    }
+
+    /// Display name for clients that do not use task identity.
+    pub fn story_task(&self) -> Option<String> {
+        let (i, j) = self.story_task_address()?;
+        Some(self.rt.inner.tasks.nodes[i].subnodes[j].name.clone())
     }
 
     /// Load the current node's script module and start the processes of

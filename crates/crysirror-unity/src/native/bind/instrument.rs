@@ -132,6 +132,30 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, "UnityEngine.Profiling.Memory.Experimental.MemoryProfiler", &["StartOperation"], 4, true, |_, _, _| Ok(None));
 }
 
+/// Registers a profiler marker/sampler name; its handle is 1-based.
+pub(crate) fn marker(name: &str) -> isize {
+    marker_names().lock().map(|mut m| {
+        if let Some(i) = m.iter().position(|n| n == name) {
+            return i as isize + 1;
+        }
+        m.push(name.to_owned());
+        m.len() as isize
+    }).unwrap_or(0)
+}
+
+/// The handle of a registered name.
+pub(crate) fn find_marker(name: &str) -> Option<isize> {
+    marker_names().lock().ok()?.iter().position(|n| n == name).map(|i| i as isize + 1)
+}
+
+pub(crate) fn marker_name(handle: isize) -> String {
+    marker_names().lock().ok().and_then(|m| m.get((handle as usize).wrapping_sub(1)).cloned()).unwrap_or_default()
+}
+
+pub(crate) fn marker_names_list() -> Vec<String> {
+    marker_names().lock().map(|m| m.clone()).unwrap_or_default()
+}
+
 fn marker_names() -> &'static std::sync::Mutex<Vec<String>> {
     static NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
     &NAMES

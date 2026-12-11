@@ -720,7 +720,7 @@ fn generated(e: &Engine, vm: &mut Runtime, this: &Value) -> R<Generated> {
     Ok(e.fonts()?.generators.get(&p).cloned().unwrap_or_default())
 }
 
-fn make_struct(e: &Engine, vm: &mut Runtime, name: &str, values: &[(&str, Value)]) -> R<Value> {
+pub(crate) fn make_struct(e: &Engine, vm: &mut Runtime, name: &str, values: &[(&str, Value)]) -> R<Value> {
     let layout = e.layouts.get(vm, name)?;
     let mut s = match vm.default_value(&layout.ty)? {
         Value::Struct(s) => *s,

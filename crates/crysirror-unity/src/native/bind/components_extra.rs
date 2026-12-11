@@ -216,6 +216,74 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         props::update_fields(e, id, |f| props::set_field(f, "m_LODs", managed::Value::Array(levels)))?;
         Ok(None)
     });
+    // RecalculateBounds: the level renderers' world bounds, as the group's
+    // local reference point and its largest world dimension over the
+    // largest lossy scale axis.
+    on(vm, e, LG, &["RecalculateBounds"], 0, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let (levels, file) = props::with_fields(e, id, |f, file| (match props::field(f, "m_LODs") { Some(managed::Value::Array(v)) => v.clone(), _ => Vec::new() }, file))?;
+        let mut renderers = Vec::new();
+        for level in &levels {
+            let managed::Value::Struct(l) = level else { continue };
+            let Some(managed::Value::Array(rs)) = props::field(l, "renderers") else { continue };
+            for r in rs {
+                let managed::Value::Struct(r) = r else { continue };
+                let rid = match props::field(r, "renderer") {
+                    Some(managed::Value::PPtr(p)) if p.file_id == props::INSTANCE_FILE => Some(p.path_id as i32),
+                    Some(managed::Value::PPtr(p)) if p.path_id != 0 => match file {
+                        Some(f) => { let v = crate::native::loader::load_pptr(e, vm, f, *p)?; e.world()?.try_id(&v) }
+                        None => None,
+                    },
+                    _ => None,
+                };
+                renderers.extend(rid);
+            }
+        }
+        let mut bounds: Option<(glam::Vec3, glam::Vec3)> = None;
+        for r in renderers {
+            let Ok((c, x)) = super::renderer::world_bounds(e, vm, r) else { continue };
+            let (lo, hi) = (c - x, c + x);
+            bounds = Some(bounds.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
+        }
+        let Some((lo, hi)) = bounds else { return Ok(None) };
+        let (local, size) = {
+            let w = e.world()?;
+            let tr = w.transform_of(w.owner(id)?)?;
+            let m = w.world_matrix(tr)?;
+            let scale = w.lossy_scale(tr)?.abs().max_element().max(1e-6);
+            (m.inverse().transform_point3((lo + hi) * 0.5), (hi - lo).max_element() / scale)
+        };
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_LocalReferencePoint", managed::Value::Floats(local.to_array().to_vec()));
+            props::set_field(f, "m_Size", managed::Value::Float(f64::from(size)));
+        })?;
+        Ok(None)
+    });
+    // ReflectionProbe.bounds: the box around the transformed offset (the
+    // box is not scaled, as the probe the renderer publishes).
+    on(vm, e, "UnityEngine.ReflectionProbe", &["get_bounds_Injected", "INTERNAL_get_bounds"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let (offset, size) = props::with_fields(e, id, |f, _| {
+            let v = |k: &str, d: [f32; 3]| props::floats(props::field(f, k), 3).map_or(glam::Vec3::from(d), |v| glam::Vec3::new(v[0], v[1], v[2]));
+            (v("m_BoxOffset", [0.; 3]), v("m_BoxSize", [10.; 3]))
+        })?;
+        let center = { let w = e.world()?; w.world_matrix(w.transform_of(w.owner(id)?)?)?.transform_point3(offset) };
+        let b = super::mesh::bounds_value(e, vm, center, size.abs() * 0.5)?;
+        crate::native::math::put(vm, &a[1], b)?;
+        Ok(None)
+    });
+    // Probe positions are editor data a player build keeps only when
+    // serialized (`m_SourcePositions`); otherwise the array is empty.
+    on(vm, e, "UnityEngine.LightProbeGroup", &["get_probePositions"], 0, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let points = props::with_fields(e, id, |f, _| match props::field(f, "m_SourcePositions") {
+            Some(managed::Value::Array(v)) => v.iter().filter_map(|p| props::floats(Some(p), 3)).collect::<Vec<_>>(),
+            _ => Vec::new(),
+        })?;
+        let values = points.into_iter().map(|p| e.layouts.new_vec3(vm, glam::Vec3::new(p[0], p[1], p[2]))).collect::<R<Vec<_>>>()?;
+        let ty = e.managed_type(vm, "UnityEngine.Vector3")?;
+        Ok(Some(Value::Object(vm.new_array(ty, values)?)))
+    });
     // The forced level is kept (-1 releases it); level selection itself is
     // not applied by the renderer here.
     on(vm, e, LG, &["ForceLOD"], 1, false, |e, _, a| {
@@ -334,6 +402,49 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         })?;
         Ok(None)
     });
+    // Transform paths relative to the hierarchy root; recursive adds or
+    // removes the transform's descendants too.
+    fn mask_paths(e: &Engine, t: i32, recursive: bool) -> R<Vec<String>> {
+        let w = e.world()?;
+        let go = w.owner(t)?;
+        let mut root = w.transform_of(go)?;
+        while let Some(p) = w.tr(root)?.parent {
+            root = p;
+        }
+        let root_go = w.tr(root)?.go;
+        let path_of = |g: i32| -> R<String> {
+            let mut parts = Vec::new();
+            let mut cur = w.transform_of(g)?;
+            while cur != root {
+                parts.push(w.obj(w.tr(cur)?.go)?.name.clone());
+                cur = w.tr(cur)?.parent.ok_or_else(|| host("AvatarMask transform outside its root"))?;
+            }
+            parts.reverse();
+            Ok(parts.join("/"))
+        };
+        let gos = if recursive { w.hierarchy(go) } else { vec![go] };
+        let _ = root_go;
+        gos.into_iter().map(path_of).collect()
+    }
+    for (names, add) in [(&["AddTransformPath", "Internal_AddTransformPath"][..], true), (&["RemoveTransformPath", "Internal_RemoveTransformPath"][..], false)] {
+        on(vm, e, AM, names, 2, false, move |e, _, a| {
+            let id = me(e, a)?;
+            let t = e.world()?.id(&a[1])?;
+            let paths = mask_paths(e, t, crate::native::math::bool_arg(&a[2])?)?;
+            let mut list = elements(e, id)?;
+            if add {
+                for p in paths {
+                    if !list.iter().any(|(q, _)| *q == p) {
+                        list.push((p, 1.0));
+                    }
+                }
+            } else {
+                list.retain(|(q, _)| !paths.contains(q));
+            }
+            store_elements(e, id, &list)
+                .map(|_| None)
+        });
+    }
     // Feet IK needs both foot IK parts (mask entries 9 and 10).
     on(vm, e, AM, &["get_hasFeetIK"], 0, false, |e, _, a| {
         let id = me(e, a)?;

@@ -23,6 +23,12 @@ pub struct PackedFont {
 
 impl PackedFont {
     pub fn parse(text: &str) -> Result<Self> {
+        Self::parse_page(text, true)
+    }
+    /// Unpacked, straight RGBA page: the rectangle and advance still come from
+    /// the descriptor, but chnl=15 selects the image rather than one coverage plane.
+    pub fn parse_rgba(text: &str) -> Result<Self> { Self::parse_page(text, false) }
+    fn parse_page(text: &str, packed: bool) -> Result<Self> {
         ensure!(text.len() <= 1 << 20, "BMFont descriptor size");
         let mut font = Self {
             page: String::new(),
@@ -53,8 +59,8 @@ impl PackedFont {
                 "info" => font.size = n("size")?,
                 "common" => {
                     ensure!(
-                        n("pages")? == 1 && n("packed")? == 1,
-                        "BMFont requires one packed page"
+                        n("pages")? == 1 && n("packed")? == u32::from(packed),
+                        "unexpected BMFont packing or page count"
                     );
                     font.base = number("base")?;
                     font.line_height = n("lineHeight")?;
@@ -74,14 +80,14 @@ impl PackedFont {
                     let ch = scalar("id")?;
                     let channel = n("chnl")?;
                     ensure!(
-                        matches!(channel, 1 | 2 | 4 | 8),
+                        if packed { matches!(channel, 1 | 2 | 4 | 8) } else { channel == 15 },
                         "invalid BMFont coverage plane"
                     );
                     let g = Glyph {
                         texel: [n("x")?, n("y")?, n("width")?, n("height")?],
                         offset: [number("xoffset")?, number("yoffset")?],
                         advance: number("xadvance")?,
-                        plane: channel.trailing_zeros() as usize,
+                        plane: if packed { channel.trailing_zeros() as usize } else { 0 },
                     };
                     ensure!(
                         font.glyphs.insert(ch, g).is_none(),

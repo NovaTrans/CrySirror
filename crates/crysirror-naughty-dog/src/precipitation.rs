@@ -44,9 +44,19 @@ pub(crate) fn materials(rain:&[u8])->Result<Vec<u32>> {
 }
 
 impl Profile {
+    pub fn camera_matrices(packet:&mut [u8;1008],view:glam::Mat4,previous_view:glam::Mat4){
+        // The snow kernel at 0x41b0..0x42c8 takes a difference of positions
+        // in previous/current camera space without a perspective divide.
+        // 0x444c..0x4490 transforms the stretched point back to world and
+        // subtracts the original position. For zero motion the two maps
+        // must be inverses. Projection belongs only to the cull/RSX camera.
+        for (o,m) in [(128,view.inverse()),(192,previous_view),(256,view)] {
+            for(i,x) in m.to_cols_array().into_iter().enumerate(){packet[o+4*i..o+4*i+4].copy_from_slice(&x.to_be_bytes());}
+        }
+    }
     pub fn packet(&self,eye:Vec3,prior:Vec3,forward:Vec3,right:Vec3,time:f32,previous:f32)->[u8;1008]{
-        // PPU 0x85bdf0. Rows 128/192 are the current/previous view matrices,
-        // 256 carries the projection; bounded test uses a static camera initially.
+        // PPU 0x85bdf0 writes three affine transforms separately from the
+        // camera's culling planes. Fill them with camera_matrices before drawing.
         let mut p=[0u8;1008];
         for (i,x) in [(4,self.kind),(32,self.cells),(92,self.motion_enabled),(976,self.quads_per_cell)]{p[i..i+4].copy_from_slice(&x.to_be_bytes());}
         let mut put=|i:usize,x:f32|p[i..i+4].copy_from_slice(&x.to_be_bytes());
@@ -70,19 +80,19 @@ mod tests {
     let reader=MemoryAssetReader(eb.clone().into());let points=crate::water::RainCurve::from_elf(&reader)?.job_points();
     let s=Profile{enabled:true,material_index:7,kind:1,cells:4,quads_per_cell:11,min_distance:0.,quad:[0.04,0.02],size:3.,spacing:3.,direction:Vec3::new(0.3,-2.,0.5),speed:13.0000095,period:0.1,direction_scale:0.,curve_scale:1.,turbulence:0.5,random_scale:72.,texture_slots:32,motion_enabled:1,motion:[1.;5]};
     let e=Vec3::new(4.,2.,7.);
+    let view=glam::Mat4::look_to_rh(e,-Vec3::Z,Vec3::Y);
+    let vp=glam::Mat4::perspective_rh(60f32.to_radians(),16./9.,0.05,2000.)*view;
     let packet=|s:Profile,t|{let mut p=s.packet(e,e,-Vec3::Z,Vec3::X,t,t-1./60.);
-        let vp=glam::Mat4::perspective_rh(60f32.to_radians(),16./9.,0.05,2000.)*glam::Mat4::look_to_rh(e,-Vec3::Z,Vec3::Y);
-        for(i,x)in vp.to_cols_array().into_iter().enumerate(){p[256+4*i..260+4*i].copy_from_slice(&x.to_be_bytes());}p};
-    let run=|t|super::super::precip_spu::geometry(job,&points,&packet(s,t));
+        Profile::camera_matrices(&mut p,view,view);p};
+    let run=|t|super::super::precip_spu::geometry(job,&points,&packet(s,t),vp);
     let a=run(0.4)?;assert!(!a.is_empty());assert_eq!(a,run(0.4)?);assert_ne!(a,run(0.5)?);
     println!("original rain job emitted {} quads, first {:02x?}",a.len(),a[0]);
     let snow=Profile{kind:0,material_index:0,texture_slots:8,quads_per_cell:1,..s};
-    let b=super::super::precip_spu::geometry(job,&points,&packet(snow,0.4))?;
+    let b=super::super::precip_spu::geometry(job,&points,&packet(snow,0.4),vp)?;
     assert!(!b.is_empty());println!("original snow job emitted {} quads",b.len());Ok(())
  }
 }
 
-#[cfg(feature="runtime")]
 pub(crate) mod draw {
     use super::*;
     use crysirror_core::service::AssetReader;

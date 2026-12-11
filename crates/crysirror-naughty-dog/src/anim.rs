@@ -67,6 +67,8 @@ pub struct JointTrack {
 
 #[derive(Clone, Debug)]
 pub struct Clip {
+    /// ANIM +4 bit 1, the native additive flag (PPU 0x2ea370).
+    pub additive: bool,
     pub name: String,
     pub hierarchy: u32,
     pub frames: usize,
@@ -224,7 +226,7 @@ pub fn decode(p: &Loaded, payload: usize, name: &str, animated: usize) -> Result
         }
         _ => 0.,
     };
-    Ok(Clip { name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
+    Ok(Clip { additive: p.u32(payload + 4)? & 2 != 0, name: name.to_owned(), hierarchy: u32_at(4)?, frames, fps, phase_per_frame: f32::from_bits(u32_at(0x24)?), joints, root_speed, align, ap_reference, ankles, phase_frames: usize::from(u16_at(0x22)?), unsupported })
 }
 
 /// CD descriptors are *per work group*: the reference output buffer and
@@ -462,7 +464,7 @@ fn decode_joint_program(data: &[u8], animated: usize, frames: usize, base: usize
 /// quaternion (bit 1) and translation (bit 2), in that order. `walk` advances
 /// 0.0633 m per frame (1.9 m/s), `move` 4.0 m/s, `move^turn-180^move`
 /// turns 180°, `jump-long` drops 3.25 m over 6.98 m.
-fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)>> {
+pub(crate) fn raw_transforms(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat, Vec3)>> {
     let raw = p.ptr(payload + 0xc).ok()?;
     let count = p.u32(raw).ok()? as usize;
     if count > 64 {
@@ -491,9 +493,10 @@ fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)
         // The header is Q/S/T; each sample packs only the changing fields,
         // in S/Q/T order. Missing fields retain their header value.
         let default_q = quaternion(data)?;
+        let default_s = position(data + 16)?;
         let default_t = position(data + 28)?;
         if stride == 0 {
-            return Some(vec![(default_t, default_q); frames]);
+            return Some(vec![(default_t, default_q, default_s); frames]);
         }
         let samples = p.ptr(data + 88).ok()?;
         return (0..frames)
@@ -501,11 +504,16 @@ fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)
                 let record = samples + stride * k;
                 let rotation = if rotation_bytes == 0 { default_q } else { quaternion(record + scale_bytes)? };
                 let translation = if translation_bytes == 0 { default_t } else { position(record + scale_bytes + rotation_bytes)? };
-                Some((translation, rotation))
+                let scale = if scale_bytes == 0 { default_s } else { position(record)? };
+                Some((translation, rotation, scale))
             })
             .collect();
     }
     None
+}
+
+fn raw_channel(p: &Loaded, payload: usize, name: u32) -> Option<Vec<(Vec3, Quat)>> {
+    Some(raw_transforms(p,payload,name)?.into_iter().map(|(p,q,_)|(p,q)).collect())
 }
 
 /// The names of an `ANIM` payload's raw channels with their sample
@@ -710,6 +718,7 @@ mod tests {
 
     fn clip(rotations: [Quat; 2]) -> Clip {
         Clip {
+            additive: false,
             name: "lift".into(),
             hierarchy: 1,
             frames: 2,

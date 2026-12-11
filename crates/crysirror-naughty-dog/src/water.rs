@@ -10,6 +10,36 @@ use glam::Vec3;
 
 const RECORD: usize = 0x70;
 
+/// Native WaterDisp's base stream, before optional simulation displacement.
+/// The 40-byte disk record is not ten floats: positions are f32, while
+/// normals, current, detail UV and blend controls use three distinct scales.
+#[derive(Debug, Copy, Clone, PartialEq)]
+pub(crate) struct SurfaceVertex {
+    pub position: [f32;3],
+    pub normal: [f32;3],
+    pub tangent: [f32;3],
+    pub bitangent: [f32;3],
+    /// XY is signed flow times authored per-vertex magnitude. ZW are
+    /// unsigned mask factors with a denominator of 128 (not 255).
+    pub flow_mask: [f32;4],
+    pub primary_uv: [f32;2],
+    pub detail_uv: [f32;2],
+}
+impl SurfaceVertex {
+    pub fn unpack(bytes:&[u8;40], offset:[f32;3], uv_scale:f32)->Self {
+        let s=|i:usize|i16::from_be_bytes([bytes[i],bytes[i+1]]) as f32;
+        let pos:[f32;3]=std::array::from_fn(|j|f32::from_be_bytes(bytes[4*j..4*j+4].try_into().unwrap())+offset[j]);
+        let mag=u16::from_be_bytes([bytes[16],bytes[17]]) as f32/4096.;
+        Self {
+            position:pos, normal:[s(34)/16384.,s(36)/16384.,s(38)/16384.],
+            tangent:[1.,0.,0.], bitangent:[0.,0.,1.],
+            flow_mask:[s(12)/16384.*mag,s(14)/16384.*mag,bytes[26] as f32/128.,bytes[28] as f32/128.],
+            primary_uv:[pos[0]*uv_scale,pos[2]*uv_scale],
+            detail_uv:[s(30)/4096.,s(32)/4096.],
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Water {
     /// WATER_DATA +0x0c, not the scene mesh or spawner id (+0x04).
@@ -298,7 +328,7 @@ pub(crate) fn reflection_receivers(p:&Loaded, directory:&crate::package::Directo
             let normal=vec3(p,r+28)?.normalize_or_zero();
             if normal.length_squared()<0.99{continue;}
             let f=Fragment {positions,normals:vec![normal.to_array();nv],triangles,..Default::default()};
-            out.push(Mesh{fragments:vec![f],groups:vec![Group{material:mat,fragments:0..1}],instances:vec![glam::Mat4::IDENTITY.to_cols_array()],spheres:vec![],skinned:false,distance_lod:None});
+            out.push(Mesh{fragments:vec![f],groups:vec![Group{draw_flags:0,material:mat,fragments:0..1}],instances:vec![glam::Mat4::IDENTITY.to_cols_array()],spheres:vec![],skinned:false,placed_poses:Default::default(),light_ids:vec![],light_palettes:vec![],distance_lod:None});
         }
     }
     Ok(out)

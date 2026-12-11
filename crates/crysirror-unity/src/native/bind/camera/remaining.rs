@@ -147,6 +147,7 @@ fn matrix_array(e: &Engine, vm: &mut Runtime, m: [Mat4; 2]) -> R<Option<Value>> 
 }
 
 pub(super) fn install(vm: &mut Runtime, e: &Shared) {
+    install_misc(vm, e);
     // ---- Physical camera ----
     for names in [&["FocalLengthToFieldOfView", "FocalLengthToFOV"][..]] {
         on(vm, e, C, names, 2, true, |_, _, a| Ok(Some(Value::F32(focal_to_fov(f32_arg(&a[0])?, f32_arg(&a[1])?)))));
@@ -413,3 +414,82 @@ mod tests {
         assert!(m.abs_diff_eq(reference, 1e-4), "{m:?} vs {reference:?}");
     }
 }
+
+/// Defaults, scene override, cubemap rendering and editor-side queries.
+fn install_misc(vm: &mut Runtime, e: &Shared) {
+    fn me(e: &Engine, a: &[Value]) -> R<i32> {
+        e.world()?.id(&a[0])
+    }
+    on(vm, e, C, &["GetCameraBufferWarnings"], 0, false, |_, vm, _| {
+        let ty = vm.builtin("System.String");
+        Ok(Some(Value::Object(vm.new_array(ty, Vec::new())?)))
+    });
+    on(vm, e, C, &["INTERNAL_CALL_ResetFieldOfView"], 1, true, |e, _, a| {
+        let id = me(e, a)?;
+        props::update_fields(e, id, |f| props::set_field(f, "field of view", crate::managed::Value::Float(60.0)))?;
+        Ok(None)
+    });
+    // Camera.Reset: the component's default settings.
+    on(vm, e, C, &["Reset"], 0, false, |e, _, a| {
+        use crate::managed::Value as F;
+        let id = me(e, a)?;
+        props::update_fields(e, id, |f| {
+            for (k, v) in [
+                ("field of view", F::Float(60.0)),
+                ("near clip plane", F::Float(0.3)),
+                ("far clip plane", F::Float(1000.0)),
+                ("orthographic", F::Bool(false)),
+                ("orthographic size", F::Float(5.0)),
+                ("m_Depth", F::Float(0.0)),
+                ("m_ClearFlags", F::Int(1)),
+                ("m_BackGroundColor", F::Floats(vec![0.192_156_9, 0.301_960_8, 0.474_509_8, 0.0])),
+                ("m_NormalizedViewPortRect", F::Floats(vec![0.0, 0.0, 1.0, 1.0])),
+                ("m_CullingMask", F::Int(-1)),
+            ] {
+                props::set_field(f, k, v);
+            }
+            f.0.retain(|(k, _)| !k.starts_with("crysirror.worldToCamera") && !k.starts_with("crysirror.projection"));
+        })?;
+        Ok(None)
+    });
+    // The scene a camera renders (editor preview scenes): kept for scripts.
+    for (names, arity) in [(&["get_scene_Injected", "INTERNAL_get_scene"][..], 1usize)] {
+        on(vm, e, C, names, arity, false, |e, vm, a| {
+            let id = me(e, a)?;
+            let h = props::get_num(e, id, "crysirror.scene", 0.0)? as i32;
+            let v = crate::native::bind::text::make_struct(e, vm, "UnityEngine.SceneManagement.Scene", &[("m_Handle", Value::I32(h))])?;
+            put(vm, &a[1], v)?;
+            Ok(None)
+        });
+    }
+    on(vm, e, C, &["set_scene_Injected", "INTERNAL_set_scene"], 1, false, |e, vm, a| {
+        let id = me(e, a)?;
+        let v = crate::native::math::deref(vm, &a[1])?;
+        let h = crate::native::bind::extras::get_field(vm, &v, "m_Handle")?.as_i32()?;
+        props::update_fields(e, id, |f| props::set_field(f, "crysirror.scene", crate::managed::Value::Int(i64::from(h))))?;
+        Ok(None)
+    });
+    on(vm, e, C, &["IsFiltered"], 1, false, |_, _, _| Ok(boolean(true)));
+    // The local-space aim direction of a camera is its forward axis.
+    on(vm, e, C, &["GetLocalSpaceAim_Injected"], 1, false, |e, vm, a| {
+        let v = e.layouts.new_vec3(vm, glam::Vec3::Z)?;
+        put(vm, &a[1], v)?;
+        Ok(None)
+    });
+    // Scripted camera rendering into cubemaps needs device rendering of
+    // the scene, which scripts cannot read back here: unsupported (false).
+    for (name, arity) in [("Internal_RenderToCubemapRT", 2usize), ("Internal_RenderToCubemapTexture", 2), ("RenderToCubemapImpl", 2), ("RenderToCubemapEyeImpl", 3)] {
+        on(vm, e, C, &[name], arity, false, |e, _, _| {
+            static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+            if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                e.warn("Camera.RenderToCubemap is not supported: scene rendering is not read back into textures");
+            }
+            Ok(boolean(false))
+        });
+    }
+    // 2017.4 target-buffer forms; device buffers are not separate here.
+    on(vm, e, C, &["SetTargetBuffersImpl", "SetTargetBuffersMRTImpl"], 2, false, |_, _, _| Ok(None));
+    // Scriptable render pipelines are not available.
+    on(vm, e, C, &["GetCullingParameters_Internal"], 4, true, |_, _, _| Ok(boolean(false)));
+}
+

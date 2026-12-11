@@ -16,6 +16,40 @@ pub struct NamedKey {
 }
 
 impl Runtime {
+    /// Pin `object` under a new pinned GC handle: the handle and the native
+    /// address of the object's data (first element of an array).
+    pub fn pin_gc_object(&mut self, object: ObjectRef) -> Result<(isize, isize)> {
+        let layout = self.gc_object_layout(object)?;
+        let id = self.heap.allocate_gc_handle(crate::heap::GcHandleKind::Pinned, Some(object), Some(layout))?;
+        let address = self.heap.gc_handle_address(id)?;
+        Ok((id, address))
+    }
+
+    /// Release a GC handle made by [`Runtime::pin_gc_object`].
+    pub fn free_gc_handle(&mut self, handle: isize) -> Result<()> {
+        self.heap.free_gc_handle(handle)
+    }
+
+    /// The field a `System.Reflection.FieldInfo` object reflects.
+    pub fn field_of_object(&self, value: &Value) -> Result<Option<FieldHandle>> {
+        let Value::Object(object) = value else { return Ok(None) };
+        Ok(match self.heap.get(*object)? {
+            ObjectData::Reflection { target: RuntimeToken::Field(f), .. } => Some(f.clone()),
+            _ => None,
+        })
+    }
+
+    /// Byte offset of `field` in the native layout of its reference-free
+    /// declaring type (`None` when that type holds references).
+    pub fn field_native_offset(&mut self, field: &FieldHandle) -> Result<Option<usize>> {
+        if self.type_contains_references(&field.owner, &mut HashSet::default())? {
+            return Ok(None);
+        }
+        let layout = self.reference_free_value_layout(&field.owner)?;
+        let crate::heap::NativeValueKind::Fields(fields) = &layout.kind else { return Ok(None) };
+        Ok(fields.iter().find(|(f, _, _)| f.assembly == field.assembly && f.token == field.token).map(|(_, offset, _)| *offset))
+    }
+
     /// Bind every overload of `type_name::name` with `arity` parameters that
     /// has no exact [`Runtime::bind`] binding.
     pub fn bind_named(

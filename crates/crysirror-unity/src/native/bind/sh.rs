@@ -17,7 +17,7 @@ use std::f32::consts::PI;
 
 const CHANNELS: [&str; 3] = ["shr", "shg", "shb"];
 
-fn read(vm: &Runtime, v: &Value) -> R<[f32; 27]> {
+pub(crate) fn read(vm: &Runtime, v: &Value) -> R<[f32; 27]> {
     let mut out = [0f32; 27];
     for (c, prefix) in CHANNELS.iter().enumerate() {
         for i in 0..9 {
@@ -58,6 +58,15 @@ pub(crate) fn add_directional(sh: &mut [f32; 27], d: Vec3, color: [f32; 3]) {
             sh[ch * 9 + i] += c * b;
         }
     }
+}
+
+/// The seven per-object shader constants (`unity_SHAr/Ag/Ab`,
+/// `unity_SHBr/Bg/Bb`, `unity_SHC`) of the ShadeSH9 form above.
+pub(crate) fn shader_constants(sh: &[f32; 27]) -> [[f32; 4]; 7] {
+    let c = |ch: usize, i: usize| sh[ch * 9 + i];
+    let a = |ch| [c(ch, 3), c(ch, 1), c(ch, 2), c(ch, 0) - c(ch, 6)];
+    let b = |ch| [c(ch, 4), c(ch, 5), 3.0 * c(ch, 6), c(ch, 7)];
+    [a(0), a(1), a(2), b(0), b(1), b(2), [c(0, 8), c(1, 8), c(2, 8), 1.0]]
 }
 
 pub(crate) fn evaluate(sh: &[f32; 27], n: Vec3) -> [f32; 3] {

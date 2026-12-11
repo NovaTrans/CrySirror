@@ -70,6 +70,21 @@ fn transform(w: &World, value: &Value) -> R<Option<i32>> {
     Ok(id)
 }
 
+/// The job struct type of a job reflection-data handle.
+pub(crate) fn reflection_type(e: &Engine, handle: isize) -> R<crysirror_dotnet::clr::TypeHandle> {
+    schedule::reflection_type(e, handle)
+}
+
+/// Run a job reflection's producer on job data at `address`.
+pub(crate) fn run_producer(e: &Engine, vm: &mut Runtime, handle: isize, address: usize, arg0: isize, arg1: isize) -> R<()> {
+    schedule::run_producer(e, vm, handle, address, arg0, arg1)
+}
+
+/// Complete every scheduled job.
+pub(crate) fn complete_all(e: &Engine, vm: &mut Runtime) -> R<()> {
+    schedule::flush(e, vm)
+}
+
 pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     schedule::install(vm, e);
     transform::install(vm, e);

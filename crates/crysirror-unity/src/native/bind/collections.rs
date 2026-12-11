@@ -34,6 +34,18 @@ fn count(v: &Value) -> R<usize> {
     usize::try_from(n).map_err(|_| host("invalid Unity native byte count"))
 }
 
+/// Copies `bytes` into a new Persistent native allocation (released by the
+/// game through `UnsafeUtility.Free`, as player-allocated NativeArray
+/// results are).
+pub(crate) fn persistent_bytes(e: &crate::native::Engine, vm: &mut Runtime, bytes: &[u8]) -> crate::native::R<usize> {
+    let address = vm.allocate_domain_storage(bytes.len().max(1), 16)?;
+    vm.write_native(address, bytes)?;
+    let mut allocations = lock(&e.collection_memory, "Unity allocations")?;
+    allocations.labels.try_reserve(1).map_err(|_| host("Unity allocation table exhausted"))?;
+    allocations.labels.insert(address, PERSISTENT);
+    Ok(address)
+}
+
 pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     const TY: &str = "Unity.Collections.LowLevel.Unsafe.UnsafeUtility";
     for owner in [TY, "UnityEngine.UnsafeUtility"] {
@@ -113,6 +125,62 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
             Ok(None)
         },
     );
+    // Pinning hands out the object's data address under a pinned GC handle.
+    for (name, owner) in [("PinGCObjectAndGetAddress", TY), ("PinSystemArrayAndGetAddress", TY), ("PinSystemObjectAndGetAddress", TY)] {
+        on(vm, engine, owner, &[name], 2, true, |_, vm, a| {
+            let (handle, address) = vm.pin_gc_object(a[0].as_object()?)?;
+            crate::native::math::put(vm, &a[1], Value::I64(handle as i64))?;
+            Ok(Some(Value::NativeInt(address)))
+        });
+    }
+    on(vm, engine, TY, &["ReleaseGCObject"], 1, true, |_, vm, a| {
+        vm.free_gc_handle(a[0].as_i64()? as isize)?;
+        Ok(None)
+    });
+    // The pointer stored is the pinned object's address; the pin is kept.
+    on(vm, engine, TY, &["CopyObjectAddressToPtr"], 2, true, |_, vm, a| {
+        let (_, address) = vm.pin_gc_object(a[0].as_object()?)?;
+        vm.write_native(a[1].as_native_int()? as usize, &(address as usize).to_le_bytes())?;
+        Ok(None)
+    });
+    for (name, header) in [("GetFieldOffsetInStruct", 0usize), ("GetFieldOffsetInClass", 2 * std::mem::size_of::<usize>())] {
+        on(vm, engine, TY, &[name], 1, true, move |_, vm, a| {
+            let f = vm.field_of_object(&a[0])?.ok_or_else(|| host("GetFieldOffset requires a FieldInfo"))?;
+            let offset = vm.field_native_offset(&f)?.ok_or_else(|| host("field offset of a type with managed references"))?;
+            Ok(Some(Value::I32((offset + header) as i32)))
+        });
+    }
+    on(vm, engine, TY, &["IsUnmanaged", "IsValidNativeContainerElementType"], 1, true, |_, vm, a| {
+        let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("IsUnmanaged requires a type"))?;
+        Ok(Some(Value::I32(i32::from(vm.value_type_handle(&ty)? && vm.is_reference_free(&ty)?))))
+    });
+    for owner in [TY, "UnityEngine.UnsafeUtility"] {
+        on(vm, engine, owner, &["LogError"], 3, true, |e, vm, a| {
+            let msg = if a[0].is_null() { String::new() } else { crate::native::text(vm, &a[0])? };
+            let file = if a[1].is_null() { String::new() } else { crate::native::text(vm, &a[1])? };
+            e.warn(format!("{msg} ({file}:{})", a[2].as_i32()?));
+            Ok(None)
+        });
+    }
+    on(vm, engine, "UnityEngine.UnsafeUtility", &["SizeOfStruct"], 1, true, |_, vm, a| {
+        let ty = vm.type_of_object(&a[0])?.ok_or_else(|| host("SizeOfStruct requires a type"))?;
+        Ok(Some(Value::I32(vm.unmanaged_size(&ty)?.unwrap_or(0) as i32)))
+    });
+    // AtomicSafetyHandle is the editor's container safety system; the
+    // player has no checks: handles are created valid and checks pass.
+    const ASH: &str = "UnityEngine.AtomicSafetyHandle";
+    on(vm, engine, ASH, &["Create_Injected"], 1, true, |e, vm, a| {
+        static NEXT: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0x4153_0000);
+        let node = NEXT.fetch_add(16, std::sync::atomic::Ordering::Relaxed);
+        let v = super::text::make_struct(e, vm, ASH, &[("versionNode", Value::NativeInt(node)), ("version", Value::I32(1))])?;
+        crate::native::math::put(vm, &a[0], v)?;
+        Ok(None)
+    });
+    on(vm, engine, ASH, &[
+        "Release_Injected", "CheckDeallocateAndThrow_Injected", "CheckGetSecondaryDataPointerAndThrow_Injected",
+        "CheckReadAndThrowNoEarlyOut_Injected", "CheckWriteAndBumpSecondaryVersion_Injected", "CheckWriteAndThrowNoEarlyOut_Injected",
+        "EnforceAllBufferJobsHaveCompletedAndRelease_Injected", "PrepareUndisposable", "UseSecondaryVersion",
+    ], 1, true, |_, _, _| Ok(None));
     on(vm, engine, TY, &["MemCmp"], 3, true, |_, vm, a| {
         let (left, right, length) = (
             a[0].as_native_int()? as usize,
