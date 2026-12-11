@@ -55,13 +55,16 @@ record form and refuses every effect it has not recovered
 ## Rewritten title scene
 
 Since 02.10g/h (design §02.10.8) the four `0x37` engine-entry bodies hand off
-to an adapter-owned scene manager. The `title` handoff shows the
+to an adapter-owned scene manager, keyed by the staged name operand (command
+28, 0x40E489, reads `arg1`; 0x44AA64 only advances the pc). The `title`
+handoff shows the
 **rewritten title scene — not a restoration** ([`title_scene`](src/title_scene.rs)): the
 six readable `Graphics.bsa` `system/title/title_menu_*.bsg` entries name the
 items, the captions are the adapter's own string table (开始/读取/设置/博物馆/
 开场/退出), the background decodes from `system/title/title_base.bsg` and draws
-through the shared `Visual::Sprite`, and 开始 enters the Game scene at
-`prologue`. `opening` is a named skip; `staffroll`/`map_main` stay named `Open`
+through the shared `Visual::Sprite`, and the title confirm resumes the script at the title
+handoff's recorded continuation (the `opening` body). `opening` is a named skip
+that continues at its own continuation; `staffroll`/`map_main` stay named `Open`
 (`SATD-bishop-entry-rewrite`, `SATD-bishop-title-scene`). The layout, order,
 wording, input and behaviour are the rewrite's own; nothing here reconstructs
 the retail title UI.
@@ -78,19 +81,28 @@ dump recovered the interpreter (design §02.10.9.6: `CScript::Fetch` VA
 (`0x0C`–`0x11`) read `>` `<` `>=` `<=` `!=` `==` from the handler's setcc
 bodies; the arithmetic/logic family (`0x13`–`0x19`/`0x3A`–`0x3C`) computes
 into `temp[destTemp]`; `0x1A`/`0x3D` are neg/not; `0x05`/`0x06` branch on
-`temp[0]`; and `0x12` source kind 5 reads the temp file. Each executed
-definition notes its site once (`diagnostics.game_execution_notes`). The
-compact commands stay recorded no-ops (the runtime command table is recovered
-only at the opcode→vtable level), and every form outside the table keeps its
-named stop; so do unset variables/temp cells and the native `idiv` fault cases
-(`SATD-bishop-game-execution`).
+`temp[0]`; and `0x12` source kind 5 reads the temp file. Since the
+2026-12-10 batch the select family also runs: `0x33` stages one option and
+`0x34` surfaces the menu and waits, the pick is written through the
+container's API-variable alias table (id 1000 → `#select_type` in the
+sample), and the script-variable file starts from the measured engine state
+(cell 0 `#day` `-1`, every other cell `0`), so a variable the program never
+writes reads as `0` (`SATD-bishop-select-family`,
+`SATD-bishop-variable-init`). Each executed definition notes its site once
+(`diagnostics.game_execution_notes`). The compact commands stay recorded
+no-ops (the runtime command table is recovered only at the opcode→vtable
+level), and every form outside the table keeps its named stop; so do unset
+temp cells, null variables a restored session carries, and the native `idiv`
+fault cases (`SATD-bishop-game-execution`).
 
-Read-only retail evidence (`BISHOP_CENSUS_GAME`, 2026-12-09): the flow from
-`prologue` crosses `main` → `morning` → `L07_001`'s seven lines → `L02_000`'s
-first line (one scene crossing, 8 lines, 421 notes) and stops at `#idea`
-unset (pc 0x1b05) — the named stop design §02.10.9.4 predicted. The seven
-`L07_001` lines still lead into the next story segment, so the rewrite's
-execution face is pinned by the `bishop_game_execution_*` tests and the gated
+Read-only retail evidence (`BISHOP_CENSUS_GAME`, re-run 2026-12-10): the flow
+from `prologue` crosses `main` → `morning` → `L07_001`'s seven lines →
+`L02_000`'s first line (one scene crossing, 8 lines, 441 notes), and the
+6,000-step continuation reaches no named stop — the 2026-12-09 stop at
+`#idea` unset (pc 0x1b05) disappeared with the measured variable-file start
+(`#idea = 0 > 0` now evaluates). The seven `L07_001` lines still lead into
+the next story segment, so the rewrite's execution face is pinned by the
+`bishop_game_execution_*` tests and the gated
 `bishop_retail_game_flow_crosses_a_scene`; the retail scene selection itself
 is still not reconstructed.
 

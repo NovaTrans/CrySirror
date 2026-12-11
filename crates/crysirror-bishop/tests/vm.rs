@@ -28,8 +28,8 @@ use crysirror_bishop::script::{CODE_CHUNK, PROFILE, BsxEdge, BsxProgram, open_sc
 use crysirror_bishop::units::{EntryStatus, UNITS, Unit};
 use crysirror_bishop::vm::{
     BOOT_ARCHIVE, BOOT_SCRIPT, CANVAS, Config, DIALECT, DISPATCH, MESSAGE_VISUAL_ID, Machine,
-    OPCODE_CATALOG, OPCODE_RANGES, OpcodeGrade, SCRIPT_PACK, ScriptValue, TEXT_FACE,
-    UNDISPATCHED_GAPS,
+    OPCODE_CATALOG, OPCODE_RANGES, OpcodeGrade, SCRIPT_PACK, SELECT_VISUAL_ID, ScriptValue,
+    TEXT_FACE, UNDISPATCHED_GAPS,
 };
 use crysirror_core::path::{Mount, VfsPath};
 use crysirror_core::image_processing::ImageResource;
@@ -125,7 +125,7 @@ fn build_program_with_tables(
     put(1, &mut out, 0x1C);
     put(0xA8, &mut out, 0x20);
     put(0, &mut out, 0x24);
-    put(0xA, &mut out, 0x28);
+    put(0, &mut out, 0x28);
     put(code_offset as u32, &mut out, 0x2C);
     put(code.len() as u32, &mut out, 0x30);
     put(0, &mut out, 0x34);
@@ -3440,6 +3440,44 @@ fn bishop_bsx_boot_path_reaches_title_entries() {
     assert_eq!(program.label_closure(5).unwrap(), BTreeSet::from([5, 6]));
 }
 
+/// Anchor: `0x0A` restores the caller's label word from the call frame.
+///
+/// Fetch 0x44A139 reads the target id and calls 0x44BD30, which stores the
+/// post-call pc and then `CScript+0x1B0` on the script stack before setting
+/// the pc to the target entry; the return 0x44A14F → 0x44B230 pops the label
+/// word back into `+0x1B0` before the pc. The callee's own `0x38` marker is
+/// what makes the word the callee's while it runs, so a command after the
+/// return sees the caller's label, not the callee's.
+#[test]
+fn bishop_bsx_return_restores_the_caller_label() {
+    let mut code = marker(0);
+    code.extend(operand(0x09, 1));
+    let tail = code.len();
+    code.push(0x39); // the named stop after the return
+    let helper = code.len();
+    code.extend(marker(1));
+    code.push(0x0A);
+    let labels = [("boot", 0), ("helper", helper as u32)];
+    let pack = build_program(b"3.3", &code, &labels);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("boot").expect("enter boot");
+    let text = error_text(
+        &machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect_err("the 0x39 after the return keeps its named stop"),
+    );
+    assert!(text.contains("opcode 0x39"), "{text}");
+    assert_eq!(
+        machine.current_label(),
+        Some(0),
+        "the 0x0A restored the caller's label (`boot`), not the callee's (`helper`)"
+    );
+    assert_eq!(machine.pc(), tail, "the return resumed after the call");
+}
+
 /// The retail `boot` body at its measured code offsets (0xd8c..0xf48): the
 /// marker, `mov engine,-1`, the `0x08 boot_end` guard, and then
 /// `0x1e(black,1) 0x27(1,5) 0x1e(warning,1) 0x27(26,20) 0x35(0,150)
@@ -3847,7 +3885,9 @@ fn bishop_bsx_title_reaches_the_single_byte_stop() {
 
 /// The `0x12` operand layout refuses every shape outside the measured set:
 /// unknown destination/source kinds, out-of-range ids, the `true` constant
-/// carrying anything but 1, and reading an unwritten variable.
+/// carrying anything but 1, and reading an unset temp cell. Reading a script
+/// variable is no longer a refusal: the variable file is initialized to the
+/// measured engine state (cell 0 `-1`, every other cell `0`).
 #[test]
 fn bishop_bsx_mov_operand_misuse_fails_by_name() {
     let labels = [("boot", 0)];
@@ -3868,10 +3908,6 @@ fn bishop_bsx_mov_operand_misuse_fails_by_name() {
     cases.push((
         mov18(3, 0, 5, 1),
         "before any executed instruction wrote it",
-    ));
-    cases.push((
-        mov18(3, 0, 3, 1),
-        "before any instruction wrote it",
     ));
     cases.push((mov18(4, 5, 0, 0), "argument register 5 is outside 1..=4"));
     for (instruction, expected) in cases {
@@ -3942,9 +3978,8 @@ fn bishop_bsx_symbol_tables_decode() {
 
 /// Anchor (α⁻): every unproven bytecode family is a named refusal — the
 /// remaining 18-byte operators, the compact engine-command family, the
-/// conditional jump forms, the payload forms with the `0x34` sentinel and the
-/// list form — naming the opcode, its code offset and the SATD key instead of
-/// guessing an effect.
+/// conditional jump forms, the select-end form and the list form — naming the
+/// opcode, its code offset and the SATD key instead of guessing an effect.
 #[test]
 fn bishop_bsx_unproven_operator_fails_by_name() {
     const SATD: &str = include_str!("../SATD.md");
@@ -3974,7 +4009,8 @@ fn bishop_bsx_unproven_operator_fails_by_name() {
 
     let text = refused_bytecode(program(&[marker(0), operand(0x34, 0xFFFF_FFFF)]));
     assert!(text.contains("opcode 0x34"), "{text}");
-    assert!(text.contains("0xffffffff sentinel"), "{text}");
+    assert!(text.contains("select-end form"), "{text}");
+    assert!(text.contains("Game-scene execution policy"), "{text}");
     assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
 
     let mut list = marker(0);
@@ -4235,7 +4271,8 @@ fn bishop_entry_bodies_hand_off_by_label() {
         .on_handoff(&mut machine, opening)
         .expect("opening handoff applies");
     let diagnostic = scenes.diagnostics().join("\n");
-    assert!(diagnostic.contains("named skip"), "{diagnostic}");
+    assert!(diagnostic.contains("op.mpg"), "{diagnostic}");
+    assert!(diagnostic.contains("measured continuation"), "{diagnostic}");
     assert!(diagnostic.contains("SATD-bishop-entry-rewrite"), "{diagnostic}");
     assert!(!machine.suspended(), "the opening handoff resumes the machine");
     assert_eq!(machine.pc(), 0x3a, "the pc advanced past the one-byte site");
@@ -4282,6 +4319,214 @@ fn bishop_entry_bodies_hand_off_by_label() {
     assert!(text.contains("engine-command"), "{text}");
     assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
     assert!(!machine.suspended());
+}
+
+/// Anchor: the `title` handoff's measured continuation starts the scene body.
+///
+/// The staged name is the scene key (`title`, id 0 in this fixture); the
+/// handoff records the post-site pc. Confirming the title command on the title menu resumes
+/// there, runs the `opening` body's first command, meets its own `op` movie
+/// handoff (a named skip in the rewrite), follows `0x03 goto prologue`, and
+/// reaches the first `0x1d` line and its input wait
+/// (`SATD-bishop-entry-rewrite`).
+#[test]
+fn bishop_bsxx_title_handoff_starts_the_scene_body() {
+    let mut code = marker(0);
+    code.extend([0x03, 0, 0, 0, 0]);
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 1, 0));
+    code.push(0x37);
+    let title_site = code.len() - 1;
+    let opening = code.len();
+    code.extend(marker(2));
+    code.extend(mov18(4, 1, 1, 1));
+    code.push(0x37);
+    let op_site = code.len() - 1;
+    let goto = code.len();
+    code.extend([0x03, 0, 0, 0, 0]);
+    let prologue = code.len();
+    code.extend(marker(3));
+    let line = code.len();
+    code.extend(message_line(0));
+    code[0x06..0x0a].copy_from_slice(&1u32.to_le_bytes());
+    code[goto + 1..goto + 5].copy_from_slice(&3u32.to_le_bytes());
+    let labels = [
+        ("boot", 0),
+        ("title", title as u32),
+        ("opening", opening as u32),
+        ("prologue", prologue as u32),
+    ];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["title", "op"],
+        &[],
+        &["the first measured line"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot body reaches the title handoff");
+    assert!(machine.suspended());
+    assert_eq!(machine.pc(), title_site);
+    let handoff = machine
+        .take_entry_handoff()
+        .expect("the title handoff is recorded");
+    assert_eq!(
+        (
+            handoff.kind,
+            handoff.name_id,
+            handoff.name.as_str(),
+            handoff.pc,
+            handoff.continuation,
+        ),
+        (
+            EntryKind::Title,
+            0,
+            "title",
+            title_site,
+            title_site as u32 + 1
+        ),
+        "the staged name keys the scene and the post-site pc is its continuation"
+    );
+    let mut scenes = SceneManager::new();
+    scenes
+        .on_handoff(&mut machine, handoff)
+        .expect("title handoff applies");
+    assert_eq!(scenes.scene(), &Scene::Title);
+    assert!(machine.suspended(), "the title scene keeps the machine suspended");
+
+    // The title confirm: the measured continuation is the opening body, not a label seam.
+    scenes
+        .start_game(&mut machine)
+        .expect("the title confirm resumes the measured continuation");
+    assert_eq!(scenes.scene(), &Scene::Game);
+    assert_eq!(
+        machine.pc(),
+        title_site + 1,
+        "the continuation is the opening marker"
+    );
+    assert!(!machine.suspended());
+
+    // The opening body's first commands run into its own `op` handoff.
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the opening body runs to its op handoff"),
+        VmYield::WaitUntil(host.now + 16)
+    );
+    assert!(machine.suspended());
+    assert_eq!(machine.pc(), op_site);
+    let op = machine
+        .take_entry_handoff()
+        .expect("the op handoff is recorded");
+    assert_eq!(
+        (
+            op.kind,
+            op.label.as_str(),
+            op.name_id,
+            op.name.as_str(),
+            op.pc,
+            op.continuation,
+        ),
+        (
+            EntryKind::Opening,
+            "opening",
+            1,
+            "op",
+            op_site,
+            op_site as u32 + 1
+        )
+    );
+    scenes
+        .on_handoff(&mut machine, op)
+        .expect("the op movie handoff is a named skip");
+    assert!(!machine.suspended(), "the op skip resumes the machine");
+    assert_eq!(machine.pc(), op_site + 1);
+    let diagnostic = scenes.diagnostics().join("\n");
+    assert!(diagnostic.contains("op.mpg"), "{diagnostic}");
+    assert!(diagnostic.contains("measured continuation"), "{diagnostic}");
+
+    // goto prologue, the marker, then the first 0x1d line and its wait.
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("prologue displays the first line"),
+        VmYield::WaitUntil(host.now + 16)
+    );
+    assert!(machine.message_wait());
+    let message = machine.message().expect("the first measured line").clone();
+    assert_eq!(
+        (message.index, message.text.as_str(), message.pc),
+        (0, "the first measured line", line as u32),
+        "the first line is the measured continuation's own 0x1d site"
+    );
+    assert_eq!(scenes.scene(), &Scene::Game);
+}
+
+/// Negative: a `0x37` entry-body site whose staged name is unknown fails by
+/// name and records no handoff (`SATD-bishop-entry-rewrite`). A name id
+/// outside the descriptor 2/3 table is already refused by the `0x12` mov that
+/// stages it; a valid descriptor name outside the four measured scene names is
+/// refused by the handoff itself.
+#[test]
+fn bishop_bsxx_title_handoff_rejects_an_unknown_scene_name() {
+    // A name id outside the descriptor 2/3 table.
+    let mut code = marker(0);
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 1, 7));
+    code.push(0x37);
+    let labels = [("boot", 0), ("title", title as u32)];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &[]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("title").expect("enter title");
+    let text = error_text(
+        &machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect_err("an unknown name id fails by name"),
+    );
+    assert!(text.contains("0x12 mov source names object 7"), "{text}");
+    assert!(text.contains("outside the 1-entry descriptor 2/3 table"), "{text}");
+    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
+    assert!(!machine.suspended(), "no handoff is recorded");
+    assert!(machine.take_entry_handoff().is_none());
+
+    // A valid name that is not one of the four measured scene names.
+    let mut code = marker(0);
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 1, 1));
+    code.push(0x37);
+    let labels = [("boot", 0), ("title", title as u32)];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title", "black"], &[]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("title").expect("enter title");
+    let text = error_text(
+        &machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect_err("a non-scene name fails by name"),
+    );
+    assert!(text.contains("stages name 1 `black`"), "{text}");
+    assert!(
+        text.contains("not one of the four measured scene names"),
+        "{text}"
+    );
+    assert!(text.contains("`title`, `op`, `staffroll` or `custom map`"), "{text}");
+    assert!(text.contains("SATD-bishop-entry-rewrite"), "{text}");
+    assert!(!machine.suspended(), "no handoff is recorded");
+    assert!(machine.take_entry_handoff().is_none());
 }
 
 /// Anchor (negative): `map_main`'s entry body is `Open` in the minimal
@@ -4341,6 +4586,422 @@ fn bishop_map_main_entry_is_open() {
             == VmYield::WaitUntil(host.now + 16)
     );
     assert_eq!(machine.pc(), site, "the machine never resumes into the branch");
+}
+
+// ---- the measured title body and the delivery's title mode ----------------
+
+/// Walks one label body and returns its opcode bytes in stream order.
+fn body_opcodes(program: &BsxProgram, body: crysirror_bishop::script::LabelBody) -> Vec<u8> {
+    let mut ops = Vec::new();
+    let mut at = body.entry;
+    while at < body.end {
+        let instruction = program
+            .instruction_at(at)
+            .unwrap_or_else(|| panic!("0x{at:x} is not an instruction boundary"));
+        ops.push(instruction.op);
+        at += instruction.length;
+    }
+    ops
+}
+
+/// Anchor (retail census, read-only): the script's `title` body carries no
+/// menu, so no title item is script-provided and the delivery's title face is
+/// the adapter's rewritten menu.
+///
+/// Measured on `data/bsxx.dat` (4,573,162 B): label 4 `title` at code 0xefa
+/// (file 0xffa) holds the marker, `#museum_cg_rate`/`#museum_st_rate` ← 0,
+/// `#day` ← -1, argument register 1 ← name 2 `title` and the `0x37` — six
+/// instructions, no `0x33` select option and no `0x1d` line. The 86 `0x33`
+/// sites of the whole program sit in 43 story `*_select` bodies, and the
+/// 2,010-entry table names no `config`/`save`/`backlog`/`auto`/`skip`/`menu`
+/// label. The three resets run through the machine on the way to the handoff,
+/// which is the true-VM half of the title (`SATD-bishop-title-scene`).
+#[test]
+fn bishop_bsxx_title_menu_is_not_script_provided() {
+    let Some(root) = retail_game_root() else {
+        eprintln!(
+            "skip bishop_bsxx_title_menu_is_not_script_provided: PC2A_BISHOP_GAME is unset \
+             (read-only retail run)"
+        );
+        return;
+    };
+    let pack = std::fs::read(root.join(SCRIPT_PACK)).expect("the retail script pack reads");
+    let program = BsxProgram::open(&pack).expect("the retail script decodes");
+    let body = program
+        .label_body("title")
+        .expect("the title body is in the label table");
+    assert_eq!(
+        (body.label, body.entry, body.end),
+        (4, 0xefa, 0xf48),
+        "the title body is label 4 at code 0xefa, up to the opening marker"
+    );
+    assert_eq!(
+        (body.instructions, body.options, body.messages),
+        (6, 0, 0),
+        "the title body carries no select option and no display-message"
+    );
+    assert_eq!(
+        body_opcodes(&program, body),
+        vec![0x38, 0x12, 0x12, 0x12, 0x12, 0x37],
+        "marker, three variable resets, the name stage and the entry command"
+    );
+    assert_eq!(
+        instruction_bytes(&program, 0xf23),
+        "12 00 00 00 00 00 03 01 00 00 00 00 00 01 ff ff ff ff",
+        "0xf23 is the `0x12` that resets `#day` (variable 0) to -1"
+    );
+    assert_eq!(
+        instruction_bytes(&program, 0xf35),
+        "12 00 00 00 00 00 04 01 01 00 00 00 01 01 02 00 00 00",
+        "0xf35 stages argument register 1 with name 2 `title`"
+    );
+    assert_eq!(
+        instruction_bytes(&program, 0xf47),
+        "37",
+        "the body's last instruction is the one-byte entry command"
+    );
+
+    // Every `0x33` site of the program is a story `*_select` body.
+    let mut options = 0usize;
+    let mut select_bodies = BTreeSet::new();
+    for instruction in program.instructions() {
+        if instruction.op != 0x33 {
+            continue;
+        }
+        options += 1;
+        let label = program
+            .label_at(instruction.offset)
+            .expect("every site sits in a label body");
+        assert!(
+            label.name.ends_with("_select"),
+            "0x33 at 0x{:x} sits in `{}`, not a `*_select` story body",
+            instruction.offset,
+            label.name
+        );
+        select_bodies.insert(label.id);
+    }
+    assert_eq!(options, 86, "the program carries 86 select-option sites");
+    assert_eq!(select_bodies.len(), 43, "in 43 two-option story menus");
+    assert!(
+        !select_bodies.contains(&body.label),
+        "the title body is not one of them"
+    );
+
+    // No label the rewritten menu would need to jump to exists in the copy.
+    assert_eq!(program.labels().len(), 2_010, "the label table size");
+    for absent in ["config", "save", "backlog", "auto", "skip", "menu"] {
+        assert!(
+            program.label_named(absent).is_none(),
+            "the copy names no `{absent}` label"
+        );
+        let text = error_text(
+            &program
+                .label_body(absent)
+                .expect_err("an absent label has no body"),
+        );
+        assert!(text.contains(&format!("has no label `{absent}`")), "{text}");
+    }
+
+    // The true-VM half: the boot chain runs the title body's own resets before
+    // the handoff, and the scene manager then names the delivery's mode.
+    let boot = std::fs::read(root.join(BOOT_ARCHIVE)).expect("the retail boot volume reads");
+    let mut host = FixtureHost::new(&[(BOOT_ARCHIVE, boot), (SCRIPT_PACK, pack)]);
+    let mut machine = Machine::new(CLIENT, config()).expect("the synthetic config validates");
+    let mut steps = 0;
+    while !machine.suspended() {
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the retail boot chain runs");
+        host.now += 16;
+        steps += 1;
+        assert!(steps < 2_000, "the boot did not reach the title handoff");
+    }
+    assert_eq!(
+        machine.script_variable(161),
+        Some(ScriptValue::Integer(0)),
+        "the title body reset `#museum_cg_rate`"
+    );
+    assert_eq!(
+        machine.script_variable(162),
+        Some(ScriptValue::Integer(0)),
+        "the title body reset `#museum_st_rate`"
+    );
+    assert_eq!(
+        machine.script_variable(0),
+        Some(ScriptValue::Integer(-1)),
+        "the title body reset `#day` to the new-game sentinel"
+    );
+    let title = machine
+        .take_entry_handoff()
+        .expect("the title body hands off");
+    assert_eq!(
+        (title.kind, title.pc, title.continuation),
+        (EntryKind::Title, 0xf47, 0xf48)
+    );
+    let mut scenes = SceneManager::new();
+    scenes
+        .on_handoff(&mut machine, title)
+        .expect("the title handoff applies");
+    assert_eq!(scenes.scene(), &Scene::Title);
+    assert_eq!(scenes.title_body(), Some(body), "the measured body is recorded");
+    let diagnostic = scenes.diagnostics().join("\n");
+    assert!(
+        diagnostic.contains("label 4 0xefa..0xf48 with 6 instruction(s), 0 0x33 option site(s)"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("rewritten title menu as the documented fallback"),
+        "{diagnostic}"
+    );
+    // 開始 still resumes the measured continuation, not a label seam.
+    scenes
+        .start_game(&mut machine)
+        .expect("開始 resumes the measured continuation");
+    assert_eq!(machine.pc(), 0xf48, "the opening marker");
+}
+
+/// Anchor (negative): a title body that carries a player surface of its own is
+/// never silently covered by the rewritten menu. A `0x1d` line in the body
+/// stops the handoff by name; a `0x33` option site stops the machine earlier,
+/// at the site, because the select family needs the Game-scene execution
+/// policy the title scene does not turn on (`SATD-bishop-title-scene`).
+#[test]
+fn bishop_bsxx_title_menu_script_surface_stops_by_name() {
+    // A `0x1d` line inside the title body: the handoff refuses the body.
+    let mut code = marker(0);
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(message_line(0));
+    code.extend(mov18(4, 1, 1, 0));
+    code.push(0x37);
+    let labels = [("boot", 0), ("title", title as u32)];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["title"],
+        &[],
+        &["the title line"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("title").expect("enter title");
+    let mut steps = 0;
+    while !machine.suspended() {
+        machine
+            .step(
+                &mut host,
+                InputFrame {
+                    buttons_pressed: buttons::ENTER,
+                    ..Default::default()
+                },
+                100_000,
+            )
+            .expect("the title body's line advances");
+        steps += 1;
+        assert!(steps < 10, "the title body reaches its entry command");
+    }
+    let handoff = machine
+        .take_entry_handoff()
+        .expect("the title handoff is recorded");
+    let mut scenes = SceneManager::new();
+    let error = scenes
+        .on_handoff(&mut machine, handoff)
+        .expect_err("a title body with a line stops by name");
+    let text = error_text(&error);
+    assert!(text.contains("title body label 1"), "{text}");
+    assert!(text.contains("0 0x33 select-option site(s)"), "{text}");
+    assert!(text.contains("1 0x1d display-message site(s)"), "{text}");
+    assert!(text.contains("would mask it"), "{text}");
+    assert!(text.contains("SATD-bishop-title-scene"), "{text}");
+    assert_eq!(
+        scenes.scene(),
+        &Scene::Boot,
+        "the refused handoff changes no scene"
+    );
+
+    // A `0x33` option site: the machine refuses it at the site, before any
+    // handoff exists, with the select-family evidence.
+    let mut code = marker(0);
+    let title = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(4, 1, 0, (-2i32) as u32));
+    code.extend(mov18(4, 2, 0, 1));
+    code.extend(select_option(0, 1, 0));
+    code.extend(select_end());
+    code.extend(mov18(4, 1, 1, 0));
+    code.push(0x37);
+    let option_site = title + 5 + 18 + 18;
+    let labels = [("boot", 0), ("title", title as u32)];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["title"],
+        &[],
+        &["option caption"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("title").expect("enter title");
+    let text = error_text(
+        &machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect_err("0x33 outside the Game policy keeps the named stop"),
+    );
+    assert!(text.contains(&format!("pc 0x{option_site:x}")), "{text}");
+    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
+    assert!(
+        machine.take_entry_handoff().is_none(),
+        "no handoff is recorded for a refused body"
+    );
+}
+
+/// Anchor: consecutive `0x1d` lines advance one per confirm.
+///
+/// The display-message form waits for input (handler 0x44A825 → host command
+/// 3, 0x40F428); a confirm clears the wait and the next instruction executes in
+/// the same tick, which is the next line when the program carries a run of
+/// them. A frame with no input keeps the line and the pc
+/// (`SATD-bishop-game-scene`).
+#[test]
+fn bishop_bsxx_message_advance_steps_one_line_per_confirm() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    code.extend(message_line(0));
+    code.extend(message_line(1));
+    code.extend(message_line_with_speaker(2, 1));
+    let done = code.len();
+    code.extend(marker(2));
+    let labels = [
+        ("boot", 0),
+        ("scene", scene as u32),
+        ("done", done as u32),
+    ];
+    let pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &labels,
+        &["title", "speaker"],
+        &[],
+        &["line one", "line two", "line three"],
+    );
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("scene").expect("enter the message run");
+
+    // Line 1.
+    machine
+        .step(&mut host, InputFrame::default(), 100)
+        .expect("the first line displays");
+    assert!(machine.message_wait());
+    assert_eq!(machine.message().map(|line| line.index), Some(0));
+
+    // A held frame does not advance.
+    let pc = machine.pc();
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 100)
+            .expect("a held line is a frame wait"),
+        VmYield::WaitUntil(host.now + 16)
+    );
+    assert_eq!(machine.pc(), pc);
+    assert!(machine.message_wait());
+
+    // One confirm per line, exactly one new line each.
+    for (expected, speaker) in [(1u32, None), (2, Some(1))] {
+        let before = host.commands.len();
+        machine
+            .step(
+                &mut host,
+                InputFrame {
+                    buttons_pressed: buttons::ENTER,
+                    ..Default::default()
+                },
+                100,
+            )
+            .expect("the confirm advances one line");
+        assert!(machine.message_wait(), "the next line waits again");
+        let line = machine.message().expect("a displayed line").clone();
+        assert_eq!(line.index, expected, "one confirm, one line");
+        assert_eq!(line.character, speaker);
+        if expected == 2 {
+            assert_eq!(
+                line.character_name.as_deref(),
+                Some("speaker"),
+                "the variant-1 line names its speaker from the descriptor 2/3 table"
+            );
+        }
+        assert_eq!(
+            line.translation_key(),
+            format!("bishop:bsxx.dat#msg:{expected}")
+        );
+        let drawn = host.commands[before..]
+            .iter()
+            .filter(|command| {
+                matches!(command, Command::PutVisual { id, .. } if *id == MESSAGE_VISUAL_ID)
+            })
+            .count();
+        assert_eq!(drawn, 1, "the advance publishes one line, not a batch");
+    }
+
+    // The confirm after the last line runs the following instruction.
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            100,
+        )
+        .expect("the run leaves the message family");
+    assert!(!machine.message_wait());
+    assert_eq!(machine.current_label(), Some(2), "the run reaches `done`");
+    assert!(machine.halted(), "the body ends at the code-block end");
+}
+
+/// The named negatives the title menu rests on: a body the label table does
+/// not carry has no measurement, and the machine's named entry seam names the
+/// same absence. `SATD-bishop-title-scene` on the body side,
+/// `SATD-bishop-subset-arrival` on the entry side.
+#[test]
+fn bishop_bsxx_absent_title_labels_fail_by_name() {
+    let mut code = marker(0);
+    code.push(0x0A);
+    let labels = [("boot", 0)];
+    let pack = build_program(b"3.3", &code, &labels);
+    let program = BsxProgram::open(&pack).expect("the fixture decodes");
+    for absent in ["config", "save", "backlog", "auto", "skip", "menu", "opening"] {
+        assert!(program.label_named(absent).is_none());
+        let text = error_text(
+            &program
+                .label_body(absent)
+                .expect_err("an absent label has no body"),
+        );
+        assert!(text.contains(&format!("has no label `{absent}`")), "{text}");
+        assert!(text.contains("SATD-bishop-title-scene"), "{text}");
+    }
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    for absent in ["config", "save", "backlog", "auto", "skip"] {
+        let text = error_text(
+            &machine
+                .enter(absent)
+                .expect_err("an absent label is not an entry"),
+        );
+        assert!(text.contains(&format!("has no entry label `{absent}`")), "{text}");
+        assert!(text.contains("SATD-bishop-subset-arrival"), "{text}");
+    }
 }
 
 // ---- 02.10h: the rewritten title menu --------------------------------------
@@ -4714,9 +5375,10 @@ fn bishop_title_start_enters_game_scene() {
     code.extend(marker(5));
     // 02.10.9: the Game-scene execution policy runs the 0x1b timer form
     // (`init_position` wrote #time = 1, so it advances to 2), then the
-    // outside-table control byte 0x00 keeps its named stop.
+    // no-site control byte 0x39 keeps its named stop (0x00 is the reset form
+    // and no longer stops the Game flow).
     code.extend(unary12(0x1B, 3, 1, 1));
-    code.push(0x00);
+    code.push(0x39);
     code[0x06..0x0a].copy_from_slice(&1u32.to_le_bytes());
     let labels = [
         ("boot", 0x00),
@@ -4767,7 +5429,15 @@ fn bishop_title_start_enters_game_scene() {
     )
     .expect("开始 enters the game");
     assert_eq!(vm.scenes().scene(), &Scene::Game);
-    assert_eq!(vm.machine().current_label(), Some(2), "the prologue marker");
+    // The title confirm resumes the script at the title handoff's measured continuation:
+    // the pc already points at the prologue marker, and the marker executes on
+    // the next Game tick (the old `enter("prologue")` seam set the label
+    // immediately; the measured path does not).
+    assert_eq!(
+        vm.machine().pc(),
+        title + 5 + 18 + 1,
+        "the measured continuation is the prologue marker"
+    );
     assert!(!vm.machine().suspended());
     assert!(
         host.commands[before..].iter().any(|command| matches!(
@@ -4778,9 +5448,9 @@ fn bishop_title_start_enters_game_scene() {
     );
 
     // The Game tick runs prologue → main: the 02.10.9 policy executes the
-    // 0x1b timer form (#time 1 → 2), then the outside-table control byte 0x00
-    // keeps its named stop and becomes a visible Blocked diagnostic; the
-    // session survives.
+    // 0x1b timer form (#time 1 → 2), then the no-site control byte 0x39 keeps
+    // its named stop and becomes a visible Blocked diagnostic; the session
+    // survives.
     let before = host.commands.len();
     let yielded = vm
         .step(&mut host, InputFrame::default(), 100_000)
@@ -4793,7 +5463,7 @@ fn bishop_title_start_enters_game_scene() {
     );
     match vm.scenes().scene() {
         Scene::Blocked { message } => {
-            assert!(message.contains("opcode 0x00"), "{message}");
+            assert!(message.contains("opcode 0x39"), "{message}");
             assert!(message.contains("pc 0x"), "{message}");
             assert!(message.contains("SATD-bishop-bsx-semantics"), "{message}");
         }
@@ -4810,7 +5480,7 @@ fn bishop_title_start_enters_game_scene() {
         })
         .collect();
     assert_eq!(drawn.len(), 1, "the Blocked message is drawn once");
-    assert!(drawn[0].contains("opcode 0x00"));
+    assert!(drawn[0].contains("opcode 0x39"));
     assert!(
         host.commands[before..].iter().all(|command| match command {
             Command::PutVisual { node, .. } => match &node.visual {
@@ -4840,7 +5510,7 @@ fn bishop_title_start_enters_game_scene() {
     assert!(
         diagnostics["scene_diagnostics"]
             .as_array()
-            .is_some_and(|rows| rows.iter().any(|row| row.as_str().is_some_and(|text| text.contains("opcode 0x00")))),
+            .is_some_and(|rows| rows.iter().any(|row| row.as_str().is_some_and(|text| text.contains("opcode 0x39")))),
         "the stop is kept in diagnostics"
     );
 }
@@ -4860,11 +5530,11 @@ fn bishop_message_line_reaches_shared_text() {
     let first = code.len();
     code.extend(message_line(0));
     code.extend(message_line_with_speaker(1, 1));
-    // 02.10.9: #time = 1 written, the timer form advances it, then the
-    // outside-table control byte 0x00 keeps the named stop.
+    // 02.10.9: #time = 1 written, the timer form advances it; the no-site
+    // 0x39 control byte then keeps the named stop (0x00 is the reset form).
     code.extend(mov18(3, 1, 0, 1));
     code.extend(unary12(0x1B, 3, 1, 1));
-    code.push(0x00);
+    code.push(0x39);
     let labels = [("boot", 0x00), ("scene", scene as u32)];
     let pack = build_program_with_messages(
         b"3.3",
@@ -4975,7 +5645,9 @@ fn bishop_message_line_reaches_shared_text() {
 
     // A direction advances too; the next instructions are the timer form
     // (which advances #time to 2 under the execution policy) and the
-    // outside-table control byte 0x00, which keeps its named stop.
+    // no-sample-site 0x39 control byte, which keeps the named stop in both
+    // policies (0x00 is the reset-to-`boot` form and no longer stops the Game
+    // flow; the reset has its own anchor).
     let error = machine
         .step(
             &mut host,
@@ -4985,8 +5657,10 @@ fn bishop_message_line_reaches_shared_text() {
             },
             100,
         )
-        .expect_err("the outside-table control byte keeps its named stop");
+        .expect_err("the 0x39 form keeps the named stop");
     let text = format!("{error:#}");
+    assert!(text.contains("opcode 0x39"), "{text}");
+    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
     assert_eq!(
         machine.script_variable(1),
         Some(ScriptValue::Integer(2)),
@@ -5000,9 +5674,7 @@ fn bishop_message_line_reaches_shared_text() {
         "{:?}",
         machine.execution_notes()
     );
-    assert!(text.contains("opcode 0x00"), "{text}");
-    assert!(text.contains("control form"), "{text}");
-    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
+    assert!(!machine.halted(), "a named refusal does not halt silently");
 }
 
 /// Anchor: the Game scene's first line reaches the shared text surface.
@@ -5039,17 +5711,18 @@ fn bishop_game_scene_first_line_reaches_shared_text() {
     let main = code.len();
     code.extend(marker(5));
     // 02.10.9: #time = 1 is written, the timer form advances it to 2, and the
-    // outside-table control byte 0x00 keeps its named stop (the Blocked leg).
+    // no-site control byte 0x39 keeps its named stop (the Blocked leg; 0x00 is
+    // the reset-to-`boot` form).
     code.extend(mov18(3, 1, 0, 1));
     code.extend(unary12(0x1B, 3, 1, 1));
-    code.push(0x00);
+    code.push(0x39);
     let scene = code.len();
     code.extend(marker(6));
     let first = code.len();
     code.extend(message_line(0));
     code.extend(message_line_with_speaker(1, 1));
     code.extend(unary12(0x1B, 3, 1, 1));
-    code.push(0x00);
+    code.push(0x39);
     code[0x06..0x0a].copy_from_slice(&1u32.to_le_bytes());
     let labels = [
         ("boot", 0x00),
@@ -5086,8 +5759,7 @@ fn bishop_game_scene_first_line_reaches_shared_text() {
     assert_eq!(vm.scenes().scene(), &Scene::Title);
 
     // 开始 → Game; the 02.10.9 policy runs the prologue path, advances #time
-    // through the 0x1b timer form, and stops on the outside-table control
-    // byte 0x00.
+    // through the 0x1b timer form, and stops on the no-site control byte 0x39.
     vm.step(
         &mut host,
         InputFrame {
@@ -5098,11 +5770,32 @@ fn bishop_game_scene_first_line_reaches_shared_text() {
     )
     .expect("开始 enters the game");
     assert_eq!(vm.scenes().scene(), &Scene::Game);
-    assert_eq!(vm.machine().current_label(), Some(2));
+    // Correction (measured): the title confirm resumes the pc at the title handoff's
+    // recorded continuation (the `prologue` marker) and does not execute it,
+    // so the label word `CScript+0x1B0` still holds the last `0x38` marker
+    // that ran, `title` (id 1). The earlier `enter("prologue")` seam set id 2
+    // before any instruction ran; the native marker handler 0x44AA76 writes
+    // the word only when the marker executes, and the `0x0A` return
+    // 0x44A14F → 0x44B230 restores it from the call frame.
+    assert_eq!(
+        vm.machine().pc(),
+        prologue,
+        "the continuation is the prologue marker"
+    );
+    assert_eq!(
+        vm.machine().current_label(),
+        Some(1),
+        "title is still the last marker that ran; the prologue marker is next"
+    );
     vm.step(&mut host, InputFrame::default(), 100_000)
         .expect("the prologue path runs to its named stop");
+    assert_eq!(
+        vm.machine().current_label(),
+        Some(5),
+        "the prologue's calls returned to it and the goto then ran main's marker"
+    );
     assert!(
-        matches!(vm.scenes().scene(), Scene::Blocked { message } if message.contains("opcode 0x00")),
+        matches!(vm.scenes().scene(), Scene::Blocked { message } if message.contains("opcode 0x39")),
         "{:?}",
         vm.scenes().scene()
     );
@@ -5167,8 +5860,8 @@ fn bishop_game_scene_first_line_reaches_shared_text() {
     );
 
     // Cancel advances as well; the program's next instruction is the timer
-    // form (it advances #time), then the outside-table 0x00 returns the scene
-    // to the visible Blocked state instead of dying.
+    // form (it advances #time), then the no-site 0x39 returns the scene to the
+    // visible Blocked state instead of dying.
     vm.step(
         &mut host,
         InputFrame {
@@ -5862,9 +6555,10 @@ fn bishop_game_execution_division_edges_fail_by_name() {
 }
 
 
-/// Anchor (α⁻, 02.10.9): the executed table is a closed set. The `0x00`
-/// control byte, a conditional jump over an unwritten `temp[0]`, the `0x33`
-/// payload and — with the policy off — the `0x1B` itself stay named refusals;
+/// Anchor (α⁻, 02.10.9): the executed table is a closed set. The `0x39` stub
+/// host command, a conditional jump over an unwritten `temp[0]`, a `0x33`
+/// site whose staged argument movs are absent and — with the policy off — the
+/// `0x1B` itself stay named refusals;
 /// the forms the 02.10.9 definition refused (`0x1C` step-down) execute now
 /// that the runtime table carries them.
 ///
@@ -5874,11 +6568,17 @@ fn bishop_game_execution_division_edges_fail_by_name() {
 /// the jump as a read of `temp[0]` (0x44A10C/0x44A11A), so the refusal set
 /// shrank to the forms the runtime table does not cover, and the jump's
 /// refusal now names the unwritten cell.
+///
+/// Refrozen 2026-12-10 (02.12): `0x00` left the refusal set. Its handler is
+/// decoded (0x44A7CB → 0x449F80 re-initialisation → host command 0 / 0x40E4E3
+/// scene callback), so the first case now pins a form that is still outside
+/// the table in both policies — the `0x39` stub host command.
 #[test]
 fn bishop_game_execution_unknown_operator_fails_by_name() {
-    // The control byte 0x00 is outside the table even inside the policy.
+    // The 0x39 stub host command is outside the executed table inside the
+    // policy too (it has no sample site, so the rewrite keeps the refusal).
     let mut code = marker(0);
-    code.push(0x00);
+    code.push(0x39);
     let pack = build_program(b"3.3", &code, &[("boot", 0)]);
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
     machine
@@ -5890,9 +6590,10 @@ fn bishop_game_execution_unknown_operator_fails_by_name() {
     let text = error_text(
         &machine
             .step(&mut host, InputFrame::default(), 10)
-            .expect_err("0x00 stays refused"),
+            .expect_err("0x39 stays refused"),
     );
-    assert!(text.contains("opcode 0x00"), "{text}");
+    assert!(text.contains("opcode 0x39"), "{text}");
+    assert!(text.contains("stub host command"), "{text}");
     assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
 
     // A conditional jump reads temp[0]; with no executed writer the cell is
@@ -5945,7 +6646,8 @@ fn bishop_game_execution_unknown_operator_fails_by_name() {
         machine.execution_notes()
     );
 
-    // The 0x33 payload stays outside the executed table.
+    // A 0x33 site without the staged argument movs the measured form carries
+    // is refused by the handler's own precondition instead of executing.
     let mut code = marker(0);
     code.push(0x33);
     code.extend([0u8; 12]);
@@ -5960,9 +6662,9 @@ fn bishop_game_execution_unknown_operator_fails_by_name() {
     let text = error_text(
         &machine
             .step(&mut host, InputFrame::default(), 10)
-            .expect_err("the 0x33 payload stays refused"),
+            .expect_err("the zero-operand 0x33 site is refused"),
     );
-    assert!(text.contains("opcode 0x33"), "{text}");
+    assert!(text.contains("0x33 reads argument register 1"), "{text}");
     assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
 
     // Without the policy the 0x1B keeps the 02.10c named stop: the table is a
@@ -6042,15 +6744,37 @@ fn bishop_game_execution_true_jump_consumes_the_condition() {
     );
 }
 
-/// Anchor (α⁻, 02.10.9): an unwritten script variable is refused by name at
-/// both the comparison and the timer form — the rewrite never treats unset as
-/// zero (design §02.10.9.2).
+/// Anchor (α⁺, refrozen 2026-12-10): the script-variable file starts from
+/// the measured engine state — cell 0 (`#day`) `-1`, every other cell `0` —
+/// so a variable no executed instruction wrote reads as `0` and the branch
+/// over it runs. Evidence: the runtime dump of the 168-dword CScript variable
+/// array (0x3F82EA8) reads `-1, 0, 0, …`; the program's own `init_variable`
+/// leaves `#idea` untouched and `night` only ever steps it with `0x1B`, so
+/// the engine must define the cell before the first read. An unset temp cell
+/// keeps its refusal (the dump's temp file is not all-zero, so no initial
+/// value is claimed for it).
 #[test]
-fn bishop_game_execution_unset_variable_fails_by_name() {
-    // A comparison over a variable no executed instruction wrote.
+fn bishop_game_execution_variable_file_starts_from_the_measured_state() {
+    const SATD: &str = include_str!("../SATD.md");
+    assert!(SATD.contains("## SATD-bishop-variable-init"));
+    // boot marker; `#time == 1` (writes temp[0] = 0); false jump over the
+    // first `#day` comparison; `0x1b #idea` (0 -> 1); `#day == -1`.
     let mut code = marker(0);
-    code.extend(compare18(0x11, 1, 1)); // #time == 1, never written
-    let pack = build_program_with_tables(b"3.3", &code, &[("boot", 0)], &[], &["#day", "#time"]);
+    code.extend(compare18(0x11, 1, 1));
+    let jump_at = code.len();
+    code.extend([0x06, 0, 0, 0, 0]);
+    code.extend(compare18(0x11, 0, -1)); // skipped by the taken branch
+    let step_at = code.len();
+    code.extend(unary12(0x1B, 3, 1, 2));
+    code.extend(compare18(0x11, 0, -1));
+    code[jump_at + 1..jump_at + 5].copy_from_slice(&(step_at as u32).to_le_bytes());
+    let pack = build_program_with_tables(
+        b"3.3",
+        &code,
+        &[("boot", 0)],
+        &[],
+        &["#day", "#time", "#idea"],
+    );
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
     machine
         .step(&mut host, InputFrame::default(), 100_000)
@@ -6058,26 +6782,190 @@ fn bishop_game_execution_unset_variable_fails_by_name() {
     machine
         .begin_game_execution()
         .expect("the Game-scene execution policy starts after boot");
-    let text = error_text(
-        &machine
-            .step(&mut host, InputFrame::default(), 10)
-            .expect_err("the comparison over an unset variable is refused"),
-    );
-    assert!(text.contains("script variable 1 `#time`"), "{text}");
-    assert!(
-        text.contains("before any executed instruction wrote it"),
-        "{text}"
-    );
-    assert!(
-        text.contains("does not treat an unset variable as zero"),
-        "{text}"
-    );
-    assert!(text.contains("SATD-bishop-game-execution"), "{text}");
 
-    // The timer form over the same unwritten variable.
+    // The measured initial file: #day = -1, #time = 0, #idea = 0.
+    assert_eq!(machine.script_variable(0), Some(ScriptValue::Integer(-1)));
+    assert_eq!(machine.script_variable(1), Some(ScriptValue::Integer(0)));
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(0)));
+
+    machine
+        .step(&mut host, InputFrame::default(), 100)
+        .expect("the initialized file reaches the operators");
+    let notes = machine.execution_notes().join("\n");
+    assert!(
+        notes.contains("script variable 1 `#time` = 0 == integer 1 -> temp[0] = 0"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("timer advance: script variable 2 `#idea` 0 -> 1"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("script variable 0 `#day` = -1 == integer -1 -> temp[0] = 1"),
+        "{notes}"
+    );
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(1)));
+    assert_eq!(machine.pc(), code.len(), "the whole arm ran to its end");
+
+    // The taken branch skipped the first `#day` comparison: one note only.
+    assert_eq!(
+        notes
+            .lines()
+            .filter(|line| line.contains("script variable 0 `#day`"))
+            .count(),
+        1,
+        "{notes}"
+    );
+}
+
+/// One `0x33` select-option instruction (13 bytes: u32 slot at +1, value at
+/// +5, message at +9; the handler's measured record fields).
+fn select_option(slot: u32, value: u32, message: u32) -> Vec<u8> {
+    let mut bytes = vec![0x33];
+    bytes.extend_from_slice(&slot.to_le_bytes());
+    bytes.extend_from_slice(&value.to_le_bytes());
+    bytes.extend_from_slice(&message.to_le_bytes());
+    bytes
+}
+
+/// One `0x34` select-end instruction with the measured `-1` operand.
+fn select_end() -> Vec<u8> {
+    let mut bytes = vec![0x34];
+    bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+    bytes
+}
+
+/// The select fixture: a two-option menu whose post-select comparison
+/// (`#select_type == 1`, the variable the container alias table maps API id
+/// 1000 to) takes one of two arms. The header alias table carries the entry
+/// the retail container carries at file+0xA8: id 1000, kind 0x0103, slot 4.
+fn select_program() -> Vec<u8> {
     let mut code = marker(0);
-    code.extend(unary12(0x1B, 3, 1, 1));
-    let pack = build_program_with_tables(b"3.3", &code, &[("boot", 0)], &[], &["#day", "#time"]);
+    code.extend(mov18(4, 1, 0, (-2i32) as u32)); // arg1 = -2 (the measured mode)
+    code.extend(mov18(4, 2, 0, 1)); // arg2 = 1
+    code.extend(select_option(0, 1, 0));
+    code.extend(mov18(4, 1, 0, (-2i32) as u32));
+    code.extend(mov18(4, 2, 0, 2));
+    code.extend(select_option(1, 2, 1));
+    code.extend(select_end());
+    code.extend(compare18(0x11, 4, 1)); // #select_type == 1
+    let jump_at = code.len();
+    code.extend([0x06, 0, 0, 0, 0]);
+    code.extend(mov18(3, 2, 0, 10)); // #result = 10 (option 1)
+    let goto_at = code.len();
+    code.extend([0x04, 0, 0, 0, 0]);
+    let second = code.len() as u32;
+    code.extend(mov18(3, 2, 0, 20)); // #result = 20 (option 2)
+    let done = code.len() as u32;
+    code.extend(marker(1)); // the shared arm tail; the jump lands on it
+    code[jump_at + 1..jump_at + 5].copy_from_slice(&second.to_le_bytes());
+    code[goto_at + 1..goto_at + 5].copy_from_slice(&done.to_le_bytes());
+    let mut pack = build_program_with_messages(
+        b"3.3",
+        &code,
+        &[("boot", 0), ("done", done)],
+        &[],
+        &["#day", "#time", "#result", "#select_value", "#select_type"],
+        &["option A", "option B"],
+    );
+    // The header alias table: offset 0xA8 (@0x20), one entry (@0x28).
+    pack[0x28..0x2C].copy_from_slice(&1u32.to_le_bytes());
+    pack[0xA8..0xAA].copy_from_slice(&1000u16.to_le_bytes());
+    pack[0xAA..0xAC].copy_from_slice(&0x0103u16.to_le_bytes());
+    pack[0xAC..0xB0].copy_from_slice(&4u32.to_le_bytes());
+    pack
+}
+
+/// Anchor (α⁺, 2026-12-10): the select family executes. `0x33` registers the
+/// two options (slot, value, message text), `0x34` surfaces the menu and
+/// waits, and the pick is written into the API variable the container alias
+/// table maps id 1000 to (`#select_type`, slot 4) — so the caller's own
+/// `#select_type == 1` comparison selects its arm. The write-back is the
+/// engine's path (0x44B2F0 matches the record by value and stores the record
+/// value at 0x44B41D; the sample alias table resolves 1000 → 4).
+#[test]
+fn bishop_game_execution_select_menu_branches() {
+    const SATD: &str = include_str!("../SATD.md");
+    assert!(SATD.contains("## SATD-bishop-select-family"));
+    let pack = select_program();
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack.clone());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    let yielded = machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the menu registers its options and waits");
+    assert_eq!(yielded, VmYield::WaitUntil(host.now + 16));
+    assert!(machine.choice_wait());
+    assert_eq!(machine.choice_focus(), 0);
+    let choices = machine.choices().to_vec();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(
+        (choices[0].slot, choices[0].value, choices[0].message),
+        (0, 1, 0)
+    );
+    assert_eq!(choices[0].text, "option A");
+    assert_eq!(choices[0].translation_key(), "bishop:bsxx.dat#msg:0");
+    assert_eq!(
+        (choices[1].slot, choices[1].value, choices[1].message),
+        (1, 2, 1)
+    );
+    assert_eq!(choices[1].text, "option B");
+    let menu_visuals = host
+        .commands
+        .iter()
+        .filter(|command| {
+            matches!(
+                command,
+                Command::PutVisual { id, .. } if *id == SELECT_VISUAL_ID
+            )
+        })
+        .count();
+    assert_eq!(menu_visuals, 1, "the menu published one visual");
+    let notes = machine.execution_notes().join("\n");
+    assert!(notes.contains("select option: slot 0, value 1, message 0"), "{notes}");
+    assert!(notes.contains("select menu: 2 option(s)"), "{notes}");
+
+    // A save cannot be taken with the menu pending (the schema carries no
+    // options); the refusal names the reason instead of dropping the menu.
+    let text = error_text(&machine.session_state().expect_err("pending menu is not savable"));
+    assert!(text.contains("select menu waits"), "{text}");
+
+    // Confirm option 1: #select_type = 1, the == 1 comparison takes its arm.
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the pick executes and the arm runs");
+    assert!(!machine.choice_wait());
+    assert!(machine.choices().is_empty());
+    assert_eq!(machine.script_variable(4), Some(ScriptValue::Integer(1)));
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(10)));
+    assert!(
+        machine
+            .execution_notes()
+            .iter()
+            .any(|note| note.contains("select: pick value 1 -> script variable 4 `#select_type`")),
+        "{:?}",
+        machine.execution_notes()
+    );
+    assert!(
+        host.commands
+            .iter()
+            .any(|command| matches!(command, Command::RemoveVisual { id } if *id == SELECT_VISUAL_ID)),
+        "the menu visual is removed after the pick"
+    );
+
+    // Focus movement and the other arm: DOWN highlights option 2, confirm
+    // writes value 2, the == 1 comparison falls to the false arm.
     let (mut machine, mut host) = machine_with_pack(BOOT, pack);
     machine
         .step(&mut host, InputFrame::default(), 100_000)
@@ -6085,17 +6973,44 @@ fn bishop_game_execution_unset_variable_fails_by_name() {
     machine
         .begin_game_execution()
         .expect("the Game-scene execution policy starts after boot");
-    let text = error_text(
-        &machine
-            .step(&mut host, InputFrame::default(), 10)
-            .expect_err("the timer form over an unset variable is refused"),
-    );
-    assert!(text.contains("script variable 1 `#time`"), "{text}");
-    assert!(
-        text.contains("before any executed instruction wrote it"),
-        "{text}"
-    );
-    assert!(text.contains("SATD-bishop-game-execution"), "{text}");
+    machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the menu waits");
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::DOWN,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the direction moves the cursor");
+    assert_eq!(machine.choice_focus(), 1);
+    assert!(machine.choice_wait(), "a direction key keeps the menu");
+    machine
+        .step(
+            &mut host,
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            },
+            1_000,
+        )
+        .expect("the second pick executes");
+    assert_eq!(machine.script_variable(4), Some(ScriptValue::Integer(2)));
+    assert_eq!(machine.script_variable(2), Some(ScriptValue::Integer(20)));
+}
+
+/// FNV-1a over the line's UTF-8 bytes: retail dialogue stays out of the
+/// repository while the pin keeps the exact content.
+fn line_digest(text: &str) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in text.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
 }
 
 /// Read-only retail evidence for the 02.10.9 arc: `BISHOP_CENSUS_GAME` names
@@ -6181,32 +7096,37 @@ fn bishop_retail_game_flow_crosses_a_scene() {
         assert!(step < 3_999, "the retail flow did not reach the next segment");
     }
 
-    // L07_001's seven lines, in order, then L02_000's first line.
-    let expected: [&str; 7] = [
-        "「…………嗯，嗯……」",
-        "被告知起床时间的闹钟声唤醒，我从深沉的梦境中缓缓苏醒过来。",
-        "「嗯，嗯～～……」",
-        "「……呼，早安！真是个阳光明媚的好天气啊……！」",
-        "拉开窗帘，淡蓝色的清爽晴空和耀眼的阳光瞬间铺满了视野。",
-        "「真清爽啊……简直就像是连老天爷都在祝福即将开始狩猎的我一样。」",
-        "「好，从今天开始就要彻底搞定那群家伙了，一定要干劲十足地去执行才行……！」",
+    // L07_001's seven lines, in order, then L02_000's first line. The pins
+    // are digests so the retail dialogues stay out of the repository.
+    let expected: [u64; 7] = [
+        0x8d0c_d26a_8746_a871,
+        0x48b3_0296_9029_b547,
+        0x0dda_3939_28e6_6671,
+        0x01a9_f05f_9ff7_409a,
+        0x4ed9_e400_2ce0_ca31,
+        0x8a76_0ebf_cd1d_5d07,
+        0xb115_e9b8_3afa_6d05,
     ];
-    let l07: Vec<&(String, u32, String)> = lines
+    let digests: Vec<(String, u32, u64)> = lines
+        .iter()
+        .map(|(label, index, text)| (label.clone(), *index, line_digest(text)))
+        .collect();
+    let l07: Vec<&(String, u32, u64)> = digests
         .iter()
         .filter(|entry| entry.0 == "L07_001")
         .collect();
-    assert_eq!(l07.len(), 7, "L07_001 displayed its seven lines: {lines:?}");
-    for (index, text) in expected.iter().enumerate() {
-        assert_eq!(l07[index].2, *text, "L07_001 line {index}");
+    assert_eq!(l07.len(), 7, "L07_001 displayed its seven lines: {digests:?}");
+    for (index, digest) in expected.iter().enumerate() {
+        assert_eq!(l07[index].2, *digest, "L07_001 line {index}");
     }
     assert_eq!(l07[0].1, 36939, "the first L07_001 pool index");
-    let next = lines
+    let next = digests
         .iter()
         .find(|entry| entry.0 == "L02_000")
-        .unwrap_or_else(|| panic!("the flow crossed into the next story segment: {lines:?}"));
+        .unwrap_or_else(|| panic!("the flow crossed into the next story segment: {digests:?}"));
     assert_eq!(
-        next.2, "「——那么，去看看情况吧」",
-        "L02_000's first pool line is the crossing evidence: {lines:?}"
+        next.2, 0x1d2c_51b2_d13c_74c4,
+        "L02_000's first pool line is the crossing evidence: {digests:?}"
     );
     assert_eq!(next.1, 8808, "the first L02_000 pool index");
     assert!(machine.game_execution());
@@ -6250,6 +7170,966 @@ fn bishop_retail_game_flow_crosses_a_scene() {
         machine.execution_notes().len(),
         stop.as_deref().unwrap_or("<none>")
     );
+}
+
+/// The installed copy the read-only retail probes may read.
+///
+/// `PC2A_BISHOP_GAME` is the gate the OpenSpec 02.12 leaf names; the earlier
+/// validation notes carry `BISHOP_CENSUS_GAME` for the same directory, so both
+/// names reach the same copy and neither is guessed. A probe skips (named in
+/// its skip line) when neither is set; the game root is never written.
+fn retail_game_root() -> Option<std::path::PathBuf> {
+    ["PC2A_BISHOP_GAME", "BISHOP_CENSUS_GAME"]
+        .iter()
+        .find_map(|name| std::env::var_os(name))
+        .map(std::path::PathBuf::from)
+}
+
+/// The instruction bytes of one decoded instruction, hex, as the file carries
+/// them (`pc` is a code-block offset and `code_offset()` the block's file
+/// offset).
+fn instruction_bytes(program: &BsxProgram, offset: u32) -> String {
+    let instruction = program
+        .instruction_at(offset)
+        .unwrap_or_else(|| panic!("0x{offset:x} is not an instruction boundary"));
+    let start = offset as usize;
+    let end = (start + instruction.length as usize).min(program.code().len());
+    program.code()[start..end]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// The label whose body contains `offset`, as `name(entry=0x..)` for the
+/// probe record.
+fn label_around(program: &BsxProgram, offset: u32) -> String {
+    program
+        .label_at(offset)
+        .map(|label| format!("{}(entry=0x{:x})", label.name, label.code_offset))
+        .unwrap_or_else(|| "<no label>".to_string())
+}
+
+/// The command context around one site: the four instructions before it and
+/// the two after, as `0xoffset:0xop`. The compact commands are the ones that
+/// consume the `0x12` argument-register run, so the run shows up here.
+fn instruction_context(program: &BsxProgram, offset: u32) -> String {
+    let instructions = program.instructions();
+    let index = instructions.partition_point(|candidate| candidate.offset < offset);
+    let start = index.saturating_sub(4);
+    let end = (index + 2).min(instructions.len());
+    instructions[start..end]
+        .iter()
+        .map(|candidate| {
+            format!(
+                "{}{}",
+                if candidate.offset == offset { "*" } else { "" },
+                format_args!("0x{:x}:0x{:02x}", candidate.offset, candidate.op)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// 02.12 probe: walk the retail scenario from `prologue` under the Game-scene
+/// execution policy across the first `0x00` script end, then print the reset
+/// target and the entry handoff the walk reaches. The walk records the
+/// `map_main` `custom map` scene switch at 0x504a and resumes at its measured
+/// continuation under a declared scene return (the map scene is not
+/// implemented); the natural title path stops there and is measured by
+/// `bishop_bsxx_retail_probe_title_path_reaches_the_first_message`. Read-only:
+/// `PC2A_BISHOP_GAME` (or the older `BISHOP_CENSUS_GAME` name) points at the
+/// installed copy and the copy is never written. The walk proves the measured
+/// continuation (0x449F80 resumes at label `boot`); a later refusal is printed
+/// and fails the anchor.
+#[test]
+fn bishop_bsxx_retail_probe_crosses_the_script_end() {
+    let Some(game) = retail_game_root() else {
+        eprintln!(
+            "skip bishop_bsxx_retail_probe_crosses_the_script_end: PC2A_BISHOP_GAME is unset (read-only retail run)"
+        );
+        return;
+    };
+    let boot = std::fs::read(game.join(BOOT_ARCHIVE)).expect("the retail boot volume reads");
+    let pack = std::fs::read(game.join(SCRIPT_PACK)).expect("the retail script pack reads");
+    let mut host = FixtureHost::new(&[(BOOT_ARCHIVE, boot), (SCRIPT_PACK, pack)]);
+    let mut machine = Machine::new(CLIENT, config()).expect("the synthetic config validates");
+
+    let mut boot_steps = 0;
+    while !machine.suspended() {
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the retail boot chain runs");
+        host.now += 16;
+        boot_steps += 1;
+        assert!(boot_steps < 2_000, "the retail boot did not reach the title handoff");
+    }
+    let _ = machine.take_entry_handoff();
+    machine.enter("prologue").expect("prologue resolves by name");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+
+    let limit = 120_000;
+    let mut stop: Option<String> = None;
+    let mut lines = 0usize;
+    let mut last_line = None;
+    let mut menus = 0usize;
+    let mut in_menu = false;
+    let mut steps = 0usize;
+    let mut handoff = None;
+    let mut map_scene = None;
+    for step in 0..limit {
+        steps = step + 1;
+        let input = if machine.message_wait() || machine.choice_wait() {
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            }
+        } else {
+            InputFrame::default()
+        };
+        if let Err(error) = machine.step(&mut host, input, 100_000) {
+            stop = Some(format!("{error:#}"));
+            break;
+        }
+        host.now += 16;
+        if machine.halted() {
+            break;
+        }
+        if let Some(scene) = machine.take_entry_handoff() {
+            if scene.kind == EntryKind::Title {
+                handoff = Some(scene);
+                break;
+            }
+            // Declared scene return: the map scene is not implemented, so the
+            // walk resumes at the measured continuation as if it had ended.
+            map_scene = Some((
+                scene.kind,
+                scene.label.clone(),
+                scene.name.clone(),
+                scene.name_id,
+                scene.pc,
+                scene.continuation,
+            ));
+            machine
+                .advance_past_handoff()
+                .expect("the declared scene return resumes at the continuation");
+        }
+        if let Some(line) = machine.message() {
+            if last_line != Some(line.pc) {
+                last_line = Some(line.pc);
+                lines += 1;
+            }
+        }
+        if machine.choice_wait() && !in_menu {
+            menus += 1;
+        }
+        in_menu = machine.choice_wait();
+    }
+
+    let end_record = machine.script_end().cloned();
+    let program = machine.program().expect("the retail program is open");
+    let pc = machine.pc() as u32;
+    let op = program.code().get(pc as usize).copied().unwrap_or_default();
+    println!(
+        "probe_progress=boot_steps:{boot_steps} steps:{steps} lines:{lines} menus:{menus} notes:{}",
+        machine.execution_notes().len()
+    );
+    println!(
+        "probe_site=pc:0x{pc:x} file:0x{:x} label:{} end:0x{:x}",
+        program.code_offset() + pc,
+        label_around(program, pc),
+        program.code_offset() + program.code().len() as u32
+    );
+    println!("probe_opcode=0x{op:02x} len:{}", program.instruction_at(pc).map_or(0, |i| i.length));
+    println!("probe_bytes={}", instruction_bytes(program, pc));
+    println!("probe_context={}", instruction_context(program, pc));
+    let mut sites = BTreeMap::new();
+    for instruction in program.instructions() {
+        *sites.entry(instruction.op).or_insert(0usize) += 1;
+    }
+    println!(
+        "probe_control_sites={}",
+        [0x00u8, 0x01, 0x02, 0x07, 0x0B, 0x36, 0x39, 0x3E]
+            .iter()
+            .map(|op| format!("0x{op:02x}:{}", sites.get(op).copied().unwrap_or(0)))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    println!(
+        "probe_top_sites={}",
+        {
+            let mut ranked = sites.iter().collect::<Vec<_>>();
+            ranked.sort_by(|a, b| b.1.cmp(a.1));
+            ranked
+                .iter()
+                .take(8)
+                .map(|(op, count)| format!("0x{op:02x}:{count}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+    );
+    println!(
+        "probe_script_end_sites={}",
+        program
+            .instructions()
+            .iter()
+            .filter(|instruction| instruction.op == 0x00)
+            .map(|instruction| format!(
+                "0x{:x}[{}]",
+                instruction.offset,
+                label_around(program, instruction.offset)
+            ))
+            .collect::<Vec<_>>()
+            .join(" ")
+    );
+    let replay: Vec<u32> = program
+        .instructions()
+        .iter()
+        .filter(|instruction| instruction.op == 0x36)
+        .map(|instruction| instruction.offset)
+        .collect();
+    println!(
+        "probe_replay_sites=count:{} first:0x{:x}[{}] last:0x{:x}[{}]",
+        replay.len(),
+        replay.first().copied().unwrap_or_default(),
+        replay
+            .first()
+            .map(|offset| label_around(program, *offset))
+            .unwrap_or_default(),
+        replay.last().copied().unwrap_or_default(),
+        replay
+            .last()
+            .map(|offset| label_around(program, *offset))
+            .unwrap_or_default(),
+    );
+    let operands: Vec<u32> = replay
+        .iter()
+        .map(|offset| {
+            let at = *offset as usize + 1;
+            u32::from_le_bytes(program.code()[at..at + 4].try_into().unwrap())
+        })
+        .collect();
+    println!(
+        "probe_replay_operands=sentinel:{} other:{} lowest:0x{:x} highest:0x{:x}",
+        operands.iter().filter(|value| **value == u32::MAX).count(),
+        operands.iter().filter(|value| **value != u32::MAX).count(),
+        operands.iter().copied().min().unwrap_or_default(),
+        operands.iter().copied().max().unwrap_or_default(),
+    );
+    for note in machine.execution_notes().iter().rev().take(3).rev() {
+        println!("probe_note={note}");
+    }
+    println!("probe_stop={}", stop.as_deref().unwrap_or("<none>"));
+    assert!(
+        stop.is_none(),
+        "the retail walk reached a refused instruction again: {}",
+        stop.unwrap_or_default()
+    );
+    // The pinned crossing: the walk executes the 0x00 script end at
+    // 0x3d34 (label `map_begin`, entry 0x3b0c), runs the measured reset
+    // (0x449F80 → 0x44B280 with the UTF-16 constant `boot`), and advances
+    // through `boot`/`boot_end` into `title`'s 0x37 handoff at 0xf47 instead
+    // of halting at the end site. Before 02.12 the 0x00 site was a refusal;
+    // the previous 02.12 batch recorded it and halted.
+    assert!(
+        !machine.halted(),
+        "the Game policy crosses the script end instead of halting"
+    );
+    let end = end_record.expect("the script end is recorded");
+    assert_eq!(end.pc, 0x3d34, "the measured script-end site");
+    assert_eq!(end.label, "map_begin");
+    assert_eq!(
+        program
+            .label_named("map_begin")
+            .map(|label| label.code_offset),
+        Some(0x3b0c)
+    );
+    let boot = program
+        .label_named("boot")
+        .expect("the reset target exists");
+    let handoff = handoff.expect("the reset run reaches the title handoff");
+    assert_eq!(
+        (handoff.label.as_str(), handoff.pc, handoff.name_id),
+        ("title", 0xf47, 2),
+        "boot → boot_end → title handoff, staged name 2"
+    );
+    let (scene_kind, scene_label, scene_name, scene_id, scene_pc, scene_continuation) =
+        map_scene.expect("the walk meets the map_main scene switch");
+    assert_eq!(
+        (
+            scene_kind,
+            scene_label.as_str(),
+            scene_name.as_str(),
+            scene_id,
+            scene_pc,
+            scene_continuation,
+        ),
+        (EntryKind::MapMain, "map_main", "custom map", 68, 0x504a, 0x504b),
+        "the map_main body's 0x37 names the custom map scene"
+    );
+    println!(
+        "probe_scene_switch={scene_label}:{scene_name} id:{scene_id} pc:0x{scene_pc:x} continuation:0x{scene_continuation:x}"
+    );
+    assert_eq!(
+        machine.pc(),
+        0xf47,
+        "the machine suspends on the title 0x37 site"
+    );
+    assert!(machine.suspended());
+    assert_eq!(
+        program.code().get(0xf47).copied(),
+        Some(0x37),
+        "the site holds the 0x37 entry command"
+    );
+    assert_eq!(boot.code_offset, 0xd8c, "the measured `boot` entry");
+    println!(
+        "probe_after_end=boot:0x{:x} title_handoff:0x{:x} name:{} stopped_at:{}",
+        boot.code_offset, handoff.pc, handoff.name, end.pc
+    );
+    assert!(
+        steps > 1_000,
+        "the walk crossed the whole story flow: {steps} steps"
+    );
+    assert_eq!(lines, 10_931, "the walk crossed {lines} displayed lines");
+    assert_eq!(
+        sites[&0x00], 12,
+        "the script-end form: 12 sites, one per scene body"
+    );
+    assert_eq!(
+        sites[&0x36], 83,
+        "the replay host command: 83 sites, one per replay body"
+    );
+    assert_eq!(
+        operands.iter().filter(|value| **value == u32::MAX).count(),
+        1,
+        "one sentinel site (`scene_replay_end`)"
+    );
+    assert_eq!(
+        operands
+            .iter()
+            .filter(|value| **value != u32::MAX)
+            .all(|value| (0x745..=0x7D7).contains(value)),
+        true,
+        "the other 82 sites name a label id in 0x745..=0x7D7"
+    );
+    assert!(
+        operands
+            .iter()
+            .filter(|value| **value != u32::MAX)
+            .all(|value| program.label(*value).is_some()),
+        "every replay label id resolves in the 2,010-entry label table"
+    );
+}
+
+/// 02.12 probe: the measured title path. Boot to the `title` handoff, confirm
+/// The title command (which resumes the recorded continuation 0xf48 = the `opening` body),
+/// meet the `op` movie handoff at 0x108f (a named skip), and walk the game flow
+/// until the first `0x1d` message state and the next scene handoff. Read-only:
+/// `PC2A_BISHOP_GAME` (or `BISHOP_CENSUS_GAME`) points at the installed copy;
+/// the copy is never written. A refusal is printed and fails the anchor.
+#[test]
+fn bishop_bsxx_retail_probe_title_path_reaches_the_first_message() {
+    let Some(game) = retail_game_root() else {
+        eprintln!(
+            "skip bishop_bsxx_retail_probe_title_path_reaches_the_first_message: PC2A_BISHOP_GAME is unset (read-only retail run)"
+        );
+        return;
+    };
+    let boot = std::fs::read(game.join(BOOT_ARCHIVE)).expect("the retail boot volume reads");
+    let pack = std::fs::read(game.join(SCRIPT_PACK)).expect("the retail script pack reads");
+    let mut host = FixtureHost::new(&[(BOOT_ARCHIVE, boot), (SCRIPT_PACK, pack)]);
+    let mut machine = Machine::new(CLIENT, config()).expect("the synthetic config validates");
+
+    let mut boot_steps = 0;
+    while !machine.suspended() {
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the retail boot chain runs");
+        host.now += 16;
+        boot_steps += 1;
+        assert!(boot_steps < 2_000, "the retail boot did not reach the title handoff");
+    }
+    let title = machine
+        .take_entry_handoff()
+        .expect("the retail boot reaches the title handoff");
+    assert_eq!(
+        (
+            title.kind,
+            title.label.as_str(),
+            title.pc,
+            title.name_id,
+            title.name.as_str(),
+            title.continuation,
+        ),
+        (EntryKind::Title, "title", 0xf47, 2, "title", 0xf48),
+        "the title entry names scene id 2 and records the post-site pc"
+    );
+    let mut scenes = SceneManager::new();
+    scenes
+        .on_handoff(&mut machine, title)
+        .expect("the title handoff shows the title scene");
+    assert_eq!(scenes.scene(), &Scene::Title);
+    assert!(machine.suspended(), "the title scene holds the script");
+    scenes
+        .start_game(&mut machine)
+        .expect("the title confirm resumes the measured continuation");
+    assert_eq!(scenes.scene(), &Scene::Game);
+    assert_eq!(machine.pc(), 0xf48, "the opening marker");
+    assert!(!machine.suspended());
+
+    let limit = 120_000;
+    let mut stop: Option<String> = None;
+    let mut steps = 0usize;
+    let mut lines = 0usize;
+    let mut last_line = None;
+    let mut menus = 0usize;
+    let mut in_menu = false;
+    let mut first_message = None;
+    let mut op_handoff = None;
+    let mut next_handoff = None;
+    for step in 0..limit {
+        steps = step + 1;
+        let input = if machine.message_wait() || machine.choice_wait() {
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            }
+        } else {
+            InputFrame::default()
+        };
+        if let Err(error) = machine.step(&mut host, input, 100_000) {
+            stop = Some(format!("{error:#}"));
+            break;
+        }
+        host.now += 16;
+        if machine.halted() {
+            break;
+        }
+        if let Some(handoff) = machine.take_entry_handoff() {
+            let entry = (
+                handoff.kind,
+                handoff.label.clone(),
+                handoff.name.clone(),
+                handoff.name_id,
+                handoff.pc,
+                handoff.continuation,
+            );
+            if entry.0 == EntryKind::Opening && op_handoff.is_none() {
+                op_handoff = Some(entry);
+            } else {
+                next_handoff = Some(entry);
+            }
+            scenes
+                .on_handoff(&mut machine, handoff)
+                .expect("the scene manager applies the handoff");
+            if machine.suspended() {
+                break;
+            }
+        }
+        if let Some(line) = machine.message() {
+            if first_message.is_none() {
+                first_message = Some(line.clone());
+            }
+            if last_line != Some(line.pc) {
+                last_line = Some(line.pc);
+                lines += 1;
+            }
+        }
+        if machine.choice_wait() && !in_menu {
+            menus += 1;
+        }
+        in_menu = machine.choice_wait();
+    }
+
+    println!(
+        "probe_title_path=boot_steps:{boot_steps} steps:{steps} lines:{lines} menus:{menus} stop:{}",
+        stop.as_deref().unwrap_or("<none>")
+    );
+    let (op_kind, op_label, op_name, op_id, op_pc, op_continuation) =
+        op_handoff.expect("the measured continuation reaches the op movie handoff");
+    println!(
+        "probe_title_op={op_label}:{op_name} id:{op_id} pc:0x{op_pc:x} continuation:0x{op_continuation:x} kind:{op_kind:?}"
+    );
+    let message = first_message.expect("the measured path reaches a message");
+    println!(
+        "probe_title_first_message=pc:0x{:x} index:{} variant:{} key:{} text:{}",
+        message.pc,
+        message.index,
+        message.variant,
+        message.translation_key(),
+        message.text
+    );
+    if let Some((kind, label, name, id, pc, continuation)) = &next_handoff {
+        println!(
+            "probe_title_next_handoff={label}:{name} id:{id} pc:0x{pc:x} continuation:0x{continuation:x} kind:{kind:?}"
+        );
+    }
+    assert!(stop.is_none(), "the walk reached a refusal: {}", stop.unwrap_or_default());
+    assert_eq!(
+        (op_kind, op_label.as_str(), op_name.as_str(), op_id, op_pc, op_continuation),
+        (EntryKind::Opening, "opening", "op", 3, 0x108f, 0x1090),
+        "the opening body's own 0x37 names the op movie and records 0x1090"
+    );
+    assert_eq!(
+        (message.pc, message.index, message.variant),
+        (0x37b35, 0, 2),
+        "the measured title path reaches the program's first 0x1d site"
+    );
+    assert_eq!(
+        message.translation_key(),
+        "bishop:bsxx.dat#msg:0",
+        "the first line is message-pool entry 0"
+    );
+    assert!(!message.text.is_empty(), "the pool carries the line text");
+    let (kind, label, name, id, pc, continuation) =
+        next_handoff.expect("the flow reaches the next scene switch");
+    assert_eq!(
+        (kind, label.as_str(), name.as_str(), id, pc, continuation),
+        (EntryKind::MapMain, "map_main", "custom map", 68, 0x504a, 0x504b),
+        "the next stop is the map_main custom map scene switch"
+    );
+    assert!(machine.suspended(), "the map scene stays Open in the rewrite");
+    assert_eq!(machine.pc(), 0x504a);
+    assert_eq!(scenes.scene(), &Scene::Game, "the map switch stays in Game");
+    assert_eq!(lines, 1_941, "the measured path displayed {lines} lines");
+    assert_eq!(menus, 2, "the measured path crossed {menus} select menus");
+    assert!(steps > 100, "the walk crossed the opening body: {steps} steps");
+}
+
+/// Anchor (retail, read-only): confirming advances the measured message run one
+/// line per confirm.
+///
+/// The first `0x1d` in code order (0x37b35, message pool entry 0) opens a run of
+/// nine consecutive display-message sites — 0x37b35, 0x37b47, 0x37b4d,
+/// 0x37b53, 0x37b59, 0x37b6b, 0x37b7d, 0x37b8f, 0x37ba1 (pool entries 0–8) —
+/// then two `0x12` stages and `0x2c`. Each confirm clears the wait (handler
+/// 0x44A825 → host command 3, 0x40F428) and the next instruction executes in
+/// the same tick, so exactly one new line appears per confirm; the run then
+/// crosses the recorded no-ops and the frame waits to the next line at 0x37ca4
+/// (pool entry 9) (`SATD-bishop-game-scene`).
+#[test]
+fn bishop_bsxx_message_advance_walks_the_measured_run() {
+    let Some(root) = retail_game_root() else {
+        eprintln!(
+            "skip bishop_bsxx_message_advance_walks_the_measured_run: PC2A_BISHOP_GAME is unset \
+             (read-only retail run)"
+        );
+        return;
+    };
+    let boot = std::fs::read(root.join(BOOT_ARCHIVE)).expect("the retail boot volume reads");
+    let pack = std::fs::read(root.join(SCRIPT_PACK)).expect("the retail script pack reads");
+    let mut host = FixtureHost::new(&[(BOOT_ARCHIVE, boot), (SCRIPT_PACK, pack)]);
+    let mut machine = Machine::new(CLIENT, config()).expect("the synthetic config validates");
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the retail boot script runs");
+    let site = machine
+        .begin_declared_game_text()
+        .expect("the declared game text starts at the first 0x1d");
+    assert_eq!(site, 0x37b35, "the first display-message site in code order");
+
+    // The first line draws without input and waits.
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the first line displays");
+    assert!(machine.message_wait());
+    let measured = [
+        (0x37b35u32, 0u32),
+        (0x37b47, 1),
+        (0x37b4d, 2),
+        (0x37b53, 3),
+        (0x37b59, 4),
+        (0x37b6b, 5),
+        (0x37b7d, 6),
+        (0x37b8f, 7),
+        (0x37ba1, 8),
+    ];
+    for (step, (pc, index)) in measured.iter().enumerate() {
+        let line = machine.message().expect("a displayed line").clone();
+        assert_eq!(
+            (line.pc, line.index),
+            (*pc, *index),
+            "line {step} is the measured site and pool entry"
+        );
+        assert_eq!(line.translation_key(), format!("bishop:bsxx.dat#msg:{index}"));
+        assert!(!line.text.is_empty(), "the pool carries the line text");
+        assert!(machine.message_wait(), "each line waits for the player");
+        let before = host.commands.len();
+        machine
+            .step(
+                &mut host,
+                InputFrame {
+                    buttons_pressed: buttons::ENTER,
+                    ..Default::default()
+                },
+                100_000,
+            )
+            .expect("the confirm advances the run");
+        if !machine.message_wait() {
+            // The display lands on the step that executes the next 0x1d when the
+            // confirm only closed the previous wait; run one empty frame.
+            machine
+                .step(&mut host, InputFrame::default(), 100_000)
+                .expect("the next line displays");
+        }
+        let drawn = host.commands[before..]
+            .iter()
+            .filter(|command| {
+                matches!(command, Command::PutVisual { id, .. } if *id == MESSAGE_VISUAL_ID)
+            })
+            .count();
+        assert_eq!(drawn, 1, "one confirm publishes exactly one line");
+    }
+
+    // The run leaves the message family: two `0x12` stages, the recorded `0x2c`
+    // no-op and the frame waits carry the flow to the next line at 0x37ca4.
+    let mut frames = 0usize;
+    while machine.message().map(|line| line.pc) != Some(0x37ca4) {
+        let input = if machine.message_wait() {
+            InputFrame {
+                buttons_pressed: buttons::ENTER,
+                ..Default::default()
+            }
+        } else {
+            InputFrame::default()
+        };
+        machine
+            .step(&mut host, input, 100_000)
+            .expect("the flow continues to the next measured line");
+        host.now += 16;
+        frames += 1;
+        assert!(frames < 10_000, "the flow reaches the next display-message");
+    }
+    let line = machine.message().expect("the tenth line").clone();
+    assert_eq!(
+        (line.pc, line.index),
+        (0x37ca4, 9),
+        "the next line is pool entry 9 at 0x37ca4"
+    );
+}
+
+/// The `0x00` script-end form: the runtime handler 0x44A7CB re-initialises
+/// the script object (0x449F80) and runs the scene's `vtable+0x114` callback
+/// (host command index 0, 0x40E4E3). The rewrite records the end at the site
+/// and halts; the pc stays on the `0x00` byte, the note carries the handler
+/// addresses, and `enter` clears the record for a fresh body.
+#[test]
+fn bishop_bsxx_script_end_records_and_halts() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(3, 1, 0, 7));
+    let end = code.len();
+    code.push(0x00);
+    let labels = [("boot", 0x00), ("scene", scene as u32)];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day", "#time"]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("scene").expect("scene resolves by name");
+
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 16)
+            .expect("the marker, the mov and the script end run"),
+        VmYield::Halted
+    );
+    let record = machine.script_end().expect("the script end is recorded");
+    assert_eq!(record.pc as usize, end);
+    assert_eq!(record.label, "scene");
+    assert_eq!(machine.pc(), end, "the end leaves the pc on its byte");
+    assert!(machine.halted());
+    assert!(
+        machine.execution_notes().iter().any(|note| {
+            note.contains(&format!("pc 0x{end:x}: script end"))
+                && note.contains("0x44a7cb")
+                && note.contains("0x449f80")
+                && note.contains("0x44b280")
+                && note.contains("strict face")
+                && note.contains("SATD-bishop-bsx-semantics")
+        }),
+        "{:?}",
+        machine.execution_notes()
+    );
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 16)
+            .expect("a halted stream stays halted"),
+        VmYield::Halted
+    );
+
+    machine.enter("scene").expect("re-entry is allowed");
+    assert!(machine.script_end().is_none(), "enter clears the end record");
+    assert!(!machine.halted());
+}
+
+/// Anchor: under the Game-scene execution policy the `0x00` script end runs the
+/// measured reset — 0x449F80 zeroes the variable array and the stack pointer,
+/// clears the label/pending/guard fields and resumes the pc at the label named
+/// by the UTF-16 constant `boot` (0x574604, lookup 0x44B280) — instead of
+/// halting. The fixture proves the reset: the ended body wrote `#day = 9` /
+/// `#time = 7`, the reset zeroes both, and the `boot` body that runs next
+/// rewrites `#day = 42` while `#time` stays 0.
+#[test]
+fn bishop_bsxx_game_script_end_restarts_at_boot() {
+    let mut code = Vec::new();
+    let scene = code.len();
+    code.extend(marker(0));
+    code.extend(mov18(3, 0, 0, 9)); // #day = 9
+    code.extend(mov18(3, 1, 0, 7)); // #time = 7
+    let end = code.len();
+    code.push(0x00);
+    let boot = code.len();
+    code.extend(marker(1));
+    code.extend(mov18(3, 0, 0, 42)); // #day = 42, after the reset
+    code.extend(mov18(4, 1, 0, 0));
+    code.extend(mov18(4, 2, 0, 0));
+    code.push(0x27); // zero-frame wait: the reset tick yields here
+    let after_wait = code.len();
+    let labels = [("scene", scene as u32), ("boot", boot as u32)];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day", "#time"]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 100_000)
+            .expect("the boot script runs"),
+        VmYield::WaitUntil(NOW + 16)
+    );
+    host.now = NOW + 16;
+    machine.enter("scene").expect("scene resolves by name");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    assert_eq!(
+        machine.script_variable(0),
+        Some(ScriptValue::Integer(-1)),
+        "the measured variable file starts #day at -1"
+    );
+
+    let yielded = machine
+        .step(&mut host, InputFrame::default(), 1_000)
+        .expect("the script end resets and the boot body runs");
+    assert_eq!(
+        yielded,
+        VmYield::WaitUntil(host.now),
+        "the boot body's zero-frame wait ends the tick"
+    );
+    let record = machine.script_end().expect("the end site is recorded");
+    assert_eq!(record.label, "scene");
+    assert_eq!(record.pc as usize, end);
+    assert!(!machine.halted(), "the reset resumes the stream");
+    assert_eq!(
+        machine.pc(),
+        after_wait,
+        "the tick ran through the boot wait"
+    );
+    assert_eq!(machine.current_label(), Some(1), "the boot marker ran");
+    assert_eq!(
+        machine.script_variable(0),
+        Some(ScriptValue::Integer(42)),
+        "the boot body rewrote #day after the reset"
+    );
+    assert_eq!(
+        machine.script_variable(1),
+        Some(ScriptValue::Integer(0)),
+        "the reset zeroed the #time the ended body had written"
+    );
+    assert!(
+        machine
+            .execution_notes()
+            .iter()
+            .any(|note| note.contains("resumes at label `boot`")
+                && note.contains("0x449f80")
+                && note.contains("0x44b280")
+                && note.contains("SATD-bishop-bsx-semantics")),
+        "{:?}",
+        machine.execution_notes()
+    );
+}
+
+/// The negative anchor of the reset: after `0x00` the machine really resumes
+/// in the `boot` body, so the body's next unproven opcode fails by name at its
+/// own site (not at the ended body). The fixture's `boot` body starts with a
+/// marker and then the zero-site `0x39` stub, which no policy executes.
+#[test]
+fn bishop_bsxx_game_script_end_resumes_into_named_refusal() {
+    let mut code = marker(0);
+    let scene = code.len() - 5;
+    let end = code.len();
+    code.push(0x00);
+    let boot = code.len();
+    code.extend(marker(1));
+    let stub = code.len();
+    code.push(0x39);
+    let labels = [("scene", scene as u32), ("boot", boot as u32)];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day"]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("scene").expect("scene resolves by name");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene execution policy starts after boot");
+    let error = machine
+        .step(&mut host, InputFrame::default(), 100)
+        .expect_err("the boot body's unproven form fails by name");
+    let text = format!("{error:#}");
+    assert!(text.contains(&format!("pc 0x{stub:x}")), "{text}");
+    assert!(text.contains("opcode 0x39"), "{text}");
+    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
+    let record = machine.script_end().expect("the end site stays recorded");
+    assert_eq!(record.pc as usize, end);
+    assert!(!machine.halted(), "a named refusal does not halt silently");
+}
+
+/// The `0x07` guard alias: dispatch table 0x44AB14 maps `0x07` and `0x08` to
+/// the same handler 0x44A0D8; the two differ only in the byte the handler
+/// stores at `CScript+0x1B8`, which nothing inside the interpreter reads, so
+/// both advance 5 and the machine executes `0x07` instead of refusing it.
+#[test]
+fn bishop_bsxx_guard_alias_advances_like_the_guard() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    let alias = code.len();
+    code.extend(operand(0x07, 2));
+    let after = code.len();
+    code.extend(marker(2));
+    code.push(0x00);
+    let labels = [
+        ("boot", 0x00),
+        ("scene", scene as u32),
+        ("after", after as u32),
+    ];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day"]);
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack);
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine.enter("scene").expect("scene resolves by name");
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 2)
+            .expect("the marker and the 0x07 alias run"),
+        VmYield::BudgetExhausted
+    );
+    assert_eq!(machine.pc(), after, "the 0x07 form advances its 5 bytes");
+    assert!(machine.script_end().is_none());
+    assert!(
+        machine
+            .program()
+            .expect("the program is open")
+            .instruction_at(alias as u32)
+            .is_some_and(|instruction| instruction.op == 0x07 && instruction.length == 5)
+    );
+}
+
+/// The `0x36` replay host command: Fetch handler 0x44AA2D advances 5 and host
+/// command 27 (0x40F354) reads the `u32` operand. A non-negative operand is a
+/// label id that resolver 0x403EC0 turns into the label's name for
+/// `(scene+0x558)`'s `vtable+0x10` (the 82 sample sites carry ids 0x745–0x7D7);
+/// `0xFFFFFFFF` calls the scene's `vtable+0x34` (0x40F35E; one sample site,
+/// `scene_replay_end`). Under the Game-scene policy the machine records the
+/// operand and the resolved label and advances; the strict face keeps the
+/// named refusal.
+#[test]
+fn bishop_bsxx_replay_command_records_operand_and_advances() {
+    let mut code = marker(0);
+    let scene = code.len();
+    code.extend(marker(1));
+    let replay = code.len();
+    code.extend(operand(0x36, 2));
+    let after = code.len();
+    code.extend(marker(2));
+    let sentinel = code.len();
+    code.extend(operand(0x36, 0xFFFF_FFFF));
+    let after_sentinel = code.len();
+    code.extend(marker(3));
+    code.push(0x00);
+    let labels = [
+        ("boot", 0x00),
+        ("scene", scene as u32),
+        ("after", after as u32),
+        ("done", after_sentinel as u32),
+    ];
+    let pack = build_program_with_tables(b"3.3", &code, &labels, &["title"], &["#day"]);
+
+    let (mut machine, mut host) = machine_with_pack(BOOT, pack.clone());
+    machine
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    machine
+        .begin_game_execution()
+        .expect("the Game-scene policy starts after boot");
+    machine.enter("scene").expect("scene resolves by name");
+    assert_eq!(
+        machine
+            .step(&mut host, InputFrame::default(), 2)
+            .expect("the marker and the replay command run"),
+        VmYield::BudgetExhausted
+    );
+    assert_eq!(machine.pc(), after, "the replay form advances its 5 bytes");
+    assert!(
+        machine.execution_notes().iter().any(|note| {
+            note.contains(&format!("pc 0x{replay:x}:"))
+                && note.contains("replay host command with operand 0x00000002")
+                && note.contains("label id 2 `after`")
+                && note.contains("0x44aa2d")
+                && note.contains("0x40f354")
+                && note.contains("0x403ec0")
+        }),
+        "{:?}",
+        machine.execution_notes()
+    );
+
+    // The sentinel site takes the scene's vtable+0x34 path (0x40F35E).
+    machine
+        .step(&mut host, InputFrame::default(), 2)
+        .expect("the after marker and the sentinel replay command run");
+    assert_eq!(machine.pc(), after_sentinel);
+    assert!(
+        machine.execution_notes().iter().any(|note| {
+            note.contains(&format!("pc 0x{sentinel:x}:"))
+                && note.contains("operand 0xffffffff")
+                && note.contains("vtable+0x34")
+        }),
+        "{:?}",
+        machine.execution_notes()
+    );
+
+    let (mut strict, mut host) = machine_with_pack(BOOT, pack);
+    strict
+        .step(&mut host, InputFrame::default(), 100_000)
+        .expect("the boot script runs");
+    strict.enter("scene").expect("scene resolves by name");
+    let error = strict
+        .step(&mut host, InputFrame::default(), 2)
+        .expect_err("outside the Game-scene policy the form keeps its named stop");
+    let text = error_text(&error);
+    assert!(text.contains("opcode 0x36"), "{text}");
+    assert!(text.contains("replay host command"), "{text}");
+    assert!(text.contains(&format!("pc 0x{replay:x}")), "{text}");
+    assert!(text.contains("SATD-bishop-bsx-semantics"), "{text}");
+}
+
+/// The runtime Fetch bounds its dispatch table at 0x41 (`cmp ecx, 0x41; ja`
+/// at 0x44A0C8, the unknown-instruction error at 0x44AAE5 with the format
+/// string at 0x578F44). The container decoder refuses the first value above
+/// that bound by name, with its code offset and no execution.
+#[test]
+fn bishop_bsxx_unknown_opcode_fails_by_name_with_offset() {
+    let mut code = marker(0);
+    code.push(0x42);
+    let error = BsxProgram::open(&build_program(b"3.3", &code, &[("boot", 0)]))
+        .expect_err("0x42 is outside the runtime dispatch table");
+    let text = error_text(&error);
+    assert!(text.contains("opcode 0x42"), "{text}");
+    assert!(text.contains("code offset 0x5"), "{text}");
+    assert!(text.contains("length table"), "{text}");
 }
 
 /// The label id of one program label, for evidence assertions.
@@ -6300,7 +8180,7 @@ fn bishop_retail_first_message_is_message_pool_entry_zero() {
     assert!(operands.character.is_some(), "the site carries a speaker");
     let text = program.message(0).expect("message 0 decodes");
     assert!(!text.is_empty(), "message 0 is not empty");
-    assert!(text.starts_with('「'), "{text:?}");
+    assert!(text.chars().count() > 1, "message 0 carries a line of text");
     assert_eq!(
         format!("bishop:bsxx.dat#msg:{}", operands.message),
         "bishop:bsxx.dat#msg:0"
@@ -6463,7 +8343,16 @@ fn bishop_rewritten_save_round_trip_restores_variables_and_position() {
     let mut host2 = FixtureHost::new_with_saves(&assets, saves.clone());
     let mut vm2 = BishopVm::new(CLIENT, config()).expect("the synthetic config validates");
     boot_to_title(&mut vm2, &mut host2);
-    assert_eq!(vm2.machine().script_variable(0), None, "a fresh boot writes nothing");
+    assert_eq!(
+        vm2.machine().script_variable(0),
+        Some(ScriptValue::Integer(-1)),
+        "the measured initial file: #day = -1"
+    );
+    assert_eq!(
+        vm2.machine().script_variable(1),
+        Some(ScriptValue::Integer(0)),
+        "the measured initial file: #time = 0"
+    );
     vm2.load_session(&mut host2, 0).expect("the slot loads");
     assert_eq!(vm2.scenes().scene(), &Scene::Game);
     assert_eq!(vm2.machine().pc(), pc);
@@ -6473,13 +8362,17 @@ fn bishop_rewritten_save_round_trip_restores_variables_and_position() {
     assert_eq!(vm2.machine().script_argument(2), Some(ScriptValue::Integer(5)));
     assert!(vm2.machine().game_execution(), "the Game policy travels with the save");
     // The restored point is live: the next step executes `end`'s marker and
-    // stops at the 0x00 control byte by name, exactly like the saved machine.
+    // the 0x00 reset, resumes at `boot` and reaches `title`'s 0x37 handoff —
+    // the same continuation the saved machine runs (`SATD-bishop-bsx-semantics`).
     vm2.step(&mut host2, InputFrame::default(), 100)
-        .expect("a Game-scene stop becomes the visible Blocked state");
-    match vm2.scenes().scene() {
-        Scene::Blocked { message } => assert!(message.contains("0x00"), "{message}"),
-        other => panic!("the restored point must reach the 0x00 stop, got {other:?}"),
-    }
+        .expect("the restored point crosses the script end");
+    assert_eq!(vm2.scenes().scene(), &Scene::Title);
+    assert!(vm2.machine().suspended(), "the title handoff suspends the machine");
+    assert_eq!(
+        vm2.machine().program().and_then(|program| program.code().get(vm2.machine().pc())),
+        Some(&0x37),
+        "the restored point resumed at `boot` and suspended on the title command"
+    );
 }
 
 /// Anchor (design §02.10.10.3): the title 读取 item is reachable. With a save

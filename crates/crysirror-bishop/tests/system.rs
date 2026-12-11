@@ -450,7 +450,7 @@ fn bishop_native_subset_maps_to_shared_capabilities() {
 
     // The adopt boundary of the six capability families is stated.
     for boundary in [
-        "六单元原生 API 子集",
+        "六单元原生 API subset",
         "共享能力映射（adopt 边界）",
         "crysirror_text",
         "crysirror_image",

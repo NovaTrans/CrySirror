@@ -230,6 +230,9 @@ pub struct MachineSession {
     pub variables: Vec<Option<ScriptValue>>,
     pub registers: Vec<Option<ScriptValue>>,
     pub engine: Option<ScriptValue>,
+    /// The `0x09` call frames' return addresses. Schema 1 carries the pcs and
+    /// not the caller label word the native frame also holds, so a restored
+    /// frame's label is unknown until the caller body's next `0x38` marker.
     pub return_stack: Vec<u64>,
     pub condition: Option<bool>,
     pub game_execution: bool,
