@@ -219,3 +219,22 @@ impl Program {
             })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::string;
+
+    #[test]
+    fn ws2_string_uses_the_programs_translation_table() {
+        // V3 opcode 04 has one NUL-terminated string, followed here by the WS2 trailer.
+        let mut bytes = vec![0x04, 0x81, 0x01, 0x82, 0xa0, 0];
+        bytes.extend_from_slice(&[0; 8]);
+        let original = Program::parse(Profile::V3, bytes.into(), || Ok(())).unwrap();
+        let operand = &original.instructions()[0].operands[0];
+        assert!(string(&original, operand).is_err());
+        let table = crate::tunnel::Tunnel::parse(&[0x60, 0x4f]).unwrap();
+        let translated = original.clone().with_tunnel(Some(Arc::new(table)));
+        assert_eq!(string(&translated, operand).unwrap(), "你あ");
+    }
+}

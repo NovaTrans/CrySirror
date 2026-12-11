@@ -19,6 +19,7 @@ crysirror-tasks.workspace = true
 crysirror-image.workspace = true
 crysirror-lua.workspace = true
 crysirror-text.workspace = true
+crysirror-translation.workspace = true
 crysirror-vfx.workspace = true
 crysirror-runtime.workspace = true
 serde_json.workspace = true

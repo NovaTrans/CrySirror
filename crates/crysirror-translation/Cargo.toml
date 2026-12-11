@@ -1,0 +1,14 @@
+[package]
+name = "crysirror-translation"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license = "MIT"
+publish = false
+description = "Load game translation resources through CrySirror client storage"
+
+[dependencies]
+anyhow.workspace = true
+crysirror-core.workspace = true
+crysirror-resource.workspace = true
+encoding_rs = "0.8"

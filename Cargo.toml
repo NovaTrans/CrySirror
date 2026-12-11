@@ -43,6 +43,7 @@ members = [
     "crates/crysirror-library",
     "crates/crysirror-text",
     "crates/crysirror-text-legacy",
+    "crates/crysirror-translation",
     "crates/crysirror-audio",
     "crates/crysirror-acoustics",
     "crates/crysirror-scene",
@@ -169,6 +170,7 @@ crysirror-physics = { path = "crates/crysirror-physics" }
 crysirror-siglus = { path = "crates/crysirror-siglus" }
 crysirror-text = { path = "crates/crysirror-text" }
 crysirror-text-legacy = { path = "crates/crysirror-text-legacy" }
+crysirror-translation = { path = "crates/crysirror-translation" }
 crysirror-audio = { path = "crates/crysirror-audio" }
 crysirror-acoustics = { path = "crates/crysirror-acoustics" }
 crysirror-scene = { path = "crates/crysirror-scene" }

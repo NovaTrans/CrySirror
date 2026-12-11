@@ -297,12 +297,8 @@ pub struct Machine {
 pub(crate) fn string(program: &Program, operand: &Operand) -> Result<String> {
     let Operand::String(range) = operand else { bail!("WS2 string operand expected") };
     let bytes = &program.bytes()[range.clone()];
-    if let Some(tunnel) = program.tunnel() {
-        return tunnel.decode(bytes);
-    }
-    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(bytes);
-    ensure!(!errors, "WS2 string is not CP932");
-    Ok(text.into_owned())
+    crysirror_translation::vntextpatch::decode(bytes, program.tunnel().map(Arc::as_ref))
+        .context("WS2 string")
 }
 fn float(operand: &Operand) -> Result<f32> {
     match operand {
@@ -465,12 +461,9 @@ impl Machine {
         if self.tunnel_loaded {
             return Ok(());
         }
-        self.tunnel_loaded = true;
         let storage = host.storage(self.client)?;
-        let path = VfsPath::new(Mount::Asset, "sjis_ext.bin")?;
-        if let Ok(bytes) = storage.read(&path) {
-            self.tunnel = Some(Arc::new(crate::tunnel::Tunnel::parse(&bytes)?));
-        }
+        self.tunnel = crate::tunnel::Tunnel::load(storage.as_ref())?.map(Arc::new);
+        self.tunnel_loaded = true;
         Ok(())
     }
 
