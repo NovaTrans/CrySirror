@@ -1092,6 +1092,7 @@ dependencies = [
  "crysirror-siglus-vm",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "crysirror-vfx",
  "crysirror-video",
  "encoding_rs",
@@ -1199,6 +1200,17 @@ dependencies = [
  "unicode-linebreak",
  "unicode-script",
  "unicode-segmentation",
+]
+
+[[package]]
+name = "crysirror-translation"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-resource",
+ "encoding_rs",
+ "sha2",
 ]
 
 [[package]]

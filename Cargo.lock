@@ -3376,6 +3376,7 @@ dependencies = [
  "crysirror-siglus-vm",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "crysirror-vfx",
  "crysirror-video",
  "encoding_rs",
@@ -3718,6 +3719,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-resource",
  "encoding_rs",
+ "sha2 0.10.9",
 ]
 
 [[package]]
