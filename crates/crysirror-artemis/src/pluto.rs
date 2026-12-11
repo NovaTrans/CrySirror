@@ -1,7 +1,7 @@
 //! Pluto value serialization, reimplemented from the stub's wire format.
 //!
 //! `pluto` is not a pack member and cannot be loaded as a C module: it is a C
-//! library compiled into `启动程序.exe` and registered from the static module
+//! library compiled into `launcher.exe` and registered from the static module
 //! table at VA `0x89411c` (`"pluto"` string VA `0x802094`, module reference VA
 //! `0x5bc3fc`). The two entries are `persist` (VA `0x641110`) and `unpersist`
 //! (VA `0x642ac0`); `system/adv/fileio.lua:250-272` calls them as

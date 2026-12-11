@@ -148,6 +148,9 @@ pub struct SharedHost {
     pub media: crate::media::MediaManager,
     pub fonts: crate::font_resources::FontResources,
     pub text: crysirror_text::TextSystem,
+    /// Host-mounted translation override; absent until the host installs one.
+    /// Never serialized from VM/project/save data.
+    translation: Option<crate::translation::Override>,
     decoders: crysirror_image::DecoderRegistry,
     image_dimensions: BTreeMap<(ClientId, String), ([u32; 2], bool)>,
     image_tasks: crysirror_tasks::TaskPool,
@@ -1874,8 +1877,16 @@ impl HostServices for SharedHost {
         if !self.clients.contains(&client) {
             return Err(Error::NotFound);
         }
-        self.scene
-            .apply_batch(client, commands, Limits::default())?;
+        // A mounted translation override replaces whole text runs before the
+        // batch reaches the scene; without one the batch is submitted as-is.
+        let translation = self.translation.as_mut().filter(|t| t.client == client);
+        let translated = translation.as_ref().map(|t| t.apply(commands));
+        let submitted = translated.as_deref().unwrap_or(commands);
+        self.scene.apply_batch(client, submitted, Limits::default())?;
+        if let Some(translation) = translation {
+            translation.record(&self.text, commands);
+        }
+        let commands = submitted;
         if self.trace.len() == 256 {
             self.trace.pop_front();
         }
@@ -2721,6 +2732,7 @@ impl Runtime {
                 media: Default::default(),
                 fonts,
                 text,
+                translation: None,
                 decoders: assets.decoders.clone(),
                 image_dimensions: BTreeMap::new(),
             },
@@ -2814,6 +2826,30 @@ impl Runtime {
         self.host
             .channel_audio
             .configure_preparation(self.assets.io_tasks(), enabled);
+    }
+    /// Bind a table to the unique client whose adapter and resource fingerprint match.
+    pub fn mount_translation(&mut self, table: crate::translation::Table) -> Result<()> {
+        let mut matches = self.sessions.iter().filter(|session| session.vm.engine_id() == table.engine());
+        let session = matches.next()
+            .with_context(|| format!("translation engine {} has no client", table.engine()))?;
+        ensure!(matches.next().is_none(), "ambiguous translation client for {}", table.engine());
+        table.verify(self.host.fs.storage(session.id)?.as_ref())?;
+        self.host.translation = Some(crate::translation::Override::new(session.id, table));
+        Ok(())
+    }
+    /// Load and mount `pc2android-l10n.tsv`. A malformed table fails by name
+    /// before any VM starts; the caller must not fall back to the raw text.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn install_translation_override(&mut self, path: &Path) -> Result<()> {
+        self.mount_translation(crate::translation::Table::load(path)?)
+    }
+    /// Override counters for the host `Status.translation`; `None` when no
+    /// table is mounted.
+    pub fn translation_status(&self) -> Option<crate::translation::Status> {
+        self.host
+            .translation
+            .as_ref()
+            .map(crate::translation::Override::status)
     }
     /// True while a standalone native/media audio frame awaits worker completion.
     pub fn audio_frame_pending(&self) -> bool {

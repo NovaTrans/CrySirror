@@ -1,5 +1,5 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
-//! Window/input mapping for the implemented title archive (`prison-i386-2026-06`).
+//! Window/input mapping for the implemented title archive (`pasture-title-2026-06`).
 //!
 //! Measured by static read of the installed binary (the program is never
 //! executed). Everything here comes from the window procedure at RVA `0x448a0`
@@ -126,7 +126,7 @@ pub fn map_key(vk: u32) -> Result<u64> {
         0xa4 | 0xa5 => buttons::ALT,
         other => bail!(
             "Pasture input: GetAsyncKeyState key {other:#04x} has no native poll site in \
-             title archive prison-i386-2026-06"
+             title archive pasture-title-2026-06"
         ),
     })
 }

@@ -984,23 +984,23 @@ fn srpg_base_data_difficulty_list_answers_empty() -> anyhow::Result<()> {
     let value = crysirror_srpgstudio::script_js::base_data(&[], None, None, &mut ctx)?;
     let base = value.as_object().expect("the base-data object");
 
-    let layouts = call_script_method(base, "getCommandLayoutList", &[JsValue::from(0)], &mut ctx)?;
+    let layouts = call_script_method(&base, "getCommandLayoutList", &[JsValue::from(0)], &mut ctx)?;
     let layouts = layouts.as_object().expect("the layout list is an object");
-    let count = call_script_method(layouts, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&layouts, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(0.0), "no layout lists: count 0");
 
     // The stock `DifficultyFlowEntry._createDifficultyArray` reads `getCount`
     // and `getData(i)`; both answer the decoded empty container.
-    let difficulty = call_script_method(base, "getDifficultyList", &[], &mut ctx)?;
+    let difficulty = call_script_method(&base, "getDifficultyList", &[], &mut ctx)?;
     let difficulty = difficulty.as_object().expect("the difficulty list is an object");
-    let count = call_script_method(difficulty, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&difficulty, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(0.0), "the class-201 list is empty");
     for member in ["getData", "getDataFromId"] {
-        let answer = call_script_method(difficulty, member, &[JsValue::from(0)], &mut ctx)?;
+        let answer = call_script_method(&difficulty, member, &[JsValue::from(0)], &mut ctx)?;
         assert!(answer.is_null(), "{member}(0) answers null on the empty list");
     }
     for member in ["getCollectionData", "getCollectionDataFromId", "exchangeUnit"] {
-        let error = call_script_method(difficulty, member, &[JsValue::from(0)], &mut ctx)
+        let error = call_script_method(&difficulty, member, &[JsValue::from(0)], &mut ctx)
             .expect_err("an unread member body refuses by name");
         let message = error.to_string();
         assert!(message.contains(member), "{message}");
@@ -1116,10 +1116,10 @@ fn srpg_base_data_point_shop_answers_the_empty_shop() -> anyhow::Result<()> {
     let mut ctx = Context::default();
     let value = crysirror_srpgstudio::script_js::base_data(&[], None, None, &mut ctx)?;
     let base = value.as_object().expect("the base-data object");
-    let shop = call_script_method(base, "getPointShop", &[], &mut ctx)?;
+    let shop = call_script_method(&base, "getPointShop", &[], &mut ctx)?;
     let shop = shop.as_object().expect("the shop-data object");
     for name in ["getShopItemArray", "getInventoryNumberArray"] {
-        let array = call_script_method(shop, name, &[], &mut ctx)?;
+        let array = call_script_method(&shop, name, &[], &mut ctx)?;
         let object = array.as_object().expect("an array object");
         assert!(object.is_array(), "{name} answers a real array");
         let length = object
@@ -1128,7 +1128,7 @@ fn srpg_base_data_point_shop_answers_the_empty_shop() -> anyhow::Result<()> {
         assert_eq!(length.as_number(), Some(0.0), "{name} is empty");
     }
     for name in ["getShopLayout", "isShopDisplayable"] {
-        let error = call_script_method(shop, name, &[], &mut ctx)
+        let error = call_script_method(&shop, name, &[], &mut ctx)
             .expect_err("an unread member body refuses by name");
         let message = error.to_string();
         assert!(message.contains(name), "{message}");
@@ -1153,7 +1153,7 @@ fn srpg_base_data_map_list_refuses_without_a_section() -> anyhow::Result<()> {
     let mut ctx = Context::default();
     let value = crysirror_srpgstudio::script_js::base_data(&[], None, None, &mut ctx)?;
     let base = value.as_object().expect("the base-data object");
-    let error = call_script_method(base, "getMapList", &[], &mut ctx)
+    let error = call_script_method(&base, "getMapList", &[], &mut ctx)
         .expect_err("the project map list is not decoded without a section");
     let message = error.to_string();
     assert!(message.contains("getMapList"), "{message}");
@@ -1236,27 +1236,27 @@ fn srpg_map_list_answers_walked_records() -> anyhow::Result<()> {
     let mut ctx = Context::default();
     let value = crysirror_srpgstudio::script_js::base_data(&[], Some(&decoded), None, &mut ctx)?;
     let base = value.as_object().expect("the base-data object");
-    let returned = call_script_method(base, "getMapList", &[], &mut ctx)
+    let returned = call_script_method(&base, "getMapList", &[], &mut ctx)
         .expect("the walked list answers");
     let list_object = returned.as_object().expect("the list is an object");
-    let found = call_script_method(list_object, "getDataFromId", &[149.into()], &mut ctx)
+    let found = call_script_method(&list_object, "getDataFromId", &[149.into()], &mut ctx)
         .expect("record 1 is walked");
     let record = found.as_object().expect("the record is an object");
-    let name = call_script_method(record, "getName", &[], &mut ctx)?;
+    let name = call_script_method(&record, "getName", &[], &mut ctx)?;
     assert_eq!(
         name.to_string(&mut ctx)
             .map_err(|error| anyhow::anyhow!("{error}"))?
             .to_std_string_escaped(),
         "map_new"
     );
-    let width = call_script_method(record, "getWidth", &[], &mut ctx)?;
+    let width = call_script_method(&record, "getWidth", &[], &mut ctx)?;
     assert_eq!(
         width
             .to_number(&mut ctx)
             .map_err(|error| anyhow::anyhow!("{error}"))?,
         20.0
     );
-    let error = call_script_method(list_object, "getDataFromId", &[1.into()], &mut ctx)
+    let error = call_script_method(&list_object, "getDataFromId", &[1.into()], &mut ctx)
         .expect_err("start map 1 is not among the walked records");
     let message = error.to_string();
     assert!(message.contains("getDataFromId(1)"), "{message}");
@@ -1291,7 +1291,7 @@ fn srpg_scene_controller_new_game_names_the_branch_the_project_selects() -> anyh
         !crysirror_srpgstudio::script_js::take_new_game_request(),
         "no request is pending before the call"
     );
-    let returned = call_script_method(object, "newGame", &[], &mut ctx)
+    let returned = call_script_method(&object, "newGame", &[], &mut ctx)
         .expect("the start-map branch runs: the walk finished the record");
     assert!(
         returned.is_undefined(),
@@ -1320,7 +1320,7 @@ fn srpg_scene_controller_new_game_names_the_branch_the_project_selects() -> anyh
         &mut ctx,
     )?;
     let object = missing.as_object().expect("the scene controller");
-    let error = call_script_method(object, "newGame", &[], &mut ctx)
+    let error = call_script_method(&object, "newGame", &[], &mut ctx)
         .expect_err("the walk does not carry start map 1");
     let message = error.to_string();
     assert!(message.contains("start map 1"), "{message}");
@@ -1344,7 +1344,7 @@ fn srpg_scene_controller_new_game_names_the_branch_the_project_selects() -> anyh
         &mut ctx,
     )?;
     let object = rest_branch.as_object().expect("the scene controller");
-    let error = call_script_method(object, "newGame", &[], &mut ctx)
+    let error = call_script_method(&object, "newGame", &[], &mut ctx)
         .expect_err("the rest-area tables are not decoded");
     let message = error.to_string();
     assert!(message.contains("+0x37C is 0x7"), "{message}");
@@ -1363,7 +1363,7 @@ fn srpg_session_map_info_answers_the_record_cells_the_battlesetup_frame_reads() 
     let mut ctx = Context::default();
     let value = crysirror_srpgstudio::script_js::game_session(None, None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let map = call_script_method(session, "getCurrentMapInfo", &[], &mut ctx)?;
+    let map = call_script_method(&session, "getCurrentMapInfo", &[], &mut ctx)?;
     assert!(map.is_null(), "no map is installed yet: {map:?}");
 
     let record = crysirror_srpgstudio::map_list::MapRecord {
@@ -1392,35 +1392,35 @@ fn srpg_session_map_info_answers_the_record_cells_the_battlesetup_frame_reads() 
     };
     let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let map = call_script_method(session, "getCurrentMapInfo", &[], &mut ctx)?;
+    let map = call_script_method(&session, "getCurrentMapInfo", &[], &mut ctx)?;
     let map = map.as_object().expect("the installed map answers an object");
 
     // `CurrentMap.prepareMap` bounds the division area by the two size cells
     // (`singleton\singleton-currentmap.js:15/16`), and `0x445B50` bounds a chip
     // index by `[+0x24]*[+0x20]`: the answered numbers are the record's own
     // `+0x20`/`+0x24`, not a copy this port keeps beside them.
-    let width = call_script_method(map, "getMapWidth", &[], &mut ctx)?;
+    let width = call_script_method(&map, "getMapWidth", &[], &mut ctx)?;
     assert_eq!(width.as_number(), Some(20.0), "{width:?}");
-    let height = call_script_method(map, "getMapHeight", &[], &mut ctx)?;
+    let height = call_script_method(&map, "getMapHeight", &[], &mut ctx)?;
     assert_eq!(height.as_number(), Some(15.0), "{height:?}");
     // The remaining answered cells: `+8`, `+0x18`, `+0x2C`, `+0x28`, the two
     // `+0x30` words, `+0x1C4`, `+0x1C0 != 0` and `+0x1C8 != 0`.
-    let id = call_script_method(map, "getId", &[], &mut ctx)?;
+    let id = call_script_method(&map, "getId", &[], &mut ctx)?;
     assert_eq!(id.as_number(), Some(1.0), "{id:?}");
-    let name = call_script_method(map, "getName", &[], &mut ctx)?;
+    let name = call_script_method(&map, "getName", &[], &mut ctx)?;
     assert_eq!(
         name.as_string().map(|text| text.to_std_string_escaped()),
         Some("map_new".to_string())
     );
-    let map_name = call_script_method(map, "getMapName", &[], &mut ctx)?;
+    let map_name = call_script_method(&map, "getMapName", &[], &mut ctx)?;
     assert_eq!(
         map_name.as_string().map(|text| text.to_std_string_escaped()),
         Some(String::new()),
         "the tile text is the record's +0x28C"
     );
-    let chapter = call_script_method(map, "getChapterNumber", &[], &mut ctx)?;
+    let chapter = call_script_method(&map, "getChapterNumber", &[], &mut ctx)?;
     assert_eq!(chapter.as_number(), Some(1.0), "{chapter:?}");
-    let sortie = call_script_method(map, "getSortieMaxCount", &[], &mut ctx)?;
+    let sortie = call_script_method(&map, "getSortieMaxCount", &[], &mut ctx)?;
     assert_eq!(sortie.as_number(), Some(2.0), "{sortie:?}");
     for (member, expected) in [
         ("getSortiePosX", (3.0, 5.0)),
@@ -1428,7 +1428,7 @@ fn srpg_session_map_info_answers_the_record_cells_the_battlesetup_frame_reads() 
     ] {
         for (slot, answer) in [0, 1].into_iter().zip([expected.0, expected.1]) {
             let value = call_script_method(
-                map,
+                &map,
                 member,
                 &[JsValue::from(f64::from(slot))],
                 &mut ctx,
@@ -1439,7 +1439,7 @@ fn srpg_session_map_info_answers_the_record_cells_the_battlesetup_frame_reads() 
         // site cannot read past the block the loader copied.
         for outside in [2, -1] {
             let value = call_script_method(
-                map,
+                &map,
                 member,
                 &[JsValue::from(f64::from(outside))],
                 &mut ctx,
@@ -1447,18 +1447,18 @@ fn srpg_session_map_info_answers_the_record_cells_the_battlesetup_frame_reads() 
             assert_eq!(value.as_number(), Some(-1.0), "{member}({outside}): {value:?}");
         }
     }
-    let map_type = call_script_method(map, "getMapType", &[], &mut ctx)?;
+    let map_type = call_script_method(&map, "getMapType", &[], &mut ctx)?;
     assert_eq!(map_type.as_number(), Some(0.0), "{map_type:?}");
-    let displayable = call_script_method(map, "isBattleSetupScreenDisplayable", &[], &mut ctx)?;
+    let displayable = call_script_method(&map, "isBattleSetupScreenDisplayable", &[], &mut ctx)?;
     assert_eq!(displayable.as_boolean(), Some(false), "{displayable:?}");
-    let scroll = call_script_method(map, "isMapScroll", &[], &mut ctx)?;
+    let scroll = call_script_method(&map, "isMapScroll", &[], &mut ctx)?;
     assert_eq!(scroll.as_boolean(), Some(false), "{scroll:?}");
 
     // The members whose cell or list is not decoded refuse through the same
     // trap, naming the member, the installed record and the map-info debt: no
     // unlisted name may answer a zero or `undefined`.
     for member in ["getForceSortieCount", "getNoSuchMapMember"] {
-        let error = call_script_method(map, member, &[], &mut ctx)
+        let error = call_script_method(&map, member, &[], &mut ctx)
             .expect_err("an undecoded member refuses by name");
         let message = error.to_string();
         assert!(
@@ -1538,7 +1538,7 @@ fn srpg_session_draw_members_take_the_native_argument_shapes() -> anyhow::Result
             // only the grid draws without the map-state gate, and only the map
             // blit draws once `setMapState(0, -1)` has set it.
             let draws = installed && member == "drawMapGrid";
-            let answer = call_script_method(session, member, &args, &mut ctx);
+            let answer = call_script_method(&session, member, &args, &mut ctx);
             if draws {
                 let message = answer
                     .expect_err("an installed record's grid names its colour and inset")
@@ -1553,7 +1553,7 @@ fn srpg_session_draw_members_take_the_native_argument_shapes() -> anyhow::Result
                 );
             }
             let short = &args[..args.len() - 1];
-            let error = call_script_method(session, member, short, &mut ctx)
+            let error = call_script_method(&session, member, short, &mut ctx)
                 .expect_err("the native argument count is enforced");
             let message = error.to_string();
             assert!(message.contains(member), "{message}");
@@ -1568,11 +1568,11 @@ fn srpg_session_draw_members_take_the_native_argument_shapes() -> anyhow::Result
     let session = value.as_object().expect("the session object");
     let zero = [JsValue::from(0.0)];
     let state = |ctx: &mut Context| -> anyhow::Result<Option<f64>> {
-        Ok(call_script_method(session, "isMapState", &zero, ctx)?.as_number())
+        Ok(call_script_method(&session, "isMapState", &zero, ctx)?.as_number())
     };
     assert_eq!(state(&mut ctx)?, Some(-1.0), "a fresh host starts clear");
     call_script_method(
-        session,
+        &session,
         "setMapState",
         &[JsValue::from(0.0), JsValue::from(-1.0)],
         &mut ctx,
@@ -1581,16 +1581,16 @@ fn srpg_session_draw_members_take_the_native_argument_shapes() -> anyhow::Result
     // An index above `8` is outside the array: the setter ignores it
     // (`0x43E009`) and the getter answers `-1` (`0x43E05A`).
     call_script_method(
-        session,
+        &session,
         "setMapState",
         &[JsValue::from(9.0), JsValue::from(-1.0)],
         &mut ctx,
     )?;
-    let answer = call_script_method(session, "isMapState", &[JsValue::from(9.0)], &mut ctx)?;
+    let answer = call_script_method(&session, "isMapState", &[JsValue::from(9.0)], &mut ctx)?;
     assert_eq!(answer.as_number(), Some(-1.0), "index 9 is outside the array");
     // The compare is on the 16-bit word (`0x43E012`), so `0` clears it again.
     call_script_method(
-        session,
+        &session,
         "setMapState",
         &[JsValue::from(0.0), JsValue::from(0.0)],
         &mut ctx,
@@ -1601,13 +1601,13 @@ fn srpg_session_draw_members_take_the_native_argument_shapes() -> anyhow::Result
     // a frame refuses by name (the drawing itself is pinned by the title
     // map-chip tests that lend a DrawState).
     call_script_method(
-        session,
+        &session,
         "setMapState",
         &[JsValue::from(0.0), JsValue::from(-1.0)],
         &mut ctx,
     )?;
     let error = call_script_method(
-        session,
+        &session,
         "drawMapSet",
         &[JsValue::from(0.0), JsValue::from(0.0)],
         &mut ctx,
@@ -1692,7 +1692,7 @@ fn srpg_session_draw_unit_set_names_the_state_it_cannot_draw_from() -> anyhow::R
         .collect();
     // A direct call outside a frame refuses by name: the chip cells are pushed
     // into the lent frame state, not into a private one.
-    let error = call_script_method(session, "drawUnitSet", &args, &mut ctx)
+    let error = call_script_method(&session, "drawUnitSet", &args, &mut ctx)
         .expect_err("a direct draw call outside a frame refuses by name");
     let message = error.to_string();
     assert!(message.contains("draw state lent"), "{message}");
@@ -1708,7 +1708,7 @@ fn srpg_session_draw_unit_set_names_the_state_it_cannot_draw_from() -> anyhow::R
         let value =
             crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
         let session = value.as_object().expect("the session object");
-        call_script_method(session, "drawUnitSet", &args, &mut ctx)
+        call_script_method(&session, "drawUnitSet", &args, &mut ctx)
             .expect_err("an undecoded sheet set fails by name")
     };
     let message = error.to_string();
@@ -1723,7 +1723,7 @@ fn srpg_session_draw_unit_set_names_the_state_it_cannot_draw_from() -> anyhow::R
         let value =
             crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
         let session = value.as_object().expect("the session object");
-        call_script_method(session, "drawUnitSet", &args, &mut ctx)
+        call_script_method(&session, "drawUnitSet", &args, &mut ctx)
             .expect_err("an unresolved class fails by name")
     };
     let message = error.to_string();
@@ -1734,7 +1734,7 @@ fn srpg_session_draw_unit_set_names_the_state_it_cannot_draw_from() -> anyhow::R
     record.place_units.clone_from(&[Vec::new(), Vec::new(), Vec::new()]);
     let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let answer = call_script_method(session, "drawUnitSet", &args, &mut ctx)?;
+    let answer = call_script_method(&session, "drawUnitSet", &args, &mut ctx)?;
     assert!(answer.is_undefined(), "the empty list draws nothing: {answer:?}");
     Ok(())
 }
@@ -1761,7 +1761,7 @@ fn srpg_session_terrain_member_keeps_the_native_null_arms_and_names_the_chip_lis
     let value = crysirror_srpgstudio::script_js::game_session(None, None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
     let answer = call_script_method(
-        session,
+        &session,
         "getTerrainFromPos",
         &[JsValue::from(0.0), JsValue::from(0.0), flags.clone()],
         &mut ctx,
@@ -1799,7 +1799,7 @@ fn srpg_session_terrain_member_keeps_the_native_null_arms_and_names_the_chip_lis
     // negative test, so both edges are the helper's null.
     for (x, y) in [(-1.0, 0.0), (0.0, -1.0), (20.0, 0.0), (0.0, 15.0)] {
         let answer = call_script_method(
-            session,
+            &session,
             "getTerrainFromPos",
             &[JsValue::from(x), JsValue::from(y), flags.clone()],
             &mut ctx,
@@ -1812,7 +1812,7 @@ fn srpg_session_terrain_member_keeps_the_native_null_arms_and_names_the_chip_lis
     // An in-bounds cell names the undecoded chip and terrain tables, and the
     // flag selects `+0x224` (`true`) or `+0x220` (`false`).
     let error = call_script_method(
-        session,
+        &session,
         "getTerrainFromPos",
         &[JsValue::from(1.0), JsValue::from(2.0), flags.clone()],
         &mut ctx,
@@ -1827,7 +1827,7 @@ fn srpg_session_terrain_member_keeps_the_native_null_arms_and_names_the_chip_lis
     assert!(message.contains("0x48EE52"), "{message}");
     assert!(message.contains("SATD-srpgstudio-map-scene"), "{message}");
     let error = call_script_method(
-        session,
+        &session,
         "getTerrainFromPos",
         &[JsValue::from(1.0), JsValue::from(2.0), JsValue::from(false)],
         &mut ctx,
@@ -1839,7 +1839,7 @@ fn srpg_session_terrain_member_keeps_the_native_null_arms_and_names_the_chip_lis
     assert!(message.contains("chip 0"), "{message}");
     // The native argument count is enforced before any cell is read.
     let error = call_script_method(
-        session,
+        &session,
         "getTerrainFromPos",
         &[JsValue::from(1.0), JsValue::from(2.0)],
         &mut ctx,
@@ -1865,7 +1865,7 @@ fn srpg_session_stores_the_two_words_the_battlesetup_entry_sets() -> anyhow::Res
     let value = crysirror_srpgstudio::script_js::game_session(None, None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
     for (member, expected) in [("getStartEndType", 7.0), ("getMapBoundaryValue", 0.0)] {
-        let answer = call_script_method(session, member, &[], &mut ctx)?;
+        let answer = call_script_method(&session, member, &[], &mut ctx)?;
         assert_eq!(answer.as_number(), Some(expected), "{member} at start-up");
     }
     // The setter stores the argument (`0x43D7C0` has no range check).
@@ -1875,8 +1875,8 @@ fn srpg_session_stores_the_two_words_the_battlesetup_entry_sets() -> anyhow::Res
         // `0x43D690` clamps a negative argument to `0` (`cmovg`).
         ("setMapBoundaryValue", "getMapBoundaryValue", -4.0, 0.0),
     ] {
-        call_script_method(session, setter, &[JsValue::from(argument)], &mut ctx)?;
-        let answer = call_script_method(session, getter, &[], &mut ctx)?;
+        call_script_method(&session, setter, &[JsValue::from(argument)], &mut ctx)?;
+        let answer = call_script_method(&session, getter, &[], &mut ctx)?;
         assert_eq!(answer.as_number(), Some(expected), "{setter}({argument})");
     }
     // A fresh host re-seeds the constructor's values, so one playthrough cannot
@@ -1884,7 +1884,7 @@ fn srpg_session_stores_the_two_words_the_battlesetup_entry_sets() -> anyhow::Res
     crysirror_srpgstudio::script_js::reset_session_scalars();
     let value = crysirror_srpgstudio::script_js::game_session(None, None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let answer = call_script_method(session, "getStartEndType", &[], &mut ctx)?;
+    let answer = call_script_method(&session, "getStartEndType", &[], &mut ctx)?;
     assert_eq!(answer.as_number(), Some(7.0), "a new host starts at NONE");
     // A session with no installed map answers null for every list member: the
     // native bodies compare `[0x502FB4]+0x264` before the list read and write a
@@ -1896,7 +1896,7 @@ fn srpg_session_stores_the_two_words_the_battlesetup_entry_sets() -> anyhow::Res
         "getPlaceEventList",
         "getOpeningEventList",
     ] {
-        let answer = call_script_method(session, member, &[], &mut ctx)?;
+        let answer = call_script_method(&session, member, &[], &mut ctx)?;
         assert!(answer.is_null(), "{member} is null without a map: {answer:?}");
     }
     Ok(())
@@ -1946,16 +1946,16 @@ fn srpg_session_lists_answer_the_record_cells_the_entry_reads() -> anyhow::Resul
     for (member, count, offset) in expected {
         let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
         let session = value.as_object().expect("the session object");
-        let list = call_script_method(session, member, &[], &mut ctx)?;
+        let list = call_script_method(&session, member, &[], &mut ctx)?;
         let list = list.as_object().expect("a list object");
-        let answer = call_script_method(list, "getCount", &[], &mut ctx)?;
+        let answer = call_script_method(&list, "getCount", &[], &mut ctx)?;
         assert_eq!(answer.as_number(), Some(count), "{member} count");
         // The element encoding of the five non-opening lists is unread, so
         // `getData` names the cell and the member instead of answering a
         // fabricated unit. The opening list is the one whose elements are
         // kept; this fixture declares six but retains none, so the mismatch
         // is refused by name rather than answered as null.
-        let error = call_script_method(list, "getData", &[JsValue::from(0.0)], &mut ctx)
+        let error = call_script_method(&list, "getData", &[JsValue::from(0.0)], &mut ctx)
             .expect_err("a class-0 element is not decoded");
         let message = error.to_string();
         assert!(message.contains(member), "{message}");
@@ -1966,7 +1966,7 @@ fn srpg_session_lists_answer_the_record_cells_the_entry_reads() -> anyhow::Resul
         }
         assert!(message.contains("SATD-srpgstudio-map-list"), "{message}");
         // A name outside the list's two members fails by name.
-        let error = call_script_method(list, "getDataArray", &[], &mut ctx)
+        let error = call_script_method(&list, "getDataArray", &[], &mut ctx)
             .expect_err("the list declares only getCount/getData");
         assert!(
             error.to_string().contains("does not declare \"getDataArray\""),
@@ -2031,30 +2031,30 @@ fn srpg_opening_event_element_answers_the_battle_setup_members() -> anyhow::Resu
     };
     let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let list = call_script_method(session, "getOpeningEventList", &[], &mut ctx)?;
+    let list = call_script_method(&session, "getOpeningEventList", &[], &mut ctx)?;
     let list = list.as_object().expect("a list object");
-    let count = call_script_method(list, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&list, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(1.0), "the +0x244 count");
-    let event = call_script_method(list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+    let event = call_script_method(&list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     let event = event.as_object().expect("an element object");
     // A fresh element answers `FREE` (0): the install `0x418D80` seeds every
     // registry node with `+0xC = 0` and `0x415EC0` reads that cell.
-    let mark = call_script_method(event, "getExecutedMark", &[], &mut ctx)?;
+    let mark = call_script_method(&event, "getExecutedMark", &[], &mut ctx)?;
     assert_eq!(mark.as_number(), Some(0.0), "a fresh event is FREE");
     // `0x416200`: the `+0x5C` gate is set and the one page has no condition.
-    let is_event = call_script_method(event, "isEvent", &[], &mut ctx)?;
+    let is_event = call_script_method(&event, "isEvent", &[], &mut ctx)?;
     assert_eq!(is_event.as_boolean(), Some(true));
     // `0x443B5F`: a zero `+0x50` answers null before the table is touched.
-    let reco = call_script_method(event, "getAssociateRecollectionEvent", &[], &mut ctx)?;
+    let reco = call_script_method(&event, "getAssociateRecollectionEvent", &[], &mut ctx)?;
     assert!(reco.is_null());
-    call_script_method(event, "setExecutedMark", &[JsValue::from(1.0)], &mut ctx)?;
-    let mark = call_script_method(event, "getExecutedMark", &[], &mut ctx)?;
+    call_script_method(&event, "setExecutedMark", &[JsValue::from(1.0)], &mut ctx)?;
+    let mark = call_script_method(&event, "getExecutedMark", &[], &mut ctx)?;
     assert_eq!(mark.as_number(), Some(1.0), "setExecutedMark stores EXECUTED");
-    call_script_method(event, "useCachedEventPage", &[JsValue::from(true)], &mut ctx)?;
+    call_script_method(&event, "useCachedEventPage", &[JsValue::from(true)], &mut ctx)?;
     // `startEvent` selects the measured page and queues it for the frame
     // driver (the native pushes the page's list to the machine inside the
     // call; a JS native cannot re-enter the hook runner).
-    let started = call_script_method(event, "startEvent", &[], &mut ctx)?;
+    let started = call_script_method(&event, "startEvent", &[], &mut ctx)?;
     assert!(started.is_undefined(), "startEvent answers nothing: {started:?}");
     let queued = crysirror_srpgstudio::script_js::take_opening_event_start();
     assert_eq!(queued.len(), 1, "the selected page is queued for the driver");
@@ -2067,10 +2067,10 @@ fn srpg_opening_event_element_answers_the_battle_setup_members() -> anyhow::Resu
         "the 0x486B80 three-word body rides with the page"
     );
     // An index past the count is the native `getData` miss (`0x438AC0`).
-    let miss = call_script_method(list, "getData", &[JsValue::from(1.0)], &mut ctx)?;
+    let miss = call_script_method(&list, "getData", &[JsValue::from(1.0)], &mut ctx)?;
     assert!(miss.is_null(), "an index past the count answers null");
     // A member outside the measured six fails by name.
-    let error = call_script_method(event, "getId", &[], &mut ctx)
+    let error = call_script_method(&event, "getId", &[], &mut ctx)
         .expect_err("the element answers only the measured members");
     assert!(
         error.to_string().contains("does not declare \"getId\""),
@@ -2139,11 +2139,11 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     };
     let value = crysirror_srpgstudio::script_js::game_session(Some(&record), None, &mut ctx)?;
     let session = value.as_object().expect("the session object");
-    let list = call_script_method(session, "getEnemyList", &[], &mut ctx)?;
+    let list = call_script_method(&session, "getEnemyList", &[], &mut ctx)?;
     let list = list.as_object().expect("a list object");
-    let count = call_script_method(list, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&list, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(1.0), "the enemy list count");
-    let element = call_script_method(list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+    let element = call_script_method(&list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     let element = element.as_object().expect("a unit object");
     let numbers: [(&str, f64); 11] = [
         ("getUnitType", 4.0),
@@ -2159,15 +2159,15 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
         ("getClassUpCount", 3.0),
     ];
     for (member, expected) in numbers {
-        let answer = call_script_method(element, member, &[], &mut ctx)?;
+        let answer = call_script_method(&element, member, &[], &mut ctx)?;
         assert_eq!(answer.as_number(), Some(expected), "{member}");
     }
     for (member, expected) in [("isWait", false), ("isInvisible", true), ("isInjury", true)] {
-        let answer = call_script_method(element, member, &[], &mut ctx)?;
+        let answer = call_script_method(&element, member, &[], &mut ctx)?;
         assert_eq!(answer.as_boolean(), Some(expected), "{member}");
     }
     for (member, expected) in [("getName", "unit_name_probe"), ("getDescription", "test_desc")] {
-        let answer = call_script_method(element, member, &[], &mut ctx)?;
+        let answer = call_script_method(&element, member, &[], &mut ctx)?;
         let text = answer
             .to_string(&mut ctx)
             .map_err(|error| anyhow::anyhow!("{error}"))?
@@ -2180,35 +2180,35 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     // slot up to `0x13`.
     let parameters = [21u32, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
     for (index, expected) in parameters.iter().enumerate() {
-        let answer = call_script_method(element, "getParamValue", &[JsValue::from(index)], &mut ctx)?;
+        let answer = call_script_method(&element, "getParamValue", &[JsValue::from(index)], &mut ctx)?;
         assert_eq!(
             answer.as_number(),
             Some(f64::from(*expected)),
             "getParamValue({index}) reads +0xC + i*4"
         );
     }
-    let beyond = call_script_method(element, "getParamValue", &[JsValue::from(11)], &mut ctx)?;
+    let beyond = call_script_method(&element, "getParamValue", &[JsValue::from(11)], &mut ctx)?;
     assert_eq!(beyond.as_number(), Some(0.0), "an index past 0xA reads 0");
     for index in [0.0, 19.0, 20.0] {
-        let answer = call_script_method(element, "getItem", &[JsValue::from(index)], &mut ctx)?;
+        let answer = call_script_method(&element, "getItem", &[JsValue::from(index)], &mut ctx)?;
         assert!(answer.is_null(), "getItem({index}) is the null slot: {answer:?}");
     }
-    let saved = call_script_method(element, "saveMhp", &[JsValue::from(23.0)], &mut ctx)?;
+    let saved = call_script_method(&element, "saveMhp", &[JsValue::from(23.0)], &mut ctx)?;
     assert!(saved.is_undefined(), "saveMhp has no backing cell: {saved:?}");
     // `getSkillReferenceList` (`0x42D2F0`, `IScriptUnit` slot 45) answers the
     // `IScriptReferenceList` the class-0 constructor builds at `element+0x1B4`;
     // its `getTypeCount` (`0x428220`) counts the element's `+0x144` `0x9C6`
     // list, the count the walk keeps. The element answer resolves the id in the
     // class-4 (skill) data list, which is not decoded, so it refuses by name.
-    let skills = call_script_method(element, "getSkillReferenceList", &[], &mut ctx)?;
+    let skills = call_script_method(&element, "getSkillReferenceList", &[], &mut ctx)?;
     let skills = skills.as_object().expect("a reference-list object");
-    let skill_count = call_script_method(skills, "getTypeCount", &[], &mut ctx)?;
+    let skill_count = call_script_method(&skills, "getTypeCount", &[], &mut ctx)?;
     assert_eq!(
         skill_count.as_number(),
         Some(3.0),
         "getTypeCount answers the measured +0x144 list count"
     );
-    let error = call_script_method(skills, "getTypeData", &[JsValue::from(0.0)], &mut ctx)
+    let error = call_script_method(&skills, "getTypeData", &[JsValue::from(0.0)], &mut ctx)
         .expect_err("the class-4 skill record and its +0x1A8 wrapper are not decoded");
     let message = error.to_string();
     assert!(
@@ -2217,7 +2217,7 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
         "{message}"
     );
     // An index past the retained elements is null, not an invented unit.
-    let missing = call_script_method(list, "getData", &[JsValue::from(1.0)], &mut ctx)?;
+    let missing = call_script_method(&list, "getData", &[JsValue::from(1.0)], &mut ctx)?;
     assert!(missing.is_null(), "getData(1) is null: {missing:?}");
     // `getTurnStateList` (`0x42D320`, `IScriptUnit` vtable slot 85) wraps the
     // unit record's `+0x24C` `0x271D` (TURNSTATEDATA) list in a fresh
@@ -2225,9 +2225,9 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     // empty and the map walk never enters the player-mode tail that fills it
     // (`0x475E58` gate on `0x476310`), so `getCount` (`0x438EC0`) answers 0 and
     // `getData(i)` (`0x438920`) is the native miss arm's null (`0x43898F`).
-    let states = call_script_method(element, "getTurnStateList", &[], &mut ctx)?;
+    let states = call_script_method(&element, "getTurnStateList", &[], &mut ctx)?;
     let states = states.as_object().expect("a data-list object");
-    let state_count = call_script_method(states, "getCount", &[], &mut ctx)?;
+    let state_count = call_script_method(&states, "getCount", &[], &mut ctx)?;
     assert_eq!(
         state_count.as_number(),
         Some(0.0),
@@ -2235,7 +2235,7 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     );
     for index in [0.0, 1.0] {
         let answer =
-            call_script_method(states, "getData", &[JsValue::from(index)], &mut ctx)?;
+            call_script_method(&states, "getData", &[JsValue::from(index)], &mut ctx)?;
         assert!(
             answer.is_null(),
             "getData({index}) is the native miss arm's null: {answer:?}"
@@ -2254,7 +2254,7 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     // the interface's own `setMetamorphozeData` (`0x434D90`) rewrites the cell
     // and `clearMetamorphozeData` (`0x434DC0`) restores `-2`, so
     // `MetamorphozeControl.getLastValue` gets null too.
-    let style = call_script_method(element, "getUnitStyle", &[], &mut ctx)?;
+    let style = call_script_method(&element, "getUnitStyle", &[], &mut ctx)?;
     let style = style.as_object().expect("a unit-style object");
     for member in [
         "getFusionChild",
@@ -2263,7 +2263,7 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
         "getFusionAttackData",
         "getMetamorphozeData",
     ] {
-        let answer = call_script_method(style, member, &[], &mut ctx)?;
+        let answer = call_script_method(&style, member, &[], &mut ctx)?;
         assert!(
             answer.is_null(),
             "{member} answers the initializer's sentinel as null: {answer:?}"
@@ -2296,10 +2296,10 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     scripted_record.place_units = [vec![scripted], Vec::new(), Vec::new()];
     let value = crysirror_srpgstudio::script_js::game_session(Some(&scripted_record), None, &mut ctx)?;
     let scripted_session = value.as_object().expect("the session object");
-    let scripted_list = call_script_method(scripted_session, "getEnemyList", &[], &mut ctx)?;
+    let scripted_list = call_script_method(&scripted_session, "getEnemyList", &[], &mut ctx)?;
     let scripted_list = scripted_list.as_object().expect("a list object");
     let scripted_element =
-        call_script_method(scripted_list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
+        call_script_method(&scripted_list, "getData", &[JsValue::from(0.0)], &mut ctx)?;
     let scripted_element = scripted_element.as_object().expect("a unit object");
     let error = scripted_element
         .get(boa_engine::JsString::from("custom"), &mut ctx)
@@ -2318,7 +2318,7 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
     // list it does not hold (`SATD-srpgstudio-class-list`). The class record's
     // three parameter tables are decoded (`crysirror_srpgstudio::class_list`);
     // the answer needs the publish, not more decode.
-    let error = call_script_method(element, "getClass", &[], &mut ctx)
+    let error = call_script_method(&element, "getClass", &[], &mut ctx)
         .expect_err("a unit member with no published class list is not answered");
     let message = error.to_string();
     assert!(message.contains("getClass"), "{message}");
@@ -2392,17 +2392,17 @@ fn srpg_session_lists_answer_the_class_0_units_the_unit_getters_read() -> anyhow
         };
         let published = Ok(class_list);
         crysirror_srpgstudio::script_js::base_data(&[], None, Some(&published), &mut ctx)?;
-        let class = call_script_method(element, "getClass", &[], &mut ctx)?;
+        let class = call_script_method(&element, "getClass", &[], &mut ctx)?;
         let class = class.as_object().expect("a class object");
-        let skills = call_script_method(class, "getSkillReferenceList", &[], &mut ctx)?;
+        let skills = call_script_method(&class, "getSkillReferenceList", &[], &mut ctx)?;
         let skills = skills.as_object().expect("a class reference-list object");
-        let count = call_script_method(skills, "getTypeCount", &[], &mut ctx)?;
+        let count = call_script_method(&skills, "getTypeCount", &[], &mut ctx)?;
         assert_eq!(
             count.as_number(),
             Some(3.0),
             "getTypeCount answers the class record's +0x58 list count"
         );
-        let error = call_script_method(skills, "getTypeData", &[JsValue::from(0.0)], &mut ctx)
+        let error = call_script_method(&skills, "getTypeData", &[JsValue::from(0.0)], &mut ctx)
             .expect_err("the class-4 skill record and its +0x1A8 wrapper are not decoded");
         let message = error.to_string();
         assert!(
@@ -2445,15 +2445,15 @@ fn srpg_meta_session_total_player_list_is_the_empty_data_list() -> anyhow::Resul
     .map_err(|error| anyhow::anyhow!("{error}"))?;
     let meta = crysirror_srpgstudio::script_js::meta_session(&mut ctx)?;
     let meta = meta.as_object().expect("the meta session");
-    let list = call_script_method(meta, "getTotalPlayerList", &[], &mut ctx)?;
+    let list = call_script_method(&meta, "getTotalPlayerList", &[], &mut ctx)?;
     let list = list.as_object().expect("a list object, not a bare array");
     assert!(!list.is_array(), "the DataList shape is an object");
-    let count = call_script_method(list, "getCount", &[], &mut ctx)?;
+    let count = call_script_method(&list, "getCount", &[], &mut ctx)?;
     assert_eq!(count.as_number(), Some(0.0), "no unit before a save loads");
-    let first = call_script_method(list, "getData", &[JsValue::from(0)], &mut ctx)?;
+    let first = call_script_method(&list, "getData", &[JsValue::from(0)], &mut ctx)?;
     assert!(first.is_undefined(), "index 0 beyond the empty list: {first:?}");
     // The list is rebuilt per call, like the native member's fresh wrapper.
-    let again = call_script_method(meta, "getTotalPlayerList", &[], &mut ctx)?;
+    let again = call_script_method(&meta, "getTotalPlayerList", &[], &mut ctx)?;
     assert!(
         !again.strict_equals(&JsValue::from(list.clone())),
         "each read answers its own list object"

@@ -303,8 +303,8 @@ fn srpg_event_driver_decodes_data_records() -> anyhow::Result<()> {
     assert_eq!(first.records[0].offset, 0x18);
     assert_eq!(first.records[1].index, 8);
     assert_eq!(first.records[1].texts(), vec![""]);
-    // `0x14` count word, then 28 + 16 bytes of records.
-    assert_eq!(first.end, 0x44);
+    // The next list starts immediately after the encoded title-list bytes.
+    assert_eq!(first.end, 0x14 + titles.len());
 
     // The next list starts exactly where the previous one ended.
     let second = decode_record_list(opened.bytes(), first.end, 3, 0x524)?;
@@ -1080,19 +1080,19 @@ fn srpg_event_command_object_answers_from_real_record() -> anyhow::Result<()> {
     for accessor in command.accessors() {
         match command.answer(accessor) {
             AccessorAnswer::Refused(reason) => {
-                let error = call_method(object, accessor, &mut ctx)
+                let error = call_method(&object, accessor, &mut ctx)
                     .expect_err("a refused accessor throws")
                     .to_string();
                 assert!(error.contains(accessor), "{error}");
                 assert!(error.contains(reason), "{error}");
             }
             _ => {
-                call_method(object, accessor, &mut ctx)
+                call_method(&object, accessor, &mut ctx)
                     .unwrap_or_else(|error| panic!("{accessor} answers: {error}"));
             }
         }
     }
-    let text = call_method(object, "getText", &mut ctx)?;
+    let text = call_method(&object, "getText", &mut ctx)?;
     assert_eq!(
         text.to_string(&mut ctx)
             .map_err(|error| anyhow::anyhow!("{error}"))?

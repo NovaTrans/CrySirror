@@ -11,7 +11,7 @@
 //! This host is the adapter's own Boa context (the owner's ruling on ADR 0105's
 //! registration surface): `crysirror-script-js` keeps its `Context` private and
 //! fixes its hook set, so `root`/`ScriptCall_*` cannot be expressed through it.
-//! The workspace pins one engine version (`boa_engine = "=0.20.0"`, a single
+//! The workspace pins one engine version (`boa_engine = "=0.21.1"`, a single
 //! `Cargo.lock` entry) and `crysirror-tyrano`/`crysirror-cocos2d` follow the same
 //! pattern, so this is not a second interpreter.
 //!
@@ -57,7 +57,7 @@ pub struct DialectItem {
     pub feature: &'static str,
     /// What the original engine (JScript 5.8 plus the embedded prelude) does.
     pub native: &'static str,
-    /// What `boa_engine` 0.20 does.
+    /// What `boa_engine` 0.21.1 does.
     pub boa: &'static str,
     /// What this host does about the difference.
     pub handling: &'static str,

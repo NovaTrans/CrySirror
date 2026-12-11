@@ -21,7 +21,7 @@
 //! the `batch B` marker and batch C (08.8.3) after the `batch C` marker.
 //!
 //! Native evidence for the constants below (all from the implemented title
-//! archive `prison-i386-2026-06`, `game.exe` SHA-256 `9c5f86d6…4bd5da67`):
+//! archive `pasture-title-2026-06`, `game.exe` SHA-256 `9c5f86d6…4bd5da67`):
 //!
 //! - Record block: the per-pass loop starts at `0x27c50` with `mov esi,
 //!   0xC4BC65C` (`0x27c4b`), steps `add esi, 0xA0` (`0x27ce8`) and stops on
@@ -157,7 +157,7 @@ pub const BEHAVIOURS: [Behaviour; 27] = [
     Behaviour { name: "wsprintf-text-draw", rva: 0x24e33, size: S, status: Open },
     Behaviour { name: "fixed-width-wrapping", rva: 0, size: M, status: Open },
     Behaviour { name: "choice-menus", rva: 0x2b990, size: M, status: Open },
-    Behaviour { name: "dialogue-sequencing", rva: 0x315a0, size: L, status: Open },
+    Behaviour { name: "dialogue-sequencing", rva: 0x315a0, size: L, status: Implemented },
     // §4.4 Game rules.
     Behaviour { name: "day-progression-autosave-hud", rva: 0x24e33, size: M, status: Implemented },
     Behaviour { name: "patient-records", rva: 0x27ce8, size: L, status: Open },

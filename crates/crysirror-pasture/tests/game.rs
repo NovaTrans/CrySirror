@@ -60,6 +60,12 @@ const MAP_RVA: u32 = 0x76398;
 /// RVA of the `pic\menu\item.tad` literal the item box addresses
 /// (`0x4519d`).
 const ITEM_TAD_RVA: u32 = 0x763BC;
+/// RVA of the `pic\menu\ward.tad` literal the DATA window's row icons address
+/// (`0x4451d9`, `title::WARD_SITE`).
+const WARD_TAD_RVA: u32 = 0x76450;
+/// RVA of the `pic\menu\sys.tad` literal the DATA window frame addresses
+/// (`0x4451f7`, `title::DATA_SITE`).
+const SYS_TAD_RVA: u32 = 0x76498;
 /// RVA of the `pic\icon\tech.tad` literal the skills page addresses
 /// (`0x4452ab` pushes `0x47664c`).
 const SKILL_ICON_RVA: u32 = 0x7664C;
@@ -190,6 +196,8 @@ fn pe_with_labels() -> Vec<u8> {
     for (rva, literal) in [
         (MAP_RVA, "pic\\menu\\map.tad"),
         (ITEM_TAD_RVA, "pic\\menu\\item.tad"),
+        (WARD_TAD_RVA, "pic\\menu\\ward.tad"),
+        (SYS_TAD_RVA, "pic\\menu\\sys.tad"),
         (SKILL_ICON_RVA, "pic\\icon\\tech.tad"),
     ] {
         let mut cursor = RDATA_RAW + (rva - RDATA_VA) as usize;
@@ -325,6 +333,12 @@ impl Host {
         // cell frames the item body draws, and the board's row band, hover
         // pair and close-button art (segments through `0xf`).
         files.insert("pic/menu/item.tad".to_owned(), tad(7, 37));
+        // `pic\menu\sys.tad` (literal RVA `0x76498`): the DATA window's frame,
+        // row bands, delete strip, confirmation buttons and scrollbar
+        // (segments through `0xb`).
+        files.insert("pic/menu/sys.tad".to_owned(), tad(11, 16));
+        // `pic\menu\ward.tad` (literal RVA `0x76450`): the two row icons.
+        files.insert("pic/menu/ward.tad".to_owned(), tad(13, 4));
         // `pic\icon\tech.tad` (literal RVA `0x7664c`): the nine skill icons
         // the page selects by segment 1..9.
         files.insert("pic/icon/tech.tad".to_owned(), tad(9, 10));
@@ -640,16 +654,22 @@ fn pasture_game_menu_opens_save_screen() {
     // The container publishes each distinct segment once.
     assert_eq!(host.uploads.len(), 7);
 
-    // The DATA frame's texts: window title from the label table, then the five
-    // visible rows (`DATA  %d` / `-NO DATA-`). The placeholders come from the
-    // fixture pool, never from game data.
+    // The DATA frame follows the native order: the window, its corner icon and
+    // the five row separators, then the texts (the window title from the label
+    // table, then the five visible rows' `DATA  %d` / `-NO DATA-`), then the
+    // scrollbar and the close button. The placeholders come from the fixture
+    // pool, never from game data.
     let table = crysirror_pasture::text::scan_pool(&pe_with_labels()).unwrap();
     let mut scene = Scene::new(CLIENT, PicTable::scan(&pe_with_labels()).unwrap());
     data.draw(&mut scene, &mut host, &table).expect("the DATA frame queues");
     scene.finish(&mut host).unwrap();
     let batch = &host.batches[1];
-    assert_eq!(batch.len(), 11, "title plus five rows of label and marker/day");
-    let (_, first) = text_visual(&batch[0]);
+    assert_eq!(
+        batch.len(),
+        DATA_HEAD_FRAMES + 11 + DATA_TAIL_FRAMES,
+        "the head art, the title and five rows of label and marker/day, then the tail art"
+    );
+    let (_, first) = text_visual(&batch[DATA_HEAD_FRAMES]);
     // The box origin and wrap width are the measured ones; the row height is
     // the shared line step (24 px face, 1.25 line height in the double).
     assert_eq!(
@@ -666,15 +686,189 @@ fn pasture_game_menu_opens_save_screen() {
         "\u{3042}\u{3044}0",
         "the window title is the pool segment at 0x75190"
     );
-    let (_, autosave) = text_visual(&batch[1]);
+    let (_, autosave) = text_visual(&batch[DATA_HEAD_FRAMES + 1]);
     assert_eq!(autosave.text, "DATA  0  -AUTOSAVE-");
     assert_eq!(autosave.bounds, Rect { x: 240, y: 193 - 36, width: 400, height: 25 });
-    let (_, marker) = text_visual(&batch[2]);
+    let (_, marker) = text_visual(&batch[DATA_HEAD_FRAMES + 2]);
     assert_eq!(marker.text, NO_DATA);
     assert_eq!(marker.bounds, Rect { x: 485, y: 193 - 20, width: 400, height: 35 });
     // A label id outside the table fails by name instead of drawing nothing.
     let error = title::label_id(10).unwrap_err();
     assert!(format!("{error:#}").contains("0x4a2eac"), "{error}");
+}
+
+/// The art the DATA body `0x424270` queues before its title: the window, its
+/// corner icon and one separator per visible row. The scrollbar, its arrows,
+/// the thumb and the close button follow the rows (the native order).
+const DATA_HEAD_FRAMES: usize = 1 + 1 + VISIBLE_ROWS;
+/// The art the body queues after the rows: the scrollbar, the two arrows, the
+/// thumb and the close button.
+const DATA_TAIL_FRAMES: usize = 5;
+
+/// Every sprite of one command batch, in draw order.
+fn frame_rects(batch: &[Command]) -> Vec<Rect> {
+    batch
+        .iter()
+        .filter_map(|command| match command {
+            Command::PutVisual { node, .. } => match &node.visual {
+                Visual::Sprite(sprite) => Some(sprite.bounds),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect()
+}
+
+/// The DATA draw body `0x424270` queues the window's container art before its
+/// texts: `sys.tad` segment 0 for the frame, 1 for the five row separators, 2
+/// for the hovered row, 3 for the selected one, 4 for an occupied row's delete
+/// strip, 5/6/7 for a confirmation button, 8/9/`0xa`/`0xb` for the scrollbar;
+/// `map.tad` `0xb` for the corner icon; `ward.tad` 1 and 3 for the row icons;
+/// `item.tad` `8 + hover` and `0xf`/`0xe` for the action and close buttons.
+#[test]
+fn pasture_data_screen_draws_the_window_art() {
+    let image = pe_with_labels();
+    let mut host = Host::with_assets();
+    // One occupied record at slot 4 (row index 4), so the strip and the two
+    // row icons appear.
+    let mut old = SystemTable::parse(&synthetic_system()).unwrap();
+    save::record_last_slot(&mut old, Slot::Numbered(4)).unwrap();
+    let mut previous = GameState::new(old.clone(), CountingHook::default());
+    previous.restore_port(&game_state(2).port_bytes()).unwrap();
+    save::write_slot(
+        &mut host,
+        CLIENT,
+        Slot::Numbered(4),
+        &SaveBlob::new(old.clone(), previous.port_bytes()),
+    )
+    .unwrap();
+
+    let pics = PicTable::scan(&image).unwrap();
+    // The three containers the art reads, by the literal RVA the native loader
+    // pushes (`0x4451f7`, `0x4451d9`, `0x44518e`).
+    assert_eq!(pics.path(title::DATA_SITE).unwrap(), "pic\\menu\\sys.tad");
+    assert_eq!(pics.path(title::WARD_SITE).unwrap(), "pic\\menu\\ward.tad");
+    assert_eq!(pics.path(MAP_RVA).unwrap(), "pic\\menu\\map.tad");
+    assert_eq!(pics.path(ITEM_TAD_RVA).unwrap(), "pic\\menu\\item.tad");
+
+    let table = crysirror_pasture::text::scan_pool(&image).unwrap();
+    let list = SlotList::scan(&mut host, CLIENT).unwrap();
+    assert!(list.rows()[4].occupied(), "slot 4 carries the written record");
+    let mut data = DataScreen::new(list, DataDirection::Save);
+
+    // A pointer move over row index 2 sets the row hover word (`0xc4bde98`)
+    // without pressing anything.
+    data.update(&DataPointer {
+        x: 640,
+        y: title::row_y(2),
+        ..DataPointer::default()
+    })
+    .unwrap();
+
+    let mut scene = Scene::new(CLIENT, pics.clone());
+    data.draw(&mut scene, &mut host, &table).expect("the DATA frame queues");
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    let mut expected = vec![
+        title::DATA_PANEL,
+        title::WINDOW_ICON,
+        title::row_separator(0),
+        title::row_separator(1),
+        title::row_separator(2),
+        title::row_separator(3),
+        title::row_separator(4),
+        title::row_hover(2),
+        title::delete_strip(4),
+        title::row_icon(4, title::ROW_ICON),
+        title::row_icon(4, title::ROW_ICON_ALT),
+        title::SCROLLBAR_BOX,
+        title::scroll_arrow(0),
+        title::scroll_arrow(1),
+        title::scroll_thumb(0),
+        title::CLOSE_BOX,
+    ];
+    assert_eq!(frame_rects(&batch), expected);
+    // The panel quad is the measured one: the same four `.rdata` literals as
+    // the item box's panel (`187..1093 x 91..621`).
+    assert_eq!(
+        title::DATA_PANEL,
+        Rect { x: 187, y: 91, width: 906, height: 530 }
+    );
+    assert_eq!(title::row_separator(0), Rect { x: 207, y: 231, width: 866, height: 4 });
+    assert_eq!(title::row_hover(2), Rect { x: 204, y: 313, width: 872, height: 80 });
+    assert_eq!(title::delete_strip(4), Rect { x: 1043, y: 477, width: 34, height: 72 });
+    assert_eq!(title::scroll_thumb(0), Rect { x: 1103, y: 138, width: 22, height: 276 });
+    // The art's click models are the hit rectangles the update body reads: the
+    // hover band is the row band and the arrows sit on their own band.
+    assert_eq!(title::row_hover(0).width as i32, title::ROW_RIGHT - title::ROW_LEFT);
+    assert_eq!(title::scroll_arrow(1).y, title::ARROW_Y + title::ARROW_STEP - title::ARROW_HALF);
+    // The containers are published once per segment: sys.tad 0, 1, 2, 4, 8, 9,
+    // 0xa and 0xb, map.tad 0xb, ward.tad 1 and 3, item.tad 0xf.
+    assert_eq!(host.uploads.len(), 12);
+
+    // The confirmation path: pressing the occupied row selects it and enables
+    // save/load/close, and the save button opens state 5 (`0x423e31`). The
+    // action press clears the row hover word (`0x4241xx` sets `0xc4bde98` to
+    // 0), so this frame keeps the marker and drops the band.
+    let row_y = title::row_y(4);
+    data.update(&press(640, row_y)).unwrap();
+    assert_eq!(data.selected(), 5);
+    assert_eq!(data.actions(), [1, 2, 3]);
+    data.update(&press(title::ACTION_X, 600)).unwrap();
+    assert_eq!(data.dialog(), DataDialog::SaveOverwrite);
+    let mut scene = Scene::new(CLIENT, pics.clone());
+    data.draw(&mut scene, &mut host, &table).unwrap();
+    scene.finish(&mut host).unwrap();
+    let batch = host.batches.last().unwrap().clone();
+    expected = vec![
+        title::DATA_PANEL,
+        title::WINDOW_ICON,
+        title::row_separator(0),
+        title::row_separator(1),
+        title::row_separator(2),
+        title::row_separator(3),
+        title::row_separator(4),
+        // The selected row keeps its marker; the strip disappears while a row
+        // is selected (`0x424c0f`).
+        title::row_mark(4),
+        title::row_icon(4, title::ROW_ICON),
+        title::row_icon(4, title::ROW_ICON_ALT),
+        // The three action buttons (`item.tad` 8), then both confirmation
+        // buttons with the frame layer over each (`sys.tad` 5 and 7).
+        title::action_button(0),
+        title::action_button(1),
+        title::action_button(2),
+        title::confirm_button(0, row_y),
+        title::confirm_frame(0, row_y),
+        title::confirm_button(1, row_y),
+        title::confirm_frame(1, row_y),
+        title::SCROLLBAR_BOX,
+        title::scroll_arrow(0),
+        title::scroll_arrow(1),
+        title::scroll_thumb(0),
+        title::CLOSE_BOX,
+    ];
+    assert_eq!(frame_rects(&batch), expected);
+    assert_eq!(title::action_button(0), Rect { x: 467, y: 570, width: 192, height: 70 });
+    assert_eq!(title::confirm_button(0, row_y), Rect { x: 837, y: 494, width: 86, height: 38 });
+    assert_eq!(title::confirm_frame(0, row_y), Rect { x: 835, y: 492, width: 90, height: 42 });
+
+    // A hovered action button is `item.tad` segment 9 (`0x425645`) and a
+    // hovered close button `item.tad` `0xe` (`0x4259cb`); both keep the rect.
+    data.update(&press(title::ACTION_X, 600)).unwrap();
+    data.update(&DataPointer {
+        x: title::CLOSE_BOX.x + 1,
+        y: title::CLOSE_BOX.y + 1,
+        ..DataPointer::default()
+    })
+    .unwrap();
+    assert_eq!(data.action_hover(), 1);
+    assert!(data.close_hover());
+    let mut scene = Scene::new(CLIENT, pics);
+    data.draw(&mut scene, &mut host, &table).unwrap();
+    scene.finish(&mut host).unwrap();
+    let hovered = frame_rects(&host.batches.last().unwrap().clone());
+    assert_eq!(hovered, expected, "the hover swaps segments, not boxes");
 }
 
 #[test]
@@ -983,7 +1177,7 @@ fn pasture_data_screen_save_slot_roundtrips() {
     let writes = host.save.lock().unwrap().writes.clone();
     assert!(writes.iter().all(|(mount, _, _)| *mount == Mount::Save));
     assert_eq!(writes.len(), 1);
-    assert_eq!(writes[0].1, "prison_003.sav");
+    assert_eq!(writes[0].1, "pasture_003.sav");
 }
 
 #[test]
@@ -1100,7 +1294,7 @@ fn pasture_data_screen_delete_clears_slot() {
     let changed = save::clear_slot(&mut host, CLIENT, Slot::Numbered(3), &mut system).unwrap();
     assert!(!changed, "record 3 is not the tracked one");
     assert_eq!(save::last_slot(&system).unwrap(), 0, "-1 is only for the tracked record");
-    assert_eq!(host.save.lock().unwrap().removes, vec!["prison_003.sav"]);
+    assert_eq!(host.save.lock().unwrap().removes, vec!["pasture_003.sav"]);
 }
 
 #[test]
@@ -2270,4 +2464,22 @@ fn pasture_skills_page_opens_and_closes() {
     assert!(update.hit && update.close);
     assert!(screens.close_skills());
     assert_eq!(screens.bar().hover(), 0, "the close path clears the bar hover");
+}
+
+/// The screen-state gate: a game sub-screen owns the frame, so the adapter's
+/// story poll must not consume pointer edges while one is open (the native
+/// script loop is suspended in those states). The delivery modal chain's
+/// non-passthrough step is this gate's end-to-end evidence.
+#[test]
+fn pasture_subscreen_open_tracks_the_data_screen() {
+    let mut screens = Screens::new();
+    screens.enter_title();
+    screens.enter_game();
+    assert!(!screens.subscreen_open(), "no sub-screen at the map");
+    let mut host = Host::default();
+    let list = SlotList::scan(&mut host, CLIENT).unwrap();
+    screens.open_game_data(DataScreen::new(list, DataDirection::Save));
+    assert!(screens.subscreen_open(), "the DATA screen owns the frame");
+    screens.close_data();
+    assert!(!screens.subscreen_open(), "closing the DATA screen returns the frame");
 }

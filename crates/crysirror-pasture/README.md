@@ -66,11 +66,11 @@ a second set of RVA tables and a new archive, not an option.
 | Mount | Contents | Access |
 | --- | --- | --- |
 | `Mount::Asset` (game folder) | `game.exe` (read only, hashed and scanned), `pic/**/*.tad`, `sound/{bgm,se,voice}/*.wav`, `system/system.dat`, `Shaders/*.hlsl` | read-only |
-| `Mount::Save` (client namespace) | `prison_NNN.sav` per numbered slot, `prison_autosave.sav` | writable, one atomic blob per write |
+| `Mount::Save` (client namespace) | `pasture_NNN.sav` per numbered slot, `pasture_autosave.sav` | writable, one atomic blob per write |
 
 The installation directory is never written. The text pool is not extracted to
 disk: it is rebuilt in memory from the user's own executable at boot. The
-`prison_` save names are the title archive's namespace and stay unchanged, so
+`pasture_` save names are the title archive's namespace and stay unchanged, so
 saves written by the implemented archive keep loading.
 
 ## Writable namespace
@@ -141,9 +141,19 @@ those bytes into the port's `GameState` is the residual scope.
   live block (controller target 2, `0x40856a`) and drops the presented script
   page (a record does not carry one), delete clears the slot and stores `-1`
   when the deleted record was the tracked one (`0x430b60`, `0x4310be`). All
-  writes stay on `Mount::Save`. Still `Open` or deferred: the screen's own
-  container art (`pic\menu\{sys,ward,item}.tad`), the two unnamed record
-  fields (`+0` `%d` at x 225 and `+0x18` `%d%%` at x 370, not interpreted).
+  writes stay on `Mount::Save`. The draw body `0x424270` also queues the
+  screen's container art before the texts: `sys.tad` segment 0 (window,
+  `187,91,906,530`), 1 (one four-pixel separator per row at `row + 38`), 2
+  (the hovered row's band), 3 (the selected row's marker), 4 (an occupied
+  row's delete strip), 5/6/7 (a confirmation button's resting, hovered and
+  frame layers), 8 (the track), 9 (the thumb) and `0xa`/`0xb` (the arrows);
+  `map.tad` `0xb` (the corner icon); `ward.tad` 1 and 3 (the row icons);
+  `item.tad` `8 + hover` (the action buttons) and `0xe`/`0xf` (the close
+  button). Still `Open` or deferred: the six per-row icon slots
+  (`pic\unit\<n>.tad` segment 0 at `828 + 25i` from the unmodelled record
+  words `0xc4bee78 + 0x30i`), the delete strip's hover texture coordinates
+  (`0x477760` against `0x4777b0`), and the two unnamed record fields (`+0`
+  `%d` at x 225 and `+0x18` `%d%%` at x 370, not interpreted).
 - The settings screen (`0x42ec50` update, `0x42f7a0` draw; `crate::settings`)
   edits the five `system.dat` words the body owns: the two-state radio word at
   slot 1 (`0xc4ceaa4`) and the three volume words at slots 2–4
@@ -192,18 +202,47 @@ those bytes into the port's `GameState` is the residual scope.
   `game.exe` `.data`: 24-byte records at VA `0x488a78` whose kind word is 0
   (text line), 1 (scene command) or `0x16` (page boundary), with the voice
   word at `+0x0C` and the text pointer at `+0x14` resolving into the rebuilt
-  pool. The page presents its two measured lines whole; the native typewriter
-  (one revealed unit per tick at `0x38f07`, Ctrl completing it) is a recorded
-  known difference of the port. A left click (the native `0x4a3ff1` press
-  byte) advances one line, and the line draws as the native pair: the black
-  pass at box `(122,544,1080,40)` first, the white pass at box
+  pool. The line loop is the measured one (`0x38d40`–`0x38ff7`): the reveal
+  counter grows one UTF-16 unit per tick (`0x38f07`), the Ctrl release
+  completes it without advancing (`0x38f21`–`0x38f3f`), and the confirm mask
+  (left press `0x4a3ff1` or the Ctrl key-up bytes `0x4a3d8a/8b`) only
+  advances a fully revealed line (`0x38f47`). The port presents each line
+  whole through the shared text service — the per-unit typewriter draw is
+  the recorded known difference — and draws the line as the native pair: the
+  black pass at box `(122,544,1080,40)` first, the white pass at
   `(120,542,1080,40)` second, `SimHei` at 28 px.
-- `Open` rows, each failing by name and RVA: `dialogue-sequencing` (the
-  remaining keys of the page scheduler `0x315a0`; the measured first-scene
-  rows are implemented — `0x488a78` plays se 7 and ends the scene, `0x488ad8`
-  loads `0x488ec8`, `0x488ec8` stores transition `0x10` — and an unlisted page
-  base fails with its page base and boundary record), `examination-flow`
-  (recorded in [`SATD.md`](SATD.md)), and the per-record update at `0x29480`.
+- The page scheduler (`0x315a0`) is decoded as a data table
+  ([`src/schedule.rs`](src/schedule.rs)): two dispatch spines on the page
+  base VA (`cmp edx` at `0x315c6`, 196 keys; `cmp eax` at `0x35f1a`, 67
+  keys). 70 rows are linear and apply their measured operations (stores,
+  `se` sites, `0x431120` page loads, effect-object resets, recorded helper
+  calls); 193 rows branch on game state inside the case body and fail by
+  name with the case/body RVA. A page whose row loads nothing closes after
+  its effect is recorded — the native script object's post-boundary lifetime
+  (`0x3b14b`) is a recorded difference. The intro row (`0x488a78`, se 7,
+  transition 1, the 440/510 overlay) and the measured load chain
+  `0x488ad8` → `0x488ec8` run end to end; the intro-to-prologue handoff
+  itself is the prologue body's transition-`0x0f` gate at `0x1b909`/`0x1ba3f`,
+  not a scheduler row.
+- A story frame draws no background, and that is the copy's data, not an
+  omission: the record census (4,041 records over the 263 page keys) shows the
+  pages the intro/prologue walk plays carry text, speaker, choice, marker and
+  boundary records only, no arm of the story body's state machine binds a
+  `pic\*.tad` picture, the effect arm's object is drawn with quads and text, and
+  a frame starts from the black clear `0x477780` = (0,0,0,1). The arms are
+  `story::KIND_ARMS` (native inventory §16).
+- Choice groups (record kinds 6–9) are captured on the advance and wait
+  (`0x3902e` stores the label pointers); the answer path — the hit loop and
+  the per-page action table (`0x387de`/`0x38c31`) — is the `choice-menus`
+  row and refuses by name.
+- `Open` rows, each failing by name and RVA: `choice-menus`,
+  `examination-flow` (recorded in [`SATD.md`](SATD.md)), and the per-record
+  update at `0x29480`. Inside `dialogue-sequencing` the residual is precise
+  and named: the 193 guarded/computed scheduler rows, the story body's
+  command state machine (`0x36bd0`) for kind 2/3/4/`0x0a`/`0x0b`/`0x0c`/
+  `0x0d`/`0x11`/`0x14` records, and the per-scene bodies
+  (`0x42c9f`/`0x10000a`/`0x1baa0`/`0xf1bd`/`0x421d5`), all in
+  [`SATD.md`](SATD.md#satd-pasture-dialogue-residual).
   The imported `save.dat` keeps its unnamed spans as the named `Open` of
   `SATD-pasture-save-import`; they are not mapped into `GameState`.
 - The day path (`0x27b17`) and its guarded autosave are exposed as
@@ -211,16 +250,15 @@ those bytes into the port's `GameState` is the residual scope.
   flow, so the port does not invent a timer or an input binding for it.
 - The HUD box (origin, 24 px face, wrap width) is a declared port decision: the
   native window layout is the `fixed-width-wrapping` row and is not measured.
-- Delivery bridge (port decision, 08.16): the native command bar only draws
-  while its gate word is 1 and the script state is 0 (`0xc4bdf78 == 1`,
-  `0x42e230`; `0xc4bdf58 == 0`, `0x42e23d`/`0x42e244`), but the intro page's
-  boundary hands the rest of the prologue to the unrecovered
-  `dialogue-sequencing` stream, so the save step's target would be
-  unreachable. The port draws the bar on every game frame (HUD, dialogue
-  line, then the bar) and routes its input before the dialogue advance, so a
+- Delivery bridge (port decision, 08.16; re-scoped 08.22): the native
+  command bar only draws while its gate word is 1 and the script state is 0
+  (`0xc4bdf78 == 1`, `0x42e230`; `0xc4bdf58 == 0`, `0x42e23d`/`0x42e244`).
+  The sequencing stream now runs, but the port does not model the two gate
+  words across ticks (scheduler rows carry them as recorded effect words), so
+  the bridge stays: the bar draws on every game frame (HUD, dialogue line,
+  then the bar) and its input is routed before the dialogue advance, so a
   click that hits the bar or the DATA screen does not consume a script line.
-  The gate returns when `dialogue-sequencing` lands; the bridge is then
-  deleted.
+  The bridge is deleted when the two gate words become live state.
 - Quick save/load: the program binds no such keys — its window procedure polls
   only the three modifiers (`0x444a1a`–`0x444b9d`) and the three mouse buttons
   (`0x425bc1`/`0x425bf9`/`0x425c2a`), and no other key-state source is

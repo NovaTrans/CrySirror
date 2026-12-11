@@ -32,7 +32,7 @@ type library (interface `IRootItem`) whose members the scripts reach as `root.*`
 | --- | --- | --- |
 | `data.dts` (SDTS v1) header and stores | Adapter container reader; store walk below | Whole record bodies; record payloads are RC4 under the `system.dat` key (`bulk:decryptable`, see 06.2) |
 | `runtime.rts` (SRTS v10) media pool | Shared `ImageDecoder` (PNG/JPEG) and `crysirror-audio` (Ogg Vorbis) | Address is record/offset driven; 1,308 PNG + 79 JPEG + 157 Ogg divisions in this copy, no MP3 division; an MP3 division would be a shared codec gap (`SATD-srpgstudio-mp3-pool`) |
-| 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | The adapter's own `boa_engine` 0.20 context (`src/script_js.rs`), the workspace's single pinned interpreter | Units are decoded verbatim from UTF-16LE and evaluated in store order; 254 of 255 evaluate, the odd one is invalid JavaScript (see 06.4) |
+| 255 JavaScript units (`base/`, `attack/`, `eventcommand/`, … `OT_*`) | The adapter's own `boa_engine` 0.21.1 context (`src/script_js.rs`), the workspace's single pinned interpreter | Units are decoded from UTF-16LE and evaluated in store order. The original Boa 0.20 corpus run evaluated 254 of 255 units (see 06.4). A retail rerun on 0.21.1 is pending. |
 | `MyScriptLib` / `IRootItem` host API | Adapter dispatch over that context (`root` proxy plus `RootDispatch`) | 101 distinct `<root>.<name>` strings in this game's scripts (98 outside comments); total declared members unknown |
 | `ScriptCall_*` engine→script hooks | Adapter late-bound globals | 27 names in `game.exe`; the store defines 26 of them (`ScriptCall_Save` is engine-only) |
 | Event commands (`BaseEventCommand` cycle) | Adapter event cycle over the shared script host | 32 `eventcommand-*.js` classes in this copy; parameters come from data records |
@@ -508,7 +508,7 @@ only internally (six `__cs_*` entries: `call`, `get`, `set`, `async_start`,
 (`HOOKS`, `lib.rs:221`), caps a host at 256 pending units (`lib.rs:476`) and each
 unit at `crysirror_author::MAX_SOURCE_BYTES` (1 MiB), so `root`, `sys_*` and the
 27 `ScriptCall_*` names cannot be expressed through it. The adapter therefore
-depends on the workspace-pinned `boa_engine = "=0.20.0"` (`Cargo.lock` carries a
+depends on the workspace-pinned `boa_engine = "=0.21.1"` (`Cargo.lock` carries a
 single `boa_engine`) and builds its own `Context`, the pattern
 `crysirror-tyrano/src/js.rs` and `crysirror-cocos2d/src/js/mod.rs` already use.
 The Rust mirror is `crates/crysirror-srpgstudio/src/script_js.rs`; no shared crate
@@ -545,9 +545,9 @@ it sees its definition (asserted in
 ### Dialect differences
 
 One row per measured difference between JScript 5.8 plus that prelude and
-`boa_engine` 0.20. The same table is `script_js::DIALECT` in the crate.
+`boa_engine` 0.21.1. The same table is `script_js::DIALECT` in the crate.
 
-| Feature | Original engine | Boa 0.20 | Handling here | Measured in this copy |
+| Feature | Original engine | Boa 0.21.1 | Handling here | Measured in this copy |
 | --- | --- | --- | --- | --- |
 | `Array.prototype.indexOf` | Absent from the ES3 core; `base\base-top.js` installs a `for in` shim behind `if (!Array.indexOf)` | Present (ES5) | None: the guard makes both branches agree | 8 call sites, 1 guard |
 | `forEach`, `map`, `filter`, `Object.keys`, `JSON`, `String.prototype.trim` | Absent | Present | None needed: never called | 0 uses each |

@@ -14,7 +14,7 @@ capabilities instead of hosting a second engine.
   port keeps native semantics and resources, and takes drawing, audio, text,
   image decoding and the file capability root from CrySirror. It carries no
   private codec, renderer or second JavaScript interpreter: the interpreter is
-  the workspace's pinned `boa_engine = "=0.20.0"`, the one `Cargo.lock` holds.
+  the workspace's pinned `boa_engine = "=0.21.1"`, the one `Cargo.lock` holds.
 - Entry point: `crysirror_srpgstudio::adapter::register` links engine id
   `srpgstudio` into the player's `AdapterRegistry`. `crysirror-launch` calls it
   from `adapter_registry`, and

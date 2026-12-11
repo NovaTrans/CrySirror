@@ -119,6 +119,7 @@ tracks remaining engine capabilities.
 | [0103](0103-game-space-ui.md) | Game-space UI, controls and presentation boundaries | accepted design; shared layout, skins, interaction and lifecycle separate from OS windows |
 | [0104](0104-n2system-slot-checkpoint.md) | N2System non-zero slots use a CrySirror checkpoint version | accepted; stage 1 capture/write, restore pending |
 | [0105](0105-self-admitted-technical-debt.md) | Self-admitted technical debt tracks unfinished work through code moves and verified completion | accepted |
+| [0106](0106-shared-translation-artifacts.md) | Shared translation artifacts and client-scoped text overrides | accepted |
 
 ## Requirement backlog
 

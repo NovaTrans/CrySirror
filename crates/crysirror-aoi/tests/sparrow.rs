@@ -50,13 +50,19 @@ fn mount(dir: &PathBuf) -> Mount {
     mount_archives(dir, CLIENT).expect("mount the real game directory")
 }
 
-/// The entry script runs to its end and every opcode it uses is accounted for.
+/// The entry script runs into its session context and opens the script it
+/// names with an absent container.
 ///
-/// SP.1 stopped at `0x0a` with a named refusal; 03.4 decoded that handler, so
-/// the run now reaches the end of `pro00.txt`, opens the script it names and
-/// records the calls whose effect stays open.
+/// 03.12 corrected `0x38`'s absent container to the current script's
+/// container (`0x4040dc` -> `0x402334` -> `0x4024b7`: the name is inlined into
+/// the interpreter state block). The retail `pro00.txt` therefore really
+/// opens `pro.box` entry 3 (`pro03.txt`) on a fresh machine (flags zero) at
+/// its first `0x38`. The direct replay has no `Title` session behind it, so
+/// `pro03`'s first `0x70` menu command is refused by name — the same command
+/// runs in the session, where the title assembly built the menu context
+/// first. Both facts are pinned here so neither is silently skipped.
 #[test]
-fn sparrow_runs_entry_script_to_end() {
+fn sparrow_entry_script_opens_current_container() {
     let Some(dir) = game_dir() else {
         return;
     };
@@ -76,31 +82,19 @@ fn sparrow_runs_entry_script_to_end() {
     let mut machine = Machine::load(script).expect("load the entry script");
     let mut host = RecordingHost::new();
 
+    // Units 0..=33 run the prologue and stop right after the first `0x38`
+    // (`0x0117`: entry 3, absent container), so the opened frame is visible
+    // before its first instruction runs.
     let outcome = machine
-        .step(&mut host, NO_INPUT, 4096, &mount, CLIENT)
-        .expect("the entry script runs to its end without an undefined opcode");
-    eprintln!(
-        "aoi sparrow: outcome {outcome:?}, {} executed ({} in the entry frame), {} slots, \
-         {} draws, {} recorded, {} counters, {} flags, {} host commands",
-        machine.executed(),
-        machine.unit(),
-        machine.slots().len(),
-        machine.draws().len(),
-        machine.unmapped().len(),
-        machine.counters().len(),
-        machine.flags().len(),
-        host.commands().len()
-    );
-    assert_eq!(outcome, CoreYield::Halted);
+        .step(&mut host, NO_INPUT, 34, &mount, CLIENT)
+        .expect("the prologue and the first 0x38");
+    assert_eq!(outcome, CoreYield::BudgetExhausted);
+    assert_eq!(machine.depth(), 2, "the 0x38 pushed the named script");
     assert_eq!(
-        machine.executed(),
-        55,
-        "51 entry units plus 4 in the opened script"
+        machine.opened(),
+        ["box.vfs/pro.box/pro03.txt"],
+        "flags are zero, so the first conditional open names pro.box entry 3"
     );
-    assert_eq!(machine.unit(), 51, "entry frame units");
-    assert_eq!(machine.depth(), 1, "the opened frame returned");
-
-    // The `0x4a` prefix still registers the 17 event scripts it did at SP.1.
     assert_eq!(machine.slots().len(), 16, "{:#?}", machine.slots());
     assert_eq!(
         machine.slots().get(&0).map(String::as_str),
@@ -110,46 +104,20 @@ fn sparrow_runs_entry_script_to_end() {
         machine.slots().get(&18).map(String::as_str),
         Some("ev1800.box")
     );
-
-    // `0x38` opened the script the entry names; the earlier frame is back.
-    assert_eq!(
-        machine.opened(),
-        ["box.vfs/open.box/open00.txt"],
-        "the entry script opens open.box, as its string heap says"
-    );
-
-    // `0x0a` decided a branch: the counter writes below sit past both branches.
-    assert_eq!(machine.counters().get(&(Area::Plain, 286)), Some(&8));
     assert_eq!(machine.counters().len(), 12, "{:#?}", machine.counters());
+    assert_eq!(machine.counters().get(&(Area::Plain, 286)), Some(&8));
 
-    // Calls whose effect stays open are recorded with their handler address.
-    let recorded: Vec<(u8, &str)> = machine
-        .unmapped()
-        .iter()
-        .map(|call| (call.opcode, call.detail.as_str()))
-        .collect();
-    assert_eq!(recorded.len(), 8, "{recorded:#?}");
-    assert_eq!(
-        recorded[0],
-        (0x50, "territory set: name ev901a0.iph value Immediate(10)")
-    );
-    assert_eq!(
-        recorded[1],
-        (0x40, "bgm play: track 2 (asset resolution unknown)")
-    );
-    assert!(
-        machine.unmapped().iter().all(|call| call.handler != 0),
-        "every recorded call carries its native handler"
-    );
-
-    // Nothing is submitted to the host: the BGM track cannot be resolved to an
-    // asset and this script draws nothing, so no invented path is presented.
-    assert!(machine.draws().is_empty());
-    assert!(host.commands().is_empty(), "{:?}", host.commands());
+    // The opened script's first menu command has no session behind it: the
+    // refusal is named and does not fabricate a menu context.
+    let error = machine
+        .step(&mut host, NO_INPUT, 4096, &mount, CLIENT)
+        .expect_err("pro03's 0x70 needs the title session context");
+    let text = format!("{error:#}");
+    assert!(text.contains("0x70"), "{text}");
+    assert!(text.contains("no title panel is assembled"), "{text}");
     eprintln!(
-        "aoi sparrow: opened {:?}, recorded {:?}",
-        machine.opened(),
-        recorded
+        "aoi sparrow: pro00 opened {:?} at unit 33; the direct replay stops at {text}",
+        machine.opened()
     );
 }
 

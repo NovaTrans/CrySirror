@@ -1,7 +1,7 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
 //! WAV playback over the shared channel model, through a recording host.
 //! Game audio never enters the repository: every fixture is synthesised here,
-//! and the installed files are read (read-only) only when `PRISON_GAME_DIR` is
+//! and the installed files are read (read-only) only when `PASTURE_TITLE_DIR` is
 //! set.
 
 use crysirror_core::{
@@ -324,7 +324,7 @@ const OPEN: [u32; 10] = [
 ];
 
 #[test]
-fn prison_audio_trigger_sites_cover_all_rvas() {
+fn pasture_audio_trigger_sites_cover_all_rvas() {
     // `.text` of the profile executable: RVA 0x1000 plus 303,763 bytes.
     const TEXT: std::ops::Range<u32> = 0x1000..0x4b293;
 
@@ -422,7 +422,7 @@ fn prison_audio_trigger_sites_cover_all_rvas() {
 }
 
 #[test]
-fn prison_audio_trigger_dispatch_by_scene() {
+fn pasture_audio_trigger_dispatch_by_scene() {
     // A scripted scene over the registered sites: the day opens with the BGM
     // the table names, a click plays SE 1, a line of dialogue plays VOICE 123,
     // a second click replaces the SE voice, and stopping the BGM leaves the
@@ -507,9 +507,9 @@ fn prison_audio_trigger_dispatch_by_scene() {
 }
 
 #[test]
-#[ignore = "reads the installed game directory named by PRISON_GAME_DIR"]
+#[ignore = "reads the installed game directory named by PASTURE_TITLE_DIR"]
 fn test_open_wav_decodes_installed_files() {
-    let dir = std::env::var_os("PRISON_GAME_DIR").expect("PRISON_GAME_DIR");
+    let dir = std::env::var_os("PASTURE_TITLE_DIR").expect("PASTURE_TITLE_DIR");
     let root = Path::new(&dir).join("sound");
     let mut files = 0usize;
     let mut frames = 0u64;

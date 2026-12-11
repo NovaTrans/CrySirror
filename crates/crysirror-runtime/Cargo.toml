@@ -14,6 +14,7 @@ crysirror-tasks.workspace = true
 crysirror-vfx.workspace = true
 crysirror-audio.workspace = true
 crysirror-core.workspace = true
+crysirror-translation.workspace = true
 crysirror-scene.workspace = true
 crysirror-puppet.workspace = true
 crysirror-physics.workspace = true

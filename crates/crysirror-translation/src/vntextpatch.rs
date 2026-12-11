@@ -1,17 +1,24 @@
 // Copyright (c) 2026 CrySirror contributors. MIT; see LICENSE.
-//! SJIS tunnel decoding for AdvHD scripts rewritten by VNTextPatch.
+//! SJIS tunnel decoding for scripts rewritten by VNTextPatch.
 //!
 //! A character outside CP932 is stored as a two-byte pair whose trail byte is
 //! below 0x40. The pair indexes a table shipped beside the game as
 //! `sjis_ext.bin` (UTF-16LE characters in assignment order). Codes are
 //! assigned in first-appearance order, so the table and this layout describe
 //! the complete mapping; no host locale or font substitution is involved.
-use anyhow::{ensure, Context, Result};
+use anyhow::{Context, Result, ensure};
 use std::collections::HashMap;
 
-const MAX_TABLE_BYTES: usize = 1 << 20;
+use crysirror_core::{
+    Error,
+    path::{Mount, VfsPath},
+    service::ClientStorage,
+};
+
+const TABLE_FILE: &str = "sjis_ext.bin";
 const TUNNEL_INDEX_LIMIT: usize = 0x3B * 0x3A;
 
+/// Code-to-character table from a VNTextPatch game installation.
 #[derive(Debug)]
 pub struct Tunnel {
     by_code: HashMap<u16, char>,
@@ -30,21 +37,47 @@ fn tunnel_code(index: usize) -> Result<u16> {
             low += 1;
         }
     }
-    let high = if high < 0x1F { 0x81 + high } else { 0xE0 + (high - 0x1F) };
+    let high = if high < 0x1F {
+        0x81 + high
+    } else {
+        0xE0 + (high - 0x1F)
+    };
     Ok(((high << 8) | low) as u16)
 }
 
-fn push_cp932(bytes: &[u8], out: &mut String) -> Result<()> {
-    let (text, _, errors) = encoding_rs::SHIFT_JIS.decode(bytes);
-    ensure!(!errors, "WS2 string is not CP932");
-    out.push_str(&text);
-    Ok(())
+fn cp932(bytes: &[u8]) -> Result<std::borrow::Cow<'_, str>> {
+    encoding_rs::SHIFT_JIS
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .context("invalid CP932 text")
+}
+
+/// Decode a script string with its installation's optional translation table.
+pub fn decode(bytes: &[u8], table: Option<&Tunnel>) -> Result<String> {
+    match table {
+        Some(table) => table.decode(bytes),
+        None => Ok(cp932(bytes)?.into_owned()),
+    }
 }
 
 impl Tunnel {
+    /// Open the optional table in the game's asset mount. Only a missing file
+    /// selects ordinary CP932. Malformed tables and storage failures propagate.
+    pub fn load(storage: &dyn ClientStorage) -> Result<Option<Self>> {
+        let path = VfsPath::new(Mount::Asset, TABLE_FILE)?;
+        let reader = match storage.open_asset(&path) {
+            Ok(reader) => reader,
+            Err(Error::NotFound) => return Ok(None),
+            Err(error) => return Err(error).context(TABLE_FILE),
+        };
+        let bytes = crysirror_resource::read_all(reader.as_ref(), (2 * TUNNEL_INDEX_LIMIT) as u64)
+            .context(TABLE_FILE)?;
+        Ok(Some(Self::parse(&bytes)?))
+    }
+
+    /// Parse the UTF-16LE table in tunnel-code assignment order.
     pub fn parse(bytes: &[u8]) -> Result<Self> {
         ensure!(
-            bytes.len() <= MAX_TABLE_BYTES && bytes.len() % 2 == 0,
+            bytes.len() <= 2 * TUNNEL_INDEX_LIMIT && bytes.len().is_multiple_of(2),
             "sjis_ext.bin length"
         );
         let mut by_code = HashMap::with_capacity(bytes.len() / 2);
@@ -58,7 +91,7 @@ impl Tunnel {
         Ok(Self { by_code })
     }
 
-    /// Decode one WS2 string: tunnel pairs become their table character, other
+    /// Decode one script string: tunnel pairs become their table character, other
     /// bytes stay strict CP932.
     pub fn decode(&self, bytes: &[u8]) -> Result<String> {
         let mut out = String::with_capacity(bytes.len());
@@ -70,10 +103,10 @@ impl Tunnel {
                 at += 1;
                 continue;
             }
-            ensure!(at + 1 < bytes.len(), "truncated WS2 SJIS string");
+            ensure!(at + 1 < bytes.len(), "truncated SJIS string");
             let trail = bytes[at + 1];
             if trail < 0x40 {
-                push_cp932(&bytes[start..at], &mut out)?;
+                out.push_str(&cp932(&bytes[start..at])?);
                 let code = u16::from_be_bytes([lead, trail]);
                 let character = self
                     .by_code
@@ -86,7 +119,7 @@ impl Tunnel {
                 at += 2;
             }
         }
-        push_cp932(&bytes[start..], &mut out)?;
+        out.push_str(&cp932(&bytes[start..])?);
         Ok(out)
     }
 }
@@ -132,5 +165,50 @@ mod tests {
     fn plain_cp932_stays_unchanged() {
         let tunnel = table(&[]);
         assert_eq!("あアA", tunnel.decode(b"\x82\xa0\x83\x41A").unwrap());
+    }
+
+    #[test]
+    fn optional_table_is_read_from_the_client_asset_mount() {
+        use crysirror_core::Result as StorageResult;
+        struct Storage(StorageResult<Vec<u8>>);
+        impl ClientStorage for Storage {
+            fn read(&self, path: &VfsPath) -> StorageResult<Vec<u8>> {
+                assert_eq!(
+                    (path.mount(), path.relative()),
+                    (Mount::Asset, "sjis_ext.bin")
+                );
+                self.0.clone()
+            }
+            fn write_atomic(&self, _: &VfsPath, _: &[u8]) -> StorageResult<()> {
+                unreachable!()
+            }
+            fn remove(&self, _: &VfsPath) -> StorageResult<()> {
+                unreachable!()
+            }
+            fn list(&self, _: Mount, _: &str) -> StorageResult<Vec<String>> {
+                unreachable!()
+            }
+        }
+        let patched = Tunnel::load(&Storage(Ok(vec![0x60, 0x4f]))).unwrap();
+        assert_eq!(
+            decode(&[0x81, 0x01, 0x82, 0xa0], patched.as_ref()).unwrap(),
+            "你あ"
+        );
+        let absent = Tunnel::load(&Storage(Err(Error::NotFound))).unwrap();
+        assert!(absent.is_none());
+        assert_eq!(decode(&[0x82, 0xa0], absent.as_ref()).unwrap(), "あ");
+        assert!(Tunnel::load(&Storage(Err(Error::Io("read failed".into())))).is_err());
+        assert!(Tunnel::load(&Storage(Ok(vec![1]))).is_err());
+        assert!(Tunnel::load(&Storage(Ok(vec![0; 2 * (TUNNEL_INDEX_LIMIT + 1)]))).is_err());
+    }
+
+    #[test]
+    fn cp932_runs_do_not_switch_encoding_on_a_bom() {
+        assert!(decode(&[0xff, 0xfe, 0x41, 0], None).is_err());
+        assert!(
+            table(&['你'])
+                .decode(&[0x81, 1, 0xff, 0xfe, 0x41, 0])
+                .is_err()
+        );
     }
 }

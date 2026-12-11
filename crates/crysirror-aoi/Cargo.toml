@@ -9,6 +9,7 @@ description = "Aoi/AGS native inventory and adapter surface (adopt)"
 
 [dependencies]
 anyhow.workspace = true
+encoding_rs = "0.8"
 log = "0.4"
 crysirror-core.workspace = true
 crysirror-image.workspace = true

@@ -22,9 +22,10 @@ use crysirror_core::{
 };
 use crysirror_pasture::{
     render::{self, NativeDraw, PicTable, Scene, TextStyle},
+    schedule,
     story::{
-        self, FormatValue, Line, Menu, MenuItem, Overlay, PageDispatch, PageEffect, PageScheduler,
-        PageStep, ScriptPage, Story, Style, PAGE_ROWS,
+        self, Advance, FormatValue, Line, Menu, MenuItem, Overlay, PageDispatch, PageEffect,
+        PageScheduler, PageStep, ScriptChoice, ScriptPage, Story, Style,
     },
     text::{self, TextTable},
 };
@@ -239,6 +240,31 @@ fn write_record(image: &mut [u8], index: usize, kind: u32, voice: u32, aux: u32,
     image[offset + 0xc..offset + 0x10].copy_from_slice(&voice.to_le_bytes());
     image[offset + 0x10..offset + 0x14].copy_from_slice(&aux.to_le_bytes());
     image[offset + 0x14..offset + 0x18].copy_from_slice(&text.to_le_bytes());
+}
+
+/// Write one 24-byte record at an explicit RVA inside the fixture's `.data`
+/// (the choice and scene fixtures place pages at their measured RVAs).
+fn write_record_at(image: &mut [u8], rva: u32, kind: u32, voice: u32, aux: u32, text: u32) {
+    let inside = rva
+        .checked_sub(DATA_VA)
+        .expect("the record RVA lies above the fixture .data");
+    let offset = DATA_RAW + inside as usize;
+    assert!(
+        offset + story::SCRIPT_RECORD_BYTES <= DATA_RAW + DATA_SIZE,
+        "record {rva:#010x} lies outside the fixture .data"
+    );
+    image[offset..offset + 4].copy_from_slice(&kind.to_le_bytes());
+    image[offset + 0xc..offset + 0x10].copy_from_slice(&voice.to_le_bytes());
+    image[offset + 0x10..offset + 0x14].copy_from_slice(&aux.to_le_bytes());
+    image[offset + 0x14..offset + 0x18].copy_from_slice(&text.to_le_bytes());
+}
+
+/// Complete the reveal and confirm one line: the native Ctrl fill (`0x38f21`)
+/// followed by a confirm edge (`0x38f47`), which is how a test walks the line
+/// loop without ticking the reveal one unit at a time.
+fn advance(story: &mut Story) -> Advance {
+    story.fill_line();
+    story.confirm_line().expect("the confirm edge runs the line loop")
 }
 
 /// The display rectangle: 16 px glyphs in a 64 px wide window, four per row.
@@ -568,7 +594,7 @@ fn test_story_replay_is_deterministic() {
         let mut story = Story::new(style());
         story.open_page(shared(&fixture.image), page.clone()).unwrap();
         let mut lines = vec![story.current_line().expect("a line is presented")];
-        story.advance_line().unwrap();
+        assert!(matches!(advance(&mut story), Advance::Line(_)));
         lines.push(story.current_line().expect("the second line is presented"));
         (page, lines)
     };
@@ -640,10 +666,10 @@ fn pasture_story_intro_page_presents_two_lines() {
     );
 
     // One confirmation advances to the second line.
-    let second = story
-        .advance_line()
-        .unwrap()
-        .expect("a second line follows the first");
+    let second = match advance(&mut story) {
+        Advance::Line(line) => line,
+        other => panic!("a second line follows the first: {other:?}"),
+    };
     assert_eq!(second.segment, fixture.second);
     assert_eq!(story.current_line().unwrap().segment, fixture.second);
     assert_eq!(story.script().unwrap().steps().len(), 4);
@@ -657,17 +683,21 @@ fn pasture_story_page_scene_record_fails_by_name() {
     let next_base = page.next_base_rva();
     let mut story = Story::new(style());
     story.open_page(shared(&fixture.image), page).unwrap();
-    story.advance_line().unwrap();
+    assert!(matches!(advance(&mut story), Advance::Line(_)));
     assert_eq!(story.current_line().unwrap().segment, fixture.second);
 
     // The native boundary keys the page scheduler 0x315a0 on the current page
     // base (`[obj+0x0c]`), not on the record behind the boundary: the intro
-    // row ends the scene, so the page closes and the row effect is recorded.
-    assert_eq!(story.advance_line().unwrap(), None);
-    assert!(story.script().is_none(), "the scene-end row closes the page");
-    let effect = story.take_effect().expect("the scene-end row records its effect");
-    assert_eq!(effect.se_site, Some(0x315e9), "the intro row plays se 7");
-    assert_eq!(effect.transition, Some(1));
+    // row loads nothing, so the page closes after its effect is recorded.
+    assert_eq!(advance(&mut story), Advance::Ended);
+    assert!(story.script().is_none(), "the loadless row closes the page");
+    let effect = story.take_effect().expect("the boundary row records its effect");
+    assert_eq!(
+        effect.se_sites().collect::<Vec<_>>(),
+        vec![0x315e9],
+        "the intro row plays se 7"
+    );
+    assert_eq!(effect.transition(), Some(1));
     assert_eq!(boundary, story::INTRO_SCENE_RVA + 3 * story::SCRIPT_RECORD_BYTES as u32);
 
     // A consumer step after the presented line still fails by name: a kind-2
@@ -677,7 +707,8 @@ fn pasture_story_page_scene_record_fails_by_name() {
     let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap();
     let mut story = Story::new(style());
     story.open_page(shared(&image), page).unwrap();
-    let error = story.advance_line().unwrap_err();
+    story.fill_line();
+    let error = story.confirm_line().unwrap_err();
     let text = format!("{error:#}");
     assert!(text.contains("Open"), "{text}");
     assert!(text.contains("dialogue-sequencing"), "{text}");
@@ -748,8 +779,8 @@ fn pasture_story_page_scene_record_fails_by_name() {
 
 #[test]
 fn pasture_story_intro_page_real_file_parses() {
-    let Some(dir) = std::env::var_os("PRISON_GAME_DIR") else {
-        eprintln!("pasture_story_intro_page_real_file_parses: no PRISON_GAME_DIR; not run");
+    let Some(dir) = std::env::var_os("PASTURE_TITLE_DIR") else {
+        eprintln!("pasture_story_intro_page_real_file_parses: no PASTURE_TITLE_DIR; not run");
         return;
     };
     let path = std::path::PathBuf::from(&dir).join("game.exe");
@@ -802,14 +833,14 @@ fn pasture_story_intro_page_real_file_parses() {
         Some(0x452424),
         "the measured one-unit name is read in place"
     );
-    story.advance_line().unwrap();
+    assert!(matches!(advance(&mut story), Advance::Line(_)));
     assert_eq!(story.current_line().unwrap().segment, 0x56e80);
 }
 
 #[test]
 fn pasture_scene_stream_decodes_first_chain() {
-    let Some(dir) = std::env::var_os("PRISON_GAME_DIR") else {
-        eprintln!("pasture_scene_stream_decodes_first_chain: no PRISON_GAME_DIR; not run");
+    let Some(dir) = std::env::var_os("PASTURE_TITLE_DIR") else {
+        eprintln!("pasture_scene_stream_decodes_first_chain: no PASTURE_TITLE_DIR; not run");
         return;
     };
     let path = std::path::PathBuf::from(&dir).join("game.exe");
@@ -971,9 +1002,10 @@ fn pasture_scene_stream_decodes_first_chain() {
 #[test]
 fn pasture_scene_stream_unknown_kind_fails_by_name() {
     let fixture = page_fixture();
-    // Kinds 3–5, 0x0a/0x0b and 0x0e/0x0f occur in `.data` without a recovered
+    // Kinds 3–5, 0x0b and 0x0e/0x0f occur in `.data` without a recovered
     // consumer; the page rebuild admits none of them and names the record.
-    for kind in [3u32, 0x0a, 0x0f] {
+    // (0x0a is admitted: the intro gate chain reads it as a marker.)
+    for kind in [3u32, 0x0b, 0x0f] {
         let mut image = fixture.image.clone();
         write_record(&mut image, 1, kind, 0, 0, IMAGE_BASE + fixture.first);
         let error = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap_err();
@@ -1086,54 +1118,86 @@ fn pasture_scene_stream_decodes_choice_group() {
         story::INTRO_SCENE_RVA + 9 * story::SCRIPT_RECORD_BYTES as u32
     );
 
-    // The line advance reaches the text line through the gap-free step index;
-    // the line is the last step before the boundary, so the next advance runs
-    // the intro row of the page scheduler and ends the scene.
+    // The record after the speaker is the choice group, not a line: the open
+    // pass captures the group's labels and waits (`0x3902e`). The answer path
+    // belongs to the `choice-menus` row and fails by name.
     let mut story = Story::new(style());
     story.open_page(shared(&image), page).unwrap();
+    assert!(story.current_line().is_none(), "no line precedes the choice");
+    let choice = story.current_choice().expect("the group's labels are captured");
+    assert_eq!(choice.kind, 7);
     assert_eq!(
-        story.current_line().unwrap().segment,
-        fixture.first,
-        "the first text line follows the command steps"
+        choice.labels,
+        labels,
+        "the label pointers are the group records' +0x14 words"
     );
-    assert_eq!(story.advance_line().unwrap(), None);
-    assert!(story.script().is_none(), "the intro row ends the scene");
-    assert_eq!(
-        story.take_effect().unwrap().se_site,
-        Some(0x315e9),
-        "the boundary dispatch ran the intro row"
+    let error = story.confirm_line().unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("Open"), "{text}");
+    assert!(text.contains("choice-menus"), "{text}");
+
+    // A page whose first presentable record is a command has nothing the
+    // story body's state machine reproduces: it fails by name with the
+    // record RVA and never skips the command.
+    let mut image = fixture.image.clone();
+    write_record(&mut image, 0, story::KIND_SPEAKER, 0, IMAGE_BASE + fixture.name, 0);
+    write_record(&mut image, 1, 2, 0, 0, 0);
+    write_record(
+        &mut image,
+        2,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
     );
+    write_record(&mut image, 3, story::KIND_PAGE_BREAK, 0, 0, 0);
+    let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap();
+    let mut story = Story::new(style());
+    let error = story.open_page(shared(&image), page).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("kind 0x2 command record"), "{text}");
+    assert!(text.contains("0x00088a90"), "the record RVA: {text}");
 }
 
 #[test]
 fn pasture_scene_scheduler_runs_intro_boundary() {
-    // The pure data row table: three measured first-scene keys, dispatch on
-    // the current page base ([obj+0x0c]) only.
-    assert_eq!(PAGE_ROWS.len(), 3);
-    assert_eq!(
-        PAGE_ROWS.iter().map(|row| row.page_rva).collect::<Vec<_>>(),
-        vec![0x88a78, 0x88ad8, 0x88ec8]
-    );
-    let intro = PageScheduler::dispatch(0x88a78, 0x88ac0).unwrap();
-    assert_eq!(
-        intro,
-        PageDispatch::SceneEnd {
-            effect: PageEffect {
-                se_site: Some(0x315e9),
-                transition: Some(1),
-                overlay: Some(Overlay {
-                    x: 440.0,
-                    y: 510.0,
-                    scale: 1.0
-                }),
-                screen_state: None,
-                bar_hover: None,
-            }
-        },
-        "the intro row plays se 7, stores transition 1 and the 440/510 overlay, and ends the scene"
-    );
+    // The decoded scheduler census: 196 presentation-phase keys (`cmp edx` at
+    // 0x315c6) and 67 tail-phase keys (`cmp eax` at 0x35f1a); 70 linear case
+    // bodies apply their measured ops, 193 branch on game state and stay
+    // precise named Opens carrying the body RVA.
+    assert_eq!(schedule::ROWS.len(), 263);
+    let count = |phase| schedule::ROWS.iter().filter(|row| row.phase == phase).count();
+    assert_eq!(count(schedule::Phase::Page), 196);
+    assert_eq!(count(schedule::Phase::Tail), 67);
+    let linear = schedule::ROWS.iter().filter(|row| row.open.is_none()).count();
+    assert_eq!(linear, 70, "58 presentation + 12 tail linear bodies");
+    assert_eq!(schedule::ROWS.len() - linear, 193);
 
-    // The intro page through its boundary: the scene ends, the effect is
+    // The pure data row for the intro key: dispatch on the page base VA only.
+    let intro = PageScheduler::dispatch(0x488a78, IMAGE_BASE, 0x88ac0).unwrap();
+    let PageDispatch::End { effect } = intro else {
+        panic!("the intro row loads no page");
+    };
+    assert_eq!(
+        effect.rows().map(|row| row.page_rva).collect::<Vec<_>>(),
+        vec![0x488a78],
+        "the matched row is the intro case"
+    );
+    assert_eq!(effect.se_sites().collect::<Vec<_>>(), vec![0x315e9]);
+    assert_eq!(effect.transition(), Some(1));
+    assert_eq!(
+        effect.overlay(),
+        Some(Overlay {
+            x: 440.0,
+            y: 510.0,
+            scale: 1.0
+        })
+    );
+    assert_eq!(effect.screen_state(), None);
+    assert_eq!(effect.bar_hover(), None);
+    assert_eq!(effect.load_page(), None);
+
+    // The intro page through its boundary: the page closes, the effect is
     // recorded once, and the candidate behind the boundary opens as its own
     // page whose text line is consumable.
     let fixture = page_fixture();
@@ -1143,12 +1207,12 @@ fn pasture_scene_scheduler_runs_intro_boundary() {
         .open_page(shared(&fixture.image), page)
         .expect("the intro page opens with the executable bytes");
     assert_eq!(story.current_line().unwrap().segment, fixture.first);
-    story.advance_line().unwrap();
+    assert!(matches!(advance(&mut story), Advance::Line(_)));
     assert_eq!(story.current_line().unwrap().segment, fixture.second);
-    assert_eq!(story.advance_line().unwrap(), None);
-    assert!(story.script().is_none(), "the scene-end row closes the page");
-    let PageDispatch::SceneEnd { effect } = intro else {
-        panic!("the intro row is a scene end");
+    assert_eq!(advance(&mut story), Advance::Ended);
+    assert!(story.script().is_none(), "the loadless row closes the page");
+    let PageDispatch::End { effect } = intro else {
+        panic!("the intro row loads no page");
     };
     assert_eq!(
         story.take_effect(),
@@ -1176,8 +1240,11 @@ fn pasture_scene_scheduler_runs_intro_boundary() {
     // The record behind the boundary is only the next page-base candidate:
     // rebuilding it is the same `ScriptPage::rebuild` from the same bytes, and
     // its first line is consumable.
-    let candidate = ScriptPage::rebuild(&fixture.image, story::INTRO_SCENE_RVA + 4 * story::SCRIPT_RECORD_BYTES as u32)
-        .expect("the candidate page rebuilds");
+    let candidate = ScriptPage::rebuild(
+        &fixture.image,
+        story::INTRO_SCENE_RVA + 4 * story::SCRIPT_RECORD_BYTES as u32,
+    )
+    .expect("the candidate page rebuilds");
     story
         .open_page(shared(&fixture.image), candidate)
         .expect("the candidate page opens");
@@ -1188,20 +1255,16 @@ fn pasture_scene_scheduler_runs_intro_boundary() {
 #[test]
 fn pasture_scene_scheduler_loads_next_page() {
     // The load row: key 0x488ad8 loads 0x488ec8 through 0x431120 and then
-    // stores screen state 0 and hover 0; it is not a scene end.
-    assert_eq!(
-        PageScheduler::dispatch(0x88ad8, 0x88b08).unwrap(),
-        PageDispatch::NextPage {
-            base_rva: 0x88ec8,
-            effect: PageEffect {
-                se_site: None,
-                transition: None,
-                overlay: None,
-                screen_state: Some(0),
-                bar_hover: Some(0),
-            }
-        }
-    );
+    // stores screen state 0 and hover 0; it is not a page end.
+    let dispatch = PageScheduler::dispatch(0x488ad8, IMAGE_BASE, 0x88b08).unwrap();
+    let PageDispatch::NextPage { base_rva, effect } = dispatch else {
+        panic!("the 0x488ad8 row loads a page");
+    };
+    assert_eq!(base_rva, 0x88ec8);
+    assert_eq!(effect.load_page(), Some(0x488ec8));
+    assert_eq!(effect.screen_state(), Some(0));
+    assert_eq!(effect.bar_hover(), Some(0));
+    assert_eq!(effect.transition(), None);
 
     // A chain fixture: page 0x488ad8 (speaker, one line, boundary at
     // 0x488b08) loads the page at 0x488ec8 (speaker, one line, boundary at
@@ -1255,7 +1318,10 @@ fn pasture_scene_scheduler_loads_next_page() {
 
     // The boundary dispatch rebuilds the loaded page from the same executable
     // bytes and presents its first line.
-    let line = story.advance_line().unwrap().expect("the loaded page presents");
+    let line = match advance(&mut story) {
+        Advance::Line(line) => line,
+        other => panic!("the loaded page presents its first line: {other:?}"),
+    };
     assert_eq!(line.segment, fixture.first);
     assert_eq!(
         story.script().unwrap().base_rva(),
@@ -1263,40 +1329,32 @@ fn pasture_scene_scheduler_loads_next_page() {
         "the loaded base comes from the scheduler row, not the boundary successor"
     );
     assert_eq!(story.current_speaker(), Some(IMAGE_BASE + fixture.name));
-    assert_eq!(
-        story.take_effect(),
-        Some(PageEffect {
-            se_site: None,
-            transition: None,
-            overlay: None,
-            screen_state: Some(0),
-            bar_hover: Some(0),
-        })
-    );
+    let effect = story.take_effect().expect("the load row records its effect");
+    assert_eq!(effect.load_page(), Some(0x488ec8));
+    assert_eq!(effect.screen_state(), Some(0));
+    assert_eq!(effect.bar_hover(), Some(0));
 
-    // The loaded page's own row is effect-only: transition 0x10 with the
-    // 1207/299 anchor, and the page ends without a scene end.
-    assert_eq!(story.advance_line().unwrap(), None);
+    // The loaded page's own row loads nothing: transition 0x10 with the
+    // 1207/299 anchor, and the page ends.
+    assert_eq!(advance(&mut story), Advance::Ended);
     assert!(story.script().is_none());
+    let effect = story.take_effect().expect("the page-end row records its effect");
+    assert_eq!(effect.transition(), Some(0x10));
     assert_eq!(
-        story.take_effect(),
-        Some(PageEffect {
-            se_site: None,
-            transition: Some(0x10),
-            overlay: Some(Overlay {
-                x: 1207.0,
-                y: 299.0,
-                scale: 1.0
-            }),
-            screen_state: None,
-            bar_hover: None,
+        effect.overlay(),
+        Some(Overlay {
+            x: 1207.0,
+            y: 299.0,
+            scale: 1.0
         })
     );
+    assert_eq!(effect.screen_state(), None);
+    assert_eq!(effect.bar_hover(), None);
 }
 
 #[test]
 fn pasture_scene_scheduler_unknown_page_fails_by_name() {
-    // A grid-aligned base the row table does not list: one text line and its
+    // A grid-aligned base neither decoded spine carries: one text line and its
     // boundary, so the page rebuilds and only the dispatch key is unknown.
     let fixture = page_fixture();
     let mut image = fixture.image.clone();
@@ -1316,14 +1374,15 @@ fn pasture_scene_scheduler_unknown_page_fails_by_name() {
     story
         .open_page(shared(&image), page)
         .expect("the page opens");
-    let error = story.advance_line().unwrap_err();
+    story.fill_line();
+    let error = story.confirm_line().unwrap_err();
     let text = format!("{error:#}");
     assert!(text.contains("Open"), "{text}");
     assert!(text.contains("dialogue-sequencing"), "{text}");
     assert!(text.contains("0x315a0"), "the page scheduler: {text}");
     assert!(
-        text.contains(&format!("{base:#010x}")),
-        "the dispatch key is the page base: {text}"
+        text.contains(&format!("{:#010x}", IMAGE_BASE + base)),
+        "the dispatch key is the page base VA: {text}"
     );
     assert!(
         text.contains(&format!("{boundary:#010x}")),
@@ -1339,13 +1398,214 @@ fn pasture_scene_scheduler_unknown_page_fails_by_name() {
         "a failed dispatch records no effect"
     );
 
-    // The record behind the boundary is not the dispatch argument: the
-    // measured chain's 0x488f58 is a kind-2 record and no scheduler row.
-    let error = PageScheduler::dispatch(0x88f58, 0x88f40).unwrap_err();
+    // A boundary record is not a dispatch argument: the measured chain's
+    // 0x488f40 boundary is not a page base either.
+    let error = PageScheduler::dispatch(0x488f40, IMAGE_BASE, 0x88f40).unwrap_err();
     let text = format!("{error:#}");
     assert!(text.contains("dialogue-sequencing"), "{text}");
-    assert!(text.contains("0x00088f58"), "{text}");
-    assert!(text.contains("0x00088f40"), "{text}");
+    assert!(text.contains("0x00488f40"), "{text}");
+
+    // The candidate behind the boundary 0x488f58 is a decoded key of its own
+    // (a kind-2 record page): its row is linear and carries one measured
+    // store, so a later page loading it can dispatch it.
+    let candidate = PageScheduler::dispatch(0x488f58, IMAGE_BASE, 0x88f40).unwrap();
+    let PageDispatch::End { effect } = candidate else {
+        panic!("the 0x488f58 row loads no page");
+    };
+    assert_eq!(
+        effect.rows().map(|row| row.page_rva).collect::<Vec<_>>(),
+        vec![0x488f58]
+    );
+    assert_eq!(effect.transition(), None);
+
+    // A guarded case body is a precise named Open carrying its body RVA: the
+    // row at 0x487d40 runs a fixed-count loop over an effect array.
+    let error = PageScheduler::dispatch(0x487d40, IMAGE_BASE, 0x87d58).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("Open"), "{text}");
+    assert!(text.contains("dialogue-sequencing"), "{text}");
+    assert!(text.contains("0x00487d40"), "{text}");
+    assert!(text.contains("0x000318ee"), "the case body: {text}");
+    assert!(text.contains("branches on game state"), "{text}");
+}
+
+#[test]
+fn pasture_dialogue_sequencing_reveals_waits_and_ends() {
+    // The native line loop (0x38d40-0x38f74): the reveal adds one unit per
+    // tick and gates the confirm, the Ctrl release completes it without
+    // advancing, and the boundary dispatch ends the sequence.
+    let fixture = page_fixture();
+    let page = ScriptPage::rebuild(&fixture.image, story::INTRO_SCENE_RVA).unwrap();
+    let mut story = Story::new(style());
+    story.open_page(shared(&fixture.image), page).unwrap();
+    let len = story.line_len().expect("a line is presented");
+    assert_eq!(len, 3, "the fixture line is three units");
+    assert_eq!(story.revealed(), Some(0));
+    assert_eq!(
+        story.confirm_line().unwrap(),
+        Advance::Waiting,
+        "a confirm before the reveal completes consumes nothing"
+    );
+    story.tick_line();
+    assert_eq!(story.revealed(), Some(1), "one unit per tick");
+    assert!(story.fill_line(), "Ctrl completes the reveal");
+    assert_eq!(story.revealed(), Some(3));
+    assert!(!story.fill_line(), "a complete line has nothing to fill");
+    assert_eq!(
+        story.current_line().unwrap().segment,
+        fixture.first,
+        "the fill does not advance"
+    );
+    assert!(matches!(story.confirm_line().unwrap(), Advance::Line(_)));
+    assert_eq!(story.current_line().unwrap().segment, fixture.second);
+    assert_eq!(story.revealed(), Some(0), "the next line starts closed");
+    assert_eq!(
+        story.confirm_line().unwrap(),
+        Advance::Waiting,
+        "the second line needs its own reveal"
+    );
+    story.fill_line();
+    assert_eq!(story.confirm_line().unwrap(), Advance::Ended);
+    assert_eq!(story.confirm_line().unwrap(), Advance::NoPage);
+}
+
+#[test]
+fn pasture_dialogue_sequencing_choice_waits_for_the_menu_row() {
+    // A choice group stops the line advance and waits; the answer path is the
+    // `choice-menus` row and refuses by name with the group record.
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    write_record(&mut image, 0, story::KIND_SPEAKER, 0, IMAGE_BASE + fixture.name, 0);
+    write_record(
+        &mut image,
+        1,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record(&mut image, 2, 6, 0, 0, IMAGE_BASE + fixture.second);
+    write_record(&mut image, 3, 6, 0, 0, IMAGE_BASE + fixture.first);
+    write_record(&mut image, 4, story::KIND_PAGE_BREAK, 0, 0, 0);
+    let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap();
+    let mut story = Story::new(style());
+    story.open_page(shared(&image), page).unwrap();
+    assert!(matches!(advance(&mut story), Advance::Choice));
+    assert!(story.current_line().is_none());
+    let choice = story.current_choice().expect("the labels are captured");
+    assert_eq!(
+        choice,
+        &ScriptChoice {
+            record_rva: story::INTRO_SCENE_RVA + 2 * story::SCRIPT_RECORD_BYTES as u32,
+            kind: 6,
+            labels: vec![IMAGE_BASE + fixture.second, IMAGE_BASE + fixture.first],
+        }
+    );
+    let error = story.confirm_line().unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("choice-menus"), "{text}");
+    assert!(text.contains("0x2b990"), "the choice row: {text}");
+}
+
+#[test]
+fn pasture_dialogue_sequencing_runs_a_real_story_sequence() {
+    // The measured two-page chain through the shared text surface: the
+    // prologue page 0x488ad8 (one line, boundary 0x488b08) loads the page
+    // 0x488ec8 through 0x431120 (four lines, boundary 0x488f40), whose row
+    // loads nothing and ends the sequence with transition 0x10.
+    let Some(dir) = std::env::var_os("PC2A_PASTURE_GAME")
+        .or_else(|| std::env::var_os("PASTURE_TITLE_DIR"))
+    else {
+        eprintln!(
+            "pasture_dialogue_sequencing_runs_a_real_story_sequence: neither PC2A_PASTURE_GAME \
+             nor PASTURE_TITLE_DIR is set; not run"
+        );
+        return;
+    };
+    let path = std::path::PathBuf::from(&dir).join("game.exe");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    text::verify_pool_identity(&bytes).expect("the installed game.exe is the implemented archive");
+    let table = text::scan_pool(&bytes).expect("the pool rebuilds");
+
+    let first = ScriptPage::rebuild(&bytes, 0x88ad8).expect("the prologue page rebuilds");
+    assert_eq!(
+        first.steps(),
+        &[
+            PageStep::Speaker { name_va: 0x452424 },
+            PageStep::TextLine { segment: 0x5874c, voice: 0 },
+            PageStep::PageBoundary,
+        ],
+        "the prologue page is one named line"
+    );
+    let second = ScriptPage::rebuild(&bytes, 0x88ec8).expect("the loaded page rebuilds");
+    assert_eq!(
+        second.steps().len(),
+        6,
+        "speaker, four lines, boundary"
+    );
+    assert_eq!(second.steps()[5], PageStep::PageBoundary);
+
+    let native = Style {
+        font: "pasture-ui".to_owned(),
+        size_px: render::DIALOGUE_SIZE_PX,
+        bounds: render::DIALOGUE_TEXT_BOX,
+        color: render::DIALOGUE_COLOR,
+    };
+    let mut service = Shaper::default();
+    let mut story = Story::new(native);
+    story.open_page(shared(&bytes), first).expect("the prologue page opens");
+    let mut segments = Vec::new();
+    for _ in 0..5 {
+        let line = story.current_line().expect("a line is presented");
+        // Every line is shaped by the shared text service at the native box
+        // and wraps into at least one row there.
+        let yield_value = story
+            .present(
+                &mut service,
+                &table,
+                Line {
+                    segment: line.segment,
+                    values: &[],
+                },
+            )
+            .unwrap_or_else(|error| {
+                panic!("line {:#010x} lays out through the shared shaper: {error:#}", line.segment)
+            });
+        assert_eq!(yield_value, VmYield::WaitForInput);
+        assert!(!story.page().expect("the line waits").rows.is_empty());
+        let length = story.line_len().expect("a scripted line is open");
+        assert!(length > 0, "line {:#010x} has a stored length", line.segment);
+        story.tick_line();
+        assert_eq!(story.revealed(), Some(1), "one revealed unit per tick");
+        segments.push(line.segment);
+        if segments.len() < 5 {
+            match advance(&mut story) {
+                Advance::Line(_) => {}
+                other => panic!("line {} advances: {other:?}", segments.len()),
+            }
+        } else {
+            assert_eq!(advance(&mut story), Advance::Ended);
+        }
+    }
+    assert_eq!(
+        segments,
+        vec![0x5874c, 0x58784, 0x587c4, 0x58800, 0x58834],
+        "the record order of the two pages"
+    );
+    assert!(story.script().is_none(), "the sequence ended");
+    let effect = story.take_effect().expect("the page-end row recorded its effect");
+    assert_eq!(effect.transition(), Some(0x10));
+    assert_eq!(
+        effect.overlay(),
+        Some(Overlay {
+            x: 1207.0,
+            y: 299.0,
+            scale: 1.0
+        })
+    );
+    // The load row's effect was taken when the second page opened; the story
+    // recorded it once and the second boundary replaced it.
+    assert_eq!(story.take_effect(), None);
 }
 
 #[test]
@@ -1547,4 +1807,801 @@ fn pasture_story_dialogue_line_draws_native_box() {
     );
     assert_eq!(name_shadow.color, render::DIALOGUE_SHADOW_COLOR);
     assert_eq!(name_white.color, render::DIALOGUE_COLOR);
+}
+
+#[test]
+fn pasture_choice_group_decodes_kinds_six_to_nine() {
+    // A kind 6..=9 record spells a group of 2..=5 options (count = kind - 6 +
+    // 2); the native body stores each option's label pointer, read from the
+    // record's +0x14 word, into `obj+0x18`…`+0x28` (0x3902e). The group spans
+    // `count` records, so the record behind it is the boundary.
+    let fixture = page_fixture();
+    for kind in story::KIND_CHOICE_FIRST..=story::KIND_CHOICE_LAST {
+        let count = (kind - story::KIND_CHOICE_FIRST + 2) as usize;
+        let mut image = fixture.image.clone();
+        let mut labels = Vec::with_capacity(count);
+        for option in 0..count {
+            let segment = if option % 2 == 0 {
+                fixture.first
+            } else {
+                fixture.second
+            };
+            write_record_at(
+                &mut image,
+                story::INTRO_SCENE_RVA + option as u32 * story::SCRIPT_RECORD_BYTES as u32,
+                kind,
+                0,
+                0,
+                IMAGE_BASE + segment,
+            );
+            labels.push(IMAGE_BASE + segment);
+        }
+        let boundary_rva =
+            story::INTRO_SCENE_RVA + count as u32 * story::SCRIPT_RECORD_BYTES as u32;
+        write_record_at(&mut image, boundary_rva, story::KIND_PAGE_BREAK, 0, 0, 0);
+        let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA)
+            .unwrap_or_else(|error| panic!("the kind {kind:#x} group decodes: {error:#}"));
+        assert_eq!(
+            page.steps(),
+            &[
+                PageStep::Choice {
+                    kind,
+                    labels: labels.clone(),
+                },
+                PageStep::PageBoundary,
+            ],
+            "kind {kind:#x} spells {count} labels in option order"
+        );
+        assert_eq!(
+            page.boundary_rva(),
+            boundary_rva,
+            "the group spans {count} records"
+        );
+    }
+
+    // A label pointer outside the executable image fails by name with its
+    // option record instead of decoding a group whose label cannot be read.
+    let mut image = fixture.image.clone();
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA,
+        6,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + story::SCRIPT_RECORD_BYTES as u32,
+        6,
+        0,
+        0,
+        IMAGE_BASE + 0x90_000,
+    );
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + 2 * story::SCRIPT_RECORD_BYTES as u32,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    let error = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("choice label pointer 0x00490000"), "{text}");
+    assert!(text.contains("0x00088a90"), "the option record RVA: {text}");
+    assert!(text.contains("no readable"), "{text}");
+}
+
+#[test]
+fn pasture_choice_hover_moves_within_the_group() {
+    // The hit loop stores a 1-based option word at `obj+0x8c` (0x38881), so the
+    // stored value always names a presented option; the port's delivery D-pad
+    // moves that word and wraps at both ends.
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    // A kind-8 group spells four options (8 - 6 + 2).
+    let count = 4u32;
+    for option in 0..count {
+        let segment = if option % 2 == 0 {
+            fixture.first
+        } else {
+            fixture.second
+        };
+        write_record_at(
+            &mut image,
+            story::INTRO_SCENE_RVA + option * story::SCRIPT_RECORD_BYTES as u32,
+            8,
+            0,
+            0,
+            IMAGE_BASE + segment,
+        );
+    }
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + count * story::SCRIPT_RECORD_BYTES as u32,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).expect("the group page decodes");
+    let mut story = Story::new(style());
+    story
+        .open_page(shared(&image), page)
+        .expect("the group page opens");
+    assert_eq!(
+        story.current_choice().map(|choice| choice.labels.len()),
+        Some(count as usize),
+        "the page waits on the four-option group"
+    );
+    assert!(story.current_line().is_none(), "a waiting group has no line");
+    assert_eq!(story.choice_hover(), 1, "the binding starts on the first option");
+    assert!(story.move_choice(-1));
+    assert_eq!(story.choice_hover(), 4, "up from the first option wraps to 4");
+    assert!(story.move_choice(-1));
+    assert_eq!(story.choice_hover(), 3);
+    assert!(story.move_choice(1));
+    assert_eq!(story.choice_hover(), 4);
+    assert!(story.move_choice(1));
+    assert_eq!(story.choice_hover(), 1, "down from the last option wraps to 1");
+
+    // Without a waiting group the word stays 0 and a move consumes nothing.
+    let mut idle = Story::new(style());
+    assert!(!idle.move_choice(-1));
+    assert!(!idle.move_choice(1));
+    assert_eq!(idle.choice_hover(), 0);
+}
+
+#[test]
+fn pasture_choice_answer_runs_the_measured_tutorial_arms() {
+    // The tutorial page (base 0x488100) is the one page whose answer table is
+    // recovered: option 0 at 0x438a0c loads 0x489318 (0x438a16), option 1 at
+    // 0x438a31 loads 0x489420 (0x438a3b) and option 2 at 0x438a5a loads
+    // 0x488e38 (0x438a64). Each arm reopens the page it loads and presents that
+    // page's first line.
+    assert_eq!(story::TUTORIAL_PAGE_RVA, 0x88100);
+    assert_eq!(story::TUTORIAL_ANSWERS, [0x489318, 0x489420, 0x488e38]);
+    assert_eq!(
+        story::TUTORIAL_ANSWER_SITES,
+        [0x438a0c, 0x438a31, 0x438a5a]
+    );
+
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    // The tutorial page: one line, the three-option group, its boundary.
+    write_record_at(
+        &mut image,
+        story::TUTORIAL_PAGE_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    for option in 0..3u32 {
+        let segment = if option % 2 == 0 {
+            fixture.second
+        } else {
+            fixture.first
+        };
+        write_record_at(
+            &mut image,
+            story::TUTORIAL_PAGE_RVA + (1 + option) * story::SCRIPT_RECORD_BYTES as u32,
+            7,
+            0,
+            0,
+            IMAGE_BASE + segment,
+        );
+    }
+    write_record_at(
+        &mut image,
+        story::TUTORIAL_PAGE_RVA + 4 * story::SCRIPT_RECORD_BYTES as u32,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    // Each page an arm loads: one line and its own boundary.
+    let arms = [
+        (0x489318u32, fixture.second),
+        (0x489420, fixture.first),
+        (0x488e38, fixture.second),
+    ];
+    for (target, segment) in arms {
+        let base = target - IMAGE_BASE;
+        write_record_at(&mut image, base, story::KIND_TEXT, 0, 0, IMAGE_BASE + segment);
+        write_record_at(
+            &mut image,
+            base + story::SCRIPT_RECORD_BYTES as u32,
+            story::KIND_PAGE_BREAK,
+            0,
+            0,
+            0,
+        );
+    }
+    for (option, (target, segment)) in arms.iter().enumerate() {
+        let page =
+            ScriptPage::rebuild(&image, story::TUTORIAL_PAGE_RVA).expect("the tutorial page decodes");
+        let mut story = Story::new(style());
+        story
+            .open_page(shared(&image), page)
+            .expect("the tutorial page opens");
+        assert!(
+            matches!(advance(&mut story), Advance::Choice),
+            "the group waits behind its line"
+        );
+        for _ in 0..option {
+            assert!(story.move_choice(1));
+        }
+        assert_eq!(story.choice_hover(), option as u32 + 1);
+        let line = match story.answer_choice().expect("the measured arm runs") {
+            Advance::Line(line) => line,
+            other => panic!("option {} presents the loaded page's line: {other:?}", option + 1),
+        };
+        assert_eq!(
+            line.segment, *segment,
+            "option {} runs the arm at {:#010x}",
+            option + 1,
+            story::TUTORIAL_ANSWER_SITES[option]
+        );
+        assert!(story.current_choice().is_none(), "the answer clears the group");
+        assert_eq!(story.choice_hover(), 0);
+        assert_eq!(
+            story.script().expect("the loaded page waits").base_rva(),
+            *target - IMAGE_BASE,
+            "the arm loads {target:#010x}"
+        );
+    }
+
+    // A page whose action table is not recovered refuses by name instead of
+    // inventing a success: the intro page carries a kind-6 group and no table.
+    let mut image = fixture.image.clone();
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + story::SCRIPT_RECORD_BYTES as u32,
+        6,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA)
+        .expect("the intro page carries the group");
+    assert!(matches!(
+        page.steps()[1],
+        PageStep::Choice { kind: 6, .. }
+    ));
+    let mut story = Story::new(style());
+    story
+        .open_page(shared(&image), page)
+        .expect("the intro page opens on its speaker and group");
+    assert!(story.current_choice().is_some());
+    let error = story.answer_choice().unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("choice-menus"), "{text}");
+    assert!(text.contains("0x00488a78"), "the page base: {text}");
+    assert!(
+        story.current_choice().is_some(),
+        "a refused answer leaves the group waiting"
+    );
+}
+
+#[test]
+fn pasture_story_closed_page_queues_the_measured_scene_step() {
+    // The two measured scene loaders after a loadless page row: the start
+    // controller's destination-4 arm (0x4088f6, `push 0x488340`) and the rest
+    // screen's first page (0x41745c, `push 0x488100`). A closed page queues the
+    // step while the intro-run flag is set and the next tick opens it. The
+    // briefing row stores transition 0x0f (0x31bb1), which the prologue gate
+    // (0x1b909/0x1ba3f) consumes to load page 0x488ad8 (0x31bcf).
+    assert_eq!(story::PROLOGUE_BRIEFING_RVA, 0x88340);
+    assert_eq!(story::PROLOGUE_PAGE_RVA, 0x88ad8);
+    assert_eq!(story::PROLOGUE_TAIL_RVA, 0x88ec8);
+    assert_eq!(story::PROLOGUE_GATE_TRANSITION, 0x0f);
+    assert_eq!(story::PROLOGUE_GATE_RVAS, [0x1b909, 0x1ba3f]);
+
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    let step = story::SCRIPT_RECORD_BYTES as u32;
+    // The intro page: one named line and its boundary.
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA,
+        story::KIND_SPEAKER,
+        0,
+        IMAGE_BASE + fixture.name,
+        0,
+    );
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + step,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record_at(
+        &mut image,
+        story::INTRO_SCENE_RVA + 2 * step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    // The start controller's event page (base 0x488340).
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_BRIEFING_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_BRIEFING_RVA + step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    // The gate's page (base 0x488ad8).
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_PAGE_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.second,
+    );
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_PAGE_RVA + step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    // The page the gate's row loads (base 0x488ec8).
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_TAIL_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_TAIL_RVA + step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    // The rest screen's first page (base 0x488100), the tutorial chain's head.
+    write_record_at(
+        &mut image,
+        story::TUTORIAL_PAGE_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.second,
+    );
+    write_record_at(
+        &mut image,
+        story::TUTORIAL_PAGE_RVA + step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+
+    let page = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).expect("the intro page decodes");
+    let mut story = Story::new(style());
+    story
+        .open_intro(shared(&image), page)
+        .expect("the new-game arm opens the intro page and sets the flag");
+    assert_eq!(story.current_line().expect("the intro line waits").segment, fixture.first);
+    assert_eq!(advance(&mut story), Advance::Ended, "the intro page closes");
+
+    // The closed intro page queued the start controller's event page; the next
+    // tick opens it.
+    let line = match story.advance_scene().expect("the briefing step runs") {
+        Some(Advance::Line(line)) => line,
+        other => panic!("the briefing page opens: {other:?}"),
+    };
+    assert_eq!(line.segment, fixture.first);
+    assert_eq!(
+        story.script().expect("the briefing page waits").base_rva(),
+        story::PROLOGUE_BRIEFING_RVA
+    );
+
+    // The briefing page's row stored transition 0x0f, so the gate loads the
+    // prologue page instead of ending the run.
+    let line = match advance(&mut story) {
+        Advance::Line(line) => line,
+        other => panic!("the transition-0x0f gate loads the prologue page: {other:?}"),
+    };
+    assert_eq!(line.segment, fixture.second);
+    assert_eq!(
+        story.script().expect("the prologue page waits").base_rva(),
+        story::PROLOGUE_PAGE_RVA
+    );
+
+    // The prologue page's row loads the tail page through 0x431120.
+    let line = match advance(&mut story) {
+        Advance::Line(line) => line,
+        other => panic!("the prologue row loads the tail page: {other:?}"),
+    };
+    assert_eq!(line.segment, fixture.first);
+    assert_eq!(
+        story.script().expect("the tail page waits").base_rva(),
+        story::PROLOGUE_TAIL_RVA
+    );
+
+    // The tail page's row stores transition 0x10 and loads nothing; the closed
+    // page queues the rest screen's first page while the intro flag is set.
+    assert_eq!(advance(&mut story), Advance::Ended, "the tail page closes");
+    let line = match story.advance_scene().expect("the tutorial step runs") {
+        Some(Advance::Line(line)) => line,
+        other => panic!("the tutorial page opens: {other:?}"),
+    };
+    assert_eq!(line.segment, fixture.second);
+    assert_eq!(
+        story.script().expect("the tutorial page waits").base_rva(),
+        story::TUTORIAL_PAGE_RVA
+    );
+    // The queued step is consumed: a second call opens nothing.
+    assert_eq!(story.advance_scene().expect("an empty queue"), None);
+}
+
+#[test]
+fn pasture_story_scene_step_waits_for_the_intro_run() {
+    // The queue is the intro-run arm (0xc4bc338 = 1 at 0x4082be, cleared at
+    // 0x4084bc): the same loadless page row outside the run queues nothing.
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    let step = story::SCRIPT_RECORD_BYTES as u32;
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_TAIL_RVA,
+        story::KIND_TEXT,
+        0,
+        0,
+        IMAGE_BASE + fixture.first,
+    );
+    write_record_at(
+        &mut image,
+        story::PROLOGUE_TAIL_RVA + step,
+        story::KIND_PAGE_BREAK,
+        0,
+        0,
+        0,
+    );
+    let page = ScriptPage::rebuild(&image, story::PROLOGUE_TAIL_RVA).expect("the tail page decodes");
+    let mut story = Story::new(style());
+    story
+        .open_page(shared(&image), page)
+        .expect("a plain page open does not set the flag");
+    assert_eq!(advance(&mut story), Advance::Ended);
+    assert_eq!(
+        story.advance_scene().expect("no queued step"),
+        None,
+        "without the intro run the closed page queues nothing"
+    );
+
+    // Inside the run the same page queues the rest screen's first page; a
+    // fixture without a page at 0x488100 refuses by name rather than opening a
+    // zero record.
+    let page = ScriptPage::rebuild(&image, story::PROLOGUE_TAIL_RVA).expect("the tail page decodes");
+    story
+        .open_intro(shared(&image), page)
+        .expect("the intro run opens the tail page");
+    assert_eq!(advance(&mut story), Advance::Ended);
+    let error = story.advance_scene().unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("Tutorial"), "the step by name: {text}");
+    assert!(text.contains("0x00088100"), "the page it loads: {text}");
+}
+
+#[test]
+fn pasture_story_intro_gate_chain_rebuilds_from_the_installed_file() {
+    let Some(dir) = std::env::var_os("PC2A_PASTURE_GAME")
+        .or_else(|| std::env::var_os("PASTURE_TITLE_DIR"))
+    else {
+        eprintln!(
+            "pasture_story_intro_gate_chain_rebuilds_from_the_installed_file: neither \
+             PC2A_PASTURE_GAME nor PASTURE_TITLE_DIR is set; not run"
+        );
+        return;
+    };
+    let path = std::path::PathBuf::from(&dir).join("game.exe");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    text::verify_pool_identity(&bytes).expect("the installed game.exe is the implemented archive");
+
+    // The start controller's event page (0x4088f6) is the intro chain's head:
+    // its row is the branch phase-1 case 0x31ba9 and its boundary stores
+    // transition 0x0f at 0x31bb1 without loading a page.
+    let briefing = ScriptPage::rebuild(&bytes, story::PROLOGUE_BRIEFING_RVA)
+        .expect("the briefing page rebuilds from the installed executable");
+    assert_eq!(briefing.base_va(), 0x488340);
+    assert_eq!(briefing.steps().last(), Some(&PageStep::PageBoundary));
+    let dispatch = PageScheduler::dispatch(briefing.base_va(), 0x400000, briefing.boundary_rva())
+        .expect("the briefing row runs");
+    let PageDispatch::End { effect } = dispatch else {
+        panic!("the briefing row loads no page");
+    };
+    assert_eq!(
+        effect.transition(),
+        Some(story::PROLOGUE_GATE_TRANSITION),
+        "0x31bb1 stores the transition the gate consumes"
+    );
+
+    // The gate (0x1b909/0x1ba3f) pushes 0x488ad8; that page's row loads the
+    // tail page 0x488ec8 at 0x31bcf.
+    let prologue = ScriptPage::rebuild(&bytes, story::PROLOGUE_PAGE_RVA)
+        .expect("the gate's page rebuilds from the installed executable");
+    assert_eq!(prologue.base_va(), 0x488ad8);
+    let dispatch = PageScheduler::dispatch(prologue.base_va(), 0x400000, prologue.boundary_rva())
+        .expect("the prologue row runs");
+    let PageDispatch::NextPage { base_rva, effect } = dispatch else {
+        panic!("the prologue page loads the tail page");
+    };
+    assert_eq!(base_rva, story::PROLOGUE_TAIL_RVA);
+    assert_eq!(effect.load_page(), Some(0x488ec8));
+}
+
+#[test]
+fn pasture_story_scene_draws_no_picture_on_the_played_pages() {
+    // Record census of the pages the intro/prologue walk plays
+    // (`docs/native-api/pasture.md` §16): every one carries text, speaker,
+    // choice and flow records only. No arm of the story body
+    // (`0x36bd0`-`0x39130`, `story::KIND_ARMS`) binds a picture, and the
+    // effect arm 0x11 — the one that writes the effect object `0xc4bebac` —
+    // does not occur on a played page either, so the port draws no story
+    // background: the native screen composes the black clear `0x425dce`
+    // (colour `0x477780` = 0,0,0,1) with coloured quads and text.
+    let Some(dir) = std::env::var_os("PC2A_PASTURE_GAME")
+        .or_else(|| std::env::var_os("PASTURE_TITLE_DIR"))
+    else {
+        eprintln!(
+            "pasture_story_scene_draws_no_picture_on_the_played_pages: neither \
+             PC2A_PASTURE_GAME nor PASTURE_TITLE_DIR is set; not run"
+        );
+        return;
+    };
+    let path = std::path::PathBuf::from(&dir).join("game.exe");
+    let bytes = std::fs::read(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    text::verify_pool_identity(&bytes).expect("the installed game.exe is the implemented archive");
+
+    // Page base, its kind sequence and its boundary record, in walk order: the
+    // new-game intro (`0x4082b4`), the start controller's briefing page
+    // (`0x4088f6`), the transition-0x0f gate's page (`0x1b91b`) and the tail
+    // page its boundary row loads (`0x31bcf`).
+    let played: [(u32, &[u32], u32); 4] = [
+        (
+            story::INTRO_SCENE_RVA,
+            &[story::KIND_SPEAKER, story::KIND_TEXT, story::KIND_TEXT, story::KIND_PAGE_BREAK],
+            0x88ac0,
+        ),
+        (
+            story::PROLOGUE_BRIEFING_RVA,
+            &[
+                story::KIND_SPEAKER,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_PAGE_BREAK,
+            ],
+            0x883d0,
+        ),
+        (
+            story::PROLOGUE_PAGE_RVA,
+            &[story::KIND_SPEAKER, story::KIND_TEXT, story::KIND_PAGE_BREAK],
+            0x88b08,
+        ),
+        (
+            story::PROLOGUE_TAIL_RVA,
+            &[
+                story::KIND_SPEAKER,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_PAGE_BREAK,
+            ],
+            0x88f40,
+        ),
+    ];
+    let mut records = 0usize;
+    for (base, kinds, boundary) in played {
+        let page = ScriptPage::rebuild(&bytes, base)
+            .unwrap_or_else(|error| panic!("played page {base:#010x} rebuilds: {error:#}"));
+        let seen: Vec<u32> = page.steps().iter().map(PageStep::kind).collect();
+        assert_eq!(seen, kinds, "the record census of page {base:#010x}");
+        assert_eq!(
+            page.boundary_rva(),
+            boundary,
+            "the boundary record of page {base:#010x}"
+        );
+        records += seen.len();
+        // A picture record would have to be a command or an effect record: the
+        // four pages carry neither, and the only non-text arm they reach is the
+        // speaker record's (0x36ced, a stored UTF-16 name pointer).
+        for step in page.steps() {
+            assert!(
+                !matches!(step, PageStep::Command { .. }),
+                "page {base:#010x} carries no command record: {step:?}"
+            );
+            assert!(
+                matches!(step.kind(), story::KIND_TEXT | story::KIND_SPEAKER | story::KIND_PAGE_BREAK),
+                "page {base:#010x} carries kind {:#x}",
+                step.kind()
+            );
+        }
+    }
+    assert_eq!(records, 20, "four intro/prologue pages, twenty records");
+
+    // The rest screen's first page (`0x41745c`) belongs to the same walk: three
+    // speakers, eight text lines, one kind-7 group of three records and the
+    // boundary. Its second line carries `+0x14 = 0xc4f7140`, which lands in
+    // `.data`'s BSS block at run time (a buffer the program fills before
+    // presenting); the port's text sections are the two file-backed ones, so the
+    // word aliases the `.trstr` run at `+0x140` and the page rebuilds with that
+    // stored run. The record is a text line either way, never a picture.
+    let tutorial = ScriptPage::rebuild(&bytes, story::TUTORIAL_PAGE_RVA)
+        .expect("the rest screen's page rebuilds");
+    assert_eq!(tutorial.base_va(), 0x488100);
+    let seen: Vec<u32> = tutorial.steps().iter().map(PageStep::kind).collect();
+    assert_eq!(
+        seen,
+        vec![
+            story::KIND_SPEAKER,
+            story::KIND_TEXT,
+            story::KIND_SPEAKER,
+            story::KIND_TEXT,
+            story::KIND_TEXT,
+            story::KIND_TEXT,
+            story::KIND_SPEAKER,
+            story::KIND_TEXT,
+            story::KIND_TEXT,
+            7,
+            story::KIND_TEXT,
+            story::KIND_TEXT,
+            story::KIND_PAGE_BREAK,
+        ],
+        "the rest screen's page: 15 records, 13 steps"
+    );
+    assert_eq!(tutorial.boundary_rva(), 0x88250);
+    let choice = tutorial
+        .steps()
+        .iter()
+        .find_map(|step| match step {
+            PageStep::Choice { kind, labels } => Some((*kind, labels.len())),
+            _ => None,
+        })
+        .expect("the rest screen's page captures one choice");
+    assert_eq!(choice, (7, 3), "a kind-7 group carries three labels");
+    assert_eq!(
+        tutorial.steps()[1],
+        PageStep::TextLine {
+            segment: 0xc4f7140 - IMAGE_BASE,
+            voice: 0
+        },
+        "the runtime-buffer word reads as the text record it is, never a picture"
+    );
+
+    // Its two info pages carry the flow records the walk reaches: the kind-0x0a
+    // marker arm (`0x36d0d`, a script-state write and an effect-object reset),
+    // the kind-0x10 marker (`0x390e9`, script state 6) and the kind-0x0c command
+    // (`0x36f99`, script state 0x0c). Neither carries a picture or an effect
+    // record.
+    let info: [(u32, &[u32], u32); 2] = [
+        (
+            0x89318,
+            &[
+                story::KIND_TEXT,
+                story::KIND_MARKERS[0],
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_MARKERS[1],
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_COMMANDS[1],
+                story::KIND_PAGE_BREAK,
+            ],
+            0x89408,
+        ),
+        (
+            0x89420,
+            &[
+                story::KIND_MARKERS[0],
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_TEXT,
+                story::KIND_COMMANDS[1],
+                story::KIND_PAGE_BREAK,
+            ],
+            0x894e0,
+        ),
+    ];
+    for (base, kinds, boundary) in info {
+        let page = ScriptPage::rebuild(&bytes, base)
+            .unwrap_or_else(|error| panic!("info page {base:#010x} rebuilds: {error:#}"));
+        let seen: Vec<u32> = page.steps().iter().map(PageStep::kind).collect();
+        assert_eq!(seen, kinds, "the record census of page {base:#010x}");
+        assert_eq!(page.boundary_rva(), boundary);
+        assert!(
+            !page
+                .steps()
+                .iter()
+                .any(|step| step.kind() == story::KIND_EFFECT),
+            "page {base:#010x} carries no effect record"
+        );
+    }
+
+    // The effect arm exists in the body and stays a named `Open`: its record
+    // RVA is recorded even though no played page carries one.
+    let arm = story::kind_arm(story::KIND_EFFECT).expect("the effect arm is recorded");
+    assert_eq!(arm.arm_rva, 0x36fae, "the effect arm of the story body");
+}
+
+#[test]
+fn pasture_story_picture_kind_fails_by_name() {
+    // Every kind with an arm is carried by `story::KIND_ARMS`, so a page that
+    // does carry one fails by name with the record and the arm RVA instead of
+    // drawing nothing. The effect arm (kind 0x11, `0x36fae`) is the only arm
+    // that writes the effect object, and its draw body composes quads and text
+    // only; a kind the body never dispatches says exactly that.
+    let fixture = page_fixture();
+    let mut image = fixture.image.clone();
+    write_record(&mut image, 1, story::KIND_EFFECT, 0, 0, 0);
+    let error = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("kind 0x11"), "{text}");
+    assert!(text.contains("0x00088a90"), "the record RVA: {text}");
+    assert!(text.contains("0x36fae"), "the effect arm RVA: {text}");
+    assert!(text.contains("0xc4bebac"), "the effect object it writes: {text}");
+
+    // A kind no arm of the story body dispatches reports the missing arm.
+    write_record(&mut image, 1, 0x2a, 0, 0, 0);
+    let error = ScriptPage::rebuild(&image, story::INTRO_SCENE_RVA).unwrap_err();
+    let text = format!("{error:#}");
+    assert!(text.contains("kind 0x2a"), "{text}");
+    assert!(
+        text.contains("no arm of the story body 0x36bd0 dispatches it"),
+        "{text}"
+    );
+
+    // The arm table is one entry per kind, ordered by kind, every target inside
+    // the story body.
+    let kinds: Vec<u32> = story::KIND_ARMS.iter().map(|arm| arm.kind).collect();
+    let mut sorted = kinds.clone();
+    sorted.sort_unstable();
+    assert_eq!(kinds, sorted, "the arms are ordered by record kind");
+    sorted.dedup();
+    assert_eq!(sorted.len(), kinds.len(), "one arm per record kind");
+    for arm in story::KIND_ARMS {
+        assert!(
+            (0x36bd0..=0x39130).contains(&arm.arm_rva),
+            "arm {:#x} listed as {:#x} lies inside the story body",
+            arm.kind,
+            arm.arm_rva
+        );
+        assert_eq!(
+            story::kind_arm(arm.kind).map(|found| found.arm_rva),
+            Some(arm.arm_rva)
+        );
+        assert!(!arm.effect.is_empty(), "arm {:#x} names its effect", arm.kind);
+    }
+    // The two kinds the line loop consumes have no arm of their own.
+    assert_eq!(story::kind_arm(story::KIND_TEXT), None);
+    assert_eq!(story::kind_arm(story::KIND_PAGE_BREAK), None);
 }

@@ -1587,6 +1587,7 @@ dependencies = [
  "crysirror-image",
  "crysirror-resource",
  "crysirror-runtime",
+ "encoding_rs",
  "log",
  "serde",
  "serde_json",
@@ -2442,6 +2443,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-puppet-live2d"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-puppet",
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "crysirror-python"
 version = "0.2.0"
 dependencies = [
@@ -2773,6 +2785,7 @@ dependencies = [
  "crysirror-siglus-vm",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "crysirror-vfx",
  "crysirror-video",
  "encoding_rs",
@@ -3081,6 +3094,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-translation"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "crysirror-core",
+ "crysirror-resource",
+ "encoding_rs",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "crysirror-tyrano"
 version = "0.2.0"
 dependencies = [
@@ -3166,6 +3190,8 @@ dependencies = [
  "anyhow",
  "boa_engine",
  "crysirror-core",
+ "crysirror-puppet",
+ "crysirror-puppet-live2d",
  "crysirror-runtime",
  "crysirror-webhost",
  "log",
@@ -3252,6 +3278,7 @@ dependencies = [
  "crysirror-runtime",
  "crysirror-tasks",
  "crysirror-text",
+ "crysirror-translation",
  "crysirror-vfx",
  "encoding_rs",
  "log",
@@ -3282,6 +3309,7 @@ version = "0.2.0"
 name = "crysirror_vita_player"
 version = "0.2.0"
 dependencies = [
+ "cc",
  "crysirror-console-player",
  "vitasdk-sys",
 ]
@@ -9041,6 +9069,7 @@ dependencies = [
  "symphonia-codec-vorbis",
  "symphonia-core",
  "symphonia-format-isomp4",
+ "symphonia-format-mkv",
  "symphonia-format-ogg",
  "symphonia-format-riff",
  "symphonia-metadata",
@@ -9132,6 +9161,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "243739585d11f81daf8dac8d9f3d18cc7898f6c09a259675fc364b382c30e0a5"
 dependencies = [
  "encoding_rs",
+ "log",
+ "symphonia-core",
+ "symphonia-metadata",
+ "symphonia-utils-xiph",
+]
+
+[[package]]
+name = "symphonia-format-mkv"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "122d786d2c43a49beb6f397551b4a050d8229eaa54c7ddf9ee4b98899b8742d0"
+dependencies = [
+ "lazy_static",
  "log",
  "symphonia-core",
  "symphonia-metadata",
