@@ -742,11 +742,11 @@ fn vertex_format(f: wgpu::VertexFormat) -> (u32, u32, u32) {
 }
 
 impl Device {
-    fn program(&self, module: &wgpu::ShaderModule, entry: Option<&str>, stage: Stage) -> Arc<Program> {
+    fn program(&self, module: &wgpu::ShaderModule, entry: Option<&str>, stage: Stage, constants: &[(&str, f64)]) -> Arc<Program> {
         let m = module.as_custom::<ShaderModule>().expect("deko3d shader module");
         self.0
             .library
-            .program(&*self.0.driver, &m.source, &m.hash, entry, stage)
+            .program(&*self.0.driver, &m.source, &m.hash, entry, stage, constants)
             .unwrap_or_else(|e| panic!("deko3d backend: {e}"))
     }
 }
@@ -804,8 +804,8 @@ impl DeviceInterface for Device {
         DispatchPipelineLayout::custom(PipelineLayout(Arc::new(layouts)))
     }
     fn create_render_pipeline(&self, desc: &wgpu::RenderPipelineDescriptor<'_>) -> DispatchRenderPipeline {
-        let vs = self.program(desc.vertex.module, desc.vertex.entry_point, Stage::Vertex);
-        let fs = desc.fragment.as_ref().map(|f| self.program(f.module, f.entry_point, Stage::Fragment));
+        let vs = self.program(desc.vertex.module, desc.vertex.entry_point, Stage::Vertex, desc.vertex.compilation_options.constants);
+        let fs = desc.fragment.as_ref().map(|f| self.program(f.module, f.entry_point, Stage::Fragment, f.compilation_options.constants));
         let mut s = driver::Pipeline { vs: vs.shader, fs: fs.as_ref().map_or(0, |f| f.shader), ..Default::default() };
         let p = &desc.primitive;
         s.cull = match p.cull_mode {
@@ -882,7 +882,7 @@ impl DeviceInterface for Device {
         unsupported("mesh shaders")
     }
     fn create_compute_pipeline(&self, desc: &wgpu::ComputePipelineDescriptor<'_>) -> DispatchComputePipeline {
-        let cs = self.program(desc.module, desc.entry_point, Stage::Compute);
+        let cs = self.program(desc.module, desc.entry_point, Stage::Compute, desc.compilation_options.constants);
         let layout = desc
             .layout
             .map(|l| l.as_custom::<PipelineLayout>().expect("deko3d pipeline layout").0.as_ref().clone())

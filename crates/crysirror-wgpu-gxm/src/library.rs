@@ -76,7 +76,7 @@ impl Library {
 }
 
 impl ShaderLibrary for Library {
-    fn program(&self, driver: &dyn Driver, _source: &str, hash: &str, entry: Option<&str>, stage: Stage) -> Result<Arc<Program>, String> {
+    fn program(&self, driver: &dyn Driver, _source: &str, hash: &str, entry: Option<&str>, stage: Stage, _constants: &[(&str, f64)]) -> Result<Arc<Program>, String> {
         let key = (hash.to_string(), entry.unwrap_or("-").to_string(), stage);
         if let Some(p) = self.loaded.lock().unwrap().get(&key) {
             return Ok(p.clone());

@@ -143,10 +143,6 @@ fn present(path: &Path, check: &dyn Fn() -> Result<()>) -> Result<()> {
         Err(failure(&out))
     }
 }
-#[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
-fn present(_: &Path, _: &dyn Fn() -> Result<()>) -> Result<()> {
-    Err(Error::Unsupported("desktop wallpaper presenter"))
-}
 
 #[cfg(test)]
 mod tests {

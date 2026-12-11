@@ -37,7 +37,11 @@ pub fn run(args: Vec<String>) -> Result<()> {
         ensure!(blake3::hash(source.as_bytes()).to_hex()[..32] == hash, "{hash}: captured source does not match its hash");
         let wanted: BTreeSet<(String, String)> = std::fs::read_to_string(path.with_extension("entries"))?
             .lines()
-            .filter_map(|l| l.split_once(' ').map(|(s, e)| (s.to_string(), e.to_string())))
+            .filter_map(|line| {
+                // Vita's native GXP catalog is indexed by stage and entry.
+                let mut fields = line.split_whitespace();
+                Some((fields.next()?.to_owned(), fields.next()?.to_owned()))
+            })
             .collect();
         modules_in.push((hash, source, wanted));
     }

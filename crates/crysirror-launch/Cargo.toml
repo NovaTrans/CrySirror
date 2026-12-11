@@ -71,12 +71,12 @@ encoding_rs = "0.8"
 anyhow.workspace = true
 serde_json.workspace = true
 serde.workspace = true
-tempfile = "3.12"
 image.workspace = true
 log = "0.4"
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 arboard = "3.6.1"
+tempfile = "3.12"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = "=0.10.1"
@@ -92,5 +92,6 @@ bzip2 = "0.6.1"
 sha2 = "0.10"
 
 [dev-dependencies]
+tempfile = "3.12"
 wgpu.workspace = true
 pollster.workspace = true

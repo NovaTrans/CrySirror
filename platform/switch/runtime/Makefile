@@ -123,6 +123,8 @@ CAPTURE_PROJECTS := examples/desktop/project.json examples/desktop/arena.json ex
 CAPTURE_SOURCES := $(wildcard $(WORKSPACE)/crates/crysirror-shaders/wgsl/*.wgsl) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-wgpu/src/*.rs) \
 	$(wildcard $(WORKSPACE)/crates/crysirror-shader-tools/src/*.rs) \
+	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/src/backend.rs \
+	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/src/library.rs \
 	$(WORKSPACE)/crates/crysirror-wgpu-deko3d/examples/capture.rs \
 	$(WORKSPACE)/crates/crysirror-effekseer/src/shaders.rs \
 	$(addprefix $(WORKSPACE)/,$(CAPTURE_PROJECTS))

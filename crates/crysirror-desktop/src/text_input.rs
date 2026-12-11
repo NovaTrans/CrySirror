@@ -96,6 +96,7 @@ impl Presenter {
 }
 /// Windows returns the IMM context's actual open flag even between edits.
 #[cfg(target_os="windows")]
+#[allow(unsafe_code)]
 fn window_ime(window:&winit::window::Window,open:Option<bool>,_:bool,_:bool)->Option<bool>{
     use windows_sys::Win32::UI::Input::Ime::{ImmGetContext,ImmReleaseContext,ImmGetOpenStatus,ImmSetOpenStatus};
     use winit::raw_window_handle::{HasWindowHandle,RawWindowHandle};
