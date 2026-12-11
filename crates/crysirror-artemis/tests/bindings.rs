@@ -664,7 +664,7 @@ fn global(machine: &Machine, name: &str) -> String {
 #[test]
 fn artemis_var_system_queries_follow_the_native_handler() {
     // The contract table the dispatcher reads: five entries, each with the
-    // comparison address that proves it in `启动程序.exe`.
+    // comparison address that proves it in `launcher.exe`.
     let keys: Vec<&str> = host_map::SYSTEM_QUERIES.iter().map(|query| query.key).collect();
     assert_eq!(
         keys,
