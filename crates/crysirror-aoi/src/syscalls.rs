@@ -11,12 +11,14 @@
 //!
 //! * [`Status::Handled`] — dispatched to a shared service or to modelled
 //!   interpreter state;
-//! * [`Status::Open`] — a capability gap with no host mapping; the call either
-//!   fails by name (see [`Status::Open`] below and ADR 0105) or, when the
-//!   instruction has an established advance, is captured as
-//!   [`Status::Recorded`]: the request and its handler address land in
+//! * [`Status::Open`] — a capability gap with no host mapping; the call fails
+//!   by name or, when the instruction has an established advance, is captured
+//!   as [`Status::Recorded`]: the request and its handler address land in
 //!   [`crate::vm::Machine::unmapped`], the instruction advances, and the
-//!   machine warns once per opcode — no effect is invented;
+//!   machine warns once per opcode — no effect is invented. No inventory entry
+//!   keeps the fail-by-name form today: `0xe1` degrades (the movie ends
+//!   instantly, [`crate::vm::Machine::degraded`]) and every other gap is
+//!   captured;
 //! * [`Status::OriginalNoop`] — the retail build itself does nothing here
 //!   (debug-only output), so "no effect" is the native behaviour.
 //!
@@ -102,7 +104,7 @@ const fn call(
     }
 }
 
-use Status::{Handled, Open, OriginalNoop, Recorded};
+use Status::{Handled, OriginalNoop, Recorded};
 
 /// Every `AGS.dll` export the instruction handlers reach, in export order.
 pub const INVENTORY: &[Call] = &[
@@ -201,8 +203,9 @@ pub const INVENTORY: &[Call] = &[
         "_AgsKeyCnt@0",
         0x407af0,
         "Key hold count",
-        Recorded,
-        "input frames are not mapped to the UI tasks yet",
+        Handled,
+        "`vm::Machine` input block `+0x2c`; the `0x407dd0` MessageWnd confirm and the `+0x14` \
+         gate lock read the same word",
         "0x31",
     ),
     call(
@@ -210,9 +213,10 @@ pub const INVENTORY: &[Call] = &[
         "_AgsKeyTrg@0",
         0x41ed84,
         "Key trigger state",
-        Recorded,
-        "input frames are not mapped to the UI tasks yet",
-        "0x75",
+        Handled,
+        "`vm::Machine` input block `+0x28`; the `0x407dd0` MessageWnd confirm and the `+0x14` \
+         gate lock read the same word",
+        "0x31 0x75",
     ),
     call(
         "_AgsKeyWheel",
@@ -220,7 +224,7 @@ pub const INVENTORY: &[Call] = &[
         0x407af0,
         "Wheel delta",
         Recorded,
-        "input frames are not mapped to the UI tasks yet",
+        "`InputFrame` carries no wheel channel; recorded",
         "0x31",
     ),
     call(
@@ -274,8 +278,9 @@ pub const INVENTORY: &[Call] = &[
         0x4042c9,
         "Play a wave file",
         Handled,
-        "`Command::PlayAudio` channel 1 with `se%03d.wav`",
-        "0x42",
+        "`Command::PlayAudio` channel 1 with `se%03d.wav`; the `0x31` MessageWnd plays the \
+         `0x32` voice (`!stem` -> `<stem>.aog`) on the same channel",
+        "0x31 0x42",
     ),
     call(
         "_AgsSoundWavePlayPermitOff",
@@ -328,7 +333,8 @@ pub const INVENTORY: &[Call] = &[
         0x405fec,
         "Create a sprite from text",
         Recorded,
-        "text layout belongs to the shared text service; operands open",
+        "the `0x31` message window publishes shared `Visual::Text` nodes; the native GDI sprite \
+         call itself and its dialogue-window caller stay open",
         "0x52 0x53",
     ),
     call(
@@ -536,7 +542,7 @@ pub const INVENTORY: &[Call] = &[
         "Change with a transition effect",
         Recorded,
         "transition catalogue not modelled",
-        "0x50 0x51",
+        "0x50 0x51 0x52 0x53",
     ),
     call(
         "_AgsTerritoryCreat",
@@ -579,8 +585,9 @@ pub const INVENTORY: &[Call] = &[
         "_CTaskMoviePlay@16",
         0x40514f,
         "Play a movie",
-        Open,
-        "frames are Indeo 5; no shared decoder (ADR 0105)",
+        Handled,
+        "movie-ended degradation: `vm::Machine` records the name once in `degraded()` and the \
+         script continues; Indeo 5 frames stay a decoder gap (SATD #1)",
         "0xe1",
     ),
     call(
@@ -589,7 +596,7 @@ pub const INVENTORY: &[Call] = &[
         0x422def,
         "Wait on the task clock",
         Handled,
-        "`crysirror_core::vm::VmYield::WaitUntil`",
+        "`vm::Machine` tick predicate: `WaitForInput` until the frame budget or a key mask",
         "0x07",
     ),
     call(
@@ -615,8 +622,8 @@ pub const INVENTORY: &[Call] = &[
         "_MTaskAgsexButtonEntrySp@8",
         0x407af0,
         "Button entry spacing",
-        Recorded,
-        "UI menu state not modelled",
+        Handled,
+        "title menu panel (`ui::UiPanel`) in `vm::Machine`",
         "0x31",
     ),
     call(
@@ -633,8 +640,8 @@ pub const INVENTORY: &[Call] = &[
         "_MTaskAgsexButtonInit@12",
         0x407af0,
         "Create a button",
-        Recorded,
-        "UI menu state not modelled",
+        Handled,
+        "title menu panel (`ui::UiPanel`) in `vm::Machine`",
         "0x31 0x60 0x70",
     ),
     call(
@@ -642,8 +649,8 @@ pub const INVENTORY: &[Call] = &[
         "_MTaskAgsexButtonRun@8",
         0x41ed84,
         "Run a button",
-        Recorded,
-        "UI menu state not modelled",
+        Handled,
+        "title menu panel (`ui::UiPanel`) hit test in `vm::Machine`",
         "0x75",
     ),
     call(
@@ -652,7 +659,7 @@ pub const INVENTORY: &[Call] = &[
         0x41ed84,
         "Run a button hit test",
         Recorded,
-        "UI menu state not modelled",
+        "cursor movement and the native hit rectangle stay open",
         "0x75",
     ),
     call(
@@ -661,7 +668,7 @@ pub const INVENTORY: &[Call] = &[
         0x407af0,
         "Close the button wait",
         Recorded,
-        "UI menu state not modelled",
+        "`entry+0x30` wait flag stays open",
         "0x31",
     ),
     call(
@@ -670,7 +677,7 @@ pub const INVENTORY: &[Call] = &[
         0x407af0,
         "Open the button wait",
         Recorded,
-        "UI menu state not modelled",
+        "`entry+0x30` wait flag stays open",
         "0x31",
     ),
 ];

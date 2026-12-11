@@ -1949,6 +1949,7 @@ dependencies = [
  "crysirror-image",
  "crysirror-resource",
  "crysirror-runtime",
+ "encoding_rs",
  "log",
  "serde",
  "serde_json",

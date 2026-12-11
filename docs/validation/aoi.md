@@ -91,3 +91,47 @@ Every entry below names the command that produced it. Measurements are from
   and every captured or refused `Open` syscall are **not** observed either.
 - 2026-12-05 — not observed: no window, GPU or audio device ever ran this
   adapter; all behavior evidence comes from the headless `RecordingHost`.
+- 2026-12-10 — host input mapping (delivery control plane), headless
+  synthetic: `cargo test -p crysirror-aoi --release` → the new
+  `aoi_left_right_reach_the_ags_direction_bits`,
+  `aoi_escape_reaches_the_ags_cancel_bit`,
+  `aoi_ctrl_carries_the_cancel_and_skip_bits` and
+  `aoi_template_keys_follow_the_measured_ags_table` pin the host→AGS rows of
+  `docs/native-api/aoi.md` §Input bit table (`vm::ags_button_bits`): LEFT/
+  RIGHT move from host bits 2/3 onto the table's bits 6/7 (UP/DOWN stay on
+  4/5), ESC (host bit19) sets the Esc bit12 instead of the F4 bit19, the
+  template's CTRL carries bits 12+13, and TAB/letters/page keys set nothing.
+  The adapter suites now press host keys (`ENTER`, `MOUSE_LEFT`,
+  `MOUSE_RIGHT`, `ESCAPE`, `CTRL`, `SHIFT`, `UP`/`DOWN`) through the
+  translation. No device run was made for this change; whether the title
+  itself consumes an arrow bit is engine behavior — its polls are
+  pointer-driven and the only decoded arrow readers are `LogWnd`'s one-line
+  keys — so the delivery control plane's arrow steps are 未观察 on device.
+- 2026-12-11 — script key census + port-declared title keys, read-only over the
+  retail copy plus headless synthetic: a full walk of every `*.vfs` → `AOIBOX8`
+  → `AOIEV8` body (352 scripts, 81,548 instruction units, 47 opcodes, 41,386
+  heap strings) decoded with `vm::layout` reports **0** heap entries naming a
+  key API, **1** opcode whose handler reads the AGS key block (`0x07` →
+  `0x403338` → `_CTaskWait@16(v,0x1403,0x2000,2)`) and **244** wait sites in 90
+  scripts, so ENTER (bit 10) and ESC (bit 12) have script consumers and the
+  direction (4..7) and page rows have none. Every numeric operand equal to a
+  candidate VK value is a script slot index, a comparison value or a branch
+  target (e.g. `ho1001[0x16a5]` compares `counter 0x4000` to 27;
+  `pro01[0xaf]` stores into counter slot `0x1b`; `pro01[0x224]` stores the
+  `0x28` random branch's value 37). The census table and the per-key owner split
+  are in `docs/native-api/aoi.md` §Script key-code census. Reproduce with
+  `AOI_CENSUS_GAME=<retail root> cargo test -p crysirror-aoi --release`:
+  `aoi_escape_closes_the_save_window` (ESC closes the open `GameSave(0)` window
+  through the engine's `_AgsKeyTrg & 0x1002`) and the pointer-priority negative
+  `aoi_title_hovered_escape_keeps_the_engine_dispatch` are headless synthetic;
+  `aoi_log_window_arrows_scroll_on_the_retail_scripts` and
+  `aoi_page_keys_turn_the_open_log_window` run over the retail copy and press
+  the keys while `0x401217` owns the frame. The title's D-pad and back key are
+  **port-declared, not engine rows** (`native::PORT_TITLE_*`;
+  `aoi_title_arrows_move_the_menu_selection`,
+  `aoi_title_enter_runs_the_selected_entry`,
+  `aoi_title_escape_dispatches_the_exit_entry`, with the negatives
+  `aoi_title_selection_needs_a_confirm` and
+  `aoi_title_arrows_before_the_poll_segment_do_not_select`). No device run was
+  made for this change: the phone frame's key mask and the window-level
+  behaviour stay 未观察 on hardware.
