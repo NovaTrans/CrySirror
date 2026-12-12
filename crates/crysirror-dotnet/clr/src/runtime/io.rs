@@ -1294,7 +1294,7 @@ impl Runtime {
                     if !matches!(line, Value::Null) {
                         units.extend(self.string_value(&line)?);
                     }
-                    if cfg!(windows) {
+                    if crate::runtime::environment::newline(self) == "\r\n" {
                         units.push(13);
                     }
                     units.push(10);
