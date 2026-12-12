@@ -1184,27 +1184,24 @@ fn transforms(vm: &mut Runtime, e: &Shared) {
         });
     }
     // Static INTERNAL_CALL_* (2017) take `self` first; instance _Injected forms take it as `this`.
-    type Xf = fn(&Mat4, Vec3) -> Vec3;
+    type Xf = fn(&world::World, i32, Vec3) -> R<Vec3>;
     let xforms: [(&[&str], &[&str], Xf); 6] = [
-        (&["INTERNAL_CALL_TransformPoint"], &["TransformPoint_Injected"], |m, v| m.transform_point3(v)),
-        (&["INTERNAL_CALL_InverseTransformPoint"], &["InverseTransformPoint_Injected"], |m, v| m.inverse().transform_point3(v)),
-        (&["INTERNAL_CALL_TransformVector"], &["TransformVector_Injected"], |m, v| m.transform_vector3(v)),
-        (&["INTERNAL_CALL_InverseTransformVector"], &["InverseTransformVector_Injected"], |m, v| m.inverse().transform_vector3(v)),
-        (&["INTERNAL_CALL_TransformDirection"], &["TransformDirection_Injected"], |m, v| {
-            let (_, r, _) = m.to_scale_rotation_translation();
-            r * v
-        }),
-        (&["INTERNAL_CALL_InverseTransformDirection"], &["InverseTransformDirection_Injected"], |m, v| {
-            let (_, r, _) = m.to_scale_rotation_translation();
-            r.inverse() * v
-        }),
+        (&["INTERNAL_CALL_TransformPoint"], &["TransformPoint_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.transform_point3(v))),
+        (&["INTERNAL_CALL_InverseTransformPoint"], &["InverseTransformPoint_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.inverse().transform_point3(v))),
+        (&["INTERNAL_CALL_TransformVector"], &["TransformVector_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.transform_vector3(v))),
+        (&["INTERNAL_CALL_InverseTransformVector"], &["InverseTransformVector_Injected"], |w, tr, v| Ok(w.world_matrix(tr)?.inverse().transform_vector3(v))),
+        (&["INTERNAL_CALL_TransformDirection"], &["TransformDirection_Injected"], |w, tr, v| Ok(w.world_rotation(tr)? * v)),
+        (&["INTERNAL_CALL_InverseTransformDirection"], &["InverseTransformDirection_Injected"], |w, tr, v| Ok(w.world_rotation(tr)?.inverse() * v)),
     ];
     for (statics, instances, f) in xforms {
         let run = move |e: &Engine, vm: &mut Runtime, this: &Value, input: &Value, out: &Value| -> R<Option<Value>> {
             let tr = id(e, this)?;
             let v = e.layouts.vec3(vm, input)?;
-            let m = e.world()?.world_matrix(tr)?;
-            e.layouts.put_vec3(vm, out, f(&m, v))?;
+            let res = {
+                let w = e.world()?;
+                f(&w, tr, v)?
+            };
+            e.layouts.put_vec3(vm, out, res)?;
             Ok(None)
         };
         on(vm, e, T, statics, 3, true, move |e, vm, a| run(e, vm, &a[0], &a[1], &a[2]));
