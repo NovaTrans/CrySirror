@@ -21,7 +21,7 @@ impl Requests {
     pub(in crate::runtime) fn new() -> Result<Self> {
         Ok(Self {
             owner: NEXT_OWNER
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                     value.checked_add(1)
                 })
                 .map_err(|_| Error::Limit("restore request identities"))?,

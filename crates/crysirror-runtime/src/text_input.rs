@@ -36,7 +36,7 @@ impl Default for TextInputBroker {
     fn default() -> Self {
         Self {
             owner: NEXT_OWNER
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .unwrap_or(0),
             serial: 0,
             revision: 0,

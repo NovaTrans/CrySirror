@@ -3,7 +3,7 @@
 //! clients. It neither executes a launcher script nor extracts an archive.
 use crate::{app, input_track::InputTrack};
 pub use crysirror_launch::core::{bootstrap, bootstrap_interruptible};
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use crysirror_runtime::Runtime;
 use crysirror_wgpu::{Gpu, RenderingPath};
 use std::{path::Path, sync::Arc};

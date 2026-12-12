@@ -27,7 +27,7 @@ pub use app::embedded;
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use crysirror_core::service::InputFrame;
-use crysirror_runtime::{AdapterRegistry, Project, Runtime};
+use crysirror_runtime::{Project, Runtime};
 use crysirror_wgpu::{Gpu, RenderingPath};
 use std::{
     path::{Path, PathBuf},

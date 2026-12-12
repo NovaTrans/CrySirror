@@ -11,7 +11,7 @@
 //! - Other platforms: muda's menu bar needs a GTK window, which a winit window
 //!   is not; retain the visible engine menu instead of hiding its controls.
 use anyhow::Result;
-use crysirror_scene::ui::{UiSystem, menu::MenuItemSpec};
+use crysirror_scene::ui::UiSystem;
 use winit::window::Window;
 
 /// What the desktop must do after draining native menu selections.
@@ -24,7 +24,7 @@ pub struct Selections {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod imp {
     use super::*;
-    use crysirror_scene::ui::menu::MenuSpec;
+    use crysirror_scene::ui::menu::{MenuItemSpec, MenuSpec};
     use muda::{
         CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
         accelerator::Accelerator,

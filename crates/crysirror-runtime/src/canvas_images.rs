@@ -33,7 +33,7 @@ struct TargetTransfer {
 impl TargetTransfer {
     fn reserve(counter:Arc<AtomicUsize>,bytes:usize)->Result<Self> {
         let limit = if cfg!(target_os="vita") {32} else {128} *1024*1024;
-        counter.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(bytes).filter(|n|*n<=limit))
+        counter.try_update(Ordering::AcqRel,Ordering::Acquire,|n|n.checked_add(bytes).filter(|n|*n<=limit))
             .map_err(|_|Error::Limit("target capture working set"))?;
         Ok(Self{counter,bytes})
     }
@@ -175,7 +175,7 @@ impl Broker {
         let permit = tasks.reserve().map_err(error)?;
         let text = text.frozen().map_err(error)?;
         self.count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_CAPTURES).then_some(n + 1)
             })
             .map_err(|_| Error::Limit("Canvas capture jobs"))?;
@@ -224,7 +224,7 @@ impl Broker {
         let scratch = Charge::new(memory,bytes*5+size[1] as usize*256)?;
         let permit = tasks.reserve().map_err(error)?;
         let text = text.frozen().map_err(error)?;
-        self.count.fetch_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<MAX_CAPTURES).then_some(n+1))
+        self.count.try_update(Ordering::AcqRel,Ordering::Acquire,|n|(n<MAX_CAPTURES).then_some(n+1))
             .map_err(|_|Error::Limit("Canvas capture jobs"))?;
         let lease = Admission(self.count.clone());
         let response = Arc::new(Mutex::new(None));
@@ -251,7 +251,7 @@ impl Broker {
         let scratch = Charge::new(memory, bytes * 2)?;
         let permit = tasks.reserve().map_err(error)?;
         self.count
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < MAX_CAPTURES).then_some(n + 1)
             })
             .map_err(|_| Error::Limit("Canvas capture jobs"))?;

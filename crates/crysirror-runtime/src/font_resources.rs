@@ -27,7 +27,7 @@ impl Drop for Charge {
 fn charge(used: &Arc<AtomicUsize>, len: usize) -> Result<Arc<Charge>> {
     ensure!(len > 0 && len <= MAX_FONT_BYTES, "font source size limit");
     let bytes = len.checked_mul(3).context("font charge overflow")?;
-    used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+    used.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
         old.checked_add(bytes).filter(|n| *n <= MAX_RESIDENT)
     })
     .map_err(|_| anyhow::anyhow!("font resident byte budget"))?;
@@ -38,7 +38,7 @@ fn charge(used: &Arc<AtomicUsize>, len: usize) -> Result<Arc<Charge>> {
 }
 fn charge_precomputed(used: &Arc<AtomicUsize>, bytes: usize) -> Result<Arc<Charge>> {
     ensure!(bytes <= MAX_RESIDENT, "precomputed font reservation limit");
-    used.fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+    used.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
         old.checked_add(bytes).filter(|n| *n <= MAX_RESIDENT)
     })
     .map_err(|_| anyhow::anyhow!("precomputed font resident byte budget"))?;

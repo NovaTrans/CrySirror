@@ -163,7 +163,7 @@ impl PublishedImages {
             return Err(Error::Limit("published image resources"));
         }
         let generation = NEXT_IMAGE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| Error::Limit("published image generation"))?;
         let name = format!("__image_resource/{generation}-{id}");
         s.entries.insert(
@@ -319,7 +319,7 @@ impl PreparedImages {
             return Err(Error::Limit("published image resources"));
         }
         let generation = NEXT_IMAGE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| Error::Limit("published image generation"))?;
         let name = format!("__image_resource/{generation}-{id}");
         let path = VfsPath::new(Mount::Asset, &name)?;

@@ -18,7 +18,7 @@ const MAX_RECEIVERS: usize = 4096;
 static NEXT_EPOCH: AtomicU64 = AtomicU64::new(1);
 fn epoch() -> Result<u64> {
     NEXT_EPOCH
-        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
         .map_err(|_| anyhow::anyhow!("input routing epoch exhausted"))
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

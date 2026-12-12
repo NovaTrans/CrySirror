@@ -402,7 +402,7 @@ impl VfsProvider for SmbRoot {
         let generation = self
             .0
             .next_reader
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map_err(|_| Error::Limit("SMB reader identities"))?;

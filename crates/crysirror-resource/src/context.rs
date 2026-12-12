@@ -288,7 +288,7 @@ impl DecodeContext {
         let limit = self.limits.max_resident_bytes;
         ensure!(
             self.budget
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
                     .checked_add(bytes)
                     .filter(|new| *new <= limit))
                 .is_ok(),

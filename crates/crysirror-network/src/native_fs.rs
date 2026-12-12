@@ -54,7 +54,7 @@ impl Mount {
     }
     fn with_user(source: Directory, user: Option<PathBuf>) -> anyhow::Result<Self> {
         let id = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| anyhow::anyhow!("resource mount identities exhausted"))?;
         let root = std::env::temp_dir().join(format!(".game-network-{}-{id}", std::process::id()));
         let mounted = Arc::new(Mounted {

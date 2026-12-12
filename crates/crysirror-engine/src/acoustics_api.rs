@@ -37,7 +37,7 @@ impl Charge {
     fn new(budget: Arc<AtomicUsize>) -> Result<Self> {
         ensure!(
             budget
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
                     .checked_add(RESERVATION)
                     .filter(|next| *next <= HOST_BUDGET))
                 .is_ok(),

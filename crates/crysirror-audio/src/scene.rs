@@ -225,7 +225,7 @@ impl SceneAudio {
                 }
                 if self
                     .budget
-                    .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                         n.checked_add(STREAM_BYTES).filter(|n| *n <= HOST_BYTES)
                     })
                     .is_err()

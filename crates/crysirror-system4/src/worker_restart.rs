@@ -233,7 +233,7 @@ impl NativeAdapter {
             };
             let storage = host.storage(self.client)?;
             let nonce = NEXT_RESET
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_err(|_| anyhow::anyhow!("System4 reset nonce exhausted"))?;
             let mut todo = BTreeSet::from([1, 2, 16,crate::sact::BACK_SCENE]);
             if let Some(sprites) = self.bridge.sact.as_ref().and_then(|s| s.sprites.as_ref()) {

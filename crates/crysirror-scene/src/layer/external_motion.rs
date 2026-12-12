@@ -83,7 +83,7 @@ impl ExternalMotions {
             "external motion layer driver budget"
         );
         let generation = NEXT_GENERATION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| anyhow::anyhow!("external motion generation exhausted"))?;
         self.clients
             .entry(client)
