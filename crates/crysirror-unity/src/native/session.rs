@@ -201,7 +201,10 @@ impl Session {
         let e = &*self.engine;
         {
             let mut c = e.clock.lock().map_err(|_| host("clock"))?;
-            c.advance_frame(now.saturating_sub(self.previous), now.saturating_sub(self.started));
+            let elapsed = now.saturating_sub(self.previous);
+            let step = if c.frame == 0 && elapsed == 0 { 16 } else { elapsed };
+            let realtime = now.saturating_sub(self.started).max(if c.frame == 0 { step } else { 0 });
+            c.advance_frame(step, realtime);
         }
         if e.clock()?.frame > 1 {
             bind::collections::expire_temp(e, vm)?;

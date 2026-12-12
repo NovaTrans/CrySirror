@@ -51,6 +51,39 @@ pub(crate) fn shared_materials(e: &Engine, vm: &mut Runtime, renderer: i32) -> R
     Ok(out)
 }
 
+/// Assign Unity's built-in `Sprites-Default` material to a newly added
+/// `SpriteRenderer` so `renderer.material` / `materials` are non-empty.
+pub(crate) fn init_sprite_renderer_material(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<()> {
+    if !shared_materials(e, vm, renderer)?.is_empty() {
+        return Ok(());
+    }
+    let existing = {
+        let w = e.world()?;
+        w.order.iter().copied().find(|&i| {
+            w.objects
+                .get(&i)
+                .is_some_and(|o| o.class == CLASS_MATERIAL && o.name == "Sprites-Default")
+        })
+    };
+    let mat_id = match existing {
+        Some(id) => id,
+        None => {
+            let shader = material::find_shader(e, vm, "Sprites/Default")?;
+            let ty = e.managed_type(vm, "UnityEngine.Material")?;
+            let obj = vm.new_object(&ty)?;
+            let id = material::new_asset(e, vm, obj, CLASS_MATERIAL, "Sprites-Default", Fields::default())?;
+            let mut data = MaterialData {
+                shader,
+                ..MaterialData::default()
+            };
+            data.colors.insert("_Color".to_owned(), Vec4::ONE);
+            e.gfx()?.materials.insert(id, data.into());
+            id
+        }
+    };
+    set_shared(e, renderer, &[Some(mat_id)])
+}
+
 pub(super) fn set_shared(e: &Engine, renderer: i32, ids: &[Option<i32>]) -> R<()> {
     let values = ids.iter().map(|id| id.map_or(managed::Value::PPtr(PPtr::default()), instance_ref)).collect();
     props::update_fields(e, renderer, |f| props::set_field(f, "m_Materials", managed::Value::Array(values)))?;
@@ -288,6 +321,32 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         Ok(None)
     });
     on(vm, e, RE, &["SetStaticBatchInfo"], 2, false, |_, _, _| Ok(None));
+    props::table(
+        vm,
+        e,
+        RE,
+        &[
+            ("sortingLayerID", "m_SortingLayerID", props::P::Int(0)),
+            ("sortingOrder", "m_SortingOrder", props::P::Int(0)),
+        ],
+    );
+    on(vm, e, RE, &["get_sortingLayerName"], 0, false, |e, vm, a| {
+        let id = props::get_num(e, e.world()?.id(&a[0])?, "m_SortingLayerID", 0.0)? as i32;
+        e.string(vm, super::misc_core::id_to_name(e, id))
+    });
+    on(vm, e, RE, &["set_sortingLayerName"], 1, false, |e, vm, a| {
+        let id = e.world()?.id(&a[0])?;
+        let name = if a[1].is_null() {
+            String::new()
+        } else {
+            crate::native::text(vm, &a[1])?
+        };
+        let layer = super::misc_core::name_to_id(e, &name);
+        props::update_fields(e, id, |f| {
+            props::set_field(f, "m_SortingLayerID", managed::Value::Int(i64::from(layer)))
+        })?;
+        Ok(None)
+    });
     on(vm, e, RE, &["GetClosestReflectionProbesInternal"], 1, false, |_, vm, a| {
         if let Value::Object(l) = &a[1] {
             vm.list_assign(*l, Vec::new())?;
@@ -551,11 +610,41 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     });
 }
 
-/// World-space bounds (center, extents) of a renderer's mesh.
+/// Local-space bounds (center, extents) of a `SpriteRenderer` (class 212).
+pub(crate) fn sprite_renderer_local_bounds(
+    e: &Engine,
+    vm: &mut Runtime,
+    renderer: i32,
+) -> R<Option<(Vec3, Vec3)>> {
+    let Some(sid) = props::object_id(e, vm, renderer, "m_Sprite")? else {
+        return Ok(None);
+    };
+    let s = material::sprite(e, vm, sid)?;
+    if s.ppu <= 0.0 {
+        return Ok(None);
+    }
+    let mode = props::get_num(e, renderer, "m_DrawMode", 0.0)? as i32;
+    let (w, h) = if mode == 0 {
+        (s.rect[2] / s.ppu, s.rect[3] / s.ppu)
+    } else {
+        let sz = props::get_floats(e, renderer, "m_Size", &[s.rect[2] / s.ppu, s.rect[3] / s.ppu])?;
+        (sz[0], sz[1])
+    };
+    let size = Vec3::new(w, h, 0.2);
+    let center = Vec3::new((0.5 - s.pivot.x) * size.x, (0.5 - s.pivot.y) * size.y, 0.0);
+    Ok(Some((center, size * 0.5)))
+}
+
+/// World-space bounds (center, extents) of a renderer's mesh or sprite.
 pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Vec3, Vec3)> {
-    let local = match renderer_mesh(e, vm, renderer)? {
-        Some(m) => mesh::mesh(e, m)?.bounds,
-        None => (Vec3::ZERO, Vec3::ZERO),
+    let class = e.world()?.obj(renderer)?.class;
+    let local = if class == 212 {
+        sprite_renderer_local_bounds(e, vm, renderer)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
+    } else {
+        match renderer_mesh(e, vm, renderer)? {
+            Some(m) => mesh::mesh(e, m)?.bounds,
+            None => (Vec3::ZERO, Vec3::ZERO),
+        }
     };
     let matrix = {
         let w = e.world()?;

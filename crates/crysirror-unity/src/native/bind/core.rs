@@ -217,6 +217,23 @@ pub(crate) fn add_component(e: &Engine, vm: &mut Runtime, go: i32, ty: &TypeHand
             vm.invoke(ctor, &[Value::Object(wrapper)])?;
         }
         lifecycle::activate(e, vm, &[id])?;
+    } else if class == 212 {
+        super::renderer::init_sprite_renderer_material(e, vm, id)?;
+    } else if class == 61 {
+        let sr = {
+            let w = e.world()?;
+            w.go(go)
+                .ok()
+                .and_then(|g| g.components.iter().copied().find(|&c| w.objects.get(&c).is_some_and(|o| o.class == 212)))
+        };
+        if let Some(sr) = sr
+            && let Some((center, extent)) = super::renderer::sprite_renderer_local_bounds(e, vm, sr)?
+        {
+            super::props::update_fields(e, id, |f| {
+                super::props::set_field(f, "m_Size", crate::managed::Value::Floats(vec![extent.x * 2.0, extent.y * 2.0]));
+                super::props::set_field(f, "m_Offset", crate::managed::Value::Floats(vec![center.x, center.y]));
+            })?;
+        }
     }
     Ok(id)
 }
@@ -403,24 +420,46 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         },
     );
     const O: &str = "UnityEngine.Object";
+    fn name_target(w: &crate::native::world::World, id: i32) -> i32 {
+        w.owner(id)
+            .ok()
+            .filter(|g| w.objects.contains_key(g))
+            .unwrap_or(id)
+    }
+    fn object_name(w: &crate::native::world::World, id: i32) -> R<String> {
+        Ok(w.obj(name_target(w, id))?.name.clone())
+    }
+    fn set_object_name(w: &mut crate::native::world::World, id: i32, name: String) -> R<Option<Value>> {
+        let target = name_target(w, id);
+        w.obj_mut(target)?.name = name;
+        Ok(None)
+    }
     on(vm, e, O, &["GetInstanceID"], 0, false, |e, _, a| Ok(Some(Value::I32(e.world()?.id(&a[0])?))));
     on(vm, e, O, &["get_name", "GetName"], 0, false, |e, vm, a| {
-        let n = e.at(&a[0])?.obj()?.name.clone();
+        let n = {
+            let w = e.world()?;
+            object_name(&w, w.id(&a[0])?)?
+        };
         e.string(vm, &n)
     });
     on(vm, e, O, &["GetName"], 1, true, |e, vm, a| {
-        let n = e.at(&a[0])?.obj()?.name.clone();
+        let n = {
+            let w = e.world()?;
+            object_name(&w, w.id(&a[0])?)?
+        };
         e.string(vm, &n)
     });
     on(vm, e, O, &["set_name"], 1, false, |e, vm, a| {
         let n = text(vm, &a[1])?;
-        e.at(&a[0])?.obj_mut()?.name = n;
-        Ok(None)
+        let mut w = e.world()?;
+        let i = w.id(&a[0])?;
+        set_object_name(&mut w, i, n)
     });
     on(vm, e, O, &["SetName"], 2, true, |e, vm, a| {
         let n = text(vm, &a[1])?;
-        e.at(&a[0])?.obj_mut()?.name = n;
-        Ok(None)
+        let mut w = e.world()?;
+        let i = w.id(&a[0])?;
+        set_object_name(&mut w, i, n)
     });
     on(vm, e, O, &["get_hideFlags"], 0, false, |e, _, a| Ok(Some(Value::I32(e.at(&a[0])?.obj()?.hide_flags))));
     on(vm, e, O, &["set_hideFlags"], 1, false, |e, _, a| {
@@ -430,8 +469,8 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
     on(vm, e, O, &["ToString"], 0, false, |e, vm, a| {
         let (n, ty) = {
             let w = e.world()?;
-            let o = w.obj(id(e, &a[0])?)?;
-            (o.name.clone(), o.ty.clone())
+            let i = w.id(&a[0])?;
+            (object_name(&w, i)?, w.obj(i)?.ty.clone())
         };
         let t = vm.type_name(&ty)?;
         e.string(vm, &format!("{n} ({t})"))

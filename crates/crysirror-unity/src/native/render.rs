@@ -7,6 +7,7 @@
 //! Textures are referenced by instance id;
 //! the player uploads changed pixels before submitting the batch.
 mod canvas_geometry;
+mod sprites;
 pub(crate) mod static_world;
 pub(crate) mod skybox;
 
@@ -326,6 +327,7 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<Frame> {
         walk.walk(g, go, 1.0, None)?;
     }
     let mut groups = walk.groups;
+    sprites::emit(e, vm, screen, &mut groups)?;
     groups.retain(|g| !g.parts.is_empty());
     groups.sort_by_key(|g| g.key);
     // The last IMGUI Repaint draws above every canvas.
