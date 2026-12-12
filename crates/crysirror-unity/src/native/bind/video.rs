@@ -272,15 +272,23 @@ fn clip_of(e: &Engine, vm: &mut Runtime, player: i32) -> R<Option<i32>> {
 /// Movie bytes of the player's source (clip resource or URL).
 fn source_bytes(e: &Engine, vm: &mut Runtime, player: i32) -> R<Vec<u8>> {
     let source = props::get_num(e, player, "m_DataSource", 0.0)? as i32;
-    if source == 1 {
-        let (f, _) = props::component_fields(e, player)?;
-        let url = match props::field(&f, "m_Url") { Some(managed::Value::String(u)) => u.clone(), _ => String::new() };
-        let path = url.strip_prefix("file://").unwrap_or(&url);
+    let (f, _) = props::component_fields(e, player)?;
+    let url = match props::field(&f, "m_Url") {
+        Some(managed::Value::String(u)) => u.clone(),
+        _ => String::new(),
+    };
+    let clip = clip_of(e, vm, player)?;
+    if source == 1 || (!url.is_empty() && clip.is_none()) {
+        let path = if let Some(rest) = url.strip_prefix("file:///") {
+            if rest.as_bytes().get(1) == Some(&b':') { rest } else { &url[7..] }
+        } else {
+            url.strip_prefix("file://").unwrap_or(&url)
+        };
         let (mount, relative) = crate::player_paths::scope_read(&*e.storage, path).map_err(|e| host(e.to_string()))?;
         let p = crysirror_core::path::VfsPath::new(mount, &relative).map_err(|e| host(e.to_string()))?;
         return e.storage.read(&p).map_err(|e| host(format!("VideoPlayer url {url}: {e}")));
     }
-    let clip = clip_of(e, vm, player)?.ok_or_else(|| host("VideoPlayer has no clip"))?;
+    let clip = clip.ok_or_else(|| host("VideoPlayer has no clip"))?;
     let (f, index) = props::component_fields(e, clip)?;
     let res = f.fields("m_ExternalResources").ok_or_else(|| host("VideoClip.m_ExternalResources"))?;
     let path = res.string("m_Source").ok_or_else(|| host("VideoClip resource source"))?.to_owned();
@@ -308,16 +316,18 @@ fn prepare(e: &Engine, vm: &mut Runtime, id: i32) -> R<bool> {
         return Ok(true);
     }
     let looping = props::get_num(e, id, "m_Looping", 0.0)? != 0.0;
+    let want_audio = matches!(props::get_num(e, id, "m_AudioOutputMode", 2.0)? as i32, 1 | 2);
     let opened = source_bytes(e, vm, id).and_then(|bytes| {
+        let audio_bytes = want_audio.then(|| bytes.clone());
         crysirror_video::open(bytes)
             .and_then(|s| crysirror_video::Player::new(s, looping))
+            .map(|player| (player, audio_bytes))
             .map_err(|err| host(format!("VideoPlayer decode: {err}")))
     });
     match opened {
-        Ok(player) => {
+        Ok((player, audio_bytes)) => {
             let texture = players()?.remove(&id).and_then(|p| p.texture);
-            let audio = if matches!(props::get_num(e, id, "m_AudioOutputMode", 2.0)? as i32, 1 | 2) {
-                let bytes = source_bytes(e, vm, id)?;
+            let audio = if let Some(bytes) = audio_bytes {
                 Audio::Decoding(std::thread::Builder::new().name("unity-video-audio".into()).spawn(move || decode_audio(bytes)).map_err(|err| host(err.to_string()))?)
             } else {
                 Audio::None
@@ -433,9 +443,17 @@ pub(crate) fn frame(e: &Engine, vm: &mut Runtime) -> R<()> {
 }
 
 fn info(e: &Engine, vm: &mut Runtime, id: i32) -> R<(f64, f64, u64, u32, u32)> {
-    // (length s, fps, frame count, width, height) from the clip asset.
-    let Some(clip) = clip_of(e, vm, id)? else { return Ok((0.0, 0.0, 0, 0, 0)) };
-    clip_info(e, clip)
+    // (length s, fps, frame count, width, height) from the clip asset, or from
+    // the decoded stream when playing from a URL.
+    if let Some(clip) = clip_of(e, vm, id)? {
+        return clip_info(e, clip);
+    }
+    let p = players()?;
+    if let Some(pl) = p.get(&id).and_then(|s| s.player.as_ref()) {
+        let vi = pl.info();
+        return Ok((0.0, vi.fps.unwrap_or(0.0), 0, vi.width, vi.height));
+    }
+    Ok((0.0, 0.0, 0, 0, 0))
 }
 
 fn clip_info(e: &Engine, clip: i32) -> R<(f64, f64, u64, u32, u32)> {
@@ -563,9 +581,18 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
             let id = me(e, a)?;
             if object {
                 props::set_object(e, id, field, &a[1])?;
+                if !a[1].is_null() {
+                    props::update_fields(e, id, |f| props::set_field(f, "m_DataSource", managed::Value::Int(0)))?;
+                }
             } else {
                 let url = if a[1].is_null() { String::new() } else { text(vm, &a[1])? };
-                props::update_fields(e, id, |f| props::set_field(f, field, managed::Value::String(url)))?;
+                let non_empty = !url.is_empty();
+                props::update_fields(e, id, |f| {
+                    props::set_field(f, field, managed::Value::String(url));
+                    if non_empty {
+                        props::set_field(f, "m_DataSource", managed::Value::Int(1));
+                    }
+                })?;
             }
             if let Some(p) = players()?.remove(&id) {
                 stop_audio(e, vm, p.audio)?;

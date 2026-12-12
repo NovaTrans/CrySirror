@@ -138,7 +138,7 @@ fn camera_data(view: &camera::View) -> Option<Camera> {
     {
         return None;
     }
-    let (near, far, orthographic) = if ortho {
+    let (mut near, mut far, orthographic) = if ortho {
         (
             (p.w_axis.z + 1.) / p.z_axis.z,
             (p.w_axis.z - 1.) / p.z_axis.z,
@@ -157,10 +157,24 @@ fn camera_data(view: &camera::View) -> Option<Camera> {
         )
     };
     let inverse = view.world_to_camera.inverse();
-    let pos = inverse.transform_point3(Vec3::ZERO);
+    let mut pos = inverse.transform_point3(Vec3::ZERO);
+    let mut target_pos = inverse.transform_point3(Vec3::NEG_Z);
+    // Unity allows orthographic cameras with near <= 0 (common in 2D setups).
+    // Shifting eye and target backward along -forward by `shift` with
+    // near' = near + shift and far' = far + shift preserves the exact
+    // orthographic frustum and depth mapping while keeping near > 0 for
+    // CrySirror's scene camera contract.
+    if ortho && near <= 0.0 && far > near {
+        let shift = 1.0 - near;
+        let forward = (target_pos - pos).normalize_or(Vec3::Z);
+        pos -= forward * shift;
+        target_pos -= forward * shift;
+        near += shift;
+        far += shift;
+    }
     Some(Camera {
         eye: x_mirror(pos),
-        target: x_mirror(inverse.transform_point3(Vec3::NEG_Z)),
+        target: x_mirror(target_pos),
         up: x_mirror(inverse.transform_vector3(Vec3::Y).normalize()),
         fov_y_degrees: if ortho {
             60.
