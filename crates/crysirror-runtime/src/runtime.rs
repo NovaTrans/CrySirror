@@ -2012,6 +2012,7 @@ impl HostServices for SharedHost {
         if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + glb.len() > 2 * limit {
             return Err(Error::Limit("model upload batch"));
         }
+        self.released_models.retain(|(c, p)| !(*c == client && p == &path));
         self.generated.push((client, path.clone(), glb.to_vec()));
         VfsPath::new(crysirror_core::path::Mount::Asset, &path)
     }
@@ -2045,6 +2046,7 @@ impl HostServices for SharedHost {
         if self.generated.iter().map(|(_, _, b)| b.len()).sum::<usize>() + bytes.len() > 128 * 1024 * 1024 {
             return Err(Error::Limit("environment upload batch"));
         }
+        self.released_models.retain(|(c, p)| !(*c == client && p == &path));
         self.generated.push((client, path.clone(), bytes));
         VfsPath::new(crysirror_core::path::Mount::Asset, &path)
     }
@@ -2058,7 +2060,9 @@ impl HostServices for SharedHost {
         }
         // Not yet published this tick: drop the pending upload as well.
         self.generated.retain(|(c, p, _)| !(*c == client && p == path));
-        self.released_models.push((client, path.to_owned()));
+        if !self.released_models.iter().any(|(c, p)| *c == client && p == path) {
+            self.released_models.push((client, path.to_owned()));
+        }
         Ok(())
     }
     fn upload_rgba(
@@ -2103,6 +2107,7 @@ impl HostServices for SharedHost {
         self.collect_retired_images()?;
         let opaque=surface.rgba.chunks_exact(4).all(|pixel|pixel[3]==255);
         self.published_images.retain_upload(client,&path,[width,height],surface.rgba.into(),opaque)?;
+        self.released_models.retain(|(c, p)| !(*c == client && p == &path));
         self.generated.push((client, path.clone(), bytes));
         VfsPath::new(crysirror_core::path::Mount::Asset, &path)
     }
@@ -2389,6 +2394,8 @@ pub struct Runtime {
     transition_mask: Option<u64>,
     /// Loaded puppet rigs by (client, rig asset) (ADR 0029).
     puppet_rigs: std::collections::HashMap<(u32, String), Arc<crysirror_puppet::PuppetRig>>,
+    /// Active generated-model leases held by queued/presented render snapshots.
+    pub(crate) model_leases: crate::frame::ModelLeases,
 }
 /// Surface slot holding the generated Siglus pattern mask of a transition.
 pub const TRANSITION_MASK_SLOT: u32 = 999;
@@ -2748,6 +2755,7 @@ impl Runtime {
             videos: Default::default(),
             transition_mask: None,
             puppet_rigs: Default::default(),
+            model_leases: Default::default(),
         })
     }
     /// Decode every world video up to its saved time and publish the frame
@@ -3046,12 +3054,25 @@ impl Runtime {
             self.assets.register_generated(client, &path, bytes)?;
         }
         self.assets.purge_unreferenced_model_images();
-        // Released generated models leave the cache once no entity uses them.
+        // Released generated models leave the cache once neither the live world
+        // nor any queued/presented RenderSnapshot still references them.
         let mut deferred = Vec::new();
         for (client, path) in std::mem::take(&mut self.host.released_models) {
-            let used = self.host.engine.world.entities(client).iter().any(|(_, _, spec)| {
-                matches!(&spec.geometry, Some(crysirror_scene::Geometry::Scene { asset }) | Some(crysirror_scene::Geometry::Model { asset, .. }) if *asset == path)
-            });
+            let env_used = self
+                .host
+                .engine
+                .world
+                .view
+                .environment
+                .as_ref()
+                .is_some_and(|(owner, env)| {
+                    *owner == client.0 && env.hdr.as_deref() == Some(path.as_str())
+                });
+            let used = env_used
+                || self.model_leases.is_leased(client, &path)
+                || self.host.engine.world.entities(client).iter().any(|(_, _, spec)| {
+                    matches!(&spec.geometry, Some(crysirror_scene::Geometry::Scene { asset }) | Some(crysirror_scene::Geometry::Model { asset, .. }) if *asset == path)
+                });
             if used {
                 deferred.push((client, path));
             } else {
