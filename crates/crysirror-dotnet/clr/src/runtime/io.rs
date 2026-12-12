@@ -2209,7 +2209,7 @@ impl Runtime {
             .map_err(|err| io_error(err, Some(&f.path)))
             .map(|n| n as i64)
     }
-    pub(in crate::runtime) fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
+    pub fn io_stream_read(&mut self, object: ObjectRef, count: usize) -> Result<Vec<u8>> {
         let actual = self.object_type_data(self.heap.get(object)?);
         if !actual.is_builtin() {
             return Err(Error::Unsupported(
@@ -2257,7 +2257,7 @@ impl Runtime {
             )),
         }
     }
-    pub(in crate::runtime) fn io_stream_write(
+    pub fn io_stream_write(
         &mut self,
         object: ObjectRef,
         bytes: &[u8],
