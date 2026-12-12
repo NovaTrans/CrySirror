@@ -854,9 +854,15 @@ pub(crate) struct TextMeshQuad {
     pub color: [u8; 4],
 }
 
-/// Lay out a `TextMesh` into local-space quads and its font atlas texture id.
+struct TextMeshLayout {
+    font: i32,
+    quads: Vec<TextMeshQuad>,
+    min: Vec3,
+    max: Vec3,
+}
+
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn text_mesh_quads(
+fn text_mesh_layout(
     e: &Engine,
     vm: &mut Runtime,
     font_opt: Option<i32>,
@@ -870,8 +876,8 @@ pub(crate) fn text_mesh_quads(
     rich: bool,
     offset_z: f32,
     color: [u8; 4],
-) -> R<Option<(i32, Vec<TextMeshQuad>)>> {
-    if text.is_empty() || character_size == 0.0 || color[3] == 0 {
+) -> R<Option<TextMeshLayout>> {
+    if text.is_empty() || character_size == 0.0 {
         return Ok(None);
     }
     let font = match font_opt {
@@ -935,6 +941,16 @@ pub(crate) fn text_mesh_quads(
         _ => block_h,
     };
     let scale = 0.1 * character_size;
+    let mut bmin = Vec3::new(
+        (block_left * scale).min((block_left + block_w) * scale),
+        ((block_top - block_h) * scale).min(block_top * scale),
+        offset_z,
+    );
+    let mut bmax = Vec3::new(
+        (block_left * scale).max((block_left + block_w) * scale),
+        ((block_top - block_h) * scale).max(block_top * scale),
+        offset_z,
+    );
     let mut quads = Vec::new();
     for (idx, it) in its.iter().enumerate() {
         let Some(&(pen, line, g)) = laid.placed.get(idx) else { break };
@@ -956,6 +972,10 @@ pub(crate) fn text_mesh_quads(
             Vec3::new(max.x * scale, min.y * scale, offset_z),
             Vec3::new(min.x * scale, min.y * scale, offset_z),
         ];
+        for c in corners {
+            bmin = bmin.min(c);
+            bmax = bmax.max(c);
+        }
         let uv = [
             Vec2::new(g.uv_min.x, g.uv_max.y),
             g.uv_max,
@@ -968,19 +988,82 @@ pub(crate) fn text_mesh_quads(
             color: it.run.color,
         });
     }
-    if quads.is_empty() {
+    Ok(Some(TextMeshLayout {
+        font,
+        quads,
+        min: bmin,
+        max: bmax,
+    }))
+}
+
+/// Lay out a `TextMesh` into local-space quads and its font atlas texture id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_mesh_quads(
+    e: &Engine,
+    vm: &mut Runtime,
+    font_opt: Option<i32>,
+    text: &str,
+    font_size: i32,
+    character_size: f32,
+    line_spacing: f32,
+    anchor: i32,
+    alignment: i32,
+    style: u8,
+    rich: bool,
+    offset_z: f32,
+    color: [u8; 4],
+) -> R<Option<(i32, Vec<TextMeshQuad>)>> {
+    if color[3] == 0 {
+        return Ok(None);
+    }
+    let Some(laid) = text_mesh_layout(
+        e, vm, font_opt, text, font_size, character_size, line_spacing,
+        anchor, alignment, style, rich, offset_z, color,
+    )? else {
+        return Ok(None);
+    };
+    if laid.quads.is_empty() {
         return Ok(None);
     }
     let texture = e
         .fonts()?
         .fonts
-        .get(&font)
+        .get(&laid.font)
         .and_then(|s| s.atlas.as_ref().map(|a| a.texture));
     let texture = match texture {
         Some(t) => Some(t),
-        None => super::props::object_id(e, vm, font, "m_Texture")?,
+        None => super::props::object_id(e, vm, laid.font, "m_Texture")?,
     };
-    Ok(texture.map(|t| (t, quads)))
+    Ok(texture.map(|t| (t, laid.quads)))
+}
+
+/// Local-space bounds `(center, extents)` of a `TextMesh` component (class 102).
+pub(crate) fn text_mesh_local_bounds(
+    e: &Engine,
+    vm: &mut Runtime,
+    tid: i32,
+) -> R<Option<(Vec3, Vec3)>> {
+    let (fields, _) = super::props::component_fields(e, tid)?;
+    let body = fields.string("m_Text").unwrap_or("");
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let font_opt = super::props::object_id(e, vm, tid, "m_Font")?;
+    let font_size = super::props::get_num(e, tid, "m_FontSize", 0.0)? as i32;
+    let char_size = super::props::get_num(e, tid, "m_CharacterSize", 1.0)? as f32;
+    let line_spacing = super::props::get_num(e, tid, "m_LineSpacing", 1.0)? as f32;
+    let anchor = super::props::get_num(e, tid, "m_Anchor", 0.0)? as i32;
+    let alignment = super::props::get_num(e, tid, "m_Alignment", 0.0)? as i32;
+    let style = super::props::get_num(e, tid, "m_FontStyle", 0.0)? as u8;
+    let rich = super::props::get_num(e, tid, "m_RichText", 1.0)? != 0.0;
+    let offset_z = super::props::get_num(e, tid, "m_OffsetZ", 0.0)? as f32;
+    let Some(laid) = text_mesh_layout(
+        e, vm, font_opt, body, font_size, char_size, line_spacing,
+        anchor, alignment, style, rich, offset_z, [255; 4],
+    )? else {
+        return Ok(None);
+    };
+    Ok(Some(((laid.min + laid.max) * 0.5, (laid.max - laid.min) * 0.5)))
 }
 
 /// The player resolves its default face from the built-in resource Arial.ttf.

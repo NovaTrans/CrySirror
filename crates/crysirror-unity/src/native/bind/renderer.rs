@@ -635,16 +635,34 @@ pub(crate) fn sprite_renderer_local_bounds(
     Ok(Some((center, size * 0.5)))
 }
 
-/// World-space bounds (center, extents) of a renderer's mesh or sprite.
+/// World-space bounds (center, extents) of a renderer's mesh, sprite, or TextMesh.
 pub(crate) fn world_bounds(e: &Engine, vm: &mut Runtime, renderer: i32) -> R<(Vec3, Vec3)> {
-    let class = e.world()?.obj(renderer)?.class;
+    let (class, text_mesh) = {
+        let w = e.world()?;
+        let class = w.obj(renderer)?.class;
+        let tm = if class == 23 {
+            w.owner(renderer)
+                .ok()
+                .and_then(|go| w.go(go).ok())
+                .and_then(|go| {
+                    go.components
+                        .iter()
+                        .copied()
+                        .find(|&cid| w.objects.get(&cid).is_some_and(|o| o.class == 102))
+                })
+        } else {
+            None
+        };
+        (class, tm)
+    };
     let local = if class == 212 {
         sprite_renderer_local_bounds(e, vm, renderer)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
+    } else if let Some(m) = renderer_mesh(e, vm, renderer)? {
+        mesh::mesh(e, m)?.bounds
+    } else if let Some(tm) = text_mesh {
+        super::text::text_mesh_local_bounds(e, vm, tm)?.unwrap_or((Vec3::ZERO, Vec3::ZERO))
     } else {
-        match renderer_mesh(e, vm, renderer)? {
-            Some(m) => mesh::mesh(e, m)?.bounds,
-            None => (Vec3::ZERO, Vec3::ZERO),
-        }
+        (Vec3::ZERO, Vec3::ZERO)
     };
     let matrix = {
         let w = e.world()?;
