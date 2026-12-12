@@ -109,7 +109,7 @@ impl Targets {
     pub fn create(&mut self, owner: u32, id: u32, spec: RenderTargetSpec) -> Result<()> {
         spec.validate()?;
         let generation = NEXT_GENERATION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| anyhow::anyhow!("render target generation exhausted"))?;
         // Budget covers live backing; presenters separately reserve seed and
         // feedback scratch. Replacing a target keeps existing output bindings.

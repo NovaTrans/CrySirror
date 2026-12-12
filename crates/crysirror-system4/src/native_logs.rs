@@ -41,7 +41,7 @@ struct State {
 impl State {
     fn new(owner: ClientId) -> Result<Self> {
         let interface = NEXT_INTERFACE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_add(1).filter(|n| *n > 0)
             })
             .map_err(|_| anyhow::anyhow!("System4 message interface identity budget"))?;

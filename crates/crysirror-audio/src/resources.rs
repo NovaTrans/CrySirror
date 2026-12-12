@@ -34,7 +34,7 @@ impl Charge {
     fn new(budget: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
         ensure!(
             budget
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n
                     .checked_add(bytes)
                     .filter(|n| *n <= HOST_BYTES))
                 .is_ok(),

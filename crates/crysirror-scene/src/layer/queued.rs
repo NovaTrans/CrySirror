@@ -1148,7 +1148,7 @@ impl Sequences {
             "sequence actor budget"
         );
         let generation = NEXT_GENERATION
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |v| v.checked_add(1))
             .map_err(|_| anyhow::anyhow!("sequence generation exhausted"))?;
         let values = spec.values.clone();
         let retained = spec.retained.clone().unwrap_or_else(|| values.clone());

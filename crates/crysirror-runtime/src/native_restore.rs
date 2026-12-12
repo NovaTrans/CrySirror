@@ -59,7 +59,7 @@ impl Coordinator {
     pub(super) fn new() -> Result<Self> {
         Ok(Self {
             owner: NEXT_OWNER
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
                 .map_err(|_| Error::Limit("restore runtime identities"))?,
             epoch: 0,
             next: 0,

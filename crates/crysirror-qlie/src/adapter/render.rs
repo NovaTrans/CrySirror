@@ -45,7 +45,7 @@ pub(super) fn reserve_hit_coverage(bytes: usize) -> Result<()> {
 /// replacement). Saturating: a double release must not wrap the counter.
 pub(super) fn release_hit_coverage(bytes: usize) {
     let bytes = bytes as u64;
-    let _ = HIT_COVERAGE_BYTES.fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+    let _ = HIT_COVERAGE_BYTES.try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
         Some(used.saturating_sub(bytes))
     });
 }

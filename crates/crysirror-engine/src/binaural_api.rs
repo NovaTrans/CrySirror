@@ -36,7 +36,7 @@ impl Charge {
     fn new(counter: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
         ensure!(
             counter
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |old| old
                     .checked_add(bytes)
                     .filter(|v| *v <= HOST_BYTES))
                 .is_ok(),

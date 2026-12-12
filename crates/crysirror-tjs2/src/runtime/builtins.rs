@@ -218,7 +218,7 @@ fn install_math<H: TjsHost + 'static>(runtime: &mut Runtime<H>) {
         "random",
         move |_runtime: &mut Runtime<H>, _this_obj, _args| {
             let next = random_state
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, next_random_state)
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, next_random_state)
                 .unwrap_or_else(|value| value);
             Ok(Variant::Real(random_unit(next)))
         },

@@ -37,7 +37,7 @@ impl Charge {
     }
     pub(crate) fn new(memory: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
         memory
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |v| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |v| {
                 v.checked_add(bytes).filter(|v| *v <= BUDGET)
             })
             .map_err(|_| Error::Limit("image processing memory budget"))?;

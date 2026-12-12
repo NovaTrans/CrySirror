@@ -103,7 +103,7 @@ impl AssetReader for ProbeReader {
     fn read_at(&self, offset: u64, out: &mut [u8]) -> crysirror_core::Result<usize> {
         if self
             .remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_sub(out.len() as u64)
             })
             .is_err()

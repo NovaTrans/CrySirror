@@ -47,7 +47,7 @@ impl GpuTimings {
         // fails beyond a few dozen). Only the first renderers get timings;
         // further renderers run without GPU timestamps.
         let admitted = TIMING_RENDERERS
-            .fetch_update(std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire, |n| {
+            .try_update(std::sync::atomic::Ordering::AcqRel, std::sync::atomic::Ordering::Acquire, |n| {
                 (n < MAX_TIMING_RENDERERS).then_some(n + 1)
             })
             .is_ok();

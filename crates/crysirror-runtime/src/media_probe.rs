@@ -41,7 +41,7 @@ impl AssetReader for Reader {
             .len()
             .min((self.len - offset).min(usize::MAX as u64) as usize);
         self.left
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |left| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |left| {
                 left.checked_sub(count)
             })
             .map_err(|_| Error::Limit("media probe header reads"))?;

@@ -71,7 +71,7 @@ impl Charge {
     pub(super) fn reserve(budget: Arc<AtomicUsize>, bytes: usize) -> Result<Self> {
         ensure!(
             budget
-                .fetch_update(Ordering::Relaxed, Ordering::Acquire, |n| n
+                .try_update(Ordering::Relaxed, Ordering::Acquire, |n| n
                     .checked_add(bytes)
                     .filter(|n| *n <= 512 * 1024 * 1024))
                 .is_ok(),

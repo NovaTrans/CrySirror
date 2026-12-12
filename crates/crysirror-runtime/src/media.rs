@@ -223,7 +223,7 @@ impl ByteBudget {
     }
     fn acquire(&self, bytes: usize) -> Result<()> {
         self.used
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes).filter(|sum| *sum <= self.limit)
             })
             .map_err(|_| anyhow!("media retained decoder memory budget exceeded"))?;

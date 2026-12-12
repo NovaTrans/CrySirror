@@ -211,7 +211,7 @@ impl ChannelAudio {
         let budget = self.jobs.budget.clone();
         ensure!(
             budget
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |n| n
                     .checked_add(bytes)
                     .filter(|n| *n <= 512 * 1024 * 1024))
                 .is_ok(),
@@ -313,7 +313,7 @@ impl ChannelAudio {
                         .context("replacement resident PCM sum")?;
                     let budget = charge.budget.clone();
                     budget
-                        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+                        .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                             used.checked_add(output)
                                 .filter(|used| *used <= 512 * 1024 * 1024)
                         })

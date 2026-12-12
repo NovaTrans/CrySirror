@@ -154,7 +154,7 @@ impl AssetReader for BoundedProbe {
     }
     fn read_at(&self, offset: u64, out: &mut [u8]) -> crysirror_core::Result<usize> {
         self.remaining
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| {
                 n.checked_sub(out.len() as u64)
             })
             .map_err(|_| crysirror_core::Error::Limit("file probe bytes"))?;

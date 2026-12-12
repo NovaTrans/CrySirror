@@ -15,7 +15,7 @@ impl Queue {
             "native audio operation batch exceeds 128"
         );
         let order = NEXT
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .ok()
             .context("native audio order exhausted")?;
         self.0.push((order, op));
