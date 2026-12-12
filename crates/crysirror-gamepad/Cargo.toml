@@ -1,0 +1,14 @@
+[package]
+name = "crysirror-gamepad"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+native = ["dep:gilrs", "dep:anyhow"]
+
+[dependencies]
+serde.workspace = true
+anyhow = { workspace = true, optional = true }
+gilrs = { version = "=0.11.2", optional = true }

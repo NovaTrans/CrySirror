@@ -211,3 +211,11 @@ with default audio/gamepad features. It does not run tests, games or demos.
 CI disables LTO and uses 16 codegen units to limit build memory; dependency
 sources are cached, while `target/` and game data are not cached or uploaded.
 Compilation does not establish device, rendering, audio or game compatibility.
+
+## Native input settings
+
+Run `crysirror settings`, or use the host Settings entry while playing. macOS
+always exposes CrySirror → Settings… (Cmd+,); Windows exposes the CrySirror
+host menu (Ctrl+,); Linux exposes a separate GTK CrySirror Host settings window.
+Device/profile selection, live input, rebinding conflicts, defaults and the
+identity/persistence limits are documented in [Native input settings](INPUT_SETTINGS.md).

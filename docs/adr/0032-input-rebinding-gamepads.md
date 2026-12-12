@@ -5,8 +5,8 @@ Date: 2026-10-25. Status: implemented; validation results recorded below.
 ## Scope and ownership
 
 The engine owns checked physical-input events, logical action bindings and
-prompt descriptors. The desktop owns the optional GilRs device context and
-polls it on its event-loop thread. Native instruction/save policy remains in the
+prompt descriptors. The optional native backend in `crysirror-gamepad` owns the GilRs context
+on a worker thread. The desktop consumes completed input batches. Native instruction/save policy remains in the
 adapter; the core InputFrame contract remains separate from action bindings.
 
 `crysirror-engine/src/input_api.rs` exposes actions and rebinding;
@@ -78,19 +78,34 @@ core names; arbitrary scan-code binding is outside this slice.
 
 ## Desktop backend
 
-Optional feature `gamepad` uses **GilRs 0.11.2**, whose installed crate source
-and [official API documentation](https://docs.rs/gilrs/0.11.2/gilrs/) were
-inspected. `Gilrs::new`, `gamepads`, `next_event`, `inc`, `GamepadId` conversion
-and typed Button/Axis mappings are used as provided. No FFI or native handle is
-exposed to the engine. GilRs' normalized/default-filtered values then pass
-through the configured action dead zone. A desktop poll drains at most 4,096
-events per frame to bound work. Initialization errors are reported by the host;
-keyboard/mouse operation can continue when no backend is available.
+The desktop `gamepad` feature enables `crysirror-gamepad/native`. The crate
+also exposes the event, axis, button and family types independently of OS
+libraries. Existing Rust callers can continue to import these from the engine's
+`input_api`. Bindings, prompt overrides and saved profile representations keep
+their existing semantics.
 
-Device family inference uses the device name (DualSense/DualShock/Sony,
-Xbox/XInput/Microsoft, Nintendo/Joy-Con/Switch Pro); unidentified pads stay
-`generic`. This is a label heuristic, not hardware certification. South/East/
-West/North remain physical positions regardless of their printed labels.
+The worker owns discovery, OS polling and teardown. The window thread can start
+while discovery is pending and only marks the backend available after receiving
+its first batch. One request at a time drains up to 4,096 OS events. Polling a
+pending request returns immediately. Device errors retire the backend and
+release its active controls. Analog button values come from the native pressure event. Digital edges also
+arrive with a value event, so each press or release is delivered once.
+A focus change preserves hotplug notifications and
+rejects stale button and axis events. Up to 16 devices are published at once.
+
+GilRs 0.11.2 supplies its bundled SDL mappings. The pinned database contains
+717 distinct Linux GUIDs, 315 macOS GUIDs and 859 Windows GUIDs. These are
+per-platform mapping counts. Xbox, PlayStation, Nintendo Switch Pro, 8BitDo,
+Logitech and Steam virtual controllers have entries. The OS must expose the
+device in a mode supported by the backend. A GUID without a matching entry
+uses GilRs' default mapping. Users can supply SDL mapping lines in
+`SDL_GAMECONTROLLERCONFIG`.
+
+Physical positions remain independent of printed button labels. Sony,
+Nintendo and Microsoft vendor IDs help select prompts when the OS supplies
+a generic device name. Other devices use the mapped name, then the OS name,
+then generic prompts. A controller presenting different USB/Bluetooth or
+emulation identities may use different mappings.
 
 `Backend::poll` returns plain `GamepadEvent`s for engine injection. Separately,
 `navigation_frame` merges south→Enter and D-pad→arrow button bits into the
@@ -110,7 +125,7 @@ Validation commands:
 
 ```sh
 cargo test -p crysirror-engine --test input_rebind
-cargo test -p crysirror-desktop --features gamepad --bin crysirror gamepad::tests
+cargo test --release -p crysirror-gamepad --features native
 cargo check -p crysirror-desktop --features gamepad
 ```
 
@@ -135,3 +150,34 @@ chord bindings, radial paired-stick dead zones, arbitrary keyboard scan codes,
 OS-level rebinding UI or controller artwork is implemented. Multiple devices
 can connect, but gameplay intentionally uses one last-active pad rather than
 independent multiplayer action maps.
+
+
+## Desktop worker validation, 2026-12-12
+
+Six release tests in `crysirror-gamepad` exercised stalled discovery and reads,
+backend failure, focus and event ordering, device identity and pressure. Five
+existing engine action/rebinding tests passed. The native backend also passed
+a Windows x86-64 GNU target check.
+
+A local ARM64 Linux 6.12.121 VM ran the crate against two kernel uinput
+controllers named `Generic X-Box pad`. Both used test USB IDs absent from
+the mapping database. With eudev running, the harness received two distinct
+IDs. One device reported a left trigger value of 0.7647059 and exactly one
+south press and release. The other reported a left stick X value of 0.976593
+and its own disconnect. The same assertions passed using the inotify backend.
+These tests exercise kernel event devices and the unknown-GUID mapping. The
+reporter's USB hardware and original launch stall remain unverified.
+
+The macOS arm64 release player loaded 315 mappings and created a 960×540
+Metal window. The screen was locked during the window run and the requested
+capture did not complete. No physical USB or Bluetooth device was exercised.
+
+## Native settings frontends, 2026-12-12
+
+The host now layers `crysirror-input-settings` over these existing maps and the
+worker. AppKit, Win32 and GTK widgets share profiles/device logic, with separate
+keyboard and per-controller slots, capture isolation, explicit conflict swaps
+and atomic persistence. The current contract and identity limitations are in
+[INPUT_SETTINGS](../INPUT_SETTINGS.md); desktop and mobile validation is recorded
+[separately](../validation/desktop-input-settings-2026-12-12.md). This does not add
+multiplayer player assignment or mobile controller rebinding.

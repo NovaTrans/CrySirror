@@ -128,9 +128,19 @@ pub extern "C" fn crysirror_detach(id: u64, generation: u64) -> *mut c_char {
 pub unsafe extern "C" fn crysirror_command(id: u64, request: *const c_char) -> *mut c_char {
     guarded(|| {
         let q: serde_json::Value = serde_json::from_str(unsafe { read(request)? })?;
+        if q["op"] == "mobile_input" {
+            return mobile_input(id, &q);
+        }
         let s = session(id)?;
         match q["op"].as_str().unwrap_or("") {
             "status" => return Ok(serde_json::to_value(s.status())?),
+            "menu_state" => return Ok(s.menu_state(q["revision"].as_u64().unwrap_or(0))),
+            "menu_select" => {
+                let id = |key: &str| q[key].as_u64().and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| anyhow::anyhow!("invalid menu {key}"));
+                let revision = q["revision"].as_u64().ok_or_else(|| anyhow::anyhow!("invalid menu revision"))?;
+                return Ok(serde_json::json!({"queued":s.select_menu(revision,id("owner")?,id("bar")?,id("item")?)}));
+            }
             "resize" => s.resize(
                 q["width"].as_u64().unwrap_or(0).min(16384) as u32,
                 q["height"].as_u64().unwrap_or(0).min(16384) as u32,
@@ -169,3 +179,42 @@ pub unsafe extern "C" fn crysirror_string_free(ptr: *mut c_char) {
 }
 #[cfg(target_os = "android")]
 mod android;
+
+/// macOS application-main-thread settings and input pump. Session 0 is the
+/// startup library. Returned JSON follows the normal owned-string contract.
+#[cfg(target_os="macos")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn crysirror_desktop_settings(id:u64,op:*const c_char,x:f64,y:f64,down:u64)->*mut c_char {
+    guarded(|| {
+        anyhow::ensure!(x.is_finite()&&y.is_finite(),"invalid input coordinates");
+        let(frame,sources,events)=crysirror_player::native_settings_input(unsafe{read(op)?},x,y,down)?;
+        if id!=0 {session(id)?.host_input(frame,sources,events)?;}
+        Ok(serde_json::json!({"ok":true}))
+    })
+}
+
+// All mobile frontend calls are serialized on the application main thread.
+thread_local! {
+    static MOBILE_INPUT: std::cell::RefCell<Option<crysirror_input_settings::mobile::MobileInput>> = const { std::cell::RefCell::new(None) };
+}
+fn mobile_input(id: u64, q: &serde_json::Value) -> anyhow::Result<serde_json::Value> {
+    if q["kind"] == "touch_layout" {
+        return crysirror_input_settings::mobile::touch_layout(q);
+    }
+    MOBILE_INPUT.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            let path = q["path"].as_str().ok_or_else(|| anyhow::anyhow!("mobile input requires app-private settings path"))?;
+            *slot = Some(crysirror_input_settings::mobile::MobileInput::load(path.into())?);
+        }
+        let output = slot.as_mut().unwrap().command(q)?;
+        if id != 0 {
+            let session = session(id)?;
+            if matches!(q["kind"].as_str(), Some("show" | "close" | "reset")) {
+                session.clear_host_input();
+            }
+            session.host_input(output.frame, output.sources, output.events)?;
+        }
+        Ok(output.view)
+    })
+}

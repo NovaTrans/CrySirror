@@ -1,0 +1,23 @@
+[package]
+name = "crysirror-input-settings"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[features]
+default = ["native"]
+native = ["crysirror-gamepad/native"]
+
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+crysirror-core.workspace = true
+crysirror-engine.workspace = true
+crysirror-gamepad.workspace = true
+tempfile = "3"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
+

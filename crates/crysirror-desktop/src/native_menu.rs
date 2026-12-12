@@ -18,6 +18,7 @@ use winit::window::Window;
 #[derive(Default)]
 pub struct Selections {
     pub quit: bool,
+    pub settings: bool,
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -29,14 +30,14 @@ mod imp {
         accelerator::Accelerator,
     };
 
+    const SETTINGS: &str = "crysirror:settings";
     const QUIT: &str = "crysirror:quit";
 
     pub struct NativeMenu {
         menu: Menu,
-        #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-        app_name: String,
         /// Bars last mirrored; a native check toggle forces a rebuild.
         shown: Option<Vec<(u32, MenuSpec)>>,
+        pending: Vec<String>,
         #[cfg(target_os = "windows")]
         hwnd: isize,
         #[cfg(target_os = "windows")]
@@ -61,8 +62,9 @@ mod imp {
     /// engine-owned validation path. Stale/disabled items cannot call the VM.
     fn dispatch(ui: &mut UiSystem, name: &str) -> Result<Selections> {
         if name == QUIT {
-            return Ok(Selections { quit: true });
+            return Ok(Selections { quit: true, ..Default::default() });
         }
+        if name == SETTINGS { return Ok(Selections { settings: true, ..Default::default() }); }
         let (owner, bar, item) =
             parse_id(name).ok_or_else(|| anyhow::anyhow!("unknown native menu identity {name}"))?;
         ui.activate_menu_item(owner, bar, item)?;
@@ -149,7 +151,7 @@ mod imp {
                 live.append(native_item(item))?;
                 continue;
             };
-            if old_specs.get(i) == next_specs.get(i) { continue; }
+            if i == 0 || old_specs.get(i - 1) == next_specs.get(i - 1) { continue; }
             if let (Some(a), Some(b)) = (previous.as_submenu(), item.as_submenu()) {
                 if a.id() == b.id() {
                     if a.text() != b.text() { a.set_text(b.text()); }
@@ -180,11 +182,11 @@ mod imp {
 
     impl NativeMenu {
         pub fn new(app_name: &str, window: &Window) -> Result<Self> {
-            let _ = window;
+            let _ = (app_name, window);
             Ok(Self {
                 menu: Menu::new(),
-                app_name: app_name.to_owned(),
                 shown: None,
+                pending: Vec::new(),
                 #[cfg(target_os = "windows")]
                 hwnd: hwnd(window)?,
                 #[cfg(target_os = "windows")]
@@ -196,11 +198,14 @@ mod imp {
         #[cfg_attr(target_os = "windows", allow(unsafe_code))]
         pub fn sync(&mut self, ui: &mut UiSystem) -> Result<()> {
             ui.menus.set_native_bars(true);
-            let bars: Vec<(u32, MenuSpec)> = ui
+            let engine_menu = std::env::var_os("CRYSIRROR_ENGINE_MENU").is_some_and(|v| v == "1");
+            ui.menus.set_native_bars(!engine_menu);
+            let mut bars: Vec<(u32, MenuSpec)> = ui
                 .menus
                 .bars()
                 .map(|(owner, spec)| (owner, spec.clone()))
                 .collect();
+            if engine_menu { bars.clear(); }
             if self.shown.as_ref() == Some(&bars) {
                 return Ok(());
             }
@@ -208,8 +213,10 @@ mod imp {
             // macOS shows the first submenu as the application menu.
             #[cfg(target_os = "macos")]
             {
-                let app = Submenu::new(&self.app_name, true);
+                let app = Submenu::new("CrySirror", true);
                 app.append_items(&[
+                    &MenuItem::with_id(SETTINGS, "Settings…", true, "CmdOrCtrl+Comma".parse().ok()),
+                    &PredefinedMenuItem::separator(),
                     &PredefinedMenuItem::hide(None),
                     &PredefinedMenuItem::hide_others(None),
                     &PredefinedMenuItem::separator(),
@@ -217,6 +224,12 @@ mod imp {
                     &MenuItem::with_id(QUIT, "Quit", true, "CmdOrCtrl+Q".parse().ok()),
                 ])?;
                 menu.append(&app)?;
+            }
+            #[cfg(target_os = "windows")]
+            {
+                let host = Submenu::with_id("crysirror:host", "CrySirror", true);
+                host.append(&MenuItem::with_id(SETTINGS, "Settings…", true, "Ctrl+Comma".parse().ok()))?;
+                menu.append(&host)?;
             }
             for (owner, spec) in &bars {
                 // An empty bar title has nothing to show or click.
@@ -281,12 +294,22 @@ mod imp {
             Ok(())
         }
 
+        /// Host Settings stays responsive while a guest frame is pending.
+        pub fn settings_requested(&mut self) -> bool {
+            let mut requested=false;
+            while let Ok(event)=MenuEvent::receiver().try_recv(){
+                if event.id().as_ref()==SETTINGS {requested=true;}
+                else if self.pending.len()<256 {self.pending.push(event.id().as_ref().to_owned());}
+            }
+            requested
+        }
         pub fn drain(&mut self, ui: &mut UiSystem) -> Result<Selections> {
             let mut out = Selections::default();
-            while let Ok(event) = MenuEvent::receiver().try_recv() {
-                let name = event.id().as_ref();
-                match dispatch(ui, name) {
-                    Ok(selection) => out.quit |= selection.quit,
+            let mut pending=std::mem::take(&mut self.pending);
+            while let Ok(event)=MenuEvent::receiver().try_recv(){pending.push(event.id().as_ref().to_owned());}
+            for name in pending {
+                match dispatch(ui, &name) {
+                    Ok(selection) => { out.quit |= selection.quit; out.settings |= selection.settings; },
                     Err(error) => log::warn!("native menu {name}: {error:#}"),
                 }
                 // Native check items toggle themselves; re-mirror even a
@@ -311,6 +334,7 @@ mod imp {
     #[allow(unsafe_code)]
     pub fn accelerator_hook(msg: *const std::ffi::c_void) -> bool {
         use windows_sys::Win32::UI::WindowsAndMessaging::{MSG, TranslateAcceleratorW};
+        if crysirror_input_settings::native::message_hook(msg) { return true; }
         let haccel = HACCEL.load(std::sync::atomic::Ordering::Acquire);
         if haccel == 0 || msg.is_null() {
             return false;
@@ -355,7 +379,7 @@ mod imp {
                     0, 0, 640, 480, std::ptr::null_mut(), std::ptr::null_mut(),
                     std::ptr::null_mut(), std::ptr::null());
                 assert!(!hwnd.is_null());
-                let mut menu = NativeMenu { menu: Menu::new(), app_name: String::new(), shown: None,
+                let mut menu = NativeMenu { menu: Menu::new(), shown: None, pending:Vec::new(),
                     hwnd: hwnd as isize, attached: false };
                 let mut ui = UiSystem::default();
                 ui.menus.put(1, bar()).unwrap();
@@ -369,14 +393,15 @@ mod imp {
                 ui.menus.put(1, changed).unwrap();
                 menu.sync(&mut ui).unwrap();
                 assert_eq!(GetMenu(hwnd), original);
-                assert!(menu.menu.items()[0].as_submenu().unwrap().items()[2]
+                assert!(menu.menu.items()[1].as_submenu().unwrap().items()[2]
                     .as_menuitem().unwrap().is_enabled());
                 let mut after: RECT = std::mem::zeroed();
                 assert_ne!(GetClientRect(hwnd, &mut after), 0);
                 assert_eq!((before.right, before.bottom), (after.right, after.bottom));
                 ui.menus.remove(1, 7).unwrap();
                 menu.sync(&mut ui).unwrap();
-                assert!(GetMenu(hwnd).is_null());
+                assert!(!GetMenu(hwnd).is_null());
+                assert_eq!(menu.menu.items()[0].as_submenu().unwrap().text(), "CrySirror");
                 drop(menu);
                 DestroyWindow(hwnd);
             }
@@ -414,6 +439,15 @@ mod imp {
         }
 
         #[test]
+        fn settings_is_a_host_command_with_a_valid_accelerator() {
+            let mut ui=UiSystem::default();
+            ui.menus.put(1,bar()).unwrap();
+            assert!(dispatch(&mut ui,SETTINGS).unwrap().settings);
+            assert!(ui.drain_events(1,None).is_empty());
+            assert!(accelerator("CmdOrCtrl+Comma").is_some());
+        }
+
+        #[test]
         fn quit_uses_host_close_path_and_unknown_id_is_rejected() {
             let mut ui = UiSystem::default();
             assert!(dispatch(&mut ui, QUIT).unwrap().quit);
@@ -442,6 +476,7 @@ mod imp {
             ui.menus.set_native_bars(false);
             Ok(())
         }
+        pub fn settings_requested(&mut self)->bool {false}
         pub fn drain(&mut self, _: &mut UiSystem) -> Result<Selections> {
             Ok(Selections::default())
         }

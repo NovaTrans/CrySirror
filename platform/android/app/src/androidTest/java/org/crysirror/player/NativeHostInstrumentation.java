@@ -129,6 +129,15 @@ public final class NativeHostInstrumentation extends Instrumentation {
             android.net.Uri opaque = android.provider.DocumentsContract.buildTreeDocumentUri(
                 "test.provider", "primary:Game");
             require(library.directPath(opaque) == null, "Opaque provider was mapped onto external storage");
+            java.util.concurrent.FutureTask<Void> touch = new java.util.concurrent.FutureTask<>(() -> {
+                new CoverFlowTest().run(library);
+                new ControlHandleTest().run(library);
+                new TouchGamepadTest(library).run();
+                return null;
+            });
+            runOnMainSync(touch);
+            touch.get();
+            result.putBoolean("touchControls", true);
             File root = fixture();
             JSONObject request = new JSONObject().put("game",new File(root,"project.json").getAbsolutePath())
                 .put("state_dir",new File(root,"state").getAbsolutePath()).put("muted",false);

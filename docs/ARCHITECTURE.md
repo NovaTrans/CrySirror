@@ -28,6 +28,8 @@ Dated source/validation sections below describe their recorded profiles. Consult
 | crysirror-formats-arc | GPL Rust format plugins, linked by the desktop; pinned arc_unpacker inventory and variants are recorded in the resource support ledgers; explicit partial-format ledger (ADR 0065) |
 | crysirror-physics | Persistent Rapier 3D CPU backend; rigid bodies, CCD, joints, queries, event queues and scoped handles (ADR 0045) |
 | crysirror-wgpu | GPU uploads, clipped/blended 2D/text, extracted dynamic 3D and readback |
+| crysirror-gamepad | Shared controller event types and optional asynchronous desktop discovery, mapping and hotplug |
+| crysirror-input-settings | Per-device ActionMap profiles, capture/conflicts and atomic persistence; separate AppKit, Win32 and GTK host widgets |
 | crysirror-desktop | winit lifecycle/input, audio sink, CLI and persistent state location |
 | crysirror-author | Optional Oxc TS/JS compiler + Boa offline project builder; no player dependency |
 | crysirror-siglus | Native G00 resource frontend and metadata policies; default complete runtime lives in crysirror-siglus-integrated |

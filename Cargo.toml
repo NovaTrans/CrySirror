@@ -20,6 +20,8 @@ members = [
     "crates/crysirror-runtime",
     "crates/crysirror-wgpu",
     "crates/crysirror-desktop",
+    "crates/crysirror-gamepad",
+    "crates/crysirror-input-settings",
     "crates/crysirror-mobile",
     "crates/crysirror-console",
     "crates/crysirror-render-tier",
@@ -159,6 +161,7 @@ crysirror-tasks = { path = "crates/crysirror-tasks" }
 crysirror-vfx = { path = "crates/crysirror-vfx" }
 crysirror-dxbc = { path = "crates/crysirror-dxbc" }
 crysirror-flex = { path = "crates/crysirror-flex" }
+crysirror-gamepad = { path = "crates/crysirror-gamepad" }
 crysirror-core = { path = "crates/crysirror-core" }
 crysirror-compat = { path = "crates/crysirror-compat" }
 crysirror-host = { path = "crates/crysirror-host" }

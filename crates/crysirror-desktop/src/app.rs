@@ -241,6 +241,8 @@ pub struct App {
     /// OS menu bar mirroring engine menu bars (default; opt out with
     /// `CRYSIRROR_ENGINE_MENU=1` for the engine-drawn bar).
     native_menu: Option<crate::native_menu::NativeMenu>,
+    #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+    settings: crate::settings::Host,
     cursor: crate::cursor::CursorPresenter,
 }
 
@@ -454,6 +456,8 @@ impl App {
             presented: 0,
             replay_tick: 0,
             native_menu: None,
+            #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+            settings: crate::settings::Host::new()?,
             cursor: Default::default(),
             error: None,
         };
@@ -577,13 +581,15 @@ impl App {
         // Engine menu bars are presented by the OS menu bar, outside the
         // game canvas. CRYSIRROR_ENGINE_MENU=1 keeps the engine-drawn bar
         // inside the window (debugging).
-        if !std::env::var_os("CRYSIRROR_ENGINE_MENU").is_some_and(|v| v == "1") {
+        {
             let name = self.core.rt().project.name.clone();
             match crate::native_menu::NativeMenu::new(&name, &window) {
                 Ok(menu) => self.native_menu = Some(menu),
                 Err(e) => log::warn!("native menu bar unavailable: {e:#}"),
             }
         }
+        #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+        self.settings.initialize()?;
         let surface = self.instance.create_surface(window.clone())?;
         let gpu = Arc::new(pollster::block_on(Gpu::request_for(
             &self.instance,
@@ -729,7 +735,10 @@ impl App {
                 delta - Duration::from_millis(ms)
             };
             if let Some(menu) = &mut self.native_menu {
-                if menu.drain(&mut self.core.rt().host.engine.ui)?.quit && !self.core.rt().request_close() {
+                let selection = menu.drain(&mut self.core.rt().host.engine.ui)?;
+                #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+                if selection.settings { self.settings.show(); }
+                if selection.quit && !self.core.rt().request_close() {
                     el.exit();
                     return Ok(());
                 }
@@ -740,9 +749,18 @@ impl App {
             }
             #[allow(unused_mut)]
             let mut frame_input = self.input;
+            #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+            { frame_input = if self.settings.model.visible {InputFrame::default()} else {self.settings.model.keyboard(frame_input)?}; }
+            let keyboard_input = frame_input;
             #[cfg(feature = "gamepad")]
             if let Some(gamepad) = &mut self.gamepad {
                 let events = gamepad.poll()?;
+                #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+                let events = {
+                    let mapped=self.settings.model.events(&events,gamepad.devices())?;
+                    std::mem::take(&mut self.settings.lifecycle).into_values().chain(mapped).collect::<Vec<_>>()
+                };
+                gamepad.apply(&events)?;
                 if let Core::Scripted(app) = &mut self.core {
                     for event in events {
                         if self.focused
@@ -758,16 +776,16 @@ impl App {
                 }
                 if self.focused {
                     frame_input = gamepad.navigation_frame(frame_input);
-                } else {
-                    gamepad.reset_navigation();
                 }
             }
             if !self.focused {
                 frame_input = InputFrame::default();
             }
-            let mut sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:if self.focused{self.input}else{InputFrame::default()},extended_keys:if self.focused{self.extended_keys}else{0},..Default::default()};
+            let mut sources=crysirror_core::service::InputSourcesFrame{keyboard_pointer:if self.focused{keyboard_input}else{InputFrame::default()},extended_keys:if self.focused{self.extended_keys}else{0},..Default::default()};
             #[cfg(feature="gamepad")]
-            if let Some(gamepad)=&self.gamepad{sources.controller_backend=true;sources.controllers=gamepad.controller_samples();}
+            if let Some(gamepad)=&self.gamepad{sources.controller_backend=gamepad.ready;sources.controllers=if self.focused {gamepad.controller_samples()} else {vec![]};}
+            #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+            if self.settings.model.visible { sources.keyboard_pointer=InputFrame::default();sources.extended_keys=0;sources.controllers.clear();frame_input=InputFrame::default(); }
             if let Some(replay)=self.options.window_track.as_ref(){
                 // Replay at simulation boundaries. Presentation and GPU-readiness
                 // polls may occur more often; none may advance the track.
@@ -993,6 +1011,8 @@ impl App {
         Ok(())
     }
     fn event(&mut self, el: &ActiveEventLoop, event: WindowEvent) -> Result<()> {
+        #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+        if self.settings.model.visible && matches!(&event, WindowEvent::KeyboardInput{..}|WindowEvent::Ime(_)|WindowEvent::MouseInput{..}|WindowEvent::MouseWheel{..}|WindowEvent::ModifiersChanged(_)|WindowEvent::CursorMoved{..}|WindowEvent::CursorEntered{..}|WindowEvent::CursorLeft{..}) { return Ok(()); }
         if self.error.is_some() {
             el.exit();
             return Ok(());
@@ -1035,6 +1055,8 @@ impl App {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = focused;
+                #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+                if !self.settings.model.visible { self.settings.model.reset_controls(); }
                 self.core.rt().host.text_input.focus(focused);
                 if !focused { self.ime_composing=false; }
                 self.core.rt().host.window_focused = Some(focused);
@@ -1333,6 +1355,30 @@ impl ApplicationHandler for App {
         }
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
+        #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+        {
+            if self.native_menu.as_mut().is_some_and(|m|m.settings_requested()){self.settings.show();}
+            if self.settings.pump() {
+                self.input=InputFrame::default();self.extended_keys=0;self.ctrl_sides=0;
+                #[cfg(feature="gamepad")]
+                if let Some(gamepad)=&mut self.gamepad{gamepad.reset_navigation();}
+                if let Core::Scripted(app)=&mut self.core{if let Ok(state)=app.context().state(){state.actions.reset_devices();}}
+            }
+            #[cfg(feature="gamepad")]
+            if self.settings.model.visible || self.window.as_ref().is_some_and(|w|w.minimized) {
+                if let Some(gamepad)=&mut self.gamepad {
+                    match gamepad.poll().and_then(|e|self.settings.model.events(&e,gamepad.devices())) {
+                        Ok(events)=>{
+                            if let Err(e)=gamepad.apply(&events){log::warn!("settings devices: {e:#}");}
+                            for event in events{match event{
+                                crysirror_engine::input_api::GamepadEvent::Connected{id,..}|crysirror_engine::input_api::GamepadEvent::Disconnected{id}=>{self.settings.lifecycle.insert(id,event);},_=>{}
+                            }}
+                        },
+                        Err(e)=>self.settings.model.status=format!("Controller input unavailable: {e:#}"),
+                    }
+                }
+            }
+        }
         if self.error.is_some() {
             el.exit();
             return;

@@ -3,7 +3,9 @@
 //! UIKit/Android/SwiftUI submit bounded state, never touch a Runtime or GPU.
 use super::{materialize_canvases, Audio, Core, CoreHost as _};
 use anyhow::{Context, Result};
-use crysirror_core::service::{DisplayInfo, InputFrame};
+use crysirror_core::service::{DisplayInfo, InputFrame, buttons};
+const MOUSE_BUTTONS: u64 = buttons::MOUSE_LEFT | buttons::MOUSE_RIGHT | buttons::MOUSE_MIDDLE;
+const POINTER_EDGES: u64 = MOUSE_BUTTONS | buttons::WHEEL_UP | buttons::WHEEL_DOWN;
 use crysirror_runtime::{Project, Runtime};
 use crysirror_wgpu::{geometry::Viewport, Gpu, RenderTarget, Renderer};
 use serde::{Deserialize, Serialize};
@@ -73,12 +75,16 @@ enum TextEdit {
     Insert(String),
     Backspace(usize),
 }
+mod menus;
 struct Mailbox {
+    menus: menus::Menus,
     text_edits: Vec<TextEdit>,
     input_requested: u64,
     size: [u32; 2],
     pointer: [f64; 2],
     down: u64,
+    host_sources: Option<crysirror_core::service::InputSourcesFrame>,
+    host_events: Vec<crysirror_engine::input_api::GamepadEvent>,
     pressed: u64,
     pointer_activity: u64,
     paused: bool,
@@ -131,9 +137,12 @@ impl Session {
         );
         let shared = Arc::new(Shared {
             state: Mutex::new(Mailbox {
+                menus: Default::default(),
                 size,
                 pointer: [0.; 2],
                 down: 0,
+                host_sources: None,
+                host_events: Vec::new(),
                 pressed: 0,
                 text_edits: Vec::new(),
                 input_requested: 0,
@@ -293,6 +302,14 @@ impl Session {
         m.input_requested = 0;
         serde_json::json!({"wanted": wanted, "focused": m.status.text_focused})
     }
+    /// Opt in to host-rendered bars. Context menus stay with the engine.
+    pub fn menu_state(&self, known: u64) -> Value {
+        self.shared.state.lock().unwrap().menus.snapshot(known)
+    }
+    pub fn select_menu(&self, revision: u64, owner: u32, bar: u32, item: u32) -> bool {
+        let mut m = self.shared.state.lock().unwrap();
+        !m.paused && !m.stop && m.menus.enqueue(revision, owner, bar, item)
+    }
     pub fn status(&self) -> Status {
         self.shared.state.lock().unwrap().status.clone()
     }
@@ -317,10 +334,40 @@ impl Session {
         m.down = down;
         self.shared.changed.notify_one();
     }
+    /// Native desktop shell publishes checked per-device samples separately
+    /// from legacy navigation. No OS handle crosses the session mailbox.
+    pub fn host_input(&self,frame:InputFrame,sources:crysirror_core::service::InputSourcesFrame,events:Vec<crysirror_engine::input_api::GamepadEvent>)->Result<()> {
+        sources.validate().map_err(|e|anyhow::anyhow!("{e}"))?;
+        let mut m=self.shared.state.lock().unwrap();
+        if m.paused || !m.status.attached { return Ok(()); }
+        anyhow::ensure!(m.host_events.len()+events.len()<=4096,"native input event queue full");
+        let point = [frame.pointer_x as f64, frame.pointer_y as f64];
+        if point != m.pointer || (frame.buttons_down ^ m.down) & MOUSE_BUTTONS != 0
+            || frame.buttons_pressed & POINTER_EDGES != 0 {
+            m.pointer_activity = m.pointer_activity.wrapping_add(1);
+        }
+        m.pointer = point;
+        m.pressed|=frame.buttons_pressed|(frame.buttons_down&!m.down);m.down=frame.buttons_down;
+        m.host_sources=Some(sources);m.host_events.extend(events);
+        self.shared.changed.notify_one();Ok(())
+    }
+    /// Drop queued guest edges when a native modal takes or releases input ownership.
+    /// The next host packet republishes controller identities and neutral samples.
+    pub fn clear_host_input(&self) {
+        let mut m = self.shared.state.lock().unwrap();
+        m.menus.cancel();
+        m.host_events.clear();
+        m.host_sources = None;
+        m.down = 0;
+        m.pressed = 0;
+    }
     pub fn pause(&self, paused: bool) {
         let mut m = self.shared.state.lock().unwrap();
         m.paused = paused;
         if paused {
+            m.menus.cancel();
+            m.host_sources=None;
+            m.host_events.clear();
             m.down = 0;
             m.pressed = 0;
         }
@@ -650,10 +697,15 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 } else {
                     0
                 };
+                // A tap can begin and end between ticks. Polling guests also
+                // need one down sample, followed by the actual released state.
+                let down = if m.host_sources.is_some() {
+                    m.down | (pressed & MOUSE_BUTTONS)
+                } else { m.down };
                 (
                     m.size,
                     m.pointer,
-                    m.down,
+                    down,
                     pressed,
                     m.pointer_activity,
                     suspend,
@@ -725,6 +777,35 @@ fn run(options: Options, shared: &Shared) -> Result<()> {
                 previous = now;
                 let ms = elapsed_us / 1000;
                 audio_remainder_us = elapsed_us % 1000;
+                {
+                    let mut mailbox=shared.state.lock().unwrap();
+                    mailbox.menus.sync(&mut core.rt().host.engine.ui);
+                    let sources=mailbox.host_sources.clone();
+                    let events=std::mem::take(&mut mailbox.host_events);
+                    drop(mailbox);
+                    if let Some(mut sources)=sources {
+                        sources.keyboard_pointer.pointer_x=x;sources.keyboard_pointer.pointer_y=y;
+                        // Pointer edges belong to the consumed tick, not the latest cached snapshot.
+                        let pointer = &mut sources.keyboard_pointer;
+                        pointer.buttons_pressed = (pointer.buttons_pressed & !POINTER_EDGES) | (pressed & POINTER_EDGES);
+                        pointer.buttons_down = (pointer.buttons_down & !MOUSE_BUTTONS) | (down & MOUSE_BUTTONS);
+                        if let Core::Scripted(app)=&mut core {
+                            use crysirror_engine::input_api::{GamepadEvent,GamepadFamily};
+                            let state=app.context().state()?;
+                            let actions=&mut state.actions;
+                            let before=actions.controller_samples();
+                            for old in &before {if !sources.controllers.iter().any(|p|p.id==old.id){actions.inject_gamepad(GamepadEvent::Disconnected{id:old.id})?;}}
+                            for pad in &sources.controllers {if !before.iter().any(|p|p.id==pad.id){
+                                let family=events.iter().find_map(|e|match e {GamepadEvent::Connected{id,family} if *id==pad.id=>Some(*family),_=>None}).unwrap_or(GamepadFamily::Generic);
+                                actions.inject_gamepad(GamepadEvent::Connected{id:pad.id,family})?;
+                            }}
+                            for event in events {match event {
+                                GamepadEvent::Button{id,..}|GamepadEvent::Axis{id,..} if sources.controllers.iter().any(|p|p.id==id)=>actions.inject_gamepad(event)?,_=>{}
+                            }}
+                        }
+                        core.rt().host.publish_input_sources(sources)?;
+                    }
+                }
                 core.begin_tick(
                     &mut audio,
                     if frames == 0 { 0 } else { ms },
@@ -853,15 +934,32 @@ mod lifecycle_tests {
             anyhow::bail!("test factory must never acquire a GPU")
         })
     }
+    #[test]
+    fn native_modal_discards_queued_edges_without_pausing_session() {
+        use crysirror_core::service::{InputFrame, InputSourcesFrame, buttons};
+        use crysirror_engine::input_api::{GamepadEvent, GamepadFamily};
+        let session = loading(&Arc::new(AtomicUsize::new(0)));
+        session.shared.state.lock().unwrap().status.attached = true;
+        let frame = InputFrame { buttons_down: buttons::ENTER, buttons_pressed: buttons::ENTER, ..Default::default() };
+        session.host_input(frame, InputSourcesFrame::default(), vec![GamepadEvent::Connected {id:1, family:GamepadFamily::Generic}]).unwrap();
+        session.clear_host_input();
+        let state = session.shared.state.lock().unwrap();
+        assert_eq!(state.down | state.pressed, 0);
+        assert!(state.host_events.is_empty() && state.host_sources.is_none());
+        assert!(!state.paused);
+    }
     fn loading(drops: &Arc<AtomicUsize>) -> Session {
         Session {
             worker: None,
             shared: Arc::new(Shared {
                 changed: Condvar::new(),
                 state: Mutex::new(Mailbox {
+                    menus: Default::default(),
                     size: [640, 360],
                     pointer: [0.; 2],
                     down: 0,
+                    host_sources: None,
+                    host_events: Vec::new(),
                     pressed: 0,
                     text_edits: Vec::new(),
                     input_requested: 0,
@@ -1006,9 +1104,12 @@ mod window_observation_tests {
 
     fn mailbox(paused: bool, fullscreen: Option<bool>) -> Mailbox {
         Mailbox {
+            menus: Default::default(),
             size: [1280, 720],
             pointer: [0.; 2],
             down: 0,
+            host_sources: None,
+            host_events: Vec::new(),
             pressed: 0,
             text_edits: Vec::new(),
             input_requested: 0,

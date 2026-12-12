@@ -25,48 +25,7 @@ fn deadzone() -> f32 {
 fn threshold() -> f32 {
     0.5
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum GamepadFamily {
-    #[default]
-    Generic,
-    Xbox,
-    Playstation,
-    Nintendo,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PadButton {
-    South,
-    East,
-    West,
-    North,
-    LeftShoulder,
-    RightShoulder,
-    LeftTrigger,
-    RightTrigger,
-    Select,
-    Start,
-    Guide,
-    LeftStick,
-    RightStick,
-    DpadUp,
-    DpadDown,
-    DpadLeft,
-    DpadRight,
-}
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PadAxis {
-    LeftX,
-    LeftY,
-    RightX,
-    RightY,
-    LeftTrigger,
-    RightTrigger,
-    DpadX,
-    DpadY,
-}
+pub use crysirror_gamepad::{GamepadEvent, GamepadFamily, PadAxis, PadButton};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Binding {
@@ -146,26 +105,6 @@ pub struct Prompt {
     pub control: String,
     pub label: String,
     pub icon: String,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum GamepadEvent {
-    Connected {
-        id: u32,
-        family: GamepadFamily,
-    },
-    Disconnected {
-        id: u32,
-    },
-    Button {
-        id: u32,
-        button: PadButton,
-        value: f32,
-    },
-    Axis {
-        id: u32,
-        axis: PadAxis,
-        value: f32,
-    },
 }
 #[derive(Default)]
 struct PadState {
@@ -340,7 +279,7 @@ impl ActionMap {
         match event {
             GamepadEvent::Connected { id, family } => {
                 ensure!(
-                    self.pads.contains_key(&id) || self.pads.len() < 16,
+                    self.pads.contains_key(&id) || self.pads.len() < crysirror_gamepad::MAX_GAMEPADS,
                     "too many gamepads"
                 );
                 self.pads.insert(

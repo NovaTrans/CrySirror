@@ -16,6 +16,10 @@ pub(crate) use crysirror_launch::input_track;
 mod launch;
 pub(crate) use crysirror_launch::virtual_window;
 mod native_menu;
+#[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+mod settings;
+#[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+pub use settings::application_input as native_settings_input;
 mod showcase;
 pub use crysirror_launch::nls;
 #[cfg(feature = "embedded-host")]
@@ -109,6 +113,9 @@ struct PlayOptions {
 }
 #[derive(Subcommand)]
 enum Command {
+    /// Open native input settings without starting a game.
+    #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+    Settings,
     /// Detect the engine of an installed game and run it in place: the
     /// game folder (or a file inside it, such as its executable).
     Play(PlayOptions),
@@ -679,6 +686,8 @@ fn run() -> Result<()> {
         .command
         .unwrap_or(Command::Play(PlayOptions::default()));
     match command {
+        #[cfg(any(target_os="macos",target_os="windows",target_os="linux"))]
+        Command::Settings => crysirror_input_settings::native::run(),
         Command::Play(options) => play(options),
         Command::Library { root, data_dir, font, no_audio } => library(&root, data_dir, font, no_audio),
         Command::Run {

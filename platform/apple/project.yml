@@ -49,6 +49,7 @@ targets:
     dependencies:
       - framework: Vendor/CrySirror.xcframework
         embed: false
+      - sdk: GameController.framework
       - sdk: Metal.framework
       - sdk: QuartzCore.framework
       - sdk: AVFoundation.framework

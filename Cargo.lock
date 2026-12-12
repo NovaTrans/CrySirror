@@ -2453,6 +2453,8 @@ dependencies = [
  "crysirror-core",
  "crysirror-engine",
  "crysirror-formats-arc",
+ "crysirror-gamepad",
+ "crysirror-input-settings",
  "crysirror-krkr",
  "crysirror-launch",
  "crysirror-library",
@@ -2481,7 +2483,6 @@ dependencies = [
  "crysirror-wgpu",
  "crysirror-willplus",
  "env_logger",
- "gilrs",
  "glam 0.27.0",
  "image 0.24.9",
  "log",
@@ -2531,6 +2532,7 @@ dependencies = [
  "crysirror-core",
  "crysirror-formats-arc",
  "crysirror-formats-blackcyc",
+ "crysirror-gamepad",
  "crysirror-image",
  "crysirror-physics",
  "crysirror-puppet",
@@ -2609,6 +2611,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crysirror-gamepad"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "gilrs",
+ "serde",
+]
+
+[[package]]
 name = "crysirror-host"
 version = "0.2.0"
 dependencies = [
@@ -2653,6 +2664,21 @@ dependencies = [
  "serde_json",
  "texture2ddecoder",
  "tiny-skia 0.12.0",
+]
+
+[[package]]
+name = "crysirror-input-settings"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "cc",
+ "crysirror-core",
+ "crysirror-engine",
+ "crysirror-gamepad",
+ "pkg-config",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2884,6 +2910,7 @@ version = "0.2.0"
 dependencies = [
  "anyhow",
  "crysirror-desktop",
+ "crysirror-input-settings",
  "jni 0.21.1",
  "ndk-context",
  "ndk-sys 0.6.0+11769913",

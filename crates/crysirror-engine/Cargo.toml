@@ -13,6 +13,7 @@ acoustics-obvhs = ["crysirror-acoustics/obvhs"]
 blackcyc-formats = ["dep:crysirror-formats-blackcyc", "crysirror-runtime/blackcyc-formats"]
 
 [dependencies]
+crysirror-gamepad.workspace = true
 crysirror-vfx.workspace = true
 crysirror-tasks.workspace = true
 crysirror-core.workspace = true
