@@ -39,7 +39,12 @@ fn edges(points: &[Vec2]) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
 }
 
 fn inside(p: Vec2, poly: &[Vec2]) -> bool {
-    poly.len() > 2 && (0..poly.len()).all(|i| (poly[(i + 1) % poly.len()] - poly[i]).perp_dot(p - poly[i]) >= 0.0)
+    if poly.len() <= 2 {
+        return false;
+    }
+    let area: f32 = (0..poly.len()).map(|i| poly[i].perp_dot(poly[(i + 1) % poly.len()])).sum();
+    area > 1e-12
+        && (0..poly.len()).all(|i| (poly[(i + 1) % poly.len()] - poly[i]).perp_dot(p - poly[i]) >= 0.0)
 }
 
 fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
@@ -151,7 +156,28 @@ fn overlap(cols: &[Collider2], f: &Filter, shape: &Prim, skip: Option<i32>) -> V
 fn sweep(cols: &[Collider2], f: &Filter, shape: &Prim, dir: Vec2, max: f32) -> Vec<Hit2> {
     let len = dir.length();
     if len < 1e-12 {
-        return Vec::new();
+        let mut hits: Vec<(f32, Hit2)> = cols
+            .iter()
+            .filter(|c| f.accepts(c))
+            .filter_map(|c| {
+                let (sep, _, pb, n) = prims_separation(std::slice::from_ref(shape), &c.prims)?;
+                (sep <= EPSILON).then(|| {
+                    (
+                        c.z,
+                        Hit2 {
+                            collider: c.id,
+                            point: pb,
+                            normal: -n,
+                            centroid: centroid(shape),
+                            distance: 0.0,
+                            fraction: 0.0,
+                        },
+                    )
+                })
+            })
+            .collect();
+        hits.sort_by(|a, b| a.0.total_cmp(&b.0));
+        return hits.into_iter().map(|(_, h)| h).collect();
     }
     let d = dir / len;
     let max = if max.is_finite() { max } else { 1e6 };
