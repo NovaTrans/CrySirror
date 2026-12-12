@@ -99,13 +99,20 @@ impl Bank {
 }
 
 /// A Vorbis setup packet of CRC-32 `crc` in `binary`: FMOD stores each
-/// known packet whole, its size in the 32 bits before the CRC in its table.
+/// known packet either whole (`base == null`) or as a byte-range patch over
+/// a base packet in its PE header table (`data, size, crc, base, offset, len`).
 pub fn find_vorbis_setup(binary: &[u8], crc: u32) -> Option<Vec<u8>> {
+    let pe = PeImage::parse(binary);
     let mut sizes = Vec::new();
     let needle = crc.to_le_bytes();
     let mut i = 0;
     while let Some(p) = find(&binary[i..], &needle) {
         let at = i + p;
+        if let Some(ref pe) = pe
+            && let Some(packet) = pe.vorbis_table_entry(binary, at, crc)
+        {
+            return Some(packet);
+        }
         if at >= 4 {
             let size = u32::from_le_bytes(binary[at - 4..at].try_into().ok()?) as usize;
             if (32..=0x10000).contains(&size) && !sizes.contains(&size) {
@@ -127,6 +134,104 @@ pub fn find_vorbis_setup(binary: &[u8], crc: u32) -> Option<Vec<u8>> {
         i = at + 1;
     }
     None
+}
+
+struct PeSection {
+    vaddr: u64,
+    rsize: u64,
+    roff: u64,
+}
+
+struct PeImage {
+    is_64: bool,
+    image_base: u64,
+    sections: Vec<PeSection>,
+}
+
+impl PeImage {
+    fn parse(b: &[u8]) -> Option<Self> {
+        if b.get(..2) != Some(b"MZ") || b.len() < 0x40 {
+            return None;
+        }
+        let pe = u32::from_le_bytes(b[0x3c..0x40].try_into().ok()?) as usize;
+        if b.get(pe..pe + 4) != Some(b"PE\0\0") || pe + 24 > b.len() {
+            return None;
+        }
+        let nsec = u16::from_le_bytes(b[pe + 6..pe + 8].try_into().ok()?) as usize;
+        let opt_size = u16::from_le_bytes(b[pe + 20..pe + 22].try_into().ok()?) as usize;
+        let opt = pe + 24;
+        let magic = u16::from_le_bytes(b.get(opt..opt + 2)?.try_into().ok()?);
+        let (is_64, image_base) = match magic {
+            0x010b => (false, u64::from(u32::from_le_bytes(b.get(opt + 28..opt + 32)?.try_into().ok()?))),
+            0x020b => (true, u64::from_le_bytes(b.get(opt + 24..opt + 32)?.try_into().ok()?)),
+            _ => return None,
+        };
+        let sec_start = opt.checked_add(opt_size)?;
+        let mut sections = Vec::with_capacity(nsec.min(64));
+        for s in 0..nsec.min(64) {
+            let o = sec_start.checked_add(s * 40)?;
+            let hdr = b.get(o..o + 40)?;
+            sections.push(PeSection {
+                vaddr: u64::from(u32::from_le_bytes(hdr[12..16].try_into().ok()?)),
+                rsize: u64::from(u32::from_le_bytes(hdr[16..20].try_into().ok()?)),
+                roff: u64::from(u32::from_le_bytes(hdr[20..24].try_into().ok()?)),
+            });
+        }
+        Some(Self { is_64, image_base, sections })
+    }
+
+    fn va_to_off(&self, va: u64) -> Option<usize> {
+        let rva = va.checked_sub(self.image_base)?;
+        for s in &self.sections {
+            if rva >= s.vaddr && rva < s.vaddr.saturating_add(s.rsize) {
+                return usize::try_from(s.roff.checked_add(rva - s.vaddr)?).ok();
+            }
+        }
+        None
+    }
+
+    fn vorbis_table_entry(&self, b: &[u8], crc_at: usize, crc: u32) -> Option<Vec<u8>> {
+        let (data_va, total_len, base_va, patch_off, patch_len) = if self.is_64 {
+            let start = crc_at.checked_sub(12)?;
+            let e = b.get(start..start + 32)?;
+            (
+                u64::from_le_bytes(e[0..8].try_into().ok()?),
+                u32::from_le_bytes(e[8..12].try_into().ok()?) as usize,
+                u64::from_le_bytes(e[16..24].try_into().ok()?),
+                u32::from_le_bytes(e[24..28].try_into().ok()?) as usize,
+                u32::from_le_bytes(e[28..32].try_into().ok()?) as usize,
+            )
+        } else {
+            let start = crc_at.checked_sub(8)?;
+            let e = b.get(start..start + 24)?;
+            (
+                u64::from(u32::from_le_bytes(e[0..4].try_into().ok()?)),
+                u32::from_le_bytes(e[4..8].try_into().ok()?) as usize,
+                u64::from(u32::from_le_bytes(e[12..16].try_into().ok()?)),
+                u32::from_le_bytes(e[16..20].try_into().ok()?) as usize,
+                u32::from_le_bytes(e[20..24].try_into().ok()?) as usize,
+            )
+        };
+        if !(32..=0x10000).contains(&total_len) {
+            return None;
+        }
+        let data_off = self.va_to_off(data_va)?;
+        let packet = if base_va == 0 {
+            b.get(data_off..data_off.checked_add(total_len)?)?.to_vec()
+        } else {
+            let base_off = self.va_to_off(base_va)?;
+            let patch_end = patch_off.checked_add(patch_len)?;
+            if patch_end > total_len {
+                return None;
+            }
+            let base = b.get(base_off..base_off.checked_add(total_len)?)?;
+            let patch = b.get(data_off..data_off.checked_add(patch_len)?)?;
+            let mut out = base.to_vec();
+            out[patch_off..patch_end].copy_from_slice(patch);
+            out
+        };
+        (packet.starts_with(b"\x05vorbis") && crc32(&packet) == crc).then_some(packet)
+    }
 }
 
 fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
@@ -333,5 +438,45 @@ mod tests {
         let w = pcm_to_wave(&b, bank.mode, &bank.samples[0]).unwrap();
         assert_eq!(&w[..4], b"RIFF");
         assert_eq!(&w[w.len() - 4..], &[1, 0, 2, 0]);
+    }
+
+    #[test]
+    fn finds_patched_pe32_vorbis_setup() {
+        let mut pe = vec![0u8; 0x300];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // 1 section
+        pe[0x94..0x96].copy_from_slice(&0x60u16.to_le_bytes()); // opt hdr size
+        pe[0x98..0x9a].copy_from_slice(&0x010bu16.to_le_bytes()); // PE32
+        let base_va = 0x1000_0000u32;
+        pe[0x98 + 28..0x98 + 32].copy_from_slice(&base_va.to_le_bytes());
+        let sec = 0x98 + 0x60;
+        pe[sec + 12..sec + 16].copy_from_slice(&0x1000u32.to_le_bytes()); // vaddr
+        pe[sec + 16..sec + 20].copy_from_slice(&0x200u32.to_le_bytes()); // rsize
+        pe[sec + 20..sec + 24].copy_from_slice(&0x100u32.to_le_bytes()); // roff
+
+        let mut base = b"\x05vorbis".to_vec();
+        base.resize(40, 0xAA);
+        let patch = [0x11u8, 0x22, 0x33, 0x44];
+        let mut expected = base.clone();
+        expected[16..20].copy_from_slice(&patch);
+        let crc = crc32(&expected);
+
+        pe[0x120..0x120 + base.len()].copy_from_slice(&base);
+        pe[0x160..0x160 + patch.len()].copy_from_slice(&patch);
+        // 24-byte FMOD table entry at 0x180
+        let entry = [
+            base_va + 0x1060, // data_va (patch)
+            expected.len() as u32,
+            crc,
+            base_va + 0x1020, // base_va
+            16,               // patch_off
+            4,                // patch_len
+        ];
+        for (i, w) in entry.iter().enumerate() {
+            pe[0x180 + i * 4..0x184 + i * 4].copy_from_slice(&w.to_le_bytes());
+        }
+        assert_eq!(find_vorbis_setup(&pe, crc), Some(expected));
     }
 }
