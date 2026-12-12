@@ -421,7 +421,7 @@ pub(crate) fn sprite(e: &Engine, vm: &mut Runtime, id: i32) -> R<SpriteInfo> {
     })
 }
 
-fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
+pub(crate) fn sprite_uv(e: &Engine, s: &SpriteInfo, inner: bool) -> R<Vec4> {
     let (w, h) = match s.texture {
         Some(t) => texture_size(e, t)?,
         None => (1, 1),

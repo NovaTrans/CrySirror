@@ -694,8 +694,12 @@ fn append_call(vm: &mut Runtime, e: &ExternalMethod, args: &[Value],
         append(vm, object, &text, parameter)?;
     }
     if e.name == "AppendLine" {
-        append(vm, object, if cfg!(windows) { &[13, 10] } else { &[10] },
-                "valueCount")?;
+        let nl: &[u16] = if crate::runtime::environment::newline(vm) == "\r\n" {
+            &[13, 10]
+        } else {
+            &[10]
+        };
+        append(vm, object, nl, "valueCount")?;
     }
     Ok(Some(Value::Object(object)))
 }

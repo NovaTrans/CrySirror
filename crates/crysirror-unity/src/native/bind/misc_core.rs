@@ -25,21 +25,21 @@ fn default_index(e: &Engine) -> i32 {
     e.sorting_layers.iter().position(|(_, id)| *id == 0).map_or(0, |i| i as i32)
 }
 
-fn layer_value_from_id(e: &Engine, id: i32) -> i32 {
+pub(crate) fn layer_value_from_id(e: &Engine, id: i32) -> i32 {
     if id == 0 {
         return 0;
     }
     e.sorting_layers.iter().position(|(_, u)| *u as i32 == id).map_or(0, |i| i as i32 - default_index(e))
 }
 
-fn name_to_id(e: &Engine, name: &str) -> i32 {
+pub(crate) fn name_to_id(e: &Engine, name: &str) -> i32 {
     if name.is_empty() {
         return 0;
     }
     e.sorting_layers.iter().find(|(n, _)| n == name).map_or(0, |(_, id)| *id as i32)
 }
 
-fn id_to_name(e: &Engine, id: i32) -> &str {
+pub(crate) fn id_to_name(e: &Engine, id: i32) -> &str {
     if id == 0 {
         return "Default";
     }

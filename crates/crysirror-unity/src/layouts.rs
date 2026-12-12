@@ -9,6 +9,7 @@ use crate::typetree::{TypeNode, TypeTree};
 const FILES: &[(&str, &str)] = &[
     ("2017.4.24f1", include_str!("layouts/2017.4.24f1.txt")),
     ("2018.2.21f1", include_str!("layouts/2018.2.21f1.txt")),
+    ("2018.3.10f1", include_str!("layouts/2018.3.10f1.txt")),
     ("2019.4.9f1", include_str!("layouts/2019.4.9f1.txt")),
 ];
 

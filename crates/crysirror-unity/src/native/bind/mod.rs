@@ -52,6 +52,8 @@ mod light_probes;
 mod shader_variants;
 pub(crate) mod components_extra;
 pub(crate) mod win32;
+pub(crate) mod steam;
+pub(crate) mod binary_formatter;
 pub(crate) mod extras;
 pub(crate) mod playables;
 pub(crate) mod video;
@@ -135,6 +137,8 @@ pub(crate) fn install(vm: &mut Runtime, engine: &Shared) {
     particles::legacy::install(vm, engine);
     instrument::install(vm, engine);
     win32::install(vm, engine);
+    steam::install(vm, engine);
+    binary_formatter::install(vm, engine);
     extras::install(vm, engine);
     playables::install(vm, engine);
     video::install(vm, engine);

@@ -55,6 +55,20 @@ pub(crate) fn install(vm: &mut Runtime, e: &Shared) {
         let mut probes = e.probes.lock().map_err(|_| host("reflection probe lock"))?;
         Ok(Some(Value::I32(probes.schedule(id)?)))
     });
+    for ty in [
+        "UnityEngine.Experimental.Rendering.ScriptableRuntimeReflectionSystemSettings",
+        "UnityEngine.Rendering.ScriptableRuntimeReflectionSystemSettings",
+    ] {
+        on(
+            vm,
+            e,
+            ty,
+            &["ScriptingDirtyReflectionSystemInstance"],
+            0,
+            true,
+            |_, _, _| Ok(None),
+        );
+    }
 }
 
 pub(crate) fn present(

@@ -848,6 +848,224 @@ fn font_id(e: &Engine, vm: &mut Runtime, v: &Value) -> R<i32> {
     Ok(id)
 }
 
+pub(crate) struct TextMeshQuad {
+    pub corners: [Vec3; 4],
+    pub uv: [Vec2; 4],
+    pub color: [u8; 4],
+}
+
+struct TextMeshLayout {
+    font: i32,
+    quads: Vec<TextMeshQuad>,
+    min: Vec3,
+    max: Vec3,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_mesh_layout(
+    e: &Engine,
+    vm: &mut Runtime,
+    font_opt: Option<i32>,
+    text: &str,
+    font_size: i32,
+    character_size: f32,
+    line_spacing: f32,
+    anchor: i32,
+    alignment: i32,
+    style: u8,
+    rich: bool,
+    offset_z: f32,
+    color: [u8; 4],
+) -> R<Option<TextMeshLayout>> {
+    if text.is_empty() || character_size == 0.0 {
+        return Ok(None);
+    }
+    let font = match font_opt {
+        Some(id) => {
+            ensure_font(e, vm, id)?;
+            id
+        }
+        None => {
+            let v = builtin_font(e, vm)?;
+            let Some(id) = e.world()?.try_id(&v) else {
+                return Ok(None);
+            };
+            ensure_font(e, vm, id)?;
+            id
+        }
+    };
+    let default_size = e.fonts()?.fonts.get(&font).map_or(13.0, |f| f.size);
+    let base_size = if font_size > 0 { font_size as f32 } else { default_size };
+    let settings = Settings {
+        color,
+        size: base_size,
+        scale: 1.0,
+        spacing: if line_spacing > 0.0 { line_spacing } else { 1.0 },
+        style,
+        rich,
+        best_fit: false,
+        min: 1,
+        max: 500,
+        vertical_overflow: true,
+        horizontal_overflow: true,
+        anchor,
+        extents: Vec2::ZERO,
+        pivot: Vec2::new(0.0, 1.0),
+        legacy: false,
+    };
+    let base = Run {
+        size: base_size.max(1.0) as u16,
+        style,
+        color,
+    };
+    let its = items(text, rich, base);
+    let laid = layout(e, font, &its, &settings, 1.0)?;
+    let mut tops = Vec::with_capacity(laid.lines.len());
+    let mut y = 0.0f32;
+    for (i, _) in laid.lines.iter().enumerate() {
+        if i > 0 {
+            y += laid.lines[i - 1].height * settings.spacing;
+        }
+        tops.push(y);
+    }
+    let block_w = laid.lines.iter().map(|l| l.width).fold(0.0f32, f32::max);
+    let block_h = tops.last().map_or(0.0, |t| t + laid.lines[tops.len() - 1].height);
+    let block_left = match anchor % 3 {
+        0 => 0.0,
+        1 => -block_w * 0.5,
+        _ => -block_w,
+    };
+    let block_top = match anchor / 3 {
+        0 => 0.0,
+        1 => block_h * 0.5,
+        _ => block_h,
+    };
+    let scale = 0.1 * character_size;
+    let mut bmin = Vec3::new(
+        (block_left * scale).min((block_left + block_w) * scale),
+        ((block_top - block_h) * scale).min(block_top * scale),
+        offset_z,
+    );
+    let mut bmax = Vec3::new(
+        (block_left * scale).max((block_left + block_w) * scale),
+        ((block_top - block_h) * scale).max(block_top * scale),
+        offset_z,
+    );
+    let mut quads = Vec::new();
+    for (idx, it) in its.iter().enumerate() {
+        let Some(&(pen, line, g)) = laid.placed.get(idx) else { break };
+        let Some(g) = g.filter(|g| g.max.x > g.min.x && g.max.y > g.min.y) else { continue };
+        let l = &laid.lines[line];
+        let align_x = match alignment {
+            0 => 0.0,
+            1 => (block_w - l.width) * 0.5,
+            _ => block_w - l.width,
+        };
+        let px = block_left + align_x + pen;
+        let baseline = block_top - tops[line] - l.ascent;
+        let min = Vec2::new(px, baseline) + g.min;
+        let max = Vec2::new(px, baseline) + g.max;
+        let slant = if it.run.style & 2 != 0 { (max.y - min.y) * 0.2 } else { 0.0 };
+        let corners = [
+            Vec3::new((min.x + slant) * scale, max.y * scale, offset_z),
+            Vec3::new((max.x + slant) * scale, max.y * scale, offset_z),
+            Vec3::new(max.x * scale, min.y * scale, offset_z),
+            Vec3::new(min.x * scale, min.y * scale, offset_z),
+        ];
+        for c in corners {
+            bmin = bmin.min(c);
+            bmax = bmax.max(c);
+        }
+        let uv = [
+            Vec2::new(g.uv_min.x, g.uv_max.y),
+            g.uv_max,
+            Vec2::new(g.uv_max.x, g.uv_min.y),
+            g.uv_min,
+        ];
+        quads.push(TextMeshQuad {
+            corners,
+            uv,
+            color: it.run.color,
+        });
+    }
+    Ok(Some(TextMeshLayout {
+        font,
+        quads,
+        min: bmin,
+        max: bmax,
+    }))
+}
+
+/// Lay out a `TextMesh` into local-space quads and its font atlas texture id.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn text_mesh_quads(
+    e: &Engine,
+    vm: &mut Runtime,
+    font_opt: Option<i32>,
+    text: &str,
+    font_size: i32,
+    character_size: f32,
+    line_spacing: f32,
+    anchor: i32,
+    alignment: i32,
+    style: u8,
+    rich: bool,
+    offset_z: f32,
+    color: [u8; 4],
+) -> R<Option<(i32, Vec<TextMeshQuad>)>> {
+    if color[3] == 0 {
+        return Ok(None);
+    }
+    let Some(laid) = text_mesh_layout(
+        e, vm, font_opt, text, font_size, character_size, line_spacing,
+        anchor, alignment, style, rich, offset_z, color,
+    )? else {
+        return Ok(None);
+    };
+    if laid.quads.is_empty() {
+        return Ok(None);
+    }
+    let texture = e
+        .fonts()?
+        .fonts
+        .get(&laid.font)
+        .and_then(|s| s.atlas.as_ref().map(|a| a.texture));
+    let texture = match texture {
+        Some(t) => Some(t),
+        None => super::props::object_id(e, vm, laid.font, "m_Texture")?,
+    };
+    Ok(texture.map(|t| (t, laid.quads)))
+}
+
+/// Local-space bounds `(center, extents)` of a `TextMesh` component (class 102).
+pub(crate) fn text_mesh_local_bounds(
+    e: &Engine,
+    vm: &mut Runtime,
+    tid: i32,
+) -> R<Option<(Vec3, Vec3)>> {
+    let (fields, _) = super::props::component_fields(e, tid)?;
+    let body = fields.string("m_Text").unwrap_or("");
+    if body.is_empty() {
+        return Ok(None);
+    }
+    let font_opt = super::props::object_id(e, vm, tid, "m_Font")?;
+    let font_size = super::props::get_num(e, tid, "m_FontSize", 0.0)? as i32;
+    let char_size = super::props::get_num(e, tid, "m_CharacterSize", 1.0)? as f32;
+    let line_spacing = super::props::get_num(e, tid, "m_LineSpacing", 1.0)? as f32;
+    let anchor = super::props::get_num(e, tid, "m_Anchor", 0.0)? as i32;
+    let alignment = super::props::get_num(e, tid, "m_Alignment", 0.0)? as i32;
+    let style = super::props::get_num(e, tid, "m_FontStyle", 0.0)? as u8;
+    let rich = super::props::get_num(e, tid, "m_RichText", 1.0)? != 0.0;
+    let offset_z = super::props::get_num(e, tid, "m_OffsetZ", 0.0)? as f32;
+    let Some(laid) = text_mesh_layout(
+        e, vm, font_opt, body, font_size, char_size, line_spacing,
+        anchor, alignment, style, rich, offset_z, [255; 4],
+    )? else {
+        return Ok(None);
+    };
+    Ok(Some(((laid.min + laid.max) * 0.5, (laid.max - laid.min) * 0.5)))
+}
+
 /// The player resolves its default face from the built-in resource Arial.ttf.
 pub(super) fn builtin_font(e: &Engine, vm: &mut Runtime) -> R<Value> {
     if let Some(id) = e.fonts()?.builtin_font
