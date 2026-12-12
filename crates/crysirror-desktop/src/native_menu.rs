@@ -23,7 +23,7 @@ pub struct Selections {
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod imp {
     use super::*;
-    use crysirror_scene::ui::menu::MenuSpec;
+    use crysirror_scene::ui::menu::{MenuItemSpec, MenuSpec};
     use muda::{
         CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
         accelerator::Accelerator,
