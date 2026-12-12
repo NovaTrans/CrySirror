@@ -58,7 +58,11 @@ enum Audio {
 const MAX_AUDIO_SECONDS: usize = 600;
 
 fn decode_audio(bytes: Vec<u8>) -> Result<(u32, Vec<[f32; 2]>), String> {
-    let mut source = crysirror_audio::decoder::open_memory(bytes.into(), Some("mp4")).map_err(|e| format!("{e:#}"))?;
+    let mut source = crysirror_audio::decoder::open_reader(
+        Box::new(std::io::Cursor::new(bytes)),
+        Some("mp4"),
+    )
+    .map_err(|e| format!("{e:#}"))?;
     let rate = source.sample_rate();
     let limit = rate as usize * MAX_AUDIO_SECONDS;
     let mut frames = Vec::new();
